@@ -3,7 +3,7 @@ import { lstat, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { uuid } from './antigravity-profile.mjs'
-import { disjointTurnMetrics } from './usage.mjs'
+import { disjointTurnMetrics, turnMetrics } from './usage.mjs'
 import { antigravityLocationReason } from './antigravity-errors.mjs'
 
 const maxTranscriptBytes = 8 * 1024 * 1024
@@ -100,13 +100,19 @@ export async function readAntigravityStepWatermark(home, sessionId) {
   if (!uuid.test(sessionId)) return -1
   try {
     const directory = await resolveCliDir(home)
-    const db = await openConversationDb(directory, sessionId)
     try {
-      const row = db.prepare('SELECT max(idx) AS maxIdx FROM steps').get()
-      return Number.isSafeInteger(row?.maxIdx) ? row.maxIdx : -1
-    } finally {
-      db.close()
+      const db = await openConversationDb(directory, sessionId)
+      try {
+        const row = db.prepare('SELECT max(idx) AS maxIdx FROM steps').get()
+        if (Number.isSafeInteger(row?.maxIdx)) return row.maxIdx
+      } finally {
+        db.close()
+      }
+    } catch {
+      // Older CLI versions may have only a JSONL transcript.
     }
+    const steps = await readTranscriptPlannerSteps(directory, sessionId, -1)
+    return steps.reduce((idx, step) => Math.max(idx, step.step_index), -1)
   } catch {
     return -1
   }
@@ -186,18 +192,23 @@ export async function readAntigravityTurnMetrics(
     let outputTokens = 0
     let reasoningTokens = 0
     let durationMs = 0
-    let model = fallbackModel || ''
-    let matchedSteps = 0
+    let model = fallbackModel
+    const plannerSteps = new Set()
+    const stepsWithUsage = new Set()
+    const stepsWithCache = new Set()
+    let timedSteps = 0
 
     try {
       const db = await openConversationDb(directory, sessionId)
       try {
         const rows = db
           .prepare(
-            'SELECT idx, metadata FROM steps WHERE idx > ? AND step_type = ? AND metadata IS NOT NULL ORDER BY idx',
+            'SELECT idx, metadata FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx',
           )
           .all(afterIdx, plannerStepType)
         for (const row of rows) {
+          plannerSteps.add(row.idx)
+          if (!row.metadata) continue
           const meta = parseProtoFields(Buffer.from(row.metadata))
           const usageBuf = meta[9]
           const usage =
@@ -208,6 +219,7 @@ export async function readAntigravityTurnMetrics(
           const stepOut = Number.isSafeInteger(usage[3]) ? usage[3] : 0
           const stepCreate = Number.isSafeInteger(usage[4]) ? usage[4] : 0
           const stepCache = Number.isSafeInteger(usage[5]) ? usage[5] : 0
+          if (Number.isSafeInteger(usage[5]) && usage[5] >= 0) stepsWithCache.add(row.idx)
           const stepThink = Number.isSafeInteger(usage[10]) ? usage[10] : 0
           if (stepIn > 0 || stepOut > 0 || stepCache > 0 || stepCreate > 0) {
             uncachedInputTokens += stepIn
@@ -215,12 +227,13 @@ export async function readAntigravityTurnMetrics(
             cacheCreationTokens += stepCreate
             cachedInputTokens += stepCache
             reasoningTokens += stepThink
-            matchedSteps++
+            stepsWithUsage.add(row.idx)
           }
           const startMs = protoTimestampMs(meta[1])
           const endMs = protoTimestampMs(meta[7])
           if (startMs !== null && endMs !== null && endMs > startMs) {
             durationMs += endMs - startMs
+            timedSteps++
           }
         }
       } finally {
@@ -232,34 +245,42 @@ export async function readAntigravityTurnMetrics(
 
     const transcriptSteps = await readTranscriptPlannerSteps(directory, sessionId, afterIdx)
     for (const step of transcriptSteps) {
-      if (!model && typeof step.model === 'string' && step.model) model = step.model
-    }
-    if (matchedSteps === 0 && transcriptSteps.length > 0) {
-      for (const step of transcriptSteps) {
-        uncachedInputTokens += Number.isSafeInteger(step.input_tokens) ? step.input_tokens : 0
-        cachedInputTokens += Number.isSafeInteger(step.cache_read_tokens) ? step.cache_read_tokens : 0
-        cacheCreationTokens += Number.isSafeInteger(step.cache_creation_tokens)
-          ? step.cache_creation_tokens
-          : 0
-        outputTokens += Number.isSafeInteger(step.output_tokens) ? step.output_tokens : 0
+      plannerSteps.add(step.step_index)
+      if (typeof step.model === 'string' && step.model) model = step.model
+      if (!stepsWithCache.has(step.step_index) && Number.isSafeInteger(step.cache_read_tokens) && step.cache_read_tokens >= 0) {
+        stepsWithCache.add(step.step_index)
+        cachedInputTokens += step.cache_read_tokens
       }
+      if (stepsWithUsage.has(step.step_index)) continue
+      stepsWithUsage.add(step.step_index)
+      uncachedInputTokens += Number.isSafeInteger(step.input_tokens) ? step.input_tokens : 0
+      cacheCreationTokens += Number.isSafeInteger(step.cache_creation_tokens) ? step.cache_creation_tokens : 0
+      outputTokens += Number.isSafeInteger(step.output_tokens) ? step.output_tokens : 0
     }
 
-    return disjointTurnMetrics({
+    if (!plannerSteps.size) return
+    const hasModelTime = timedSteps === plannerSteps.size
+    const metrics = disjointTurnMetrics({
       uncachedInputTokens,
       cachedInputTokens,
+      cacheReported: stepsWithCache.size === plannerSteps.size,
       cacheCreationTokens,
       outputTokens,
       reasoningTokens,
-      durationMs: durationMs > 0 ? durationMs : fallbackDurationMs,
-      model: fallbackModel || model,
+      durationMs: hasModelTime ? durationMs : fallbackDurationMs,
     })
+    return {
+      ...metrics,
+      ...(model && { model }),
+      steps: plannerSteps.size,
+      ...(hasModelTime && { modelTimeMs: durationMs }),
+    }
   } catch {
     return
   }
 }
 
-export function usageUpdateMetrics(update, durationMs, model) {
+export function usageUpdateMetrics(update, durationMs, model, previousPrompts) {
   if (!update || typeof update !== 'object') return
   const meta = update._meta && typeof update._meta === 'object' ? update._meta : update
   const uncached =
@@ -273,13 +294,26 @@ export function usageUpdateMetrics(update, durationMs, model) {
   if (!Number.isSafeInteger(uncached) && !Number.isSafeInteger(output) && !Number.isSafeInteger(cached)) {
     return
   }
-  return disjointTurnMetrics({
+  const reportedDuration = Number.isSafeInteger(meta.durationMs) && meta.durationMs > 0
+  const metrics = disjointTurnMetrics({
     uncachedInputTokens: uncached || 0,
-    cachedInputTokens: cached || 0,
+    cachedInputTokens: cached,
     cacheCreationTokens: created || 0,
     outputTokens: output || 0,
     reasoningTokens: reasoning || 0,
-    durationMs: Number.isSafeInteger(meta.durationMs) && meta.durationMs > 0 ? meta.durationMs : durationMs,
+    durationMs: reportedDuration ? meta.durationMs : durationMs,
+    model,
+  })
+  if (!previousPrompts || !metrics) return metrics
+  return turnMetrics({
+    totalInputTokens: previousPrompts.inputTokens + metrics.inputTokens,
+    cachedInputTokens: previousPrompts.cachedInputTokens + metrics.cachedInputTokens,
+    cacheReported: (previousPrompts.inputTokens === 0 || previousPrompts.cacheHitPercent !== null)
+      && (metrics.inputTokens === 0 || metrics.cacheHitPercent !== null),
+    cacheCreationTokens: previousPrompts.cacheCreationTokens + metrics.cacheCreationTokens,
+    outputTokens: previousPrompts.outputTokens + metrics.outputTokens,
+    reasoningTokens: previousPrompts.reasoningTokens + metrics.reasoningTokens,
+    durationMs: reportedDuration ? previousPrompts.durationMs + metrics.durationMs : durationMs,
     model,
   })
 }

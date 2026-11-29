@@ -97,7 +97,9 @@ test('Codex inclusive and Claude/Antigravity disjoint token metrics compute exac
   for (const metrics of [
     inclusiveTurnMetrics({ inputTokens: 10, outputTokens: 1 }),
     disjointTurnMetrics({ uncachedInputTokens: 10, outputTokens: 1 }),
+    usageUpdateMetrics({ _meta: { inputTokens: 10, outputTokens: 1 } }),
   ]) assert.equal(metrics.cacheHitPercent, null)
+  assert.equal(usageUpdateMetrics({ _meta: { inputTokens: 10, cachedTokens: 0 } }).cacheHitPercent, 0)
 })
 
 test('Antigravity native SQLite step metadata and transcript fallback decode turn speed and cache hit rate', async (t) => {
@@ -186,6 +188,8 @@ test('Antigravity native SQLite step metadata and transcript fallback decode tur
     outputTokens: 500,
     reasoningTokens: 100,
     durationMs: 5_000,
+    modelTimeMs: 5_000,
+    steps: 2,
     tokensPerSecond: 100,
     cacheHitPercent: 85,
     model: 'gemini-4-carbon-high',
@@ -212,7 +216,8 @@ test('Antigravity native SQLite step metadata and transcript fallback decode tur
     ].join('\n') + '\n',
     { mode: 0o600 },
   )
-  const fallback = await readAntigravityTurnMetrics(home, transcriptId, -1, 4_000, '')
+  assert.equal(await readAntigravityStepWatermark(home, transcriptId), 1)
+  const fallback = await readAntigravityTurnMetrics(home, transcriptId, -1, 4_000, 'configured-alias')
   assert.deepEqual(fallback, {
     inputTokens: 16_000,
     cachedInputTokens: 12_000,
@@ -220,6 +225,7 @@ test('Antigravity native SQLite step metadata and transcript fallback decode tur
     outputTokens: 400,
     reasoningTokens: 0,
     durationMs: 4_000,
+    steps: 1,
     tokensPerSecond: 100,
     cacheHitPercent: 75,
     model: 'gemini-4-neon-high',
@@ -233,6 +239,12 @@ test('Antigravity native SQLite step metadata and transcript fallback decode tur
   )
   assert.equal(acpFallback.tokensPerSecond, 100)
   assert.equal(acpFallback.cacheHitPercent, 75)
+  const recovered = usageUpdateMetrics({
+    _meta: { inputTokens: 100, cachedTokens: 100, outputTokens: 50 },
+  }, 3_000, 'gemini-4-carbon-high', acpFallback)
+  assert.equal(recovered.inputTokens, 10_200)
+  assert.equal(recovered.outputTokens, 300)
+  assert.equal(recovered.cachedInputTokens, 7_600)
 })
 
 test('Workspace persists live in-turn metrics without double-counting and accumulates multi-turn session stats', async (t) => {

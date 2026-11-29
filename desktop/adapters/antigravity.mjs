@@ -569,6 +569,7 @@ export async function run({
     apiCallStartMs = null,
     accumulatedApiMs = 0,
     latestUsageUpdate = null,
+    previousPromptMetrics = null,
     autoApproveRecovery = false
   let pendingWarning = null, promptHasText = false
   const emitText = async (text, phase) => {
@@ -589,17 +590,16 @@ export async function run({
           (apiCallStartMs !== null ? Math.max(0, performance.now() - apiCallStartMs) : 0),
       ),
     )
-  const syncTurnMetrics = async () => {
+  const syncTurnMetrics = async (update = latestUsageUpdate) => {
     const durationMs = currentApiDurationMs()
-    const metrics =
-      (await readAntigravityTurnMetrics(
-        profile.home,
-        id,
-        baselineStepIdx,
-        durationMs,
-        selectedModel,
-      )) || usageUpdateMetrics(latestUsageUpdate, durationMs, selectedModel)
-    if (metrics) await emit({ type: 'metrics', value: metrics })
+    const acp = usageUpdateMetrics(update, durationMs, selectedModel, previousPromptMetrics)
+    if (acp) latestUsageUpdate = update
+    const archive = (!threadId || baselineStepIdx >= 0) && await readAntigravityTurnMetrics(
+      profile.home, id, baselineStepIdx, durationMs, selectedModel,
+    )
+    const metrics = archive?.inputTokens !== undefined ? archive : acp
+    if (metrics) await emit({ type: 'metrics', value: { ...metrics, ...archive } })
+    else if (archive) await emit({ type: 'turnStats', value: archive })
   }
   const handle = async (msg) => {
     if (extensionIds.length || slashCommand) updates.observe(msg)
@@ -671,10 +671,9 @@ export async function run({
       if (text) await emitText(text)
     }
     if (p.update?.sessionUpdate === 'usage_update') {
-      latestUsageUpdate = p.update
       const value = contextUsage(p.update.used, p.update.size, selectedModel)
       if (value) await emit({ type: 'context', value })
-      await syncTurnMetrics()
+      await syncTurnMetrics(p.update)
     }
     if (p.update?.sessionUpdate === 'tool_call' || p.update?.sessionUpdate === 'tool_call_update') {
       const update = p.update
@@ -770,6 +769,7 @@ export async function run({
       })
     await emit({ type: 'session', value: id })
     selectedModel = model.current
+    if (selectedModel) await emit({ type: 'turnStats', value: { model: selectedModel } })
     const images = capabilities?.promptCapabilities?.image ? await inlineImages(attachments) : []
     const existingChildren = threadId ? await existingAntigravityChildren(profile.home, id) : undefined
     baselineStepIdx = await readAntigravityStepWatermark(profile.home, id)
@@ -783,6 +783,10 @@ export async function run({
       toolCalls.clear()
     }
     async function promptSession(content, watermark, isFreshSession = false) {
+      if (latestUsageUpdate) {
+        previousPromptMetrics = usageUpdateMetrics(latestUsageUpdate, currentApiDurationMs(), selectedModel, previousPromptMetrics)
+        latestUsageUpdate = null
+      }
       pendingWarning = ''
       promptHasText = false
       apiCallStartMs = performance.now()
