@@ -271,7 +271,8 @@ async function observeAgents(t, frames, prepare, afterClose = [], { signal, onEv
   const account = { ...f, ...await detect(f) }
   if (prepare) await prepare(f.source)
   await writeFile(path.join(f.source, 'stream-fixture.json'), JSON.stringify({
-    frames: [...frames, { type: 'result', subtype: 'success', is_error: false, result: 'Main reply' }],
+    frames: frames.at(-1)?.type === 'result' ? frames
+      : [...frames, { type: 'result', subtype: 'success', is_error: false, result: 'Main reply' }],
     afterClose,
   }))
   const events = []
@@ -288,6 +289,17 @@ test('Claude can finish turns that invoke a generic built-in or an unfamiliar to
     nativeAssistant([agentTool('custom', 'Record a task', 'TodoWrite')]),
   ])
   assert.deepEqual(events.filter(e => e.callId && e.status === 'running').map(e => e.label), ['AskUserQuestion', '原生工具'])
+})
+
+test('Claude reports native model, model time, steps and cost even without token counts', async t => {
+  const events = await observeAgents(t, [
+    { type: 'assistant', message: { model: 'served-model', content: [nativeText('Answer')] } },
+    { type: 'result', subtype: 'success', result: 'Answer', duration_ms: 9000,
+      duration_api_ms: 3400, num_turns: 3, total_cost_usd: 0 },
+  ])
+  assert.deepEqual(events.findLast(e => e.type === 'turnStats')?.value, {
+    model: 'served-model', modelTimeMs: 3400, steps: 3, costUsd: 0,
+  })
 })
 
 test('Claude forwards visible child messages from Agent and nested Task without duplicating parent streaming', async t => {

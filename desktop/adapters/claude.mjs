@@ -737,7 +737,8 @@ async function nativeSession(
     let segmentSeq = 0
     let turnHasTool = false
     const pendingTools = new Map()
-    let activeModel = choice?.id || verified.model || catalog.defaultModel || ''
+    const selectedModel = choice?.id || verified.model || catalog.defaultModel || ''
+    let reportedModel = ''
     const stepUsageByMsgId = new Map()
     let currentMsgId = null
     let apiCallStartMs = performance.now()
@@ -751,7 +752,7 @@ async function nativeSession(
         ),
       )
     const noteStepUsage = (msgKey, usage, modelName) => {
-      if (typeof modelName === 'string' && modelName) activeModel = modelName
+      if (typeof modelName === 'string' && modelName) reportedModel = modelName
       if (!usage || typeof usage !== 'object') return false
       const hasAny = [
         usage.input_tokens,
@@ -761,7 +762,7 @@ async function nativeSession(
       ].some((v) => Number.isSafeInteger(v) && v >= 0)
       if (!hasAny) return false
       const key = msgKey || 'step-' + stepUsageByMsgId.size
-      const prev = stepUsageByMsgId.get(key) || { input: 0, cached: 0, created: 0, output: 0 }
+      const prev = stepUsageByMsgId.get(key) || { input: 0, created: 0, output: 0 }
       stepUsageByMsgId.set(key, {
         input: Number.isSafeInteger(usage.input_tokens) && usage.input_tokens >= 0 ? usage.input_tokens : prev.input,
         cached:
@@ -781,19 +782,22 @@ async function nativeSession(
       let cachedInputTokens = 0
       let cacheCreationTokens = 0
       let outputTokens = 0
+      let cacheReported = true
       for (const step of stepUsageByMsgId.values()) {
         uncachedInputTokens += step.input
-        cachedInputTokens += step.cached
+        cachedInputTokens += step.cached ?? 0
+        if (step.cached === undefined) cacheReported = false
         cacheCreationTokens += step.created
         outputTokens += step.output
       }
       const metrics = disjointTurnMetrics({
         uncachedInputTokens,
         cachedInputTokens,
+        cacheReported,
         cacheCreationTokens,
         outputTokens,
         durationMs: durationOverrideMs > 0 ? durationOverrideMs : currentApiDurationMs(),
-        model: activeModel,
+        model: reportedModel || selectedModel,
       })
       if (metrics) await emit({ type: 'metrics', value: metrics })
     }
@@ -942,29 +946,39 @@ async function nativeSession(
                 ? Math.round(message.duration_ms)
                 : currentApiDurationMs()
         const u = message.usage
+        const modelNames = message.modelUsage && typeof message.modelUsage === 'object'
+          ? Object.keys(message.modelUsage) : []
+        const model = reportedModel || (modelNames.length === 1 && modelNames[0]) || selectedModel
+        const steps = Number.isSafeInteger(message.num_turns) && message.num_turns >= 0
+          ? message.num_turns : stepUsageByMsgId.size || undefined
+        await emit({ type: 'turnStats', value: {
+          ...(model && { model }),
+          ...(steps !== undefined && { steps }),
+          ...(Number.isSafeInteger(message.duration_api_ms) && message.duration_api_ms >= 0 && { modelTimeMs: message.duration_api_ms }),
+          ...(Number.isFinite(message.total_cost_usd) && message.total_cost_usd >= 0 && { costUsd: message.total_cost_usd }),
+        } })
         const hasResultUsage =
           u &&
           [u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens, u.output_tokens].some(
             (v) => Number.isSafeInteger(v) && v >= 0,
           )
         if (hasResultUsage) {
-          const modelNames = message.modelUsage && typeof message.modelUsage === 'object'
-            ? Object.keys(message.modelUsage)
-            : []
           const metrics = disjointTurnMetrics({
             uncachedInputTokens: u.input_tokens || 0,
-            cachedInputTokens: u.cache_read_input_tokens || 0,
+            cachedInputTokens: u.cache_read_input_tokens,
             cacheCreationTokens: u.cache_creation_input_tokens || 0,
             outputTokens: u.output_tokens || 0,
             durationMs: apiDurationMs,
-            model: activeModel || modelNames[0] || '',
+            model,
           })
           if (metrics) await emit({ type: 'metrics', value: metrics })
         } else if (message.modelUsage && typeof message.modelUsage === 'object') {
           const entries = Object.entries(message.modelUsage)
           let uncached = 0, cached = 0, created = 0, out = 0
+          let cacheReported = true
           for (const [, mu] of entries) {
             if (!mu || typeof mu !== 'object') continue
+            if (!Number.isSafeInteger(mu.cacheReadInputTokens) || mu.cacheReadInputTokens < 0) cacheReported = false
             uncached += Number.isSafeInteger(mu.inputTokens) ? mu.inputTokens : 0
             cached += Number.isSafeInteger(mu.cacheReadInputTokens) ? mu.cacheReadInputTokens : 0
             created += Number.isSafeInteger(mu.cacheCreationInputTokens) ? mu.cacheCreationInputTokens : 0
@@ -973,10 +987,11 @@ async function nativeSession(
           const metrics = disjointTurnMetrics({
             uncachedInputTokens: uncached,
             cachedInputTokens: cached,
+            cacheReported,
             cacheCreationTokens: created,
             outputTokens: out,
             durationMs: apiDurationMs,
-            model: activeModel || entries[0]?.[0] || '',
+            model,
           })
           if (metrics) await emit({ type: 'metrics', value: metrics })
         } else if (stepUsageByMsgId.size > 0) {
