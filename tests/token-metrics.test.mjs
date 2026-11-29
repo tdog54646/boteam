@@ -94,6 +94,10 @@ test('Codex inclusive and Claude/Antigravity disjoint token metrics compute exac
   })
 
   assert.equal(turnMetrics({}), undefined)
+  for (const metrics of [
+    inclusiveTurnMetrics({ inputTokens: 10, outputTokens: 1 }),
+    disjointTurnMetrics({ uncachedInputTokens: 10, outputTokens: 1 }),
+  ]) assert.equal(metrics.cacheHitPercent, null)
 })
 
 test('Antigravity native SQLite step metadata and transcript fallback decode turn speed and cache hit rate', async (t) => {

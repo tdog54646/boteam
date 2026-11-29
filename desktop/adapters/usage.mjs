@@ -29,7 +29,8 @@ function nonNegativeInt(value) {
 
 export function turnMetrics({
   totalInputTokens = 0,
-  cachedInputTokens = 0,
+  cachedInputTokens,
+  cacheReported = Number.isSafeInteger(cachedInputTokens) && cachedInputTokens >= 0,
   cacheCreationTokens = 0,
   outputTokens = 0,
   reasoningTokens = 0,
@@ -46,7 +47,7 @@ export function turnMetrics({
   const tokensPerSecond =
     output > 0 && duration > 0 ? Math.round((output / (duration / 1000)) * 10) / 10 : null
   const cacheHitPercent =
-    input > 0 ? Math.round((cached / input) * 1000) / 10 : null
+    input > 0 && cacheReported ? Math.round((cached / input) * 1000) / 10 : null
   return {
     inputTokens: input,
     cachedInputTokens: cached,
@@ -78,7 +79,7 @@ export function inclusiveTurnMetrics(breakdown, durationMs, model) {
   const totalInputTokens = disjoint ? rawInput + cached + created : Math.max(rawInput, cached + created)
   return turnMetrics({
     totalInputTokens,
-    cachedInputTokens: cached,
+    cachedInputTokens: breakdown.cachedInputTokens,
     cacheCreationTokens: created,
     outputTokens: output,
     reasoningTokens: reasoning,
@@ -92,7 +93,8 @@ export function inclusiveTurnMetrics(breakdown, durationMs, model) {
 export function disjointTurnMetrics(
   {
     uncachedInputTokens = 0,
-    cachedInputTokens = 0,
+    cachedInputTokens,
+    cacheReported,
     cacheCreationTokens = 0,
     outputTokens = 0,
     reasoningTokens = 0,
@@ -105,7 +107,8 @@ export function disjointTurnMetrics(
   const created = nonNegativeInt(cacheCreationTokens)
   return turnMetrics({
     totalInputTokens: uncached + cached + created,
-    cachedInputTokens: cached,
+    cachedInputTokens,
+    cacheReported,
     cacheCreationTokens: created,
     outputTokens,
     reasoningTokens,
