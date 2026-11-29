@@ -143,6 +143,7 @@ export async function compactThread(rpc, scope, opened) {
     if (p.turn.status !== 'completed') throw nativeError(p.turn.error?.message, p.turn.error?.codexErrorInfo)
     if (!compacted && !p.turn.items?.some((item) => item.type === 'contextCompaction'))
       throw new Error('Codex 未确认原生上下文压缩。')
+    if (usageModel) await scope.emit({ type: 'turnStats', value: { model: usageModel } })
     await scope.emit({ type: 'text', value: 'Codex 已压缩此会话的上下文。' })
     return
   }

@@ -75,11 +75,15 @@ readline.createInterface({input:process.stdin}).on('line', line => {
    notify('thread/goal/updated',{threadId:p.threadId,goal:next});
    if(threadId && next.status==='active') {
      notify('turn/started',{threadId,turn:{id:'goal-1'}});
+     const usage=(id,total)=>notify('thread/tokenUsage/updated',{threadId,turnId:id,tokenUsage:{
+       last:{inputTokens:20,outputTokens:5,totalTokens:25},total:{inputTokens:total,outputTokens:total/4,totalTokens:total*1.25}}});
+     usage('goal-1',100); usage('goal-1',100);
      notify('item/agentMessage/delta',{threadId,turnId:'goal-1',itemId:'x',delta:'first'});
      if(!scenario.holdGoal) {
        notify('turn/completed',{threadId,turn:{id:'goal-1',status:'completed'}});
        const completeSecond=()=>{
          notify('turn/started',{threadId,turn:{id:'goal-2'}});
+         usage('goal-2',120);
          notify('item/agentMessage/delta',{threadId,turnId:'goal-2',itemId:'x',delta:'second'});
          const complete={...next,status:'complete',tokensUsed:70};fs.writeFileSync(goalFile,JSON.stringify(complete));
          notify('thread/goal/updated',{threadId,turnId:'goal-2',goal:complete});
@@ -722,6 +726,8 @@ test('goal activation tracks two native turns then reads and clears the same dur
   assert.ok(events.some((e) => e.type === 'text' && e.value.includes('first')))
   assert.ok(events.some((e) => e.type === 'text' && e.value.includes('second')))
   assert.ok(events.some((e) => e.type === 'goal' && e.value?.status === 'complete'))
+  assert.equal(events.findLast(e => e.type === 'metrics')?.value.inputTokens, 40)
+  assert.equal(events.findLast(e => e.type === 'turnStats')?.value.steps, 2)
   const saved = await codex.threadGoal({ ...task, threadId, action: 'get' })
   assert.equal(saved.goal.objective, 'finish the drawing')
   assert.equal(saved.goal.tokensUsed, 70)

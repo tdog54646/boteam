@@ -1026,12 +1026,8 @@ async function runTurns(
   let modelCallStartMs = turn ? performance.now() : null
   let accumulatedApiMs = 0
   let baselineTotal = null
-  const resetTurnTelemetry = () => {
-    activeToolItems.clear()
-    modelCallStartMs = performance.now()
-    accumulatedApiMs = 0
-    baselineTotal = null
-  }
+  let lastReportedTotal = 0
+  let steps = 0
   if (Array.isArray(extraInput) && extraInput.length) {
     const names = extraInput.map((item) => item?.name).filter(Boolean)
     if (names.length) {
@@ -1113,7 +1109,9 @@ async function runTurns(
       itemPhases.clear()
       changedFiles.clear()
       completedAgentItems.clear()
-      resetTurnTelemetry()
+      // Several native turns can contribute to one visible goal reply.
+      activeToolItems.clear()
+      modelCallStartMs = performance.now()
       continue
     }
     if (!turn || (p.turnId || p.turn?.id) !== turn) continue
@@ -1152,6 +1150,10 @@ async function runTurns(
       }
       const last = usage?.last
       const total = usage?.total
+      if (last?.totalTokens > 0 && Number.isSafeInteger(total?.totalTokens) && total.totalTokens > lastReportedTotal) {
+        lastReportedTotal = total.totalTokens
+        steps++
+      }
       const hasLastBreakdown =
         last && (Number.isSafeInteger(last.inputTokens) || Number.isSafeInteger(last.outputTokens))
       const hasTotalBreakdown =
@@ -1159,7 +1161,8 @@ async function runTurns(
       if (hasLastBreakdown && hasTotalBreakdown && baselineTotal === null) {
         baselineTotal = {
           inputTokens: Math.max(0, (total.inputTokens || 0) - (last.inputTokens || 0)),
-          cachedInputTokens: Math.max(0, (total.cachedInputTokens || 0) - (last.cachedInputTokens || 0)),
+          cachedInputTokens: Number.isSafeInteger(total.cachedInputTokens) && Number.isSafeInteger(last.cachedInputTokens)
+            ? Math.max(0, total.cachedInputTokens - last.cachedInputTokens) : undefined,
           cacheWriteInputTokens: Math.max(
             0,
             (total.cacheWriteInputTokens || 0) - (last.cacheWriteInputTokens || 0),
@@ -1176,7 +1179,8 @@ async function runTurns(
         baselineTotal && hasTotalBreakdown
           ? {
               inputTokens: Math.max(0, (total.inputTokens || 0) - baselineTotal.inputTokens),
-              cachedInputTokens: Math.max(0, (total.cachedInputTokens || 0) - baselineTotal.cachedInputTokens),
+              cachedInputTokens: Number.isSafeInteger(total.cachedInputTokens) && baselineTotal.cachedInputTokens !== undefined
+                ? Math.max(0, total.cachedInputTokens - baselineTotal.cachedInputTokens) : undefined,
               cacheWriteInputTokens: Math.max(
                 0,
                 (total.cacheWriteInputTokens || 0) - baselineTotal.cacheWriteInputTokens,
@@ -1301,6 +1305,7 @@ async function runTurns(
       }
     }
     if (msg.method === 'turn/completed') {
+      await emit({ type: 'turnStats', value: { ...(usageModel && { model: usageModel }), ...(steps && { steps }) } })
       for (const item of Array.isArray(p.turn.items) ? p.turn.items : []) {
         if (['subAgentActivity', 'collabAgentToolCall'].includes(item?.type) && !completedAgentItems.has(item.id))
           await subagents.parentItem(item)
