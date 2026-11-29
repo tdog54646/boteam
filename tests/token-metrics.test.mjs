@@ -242,6 +242,7 @@ test('Workspace persists live in-turn metrics without double-counting and accumu
       emit({ type: 'identity', key: 'owner', value: 'owner@example.com' })
       emit({ type: 'session', value: threadId || `${chatId}-${bot.id}` })
       if (turnNumber === 1) {
+        emit({ type: 'turnStats', value: { steps: 1, costUsd: 0.014 } })
         // Live streaming mid-turn update #1
         emit({
           type: 'metrics',
@@ -280,6 +281,10 @@ test('Workspace persists live in-turn metrics without double-counting and accumu
         })
       }
       emit({ type: 'text', value: `reply-${turnNumber}` })
+      if (turnNumber === 1) {
+        emit({ type: 'turnStats', value: { steps: 3, modelTimeMs: 3200, costUsd: 0 } })
+        emit({ type: 'turnStats', value: { costUsd: -1, modelTimeMs: NaN } })
+      }
     },
   }
 
@@ -326,6 +331,14 @@ test('Workspace persists live in-turn metrics without double-counting and accumu
   assert.equal(m.sessionOutputTokens, 1_000) // 400 + 600
   assert.equal(m.sessionTokensPerSecond, 100) // 1000 / 10s
 
+  const [firstTurn, secondTurn] = app.snapshot().tasks.map(task => task.turnStats)
+  assert.ok(Number.isSafeInteger(firstTurn?.ttftMs) && firstTurn.ttftMs >= 0)
+  assert.deepEqual(firstTurn, { model: 'gpt-5.4', inputTokens: 20_000, outputTokens: 400,
+    cacheHitPercent: 75, ttftMs: firstTurn.ttftMs, steps: 3, modelTimeMs: 3200, costUsd: 0 })
+  assert.ok(Number.isSafeInteger(secondTurn.ttftMs) && secondTurn.ttftMs >= 0)
+  assert.deepEqual(secondTurn, { model: 'gpt-5.4', inputTokens: 30_000, outputTokens: 600,
+    cacheHitPercent: 83.3, ttftMs: secondTurn.ttftMs })
+
   const dates = [new Date(2026, 2, 7, 12), new Date(2026, 2, 8, 12)]
   for (const [index, task] of app.snapshot().tasks.entries()) {
     const settings = { effort: 'high', extensionIds: ['skill:review','plugin:design'],
@@ -352,7 +365,7 @@ test('Workspace persists live in-turn metrics without double-counting and accumu
 
   // Before per-task metrics were stored, only the latest turn was dated.
   // An old workspace also had no marker distinguishing a fork's copied tasks.
-  app.db.db.exec('ALTER TABLE tasks DROP COLUMN totalTokens; ALTER TABLE tasks DROP COLUMN inherited;')
+  app.db.db.exec('ALTER TABLE tasks DROP COLUMN totalTokens; ALTER TABLE tasks DROP COLUMN inherited; ALTER TABLE tasks DROP COLUMN turnStats;')
   await app.close()
   app = new Workspace({ root, adapters: { codex: adapter } })
   const legacy = await app.handle('profileStats')
@@ -361,6 +374,16 @@ test('Workspace persists live in-turn metrics without double-counting and accumu
   assert.deepEqual(legacy.dailyTokens, [{ date:'2026-03-08', tokens:30_600 }])
   assert.equal(legacy.runCount, 2)
   assert.equal(legacy.skillUses, 2)
+  const [oldFirst, oldLast] = app.snapshot().tasks.filter(task => task.chatId === chatId)
+  assert.deepEqual(oldFirst.turnStats, {})
+  assert.deepEqual(oldLast.turnStats, {
+    model: 'gpt-5.4', inputTokens: 30_000, outputTokens: 600, cacheHitPercent: 83.3,
+  })
+  // A final report can explicitly mark the cache breakdown as unavailable.
+  app.composer.recordMetrics(chatId, botId, {
+    inputTokens: 30_000, cachedInputTokens: 0, outputTokens: 600, cacheHitPercent: null,
+  }, oldLast.id)
+  assert.equal(app.snapshot().tasks.find(task => task.id === oldLast.id).turnStats.cacheHitPercent, undefined)
 
   await app.handle('deleteChat', { chatId })
   assert.equal(app.snapshot().tokenMetrics.length, 0)

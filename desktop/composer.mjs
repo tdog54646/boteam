@@ -198,33 +198,47 @@ export class ComposerSettings {
   }
   recordMetrics(chatId, botId, value, taskId = '') {
     if (!value || typeof value !== 'object') return
-    const inputTokens = Number.isSafeInteger(value.inputTokens) && value.inputTokens >= 0 ? value.inputTokens : 0
-    const cachedInputTokens =
-      Number.isSafeInteger(value.cachedInputTokens) && value.cachedInputTokens >= 0
-        ? Math.min(value.cachedInputTokens, inputTokens || value.cachedInputTokens)
-        : 0
+    const safeTaskId = typeof taskId === 'string' ? taskId.slice(0, 120) : ''
+    const turnStats = {}
+    if (typeof value.model === 'string' && value.model.trim())
+      turnStats.model = redact(value.model.trim()).slice(0, 500)
+    for (const key of ['steps', 'modelTimeMs']) {
+      if (Number.isSafeInteger(value[key]) && value[key] >= 0) turnStats[key] = value[key]
+    }
+    if (Number.isFinite(value.costUsd) && value.costUsd >= 0) turnStats.costUsd = value.costUsd
+    const hasInput = Number.isSafeInteger(value.inputTokens) && value.inputTokens >= 0
+    const hasOutput = Number.isSafeInteger(value.outputTokens) && value.outputTokens >= 0
+    const hasCache = Number.isSafeInteger(value.cachedInputTokens) && value.cachedInputTokens >= 0
+    const inputTokens = hasInput ? value.inputTokens : 0
+    const outputTokens = hasOutput ? value.outputTokens : 0
+    const cachedInputTokens = hasCache ? Math.min(value.cachedInputTokens, inputTokens || value.cachedInputTokens) : 0
+    if (hasInput) turnStats.inputTokens = inputTokens
+    if (hasOutput) turnStats.outputTokens = outputTokens
     const cacheCreationTokens =
       Number.isSafeInteger(value.cacheCreationTokens) && value.cacheCreationTokens >= 0
         ? value.cacheCreationTokens
         : 0
-    const outputTokens = Number.isSafeInteger(value.outputTokens) && value.outputTokens >= 0 ? value.outputTokens : 0
     const reasoningTokens =
       Number.isSafeInteger(value.reasoningTokens) && value.reasoningTokens >= 0 ? value.reasoningTokens : 0
     const durationMs = Number.isSafeInteger(value.durationMs) && value.durationMs >= 0 ? value.durationMs : 0
-    if (inputTokens <= 0 && outputTokens <= 0) return
+    if (inputTokens <= 0 && outputTokens <= 0) {
+      if (safeTaskId && Object.keys(turnStats).length) this.db.updateTurnStats(safeTaskId, turnStats)
+      return
+    }
     const tokensPerSecond =
       outputTokens > 0 && durationMs > 0
         ? Math.round((outputTokens / (durationMs / 1000)) * 10) / 10
         : Number.isFinite(value.tokensPerSecond) && value.tokensPerSecond >= 0
           ? Math.round(value.tokensPerSecond * 10) / 10
           : null
-    const cacheHitPercent =
-      inputTokens > 0
-        ? Math.round((cachedInputTokens / inputTokens) * 1000) / 10
-        : Number.isFinite(value.cacheHitPercent) && value.cacheHitPercent >= 0 && value.cacheHitPercent <= 100
-          ? Math.round(value.cacheHitPercent * 10) / 10
-          : null
-    const safeTaskId = typeof taskId === 'string' ? taskId.slice(0, 120) : ''
+    let cacheHitPercent = null
+    if (Object.hasOwn(value, 'cacheHitPercent')) {
+      if (Number.isFinite(value.cacheHitPercent) && value.cacheHitPercent >= 0 && value.cacheHitPercent <= 100)
+        cacheHitPercent = Math.round(value.cacheHitPercent * 10) / 10
+    } else if (inputTokens > 0 && hasCache) {
+      cacheHitPercent = Math.round((cachedInputTokens / inputTokens) * 1000) / 10
+    }
+    turnStats.cacheHitPercent = cacheHitPercent
     const prev = this.db.get('SELECT * FROM token_metrics WHERE chatId=? AND botId=?', chatId, botId)
     const sameTask = Boolean(prev && safeTaskId && prev.lastTaskId === safeTaskId)
     const priorInputTokens = !prev
@@ -248,7 +262,7 @@ export class ComposerSettings {
         ? prev.priorDurationMs
         : (prev.priorDurationMs || 0) + (prev.durationMs || 0)
     const turnCount = !prev ? 1 : sameTask ? prev.turnCount || 1 : (prev.turnCount || 1) + 1
-    const model = redact(value.model || prev?.model || '').slice(0, 500)
+    const model = turnStats.model || prev?.model || ''
     this.db.transaction(() => {
       this.db.run(
         `INSERT OR REPLACE INTO token_metrics(
@@ -276,7 +290,7 @@ export class ComposerSettings {
         model,
         new Date().toISOString(),
       )
-      if (safeTaskId) this.db.run('UPDATE tasks SET totalTokens=? WHERE id=?', inputTokens + outputTokens, safeTaskId)
+      if (safeTaskId) this.db.updateTurnStats(safeTaskId, turnStats, inputTokens + outputTokens)
     })
   }
   recordQuota(accountId, value) {

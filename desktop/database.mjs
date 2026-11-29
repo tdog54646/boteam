@@ -200,6 +200,7 @@ export class Database {
     const columns = this.all('PRAGMA table_info(bots)').map((column) => column.name)
     this.transaction(() => {
       if (!taskColumns.includes('totalTokens')) this.db.exec('ALTER TABLE tasks ADD COLUMN totalTokens INTEGER')
+      if (!taskColumns.includes('turnStats')) this.db.exec('ALTER TABLE tasks ADD COLUMN turnStats TEXT')
       if (!taskColumns.includes('inherited')) this.db.exec('ALTER TABLE tasks ADD COLUMN inherited INTEGER')
       // Old backups can also supply rows without the two profile fields. A fork
       // copied the original task timestamps, but allocated new message/task IDs.
@@ -209,7 +210,12 @@ export class Database {
           AND p.startedAt IS t.startedAt AND p.completedAt IS t.completedAt
       ) WHERE inherited IS NULL;
       UPDATE tasks SET totalTokens=m.inputTokens+m.outputTokens FROM token_metrics m
-        WHERE tasks.id=m.lastTaskId AND tasks.totalTokens IS NULL AND tasks.inherited=0;`)
+        WHERE tasks.id=m.lastTaskId AND tasks.totalTokens IS NULL AND tasks.inherited=0;
+      UPDATE tasks SET turnStats=json_patch('{}',json_object(
+          'model',nullif(m.model,''),'inputTokens',m.inputTokens,
+          'outputTokens',m.outputTokens,'cacheHitPercent',m.cacheHitPercent))
+        FROM token_metrics m WHERE tasks.id=m.lastTaskId AND tasks.chatId=m.chatId
+          AND tasks.botId=m.botId AND tasks.turnStats IS NULL;`)
       if (!this.all('PRAGMA table_info(projects)').some(c => c.name === 'sectionId'))
         this.db.exec('ALTER TABLE projects ADD COLUMN sectionId TEXT REFERENCES chat_sections(id) ON DELETE SET NULL')
       if (!this.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_title_requests'")) {
@@ -282,6 +288,10 @@ export class Database {
   }
   run(sql, ...args) {
     return this.db.prepare(sql).run(...args)
+  }
+  updateTurnStats(taskId, stats, totalTokens = null) {
+    this.run(`UPDATE tasks SET turnStats=json_patch(coalesce(turnStats,'{}'),?),
+      totalTokens=coalesce(?,totalTokens) WHERE id=?`, JSON.stringify(stats), totalTokens, taskId)
   }
   transaction(action) {
     this.db.exec('BEGIN IMMEDIATE')
@@ -389,6 +399,7 @@ export class Database {
       })),
       tasks: this.all('SELECT * FROM tasks ORDER BY rowid').map((t) => ({
         ...t,
+        turnStats: JSON.parse(t.turnStats) ?? {},
         authExpired: Boolean(t.authExpired),
         runSettings: JSON.parse(t.runSettings),
         events: JSON.parse(t.events),

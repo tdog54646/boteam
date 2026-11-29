@@ -889,6 +889,7 @@ export class Workspace {
     const controller = new AbortController()
     const state = { controller, accountId: account.id, approval: null, verified: false }
     this.running.set(id, state)
+    const started = performance.now()
     this.db.run("UPDATE tasks SET status='running',startedAt=? WHERE id=?", stamp(), id)
     this.notify()
     let rawText = '',
@@ -1005,6 +1006,7 @@ export class Workspace {
                 break
               case 'text': {
                 const chunk = String(event.value)
+                if (chunk && !rawText) this.db.updateTurnStats(id, { ttftMs: Math.round(performance.now() - started) })
                 const itemId = typeof event.itemId === 'string' && event.itemId ? event.itemId : null
                 if (itemId) {
                   let target = segments.at(-1)?.id === itemId ? segments.at(-1) : null
@@ -1039,6 +1041,7 @@ export class Workspace {
               case 'context':
                 this.composer.recordContext(chatId, bot.id, event.value)
                 break
+              case 'turnStats':
               case 'metrics':
                 this.composer.recordMetrics(chatId, bot.id, event.value, id)
                 break
