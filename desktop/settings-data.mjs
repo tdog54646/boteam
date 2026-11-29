@@ -190,6 +190,11 @@ async function sameHistory(source, staged, chatId, signal) {
         const current = local.next(), expected = saved.next()
         if (current.done !== expected.done) return false
         if (current.done) break
+        // A migration can enrich local turn statistics without advancing native history.
+        if (table === 'tasks') {
+          delete current.value.turnStats
+          delete expected.value.turnStats
+        }
         if (JSON.stringify(current.value) !== JSON.stringify(expected.value)) return false
         if (++compared % 128 === 0) {
           await yieldToApp()

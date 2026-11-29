@@ -88,6 +88,8 @@ test('a live workspace backup excludes channel secrets and pauses recovered sche
       ws.insertChat(id,{kind:'direct',members:['bot']})
       ws.db.run('INSERT INTO threads VALUES(?,?,?,?,?)',id,'bot','a','thread-'+id,'/tmp')
     }
+    ws.db.run("INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES('request','identical','user','User','Hi','then','[]')")
+    ws.db.run("INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt) VALUES('task','identical','bot','a','request','done','codex','then')")
     ws.db.run("INSERT INTO channel_keys VALUES ('telegram','token',?)",Buffer.from('TEST-CHANNEL-TOKEN'))
     ws.db.run("INSERT INTO schedules(id,name,prompt,botId,rule,enabled,nextRunAt) VALUES ('job','test','hello','bot',?,1,?)",
       JSON.stringify({frequency:'once',at:Date.now()+86400000}),Date.now()+86400000)
@@ -97,6 +99,8 @@ test('a live workspace backup excludes channel secrets and pauses recovered sche
     const data = readFileSync(backup)
     for (const secret of ['TEST-CHANNEL-SECRET','TEST-CHANNEL-TOKEN']) assert.equal(data.includes(Buffer.from(secret)),false)
     ws.db.run("INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES('after','changed','user','User','After backup','later','[]')")
+    // Upgrading can backfill metrics after a backup without advancing the native thread.
+    ws.db.updateTurnStats('task', { model: 'gpt', inputTokens: 30 })
     await stageWorkspaceRestore(active,backup)
     await ws.close()
     await applyWorkspaceRestore(active)
