@@ -286,8 +286,9 @@ export class Workspace {
     return { title: required(result.title, 200),
       lines: result.lines.slice(0, 300).map(line => redact(String(line)).slice(0, 1000)) }
   }
-  async forkChat({ chatId, botId }) {
-    if (botId === undefined) return forkConversation(this, chatId)
+  async forkChat({ chatId, botId, throughMessageId }) {
+    if (botId === undefined) return forkConversation(this, chatId, { throughMessageId })
+    if (throughMessageId !== undefined) throw new Error('按回复创建聊天分支时无需指定成员。')
     const bot = this.composer.member(chatId, botId)
     const key = chatId + '/' + botId
     if (this.threadEdits.has(key) || this.lanes.has(key))
@@ -555,7 +556,7 @@ export class Workspace {
       case 'forkChat':
         return this.accountOperation(this.forkChat(p))
       case 'forkChatInWorktree':
-        return this.accountOperation(forkConversation(this, p.chatId, true))
+        return this.accountOperation(forkConversation(this, p.chatId, { newWorktree: true, throughMessageId: p.throughMessageId }))
       case 'threadGoal':
         return this.accountOperation(this.threadGoal(p))
       case 'refreshQuota':

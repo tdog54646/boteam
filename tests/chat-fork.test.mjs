@@ -96,6 +96,44 @@ test('a group fork remaps quotes, transfers native delivery and starts independe
   assert.match(f.calls.at(-1).prompt, /引用 #2/)
 })
 
+test('forking at an earlier reply replays only that prefix, including after a restart', async t => {
+  const f = await fixture(t), bot = f.bots.codex
+  const parent = await f.ws.handle('createChat', { kind: 'direct', members: [bot] })
+  await f.send(parent, [bot], 'selected request')
+  const target = f.messages(parent).at(-1)
+  f.ws.db.updateTurnStats(target.taskId, { inputTokens: 100, outputTokens: 20 }, 120)
+  const [file] = await f.ws.handle('addAttachments', { scope: parent, files: [{ name: 'later.md', text: 'later' }] })
+  await f.send(parent, [bot], 'later request', { attachmentIds: [file.id] })
+  const branch = await f.ws.handle('forkChat', { chatId: parent, throughMessageId: target.id })
+  assert.deepEqual(f.messages(branch).map(m => m.text), ['selected request', 'reply from codex'])
+  const copiedTasks = f.ws.snapshot().tasks.filter(t => t.chatId === branch)
+  assert.equal(copiedTasks.length, 1)
+  assert.equal(copiedTasks[0].turnStats.inputTokens, 100)
+  assert.equal(copiedTasks[0].totalTokens, 120)
+  await assert.rejects(f.ws.handle('attachmentPreview', { chatId: branch, attachmentId: file.id }), /附件/)
+  await assert.rejects(f.ws.handle('forkChat', { chatId: branch, throughMessageId: target.id }), /回复/)
+  await f.restart()
+  await f.send(branch, [bot], 'continue')
+  assert.equal(f.calls.at(-1).threadId, null)
+  assert.match(f.calls.at(-1).prompt, /selected request/)
+  assert.doesNotMatch(f.calls.at(-1).prompt, /later request|later\.md/)
+  const head = await f.ws.handle('forkChat', { chatId: parent, throughMessageId: f.messages(parent).at(-1).id })
+  await f.send(head, [bot], 'continue natively')
+  assert.equal(f.calls.at(-1).threadId, head + '/' + bot)
+})
+
+test('a group reply fork excludes later siblings sharing the same user request', async t => {
+  const f = await fixture(t), members = [f.bots.codex, f.bots.claude]
+  const parent = await f.ws.handle('createChat', { kind: 'group', name: '评审', members })
+  await f.send(parent, members, 'two replies')
+  const branch = await f.ws.handle('forkChat', { chatId: parent, throughMessageId: f.messages(parent)[1].id })
+  assert.deepEqual(f.messages(branch).map(m => m.text), ['two replies', 'reply from codex'])
+  assert.deepEqual(f.ws.snapshot().tasks.filter(t => t.chatId === branch).map(t => t.botId), [members[0]])
+  await f.send(branch, [members[1]], 'continue')
+  assert.match(f.calls.at(-1).prompt, /reply from codex/)
+  assert.doesNotMatch(f.calls.at(-1).prompt, /reply from claude/)
+})
+
 test('forking an empty chat succeeds and a failed native fork leaves no partial chat or lock', async t => {
   const f = await fixture(t)
   const bot = f.bots.codex
@@ -300,6 +338,9 @@ test('new-worktree forks preserve the index, tracked edits, untracked files and 
   assert.equal(f.ws.snapshot().chats.length,2)
   await f.restart()
   assert.equal((await f.ws.nativeScope({chatId:child,botId:f.bots.codex})).cwd,destination)
+  const prefix = await f.ws.handle('forkChatInWorktree', { chatId: parent, throughMessageId: f.messages(parent)[1].id })
+  assert.deepEqual(f.messages(prefix).map(m => m.text), ['previous marker', 'reply from codex'])
+  assert.notEqual(f.ws.chatDirectory(prefix, f.ws.bot(f.bots.codex)), repo)
 })
 
 test('a group with a non-Git member cannot leave a partial worktree or chat', async t => {

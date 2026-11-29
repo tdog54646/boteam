@@ -3,9 +3,26 @@ import { join } from 'node:path'
 import { createChatWorktrees } from './chat-worktrees.mjs'
 import { inheritProject } from './projects.mjs'
 
-function copyTimeline(db, sourceId, chatId, nativeForks) {
-  const messages = db.all('SELECT id,botId,taskId,replyToMessageId,nativeThreadId FROM messages WHERE chatId=? ORDER BY rowid', sourceId)
-  const tasks = db.all('SELECT id,messageId FROM tasks WHERE chatId=? ORDER BY rowid', sourceId)
+function historicalCutoff(db, chatId, throughMessageId) {
+  if (throughMessageId === undefined) return null
+  const reply = typeof throughMessageId === 'string' && db.get(`SELECT rowid FROM messages
+    WHERE id=? AND chatId=? AND author='bot'`, throughMessageId, chatId)
+  if (!reply) throw new Error('找不到所选聊天中的这条回复。')
+  const later = db.get('SELECT 1 FROM messages WHERE chatId=? AND rowid>? LIMIT 1', chatId, reply.rowid)
+  return later ? reply.rowid : null
+}
+
+function copyTimeline(db, sourceId, chatId, nativeForks, cutoff) {
+  const messages = db.all(`SELECT id,botId,taskId,replyToMessageId,nativeThreadId FROM messages
+    WHERE chatId=? AND (? IS NULL OR rowid<=?) ORDER BY rowid`, sourceId, cutoff, cutoff)
+  // Several group replies can share a request. Omit only tasks whose reply or
+  // request is beyond the boundary, keeping legacy tasks without a reply row.
+  const tasks = cutoff === null
+    ? db.all('SELECT id,messageId FROM tasks WHERE chatId=? ORDER BY rowid', sourceId)
+    : db.all(`SELECT t.id,t.messageId FROM tasks t JOIN messages request ON request.id=t.messageId
+        WHERE t.chatId=? AND request.rowid<=? AND t.id NOT IN (
+          SELECT taskId FROM messages WHERE chatId=? AND rowid>? AND taskId IS NOT NULL)
+        ORDER BY t.rowid`, sourceId, cutoff, sourceId, cutoff)
   const messageIds = new Map(messages.map(m => [m.id, randomUUID()]))
   const taskIds = new Map(tasks.map(t => [t.id, randomUUID()]))
   const copyMessage = db.db.prepare(`INSERT INTO messages
@@ -25,8 +42,8 @@ function copyTimeline(db, sourceId, chatId, nativeForks) {
     if (messageIds.has(m.replyToMessageId)) linkQuote.run(messageIds.get(m.replyToMessageId), messageIds.get(m.id))
   }
   const copyTask = db.db.prepare(`INSERT INTO tasks
-    (id,chatId,botId,accountId,messageId,status,tool,identity,error,events,approval,createdAt,verifiedKey,runSettings,groupCutoff,startedAt,completedAt,authExpired,inherited)
-    SELECT ?,?,botId,accountId,?,status,tool,identity,error,events,NULL,createdAt,verifiedKey,runSettings,groupCutoff,startedAt,completedAt,authExpired,1
+    (id,chatId,botId,accountId,messageId,status,tool,identity,error,events,approval,createdAt,verifiedKey,runSettings,groupCutoff,startedAt,completedAt,authExpired,totalTokens,turnStats,inherited)
+    SELECT ?,?,botId,accountId,?,status,tool,identity,error,events,NULL,createdAt,verifiedKey,runSettings,groupCutoff,startedAt,completedAt,authExpired,totalTokens,turnStats,1
     FROM tasks WHERE id=?`)
   const copyAgentEntries = db.db.prepare(`INSERT INTO subagent_entries(taskId,agentId,entryId,role,text,meta)
     SELECT ?,agentId,entryId,role,text,meta FROM subagent_entries WHERE taskId=? ORDER BY rowid`)
@@ -38,12 +55,11 @@ function copyTimeline(db, sourceId, chatId, nativeForks) {
   return { messageIds, lastMessage: messageIds.get(messages.at(-1)?.id) ?? null }
 }
 
-// The title-bar action snapshots the entire chat. The composer's member-scoped
-// /fork command continues to branch just that member's native session.
-export async function forkConversation(workspace, sourceId, newWorktree = false) {
+export async function forkConversation(workspace, sourceId, { newWorktree = false, throughMessageId } = {}) {
   const { db, threadEdits, lanes } = workspace
   const source = typeof sourceId === 'string' && db.get('SELECT * FROM chats WHERE id=?', sourceId)
   if (!source) throw new Error('原会话不存在。')
+  const cutoff = historicalCutoff(db, sourceId, throughMessageId)
   const members = db.all('SELECT b.* FROM members m JOIN bots b ON b.id=m.botId WHERE m.chatId=? ORDER BY m.rowid', sourceId)
   const keys = members.map(bot => sourceId + '/' + bot.id)
   if (keys.some(key => threadEdits.has(key) || lanes.has(key)))
@@ -58,7 +74,9 @@ export async function forkConversation(workspace, sourceId, newWorktree = false)
   for (const [index, bot] of members.entries()) threadEdits.set(keys[index], { chatId: sourceId, botId: bot.id, accountId: bot.accountId })
   try {
     if (newWorktree) worktrees = await createChatWorktrees(workspace, sourceId, members)
-    for (const bot of members) {
+    // Native forks inherit a whole session. An earlier reply must start a
+    // fresh session with just the copied transcript.
+    for (const bot of cutoff === null ? members : []) {
       const thread = db.get('SELECT threadId FROM threads WHERE chatId=? AND botId=?', sourceId, bot.id)
       if (!thread) continue
       const adapter = !bot.archived && workspace.adapters[db.account(bot.accountId).provider]
@@ -80,7 +98,7 @@ export async function forkConversation(workspace, sourceId, newWorktree = false)
       inheritProject(db, sourceId, chatId, worktrees?.directories.get(members[0]?.id))
       db.run(`INSERT INTO composer_settings(chatId,botId,model,effort,permission,planMode)
         SELECT ?,botId,model,effort,permission,planMode FROM composer_settings WHERE chatId=?`, chatId, sourceId)
-      const { messageIds, lastMessage } = copyTimeline(db, sourceId, chatId, nativeForks)
+      const { messageIds, lastMessage } = copyTimeline(db, sourceId, chatId, nativeForks, cutoff)
       for (const bot of members) {
         const cwd = worktrees?.directories.get(bot.id) || workspace.chatDirectory(sourceId, bot)
         const branch = nativeForks.get(bot.id)
