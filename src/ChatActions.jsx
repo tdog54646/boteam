@@ -84,7 +84,8 @@ export function useChatActions({ state, page, currentPage, dialog, setDialog, in
         case "fork":
         case "forkWorktree": {
           announce(action === "forkWorktree" ? tr("正在新工作树中创建聊天分支…", "Creating chat branch in a new worktree…") : tr("正在创建聊天分支…", "Branching chat…"), 0);
-          const id = await invoke(action === "forkWorktree" ? "forkChatInWorktree" : "forkChat", { chatId });
+          const id = await invoke(action === "forkWorktree" ? "forkChatInWorktree" : "forkChat",
+            { chatId, throughMessageId: payload.throughMessageId });
           await refresh();
           // Right-clicking another row targets that chat. An intervening navigation keeps its destination.
           if (currentPage.current === startPage) select(id);

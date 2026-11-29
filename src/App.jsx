@@ -666,6 +666,8 @@ export default function App() {
         ) : chat ? (
           <Conversation
             onError={setError}
+            onForkTurn={(messageId, inNewWorktree = false) =>
+              actions.act(inNewWorktree ? "forkWorktree" : "fork", chat, { throughMessageId: messageId })}
             restoreChat={() => actions.act("archive", chat)}
             sourceControl={sourceControl}
             onDraftFiles={setSourceDraft}

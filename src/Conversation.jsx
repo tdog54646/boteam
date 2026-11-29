@@ -30,6 +30,7 @@ import { MarkdownContent } from "./MarkdownContent";
 import { MessageNavigator } from "./MessageNavigator";
 import { MessageQuote } from "./MessageQuote";
 import SubagentGlyph, { subagentAccentColor } from "./SubagentGlyph";
+import { TurnActions } from "./TurnActions";
 import { Button, errorText, Notice, ProviderIcon } from "./ui";
 import "./conversation.css";
 
@@ -339,7 +340,6 @@ function buildTurnModel(message, task) {
         : [];
 
   const allEvents = task?.events || [];
-  const metaEvents = [];
   const agentMap = new Map();
   const agentFirstBucket = new Map();
   const bucketTools = new Map();
@@ -351,11 +351,7 @@ function buildTurnModel(message, task) {
   };
 
   for (const ev of allEvents) {
-    if (!ev) continue;
-    if (isMetaTaskEvent(ev)) {
-      metaEvents.push(ev);
-      continue;
-    }
+    if (!ev || isMetaTaskEvent(ev)) continue;
     const bucket = Number.isInteger(ev.segment) && ev.segment >= 0 ? ev.segment : 0;
     if (ev.agent?.id) {
       const prev = agentMap.get(ev.agent.id);
@@ -492,7 +488,6 @@ function buildTurnModel(message, task) {
     isRunning,
     timelineBlocks,
     finalSegment,
-    metaEvents,
     resolvedAgents: [...agentMap.values()],
     allToolEvents,
     knownFiles,
@@ -828,6 +823,7 @@ function AssistantTurnBody({
   group,
   canQuote,
   onQuote,
+  onFork,
   invoke,
   onLogin,
   onConfigureChannel,
@@ -836,14 +832,13 @@ function AssistantTurnBody({
 }) {
   const tr = useLanguage();
   const [stepsOpen, setStepsOpen] = useState(true);
-  const [showMeta, setShowMeta] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [taskActionError, setTaskActionError] = useState("");
   const stepsRegionId = useId();
 
   const model = useMemo(() => buildTurnModel(message, task), [message, task]);
-  const { isRunning, timelineBlocks, finalSegment, metaEvents, resolvedAgents, allToolEvents, knownFiles, outputFiles, totalChangedFiles } =
+  const { isRunning, timelineBlocks, finalSegment, resolvedAgents, allToolEvents, knownFiles, outputFiles, totalChangedFiles } =
     model;
 
   const nowMs = useLiveTick(isRunning);
@@ -924,7 +919,6 @@ function AssistantTurnBody({
   }
 
   const slashSuffix = task?.runSettings?.slashCommand ? ` · /${task.runSettings.slashCommand}` : "";
-  const hasRuntimeMeta = Boolean(task?.tool || task?.identity || task?.verifiedKey || metaEvents.length);
 
   return (
     <div className="codex-turn">
@@ -1150,7 +1144,7 @@ function AssistantTurnBody({
       <Notice>{taskActionError}</Notice>
 
       {/* Codex-style subtle message action bar */}
-      {(message?.text || canQuote || (!isRunning && hasRuntimeMeta)) && (
+      {(message?.text || canQuote || !isRunning) && (
         <div className="codex-msg-actions">
           {message?.text && (
             <button
@@ -1163,18 +1157,7 @@ function AssistantTurnBody({
               {copied ? <Check size={13.5} /> : <Copy size={13.5} />}
             </button>
           )}
-          {hasRuntimeMeta && !isRunning && (
-            <button
-              type="button"
-              className={`codex-action-icon ${showMeta ? "is-active" : ""}`}
-              aria-label={tr("运行环境核验信息", "Runtime verification")}
-              aria-expanded={showMeta}
-              title={tr("查看运行环境核验", "View runtime verification")}
-              onClick={() => setShowMeta((v) => !v)}
-            >
-              <ShieldCheck size={13.5} />
-            </button>
-          )}
+          {!isRunning && <TurnActions task={task} onFork={onFork} />}
           {canQuote && (
             <button
               type="button"
@@ -1189,31 +1172,6 @@ function AssistantTurnBody({
         </div>
       )}
 
-      {showMeta && hasRuntimeMeta && (
-        <div className="codex-meta-strip">
-          {(task?.tool || task?.identity) && (
-            <div>
-              <SquareTerminal size={12} />
-              <span>{[task.tool, task.identity].filter(Boolean).join(" · ")}</span>
-            </div>
-          )}
-          {task?.verifiedKey && (
-            <div>
-              <ShieldCheck size={12} />
-              <span title={task.verifiedKey}>
-                {tr("已核验账号 ·", "Verified account ·")}{" "}
-                {task.verifiedKey.startsWith("codex:") ? task.verifiedKey.slice(6, 18) : task.verifiedKey}
-              </span>
-            </div>
-          )}
-          {metaEvents.map((ev, i) => (
-            <div key={i}>
-              <span className="event-dot" />
-              <span>{ev.text}</span>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -1224,6 +1182,7 @@ export function Conversation({
   invoke,
   open,
   onOpenChat,
+  onForkTurn,
   onNewDraft,
   openWorkspace,
   sourceControl,
@@ -1443,6 +1402,7 @@ export function Conversation({
                           group={group}
                           canQuote={canQuote && !legacyLocationFailure}
                           onQuote={() => quoteControl.current?.select(m.id)}
+                          onFork={newWorktree => onForkTurn(m.id, newWorktree)}
                           invoke={invoke}
                           onLogin={(id) => open({ type: "login", id })}
                           onConfigureChannel={configureChannel}

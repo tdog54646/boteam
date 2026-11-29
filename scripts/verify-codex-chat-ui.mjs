@@ -325,6 +325,10 @@ async function seedDatabase() {
       new Date(startMs).toISOString(),
       new Date(endMs).toISOString(),
     )
+    workspace.db.updateTurnStats('t1', {
+      model: 'gpt-6.2', modelTimeMs: 32100, ttftMs: 4500, steps: 3,
+      inputTokens: 1600, outputTokens: 1300, cacheHitPercent: 97, costUsd: 0.14,
+    }, 2900)
     const subagentSeedEntries = [
       ['u-dispatch', 'user', '检索 InferRSI 公开候选池与配对加速比实现细节，输出结构化核对结论。', null],
       ['a-comment', 'assistant', '先检索公开议题列表并定位核心配对计算函数。', null],
@@ -694,6 +698,32 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(activeTab.locator('.fp-doc-page')).toBeVisible()
 
+  const statsButton = log.getByRole('button', { name: '回合统计' })
+  const stats = page.getByRole('tooltip', { name: '回合统计' })
+  await statsButton.hover()
+  await expect(stats).toBeVisible()
+  await expect(stats.locator('dt')).toHaveText(['Model', 'Elapsed', 'Model time', 'TTFT', 'Steps', 'Tokens', 'Cache', 'Cost'])
+  await expect(stats.locator('dd')).toHaveText(['gpt-6.2', '196.0s', '32.1s', '4.5s', '3', '1.6K ↑ · 1.3K ↓', '97%', '$0.140'])
+  await stats.hover()
+  await expect(stats).toBeVisible()
+  await page.mouse.move(0, 0)
+  await expect(stats).toBeHidden()
+  await log.getByRole('button', { name: '从此回合分叉' }).focus()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Tab')
+  await expect(statsButton).toBeFocused()
+  await expect(stats).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(stats).toBeHidden()
+  await page.keyboard.press('Shift+Tab')
+  const forkPopover = page.getByRole('group', { name: '从此回合分叉' })
+  await expect(forkPopover).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(forkPopover.getByRole('button').first()).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(forkPopover).toBeHidden()
+  await expect(log.getByRole('button', { name: '运行环境核验信息' })).toHaveCount(0)
+
   // 8. Verify Antigravity brain/<sessionId>/jinsiwei_interview_questions.md artifact opens & renders without path error
   await page.emulateMedia({ colorScheme: 'light' })
   await page.getByTitle('江苏金思维开发岗位面经生成', { exact: true }).click()
@@ -712,6 +742,19 @@ try {
   await expect(nonAuthArticle.getByRole('button', { name: '重新授权' })).toHaveCount(0)
   await expect(expiredAuthArticle).toContainText('访问令牌已过期')
   await expect(expiredAuthArticle.getByRole('button', { name: '重新授权' })).toHaveCount(1)
+
+  await expiredAuthArticle.getByRole('button', { name: '回合统计' }).hover()
+  await expect(stats.locator('dd').last()).toHaveText('—')
+  await page.mouse.move(0, 0)
+  await expect(stats).toBeHidden()
+  await nonAuthArticle.getByRole('button', { name: '从此回合分叉' }).hover()
+  const branchChoices = page.getByRole('group', { name: '从此回合分叉' })
+  await expect(branchChoices.getByRole('button', { name: '在新工作树中创建聊天分支' })).toBeVisible()
+  await expect(page.locator('.window-title')).toHaveText('权限与过期校验对话')
+  await branchChoices.getByRole('button', { name: '在同一工作树中创建聊天分支' }).click()
+  await expect(page.locator('.window-title')).toHaveText('权限与过期校验对话 · 分支')
+  await expect(log).toContainText('已收到 2 份报告。')
+  await expect(log).not.toContainText('令牌过期失败测试')
 
   expect(pageErrors).toEqual([])
   console.log('Passed: Codex conversation timeline, shimmer/disclosure animations, colored subagents, tool activity scroll/floating button, GFM/KaTeX, line-targeted code preview, and HTML/XLSX/DOCX/PPTX/IPYNB click-to-render.')

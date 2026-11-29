@@ -330,15 +330,6 @@
   align-self: flex-start;
   margin-top: 3px;
 }
-.event-dot {
-  flex: none;
-  align-self: flex-start;
-  width: 4px;
-  height: 4px;
-  margin-top: 8px;
-  border-radius: 50%;
-  background: var(--subtle);
-}
 .task-error {
   margin: 4px 0;
   white-space: pre-wrap;
@@ -1730,7 +1721,7 @@
   font-size: 12px;
 }
 
-/* Message Action Bar & Runtime Verification Strip */
+/* Reply actions */
 .codex-msg-actions {
   display: flex;
   align-items: center;
@@ -1750,13 +1741,13 @@
 }
 
 .codex-action-icon:hover,
-.codex-action-icon.is-active {
+.turn-action:has(:popover-open) > .codex-action-icon {
   color: var(--fg);
   background: var(--hover);
 }
 
 @media (hover: hover) {
-  .bot-message:not(:hover, :focus-within) .codex-action-icon:not(.is-active) {
+  .bot-message:not(:hover, :focus-within) .codex-action-icon {
     opacity: 0;
   }
 }
@@ -1765,24 +1756,57 @@
   margin-top: 0;
 }
 
-.codex-meta-strip {
-  display: grid;
-  gap: 4px;
-  margin-top: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--under);
+.turn-action { display: flex; }
+.turn-action > button { interest-delay: 0.12s 0.18s; }
+.turn-popover {
+  position: fixed;
+  inset: auto;
+  position-area: block-start span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  position-visibility: anchors-visible;
+  justify-self: start;
+  margin: 4px 0;
+  max-width: calc(100vw - 12px);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 8%);
   font-size: 12px;
-  color: var(--muted);
+  line-height: 1.5;
 }
-
-.codex-meta-strip > div {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+.turn-stats {
+  width: 220px;
+  padding: 11px 13px;
+}
+.turn-stats > strong {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.turn-stats dl { display: grid; gap: 5px; }
+.turn-stats dl > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+}
+.turn-stats dt { color: var(--muted); }
+.turn-stats dd {
+  text-align: end;
   overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
+.turn-stats dd.has-cache { color: var(--success); }
+.turn-fork { padding: 4px; }
+.turn-fork > button {
+  display: block;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 7px;
+  text-align: start;
+}
+.turn-fork > button:is(:hover, :focus-visible) { background: var(--hover); }
 
 
