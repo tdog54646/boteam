@@ -57,10 +57,19 @@ if (args.includes('auth')) {
 }
 const write = m => console.log(JSON.stringify(m))
 const session = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id')+1]
-let model, afterClose = []
+let model, reviewServer, afterClose = []
 for await (const line of createInterface({input:process.stdin})) {
   const m = JSON.parse(line)
   if (m.type === 'control_request') {
+    if (m.request.subtype === 'mcp_set_servers') {
+      reviewServer = m.request.servers.boteam
+      write({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{added:['boteam'],errors:{}}}})
+      continue
+    }
+    if (m.request.subtype === 'mcp_status') {
+      write({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{mcpServers:[{name:'boteam',status:'connected',tools:[{name:'delegate_to_member'}]}]}}})
+      continue
+    }
     if (m.request.subtype === 'generate_session_title') {
       appendFileSync(process.env.CLAUDE_CONFIG_DIR + '/titles', JSON.stringify(m.request)+'\\n')
       const unsupported = existsSync(process.env.CLAUDE_CONFIG_DIR + '/no-titles')
@@ -75,6 +84,26 @@ for await (const line of createInterface({input:process.stdin})) {
   } else if (m.type === 'user') {
     appendFileSync(process.env.CLAUDE_CONFIG_DIR + '/submitted', JSON.stringify({args,model,text:m.message.content,override:!!process.env.ANTHROPIC_API_KEY})+'\\n')
     write({type:'system',subtype:'init',session_id:session})
+    if (m.message.content === 'exercise review bridge') {
+      let marker = 'missing'
+      if (reviewServer) {
+        const post = async (id, method, params, headers = reviewServer.headers) => fetch(reviewServer.url, {
+          method:'POST',headers:{...headers, 'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+          body:JSON.stringify({jsonrpc:'2.0',id,method,params})
+        })
+        const list = (await (await post(2,'tools/list',{})).json()).result.tools
+        const args = {botId:'reviewer',task:'Check the uncommitted change'}
+        const rpc = (id,arguments_) => post(id, 'tools/call', {name:'delegate_to_member',arguments:arguments_})
+        const denied = await post(3,'tools/call',{name:'delegate_to_member',arguments:args},{})
+        const other = await (await rpc(4,{...args,botId:'private-bot'})).json()
+        const first = await (await rpc(5,args)).json()
+        const again = await (await rpc(5,args)).json()
+        marker = JSON.stringify({url:reviewServer.url,denied:denied.status,rejected:other.result.isError,
+          tool:list[0].name,info:list[0].inputSchema,first:first.result,again:again.result})
+      }
+      write({type:'result',subtype:'success',is_error:false,result:marker,session_id:session})
+      continue
+    }
     if (${JSON.stringify(resultError)} !== null) {
       write({type:'result',subtype:'error_during_execution',is_error:true,errors:[${JSON.stringify(resultError)}],session_id:session})
       continue
@@ -800,4 +829,32 @@ test('Claude edits mode auto-approves workspace file edits while guarding secret
   })
   assert.equal(planEdit.approvals, 0)
   assert.equal(planEdit.text, 'part1deny')
+})
+
+
+test('Claude exposes review only for its verified task and addresses members by stable id', async t => {
+  const f = await fixture(t)
+  const account = { ...f, ...await detect(f) }
+  const invoke = async reviewDelegation => {
+    const events = []
+    await run({account, cwd:f.source, prompt:'exercise review bridge', reviewDelegation, emit:e => events.push(e)})
+    return events.find(e => e.type === 'text').value
+  }
+  assert.equal(await invoke(), 'missing')
+  const calls = []
+  const result = await invoke({members:[{id:'reviewer',name:'Codex 评审'}], async request(args, callId) {
+    calls.push({args,callId})
+    return {delegationId:'review-1', status:'queued'}
+  }})
+  assert.notEqual(result, 'missing', 'eligible group turn must install the native review tool')
+  const actual = JSON.parse(result)
+  assert.equal(actual.tool, 'delegate_to_member')
+  assert.match(JSON.stringify(actual.info), /Codex 评审/)
+  assert.equal(actual.denied, 403)
+  assert.equal(actual.rejected, true)
+  assert.deepEqual(calls.map(call => call.args), [{botId:'reviewer',task:'Check the uncommitted change'}])
+  assert.equal(typeof calls[0].callId, 'string')
+  assert.match(actual.first.content[0].text, /review-1/)
+  assert.deepEqual(actual.again, actual.first)
+  await assert.rejects(fetch(actual.url))
 })

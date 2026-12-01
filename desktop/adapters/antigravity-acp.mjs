@@ -41,6 +41,7 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
   const acpArgs = [
     'acp',
     '--include-default-customizations=false',
+    ...(options.processPerSession ? ['--process-per-session'] : []),
     '--disable-telemetry',
     '--log-file',
     '/dev/null',

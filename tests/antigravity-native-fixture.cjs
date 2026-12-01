@@ -105,6 +105,7 @@ if (args.includes('/usage')) {
         agentInfo: { name: 'Antigravity ACP Server' },
         agentCapabilities: {
           loadSession: true,
+          ...(args.includes('--process-per-session') && {mcpCapabilities:{http:true}}),
           promptCapabilities: { image: true },
           sessionCapabilities: { ...(state.loadOnly ? {} : { resume: {} }), ...(state.listTitle && { list: {} }), close: {} },
         },
@@ -157,6 +158,11 @@ if (args.includes('/usage')) {
       if (method !== 'session/new') current.listedModes = state.restoredModes
       sessions.set(sessionId, current)
       if (state.traceSessions) save({ method, sessionId })
+      if (state.traceReview) {
+        const [server] = params.mcpServers || []
+        save({ method, review: server?.type || null, name: server?.name, worker: args.includes('--process-per-session') })
+        current.review = server
+      }
       if (state.commands) setTimeout(() => send({
         method: 'session/update', params: { sessionId,
           update: { sessionUpdate: 'available_commands_update', availableCommands: state.commands } },
@@ -198,6 +204,18 @@ if (args.includes('/usage')) {
     }
     if (method === 'session/prompt') {
       promptCalls++
+      if (state.traceReview) {
+        if (session.review) {
+          const { url, headers } = session.review
+          fetch(url, {method:'POST', headers:{...Object.fromEntries(headers.map(h => [h.name,h.value])), 'Content-Type':'application/json'},
+            body:JSON.stringify({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'delegate_to_member',arguments:{botId:'reviewer',task:'Read pending file'}}})
+          }).then(r => r.json()).then(r => {
+            send({method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text', text:r.result.content[0].text}}}})
+            send({id,result:{stopReason:'end_turn'}})
+          })
+        } else send({id,result:{stopReason:'end_turn'}})
+        return
+      }
       if (promptCalls > 1 && state.recoveryReply) {
         save({ method, params, recovery: true })
         send({

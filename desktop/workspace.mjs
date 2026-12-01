@@ -16,6 +16,9 @@ import { ComposerSettings, validateSelection } from './composer.mjs'
 import { AttachmentStore } from './attachments.mjs'
 import { protectedNativePaths } from './codex-permissions.mjs'
 import { commandName } from './adapters/native-slash.mjs'
+import { GroupReviews } from './group-reviews.mjs'
+import { initMemberWorktrees, memberWorktree } from './member-worktrees.mjs'
+import { groupRunDirectory, leaseGroupCheckout } from './group-working-directory.mjs'
 import { groupPrompt } from './group-context.mjs'
 import { forkConversation, directForkPrompt } from './chat-fork.mjs'
 import { manageChat } from './chat-management.mjs'
@@ -105,15 +108,22 @@ export class Workspace {
     this.threadEdits = new Map()
     this.lanes = new Map()
     this.running = new Map()
+    this.taskRuns = new Map()
+    initMemberWorktrees(this.db)
     this.subagentReads = new Map()
     this.closed = false
     this.schedules = new Schedules(this)
     this.channels = new Channels(this, { safeStorage: options.safeStorage, connectors: options.channelConnectors })
+    this.reviews = new GroupReviews(this)
+    this.reviews.recover()
   }
   snapshot() {
     const permissionModes = Object.fromEntries(Object.entries(this.adapters)
       .map(([name, adapter]) => [name, adapter.permissionModes || ['default']]))
     const state = this.db.snapshot()
+    state.groupReviews = this.db.all(`SELECT r.chatId,r.parentTaskId,r.reviewTaskId,r.resumeTaskId,r.stopped,
+      p.botId AS writerId,t.botId AS reviewerId FROM group_reviews r
+      JOIN tasks p ON p.id=r.parentTaskId JOIN tasks t ON t.id=r.reviewTaskId`)
     state.notifications = notificationSettings(this.db)
     state.desktopNotificationsSupported = Boolean(this.showNotification)
     labelLegacySubagents(this.db, state.tasks, state.messages)
@@ -158,7 +168,8 @@ export class Workspace {
     }
     const thread = chatId && this.db.get('SELECT cwd FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
     const fork = chatId && this.db.get('SELECT cwd FROM fork_member_context WHERE chatId=? AND botId=?', chatId, bot.id)
-    return thread?.cwd || fork?.cwd || (draft ? draftProjectCwd(this.db, draft) : chatProjectCwd(this.db,chatId)) || bot.cwd ||
+    const tree = chatId && memberWorktree(this.db, chatId, bot.id)
+    return thread?.cwd || (tree?.gitDir && tree.cwd) || fork?.cwd || (draft ? draftProjectCwd(this.db, draft) : chatProjectCwd(this.db,chatId)) || bot.cwd ||
       this.db.get("SELECT json_extract(info,'$.cwd') AS cwd FROM accounts WHERE id=?", bot.accountId)?.cwd ||
       join(this.root, 'workspaces', chatId || draft?.id || '.catalog')
   }
@@ -755,7 +766,11 @@ export class Workspace {
     } })
     return result
   }
-  send({ chatId, recipients, text = '', attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd }, goalObjective, slash, first, origin) {
+  send(submission, goalObjective, slash, first, origin) {
+    return this.enqueueMessage(submission, {goalObjective, slash, first, origin})
+  }
+  enqueueMessage({ chatId, recipients, text = '', attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
+    {goalObjective, slash, first, origin, delivery}) {
     const messageId = first ? first.draft.id : randomUUID()
     const now = stamp()
     const tasks = this.db.transaction(() => {
@@ -799,11 +814,12 @@ export class Workspace {
           !this.db.get('SELECT 1 FROM messages WHERE chatId=? AND id=? AND publishSeq IS NOT NULL', chatId, replyToMessageId)))
         throw new Error('只能引用本群已发布的文字消息，请重新选择。')
       this.db.run(
-        'INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients,replyToMessageId) VALUES(?,?,?,?,?,?,?,?)',
+        'INSERT INTO messages(id,chatId,author,botId,name,text,createdAt,recipients,replyToMessageId) VALUES(?,?,?,?,?,?,?,?,?)',
         messageId,
         chatId,
-        'user',
-        origin?.senderName || '我',
+        delivery ? 'bot' : 'user',
+        delivery?.sender.id || null,
+        delivery?.sender.name || origin?.senderName || '我',
         message,
         now,
         JSON.stringify(bots.map((b) => b.id)),
@@ -819,7 +835,7 @@ export class Workspace {
       }) : null
       if (first?.scope.startsWith('draft:'))
         this.db.run('UPDATE attachments SET scope=? WHERE scope=? AND messageId IS NULL', chatId, first.scope)
-      const titleDescription = !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
+      const titleDescription = !delivery && !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
       const prompt = [slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
       this.db.run('UPDATE chats SET updatedAt=? WHERE id=?', now, chatId)
       return bots.map((bot) => {
@@ -844,7 +860,8 @@ export class Workspace {
         const extensionLabels = extensionIds.map((_, index) =>
           (Array.isArray(labels) && typeof labels[index] === 'string' &&
            redact(labels[index]).trim().slice(0, 160)) || '原生扩展')
-        const settings = { ...this.composer.read(chatId, bot),
+        const settings = { ...(delivery?.settings || this.composer.read(chatId, bot)),
+          ...(delivery?.permission && {permission:delivery.permission, planMode:false}),
           ...(origin?.permission != null && { permission: origin.permission,
             ...(this.adapters[account.provider]?.permissionModes?.includes('plan') && { planMode: origin.permission === 'plan' }) }),
           ...(slash && { slashCommand: slash.name }),
@@ -862,6 +879,7 @@ export class Workspace {
           JSON.stringify(settings),
           groupCutoff,
         )
+        delivery?.bind({id,replyId,messageId})
         return {
           titleDescription: bot.id === bots[0].id ? titleDescription : null,
           id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort },
@@ -873,16 +891,29 @@ export class Workspace {
         }
       })
     })
-    for (const task of tasks) {
-      const key = chatId + '/' + task.bot.id
-      const next = (this.lanes.get(key) || Promise.resolve()).then(() => this.execute(task))
-      this.lanes.set(key, next)
-      next.finally(() => {
-        if (this.lanes.get(key) === next) this.lanes.delete(key)
-      })
-    }
+    for (const task of tasks) this.queueTask(task,delivery?.after)
     this.notify()
     return messageId
+  }
+  queueTask(task, after) {
+    const key = task.chatId + '/' + task.bot.id
+    const next = Promise.all([this.lanes.get(key),after]).then(async () => {
+      if (this.closed) return
+      // A second writer turn must not mutate the same checkout during its pending review.
+      const pending = this.db.get(`SELECT r.reviewTaskId FROM group_reviews r JOIN tasks p ON p.id=r.parentTaskId
+        WHERE p.chatId=? AND p.botId=? AND r.stopped=0 AND r.resumeTaskId IS NULL
+        AND r.parentTaskId<>? AND p.status='done' LIMIT 1`, task.chatId,task.bot.id,task.id)
+      if (pending) await this.taskRuns.get(pending.reviewTaskId)
+      return this.execute(task)
+    })
+    this.lanes.set(key,next)
+    this.taskRuns.set(task.id,next)
+    const cleanup = () => {
+      this.taskRuns.delete(task.id)
+      if (this.lanes.get(key)===next) this.lanes.delete(key)
+    }
+    next.then(cleanup,cleanup)
+    return next
   }
   async execute({ id, chatId, titleDescription, bot, account, prompt, replyId, messageId, groupCutoff, publishReview, permission, planMode, extensionIds, goalObjective, slashCommand, attachments, origin }) {
     if (this.closed || this.db.get('SELECT status FROM tasks WHERE id=?', id)?.status !== 'queued')
@@ -893,6 +924,7 @@ export class Workspace {
     const started = performance.now()
     this.db.run("UPDATE tasks SET status='running',startedAt=? WHERE id=?", stamp(), id)
     this.notify()
+    let groupDirectory
     let rawText = '',
       flushTimer,
       sawToolSinceLastSegment = false
@@ -937,9 +969,34 @@ export class Workspace {
         }
         throw new Error(account.reason || '此账号需要重新授权或无法隔离。')
       }
-      const thread = this.db.get('SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
+      const relation = this.reviews.relation(id)
+      const isolatedReview = relation?.reviewTaskId === id
+      if (relation && (relation.stopped || relation.parentStatus!=='done')) throw new Error('发起评审的任务已停止。')
+      const thread = !isolatedReview && this.db.get('SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
       if (thread && thread.accountId !== account.id) throw new Error('原生会话与绑定账号不符。')
-      const cwd = await this.ensureChatDirectory(chatId, bot)
+      let cwd, baseCommit
+      if (relation) {
+        const recipient = this.composer.member(chatId,bot.id)
+        if (recipient.accountId !== account.id) throw new Error('委派成员的账号已变更。')
+        cwd = await this.reviews.directory(relation)
+        const tree = memberWorktree(this.db,chatId,relation.writerId)
+        groupDirectory = {release:await leaseGroupCheckout(this,tree?.root || relation.canonicalCwd,controller.signal)}
+        // A queued lease can outlive a directory. Verify it again before starting the CLI.
+        await this.reviews.directory(relation)
+        if (isolatedReview) {
+          if (account.provider!=='codex' || permission!=='read-only') throw new Error('请使用只读 Codex 评审。')
+          const base = relation.baseCommit ? '基准提交 '+relation.baseCommit+'。' : ''
+          prompt = '请在当前写入者的工作目录做只读评审，包括已提交、暂存、未暂存和未跟踪的相关文件。'+base+'\n'+prompt
+        } else {
+          if (thread?.threadId!==relation.writerThreadId) throw new Error('无法恢复原会话。')
+          const original = this.db.get('SELECT m.text FROM tasks t JOIN messages m ON m.id=t.messageId WHERE t.id=?',relation.parentTaskId)
+          prompt += '\n原任务：'+original.text
+        }
+      } else if (this.db.get('SELECT kind FROM chats WHERE id=?',chatId).kind==='group') {
+        groupDirectory = await groupRunDirectory(this,{chatId,bot,thread,permission,signal:controller.signal})
+        cwd = groupDirectory.cwd
+        baseCommit = groupDirectory.baseCommit
+      } else cwd = await this.ensureChatDirectory(chatId,bot)
       controller.signal.throwIfAborted()
       if (origin?.validatePermission) {
         origin.checkAccess()
@@ -958,7 +1015,10 @@ export class Workspace {
           cutoff: groupCutoff, messageId, prompt,
         })
       }
+      const reviewDelegation = !relation && !origin && groupCutoff!=null && !slashCommand && !goalObjective
+        ? this.reviews.tool({id,chatId,bot,account,cwd,baseCommit,signal:controller.signal}) : undefined
       await this.adapters[account.provider].run({
+        reviewDelegation,
         account,
         bot,
         chatId,
@@ -994,7 +1054,7 @@ export class Workspace {
             if (!state.verified) throw new Error('原生工具尚未核验运行身份，已停止执行。')
             switch (event.type) {
               case 'session':
-                this.associateThread(chatId, bot.id, account.id, val, cwd)
+                if (!isolatedReview) this.associateThread(chatId, bot.id, account.id, val, cwd)
                 nativeThreadId = val
                 break
               case 'title':
@@ -1040,7 +1100,7 @@ export class Workspace {
                 saveAgentEntries(this.db, id, event)
                 break
               case 'context':
-                this.composer.recordContext(chatId, bot.id, event.value)
+                if (!isolatedReview) this.composer.recordContext(chatId, bot.id, event.value)
                 break
               case 'turnStats':
               case 'metrics':
@@ -1071,7 +1131,7 @@ export class Workspace {
           if (seed && nativeThreadId)
             this.db.run('UPDATE fork_member_context SET seedMessageId=NULL WHERE chatId=? AND botId=?', chatId, bot.id)
           if (publish) this.db.publishGroupMessage(chatId, replyId)
-          if (groupCutoff != null && nativeThreadId) {
+          if (groupCutoff != null && nativeThreadId && !isolatedReview) {
             this.db.run(`INSERT INTO group_delivery(chatId,botId,threadId,throughSeq) VALUES(?,?,?,?)
               ON CONFLICT(chatId,botId,threadId) DO UPDATE SET throughSeq=max(throughSeq,excluded.throughSeq)`,
               chatId, bot.id, nativeThreadId, groupCutoff)
@@ -1095,8 +1155,12 @@ export class Workspace {
     } finally {
       flushText()
       state.approval?.resolve(false)
+      groupDirectory?.release?.()
       this.running.delete(id)
-      if (!this.closed) this.notify()
+      if (!this.closed) {
+        this.reviews.advance(id)
+        this.notify()
+      }
     }
   }
   event(id, text, extra = {}) {
@@ -1300,19 +1364,23 @@ export class Workspace {
     this.notify()
   }
   cancel(id) {
+    if (!this.reviews.stop(id) && !this.interruptTask(id)) throw new Error('此任务已结束。')
+  }
+  interruptTask(id) {
     const state = this.running.get(id)
     const result = this.db.run(
       `UPDATE tasks SET status='interrupted',approval=NULL,error='任务已停止。',completedAt=? WHERE id=? AND status IN ${active}`,
       stamp(),
       id,
     )
-    if (!result.changes) throw new Error('此任务已结束。')
+    if (!result.changes) return false
     state?.controller.abort()
     if (state?.approval) {
       state.approval.resolve(false)
       state.approval = null
     }
     this.notify()
+    return true
   }
   close() {
     if (this.closed) return this.closing

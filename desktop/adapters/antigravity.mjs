@@ -21,6 +21,7 @@ import { antigravityLocationError, couldBeAntigravityLocationWarning, isAntigrav
 import { cliPreferences, externalSource, hasCliLogin, installCliLogin, withCliLogin } from './antigravity-import.mjs'
 import { commandUpdates, sessionSkills, sessionSlashCommands } from './antigravity-actions.mjs'
 import { slashPrompt } from './native-slash.mjs'
+import { openReviewBridge } from './group-review-tool.mjs'
 import { authExpiredError } from '../auth-errors.mjs'
 import { nativeEnv, redact } from '../native.mjs'
 import { agentActivity, commandActivity, fileActivity, toolCallActivity, webActivity } from './chat-activity.mjs'
@@ -502,6 +503,7 @@ export async function run({
   prompt,
   attachments,
   titleRequest,
+  reviewDelegation,
   permission = 'default',
   planMode = false,
   extensionIds = [],
@@ -704,6 +706,7 @@ export async function run({
     'accept-edits': '自动接受编辑',
     auto: '工作区自动执行',
   }
+  let reviewBridge
   return withAcp(
     profile,
     signal,
@@ -721,6 +724,18 @@ export async function run({
       })
     }
     const args = { cwd, mcpServers: [] }
+    if (reviewDelegation) {
+      if (!capabilities?.mcpCapabilities?.http)
+        throw new Error('当前 Antigravity CLI 不支持本群评审工具，请更新 agy 后重试。')
+      reviewBridge = await openReviewBridge({
+        members: reviewDelegation.members,
+        request(input, callId) {
+          if (!authorized) throw new Error('原生会话尚未开始本次任务。')
+          return reviewDelegation.request(input, callId)
+        },
+      }, signal)
+      args.mcpServers.push(reviewBridge.acpConfig)
+    }
     let reply
     if (threadId) {
       args.sessionId = threadId
@@ -923,8 +938,11 @@ export async function run({
       if (title) await emit({ type: 'title', value: title })
     }
   },
-  { cwd: resolvedCwd, skipPermissions: !planMode && permission === 'workspace-auto' },
-  )
+  { cwd: resolvedCwd, skipPermissions: !planMode && permission === 'workspace-auto', processPerSession: Boolean(reviewDelegation) },
+  ).finally(() => {
+    authorized = false
+    reviewBridge?.close()
+  })
 }
 
 function agyToolActivity(update, callId) {

@@ -128,7 +128,7 @@ function history(db, args, names, budget) {
 
 /** Assemble one ordinary group request. The caller advances delivery only after native success. */
 export function groupPrompt(db, { chatId, bot, threadId, cutoff, messageId, prompt }) {
-  const current = db.get(`SELECT m.author,m.name,m.recipients,m.replyToMessageId,c.kind
+  const current = db.get(`SELECT m.author,m.name,m.botId,m.recipients,m.replyToMessageId,c.kind
     FROM messages m JOIN chats c ON c.id=m.chatId WHERE m.chatId=? AND m.id=?`, chatId, messageId)
   if (current?.kind !== 'group') return prompt
   const names = memberLabels(db)

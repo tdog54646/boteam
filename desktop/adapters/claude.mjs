@@ -1,5 +1,6 @@
 import { commandActivity, fileActivity, toolCallActivity, webActivity } from './chat-activity.mjs'
 import { claudeSubagents } from './claude-subagents.mjs'
+import { claudeReviewTool, openReviewBridge, reviewToolName } from './group-review-tool.mjs'
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -519,6 +520,7 @@ async function nativeSession(
     prompt,
     attachments,
     titleRequest,
+    reviewDelegation,
     extensionIds = [],
     slashCommand,
     cwd,
@@ -583,6 +585,8 @@ async function nativeSession(
     '--strict-mcp-config',
     ...(operation === 'run' && resolvedCwd ? ['--add-dir', resolvedCwd] : []),
   ]
+  if (operation === 'run' && reviewDelegation)
+    args.push('--append-system-prompt', 'When an independent code review would help or the user asks for one, use ' + claudeReviewTool + ' to ask a reviewer in this group. After it is queued, end this turn and wait for BoTeam to resume you with their findings.')
   if (operation !== 'actions' && !extensionIds.length && !slashCommand) args.push('--disable-slash-commands')
   if (operation !== 'run') args.push('--no-session-persistence')
   else args.push(threadId ? '--resume' : '--session-id', id)
@@ -621,7 +625,7 @@ async function nativeSession(
       yield message
     }
   })()
-  let observeAgents
+  let observeAgents, reviewBridge
   async function control(request, failure) {
     const requestId = randomUUID()
     send({ type: 'control_request', request_id: requestId, request })
@@ -717,6 +721,14 @@ async function nativeSession(
       const detail = ['模型 ' + applied.model]
       if (applied.effort) detail.push('思考强度 ' + applied.effort)
       await emit({ type: 'tool', kind: 'meta', value: detail.join(' · ') })
+    }
+    if (reviewDelegation) {
+      reviewBridge = await openReviewBridge(reviewDelegation, signal)
+      const failure = '当前 Claude CLI 未能连接本群评审工具，请检查 CLI 版本。'
+      await control({ subtype: 'mcp_set_servers', servers: { boteam: reviewBridge.config } }, failure)
+      const status = await control({ subtype: 'mcp_status' }, failure)
+      if (!status?.mcpServers?.some(server => server.name === 'boteam' && server.status === 'connected' &&
+          server.tools?.some(tool => tool.name === reviewToolName))) throw new Error(failure)
     }
     clearTimeout(timer)
     const images = (await inlineImages(attachments)).map(({ data, mimeType }) => ({
@@ -815,7 +827,11 @@ async function nativeSession(
         const label = toolName(req.tool_name)
         let ok = false
         if (req.subtype === 'can_use_tool') {
-          if (
+          if (reviewBridge && req.tool_name === claudeReviewTool) {
+            // The single host-owned tool rechecks current membership and queues
+            // a read-only review. All other native approvals retain their policy.
+            ok = !req.agent_id && !message.parent_tool_use_id
+          } else if (
             permission === 'plan' &&
             ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(req.tool_name)
           ) {
@@ -1048,6 +1064,7 @@ async function nativeSession(
     }
     throw new Error(signal?.aborted ? '任务已取消。' : 'Claude 原生进程已退出，任务未完成。')
   } finally {
+    reviewBridge?.close()
     clearTimeout(timer)
     child.stdin.end()
     input.close()

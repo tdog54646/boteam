@@ -829,6 +829,9 @@ function AssistantTurnBody({
   onConfigureChannel,
   onError,
   openWorkspace,
+  recipientNames,
+  waitingFor,
+  fileBotId,
 }) {
   const tr = useLanguage();
   const [stepsOpen, setStepsOpen] = useState(true);
@@ -868,10 +871,10 @@ function AssistantTurnBody({
         line: ref.line ?? null,
         endLine: ref.endLine ?? null,
         allowWorkspaceAbsolute: true,
-        botId,
+        botId: fileBotId || botId,
       });
     },
-    [openWorkspace, botId],
+    [openWorkspace, botId, fileBotId],
   );
 
   const handleOpenUrl = useCallback(
@@ -925,11 +928,18 @@ function AssistantTurnBody({
       {group && (
         <div className="message-author">
           <ProviderIcon provider={account?.provider} size="small" />
-          <strong>{message?.name || bot?.name || "Bot"}</strong>
+          <strong>{message?.name || bot?.name || "Bot"}{recipientNames?.length ? " → " + recipientNames.join("、") : ""}</strong>
           {message?.createdAt && <time dateTime={message.createdAt}>{localTime(message.createdAt, tr)}</time>}
         </div>
       )}
 
+      {waitingFor && !isRunning && (
+        <div className="turn-live-bar">
+          <span>{tr("等待" + waitingFor + "评审", "Waiting for review from " + waitingFor)}</span>
+          <button type="button" className="text-btn task-stop" disabled={busy}
+            onClick={() => act("cancel", { taskId: task.id })}>{tr("停止委派", "Stop delegation")}</button>
+        </div>
+      )}
       {/* Turn elapsed / live status header */}
       {isRunning ? (
         <div className="turn-live-bar">
@@ -1077,7 +1087,7 @@ function AssistantTurnBody({
             <button
               type="button"
               className="text-btn erc-more-btn"
-              onClick={() => openWorkspace?.({ type: "changes", botId })}
+              onClick={() => openWorkspace?.({ type: "changes", botId: fileBotId || botId })}
             >
               {tr("查看全部", "View all")} {totalChangedFiles} {tr("个变更文件", " changed files")}
             </button>
@@ -1312,6 +1322,8 @@ export function Conversation({
                 const bot = bots.find((b) => b.id === m.botId);
                 const task = m.taskId && jobs.find((t) => t.id === m.taskId);
                 const account = accounts.find((a) => a.id === (task?.accountId || bot?.accountId));
+                const waiting = task && state.groupReviews?.find(r => r.parentTaskId === task.id && !r.stopped && !r.resumeTaskId);
+                const review = task && state.groupReviews?.find(r => r.reviewTaskId === task.id);
                 const user = m.author === "user";
                 // Older agy versions reported the standalone regional warning as a completed reply.
                 const legacyLocationFailure = !user && task?.status === "done" && account?.provider === "antigravity"
@@ -1396,6 +1408,9 @@ export function Conversation({
                       <>
                         <AssistantTurnBody
                           message={legacyLocationFailure ? { ...m, text: "", segments: [] } : m}
+                          fileBotId={review?.writerId}
+                          waitingFor={waiting && bots.find(b => b.id === waiting.reviewerId)?.name}
+                          recipientNames={m.recipients?.map(id => bots.find(b => b.id === id)?.name || id)}
                           task={legacyLocationFailure ? { ...task, status: "failed", error: antigravityLocationMessage } : task}
                           bot={bot}
                           account={account}

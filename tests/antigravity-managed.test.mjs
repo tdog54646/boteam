@@ -1053,3 +1053,24 @@ test('permission modes enforce distinct behavior, upgrade legacy strict settings
   const outcomeRecord = autoRecords.find((r) => r.outcome)
   assert.deepEqual(outcomeRecord.outcome, { outcome: 'selected', optionId: 'one' })
 })
+
+
+test('Antigravity supplies the group review MCP on new and resumed writer sessions', mac, async t => {
+  const { account, cwd, state, seen } = await setup(t)
+  Object.assign(account, await adapter.detect(account))
+  await state({traceReview:true})
+  for (const threadId of [undefined, sid]) {
+    const events = [], calls = []
+    await adapter.run({account, cwd, threadId, prompt:'request review', emit:e => events.push(e),
+      reviewDelegation:{members:[{id:'reviewer',name:'Codex'}], request(args, callId) {
+        calls.push({args,callId})
+        return {delegationId:'d-1',status:'queued'}
+      }},
+    })
+    assert.deepEqual(calls.map(call => call.args), [{botId:'reviewer',task:'Read pending file'}])
+    assert.match(events.find(e => e.type === 'text').value, /d-1/)
+  }
+  const sessions = (await seen()).trim().split('\n').map(JSON.parse)
+    .filter(r => r.review === 'http' && r.name === 'boteam' && r.worker)
+  assert.deepEqual(sessions.map(s => s.method), ['session/new','session/resume'])
+})
