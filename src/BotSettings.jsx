@@ -1,0 +1,306 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Activity, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen,
+  Hourglass, Laptop, MessageSquare, Moon, Pencil, Plug, Shield, Smile, Users, Wrench,
+} from "lucide-react";
+import { platforms } from "../desktop/channels/catalog.mjs";
+import { agentsById } from "../desktop/agent-catalog.mjs";
+import { BotAvatar } from "./BotAvatar";
+import { PlatformIcon, statusLabel } from "./ChannelPlatform";
+import { permissionInfo } from "./ComposerActionMenu";
+import { NativeCatalog } from "./IntegrationSettings";
+import { useLanguage } from "./preferences";
+import { Button, errorText, Field, IconButton, Notice, providerName, Select } from "./ui";
+import "./bot-settings.css";
+
+const pageNames = {
+  main: ["设置", "Settings"], permission: ["权限", "Permissions"], host: ["电脑", "Computer"],
+  lookAround: ["巡视", "Look around"], tidyUp: ["记忆维护", "Memory upkeep"], soul: ["灵魂", "Soul"],
+  memory: ["记忆", "Memory"], connectors: ["连接器", "Connectors"], access: ["谁可以提问", "Who can ask"], tools: ["工具", "Tools"],
+};
+const frequencies = {
+  lookAround: [
+    ["every-4h", "每 4 小时", "Every 4 hours"], ["every-2h", "每 2 小时", "Every 2 hours"],
+    ["twice-daily", "每天两次", "Twice daily"], ["mornings", "每天早晨", "Every morning"],
+  ],
+  tidyUp: [["night", "每晚", "Every night"], ["week", "每周", "Every week"]],
+};
+const accessModes = [
+  ["owner", "仅你", "Only you"],
+  ["channel", "频道允许的成员", "Channel members with access"],
+  ["allowlist", "指定成员", "Specific people"],
+];
+
+function Group({ title, children }) {
+  return <section className="bot-settings-group">{title && <h2>{title}</h2>}<div className="bot-inset">{children}</div></section>;
+}
+
+function Row({ icon: Icon, label, value, open, children }) {
+  const Tag = open ? "button" : "div";
+  return <div className="bot-option">
+    <Tag className="bot-option-content" {...(open && { type:"button", onClick:open })}>
+      {Icon && <Icon size={15} strokeWidth={1.7} aria-hidden="true"/>}
+      <span className="bot-option-label">{label}</span>
+      {value && <span className="bot-option-value">{value}</span>}
+      {open && !children && <ChevronRight size={14} aria-hidden="true"/>}
+    </Tag>
+    {children}
+  </div>;
+}
+
+function Switch({ label, checked, onChange, disabled }) {
+  return <button type="button" role="switch" aria-checked={Boolean(checked)} aria-label={label}
+    className="settings-switch" disabled={disabled} onClick={onChange}><span/></button>;
+}
+
+function BotFile({ bot, kind, invoke }) {
+  const t = useLanguage();
+  const [file, setFile] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [pending, setPending] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setPending(true);
+    setError("");
+    invoke("botFiles", { id: bot.id }).then(data => {
+      if (active) { setFile(data); setDraft(data[kind]); }
+    }).catch(err => { if (active) setError(errorText(err)); })
+      .finally(() => { if (active) setPending(false); });
+    return () => { active = false; };
+  }, [bot.id, kind, revision, invoke]);
+  async function save() {
+    setPending(true);
+    setError("");
+    try {
+      const data = await invoke("botSaveFiles", { id: bot.id, revision: file.revision, [kind]: draft });
+      setFile(data);
+      setDraft(data[kind]);
+    } catch (err) { setError(errorText(err)); }
+    finally { setPending(false); }
+  }
+  const filename = kind === "soul" ? "SOUL.md" : "MEMORY.md";
+  return <section className="bot-file">
+    <p className="bot-settings-note">{kind === "soul"
+      ? t("写下 Bot 的职责、语气和工作方式。", "Describe the bot’s role, voice and approach to work.")
+      : t("写下 Bot 在私聊和内部群组中可使用的事实和偏好。", "Keep facts and preferences the bot can use in private chats and internal groups.")}</p>
+    <label htmlFor="bot-file-text">{filename}</label>
+    <textarea id="bot-file-text" disabled={!file || pending} value={draft} spellCheck={false} onChange={e => setDraft(e.target.value)}/>
+    {file && <small className="bot-file-path">{file.homePath}/{filename}</small>}
+    <Notice>{error}</Notice>
+    <div className="form-actions">
+      {error && <Button disabled={pending} onClick={() => setRevision(n => n + 1)}>{t("重新读取文件", "Reload file")}</Button>}
+      <Button busy={pending} variant="primary" disabled={!file || draft === file[kind]} onClick={save}>{t("保存", "Save")}</Button>
+    </div>
+  </section>;
+}
+
+function ScheduleDetails({ bot, kind, setting, configure, run, busy }) {
+  const t = useLanguage();
+  const patrol = kind === "lookAround";
+  const [focus, setFocus] = useState(setting.focus || "");
+  const last = patrol ? bot.lastPatrol : bot.lastTidy;
+  return <>
+    <p className="bot-settings-note">{patrol
+      ? t("定期检查此 Bot 的失败任务和待审批请求。", "Periodically check the bot’s failed tasks and pending approvals.")
+      : t("将专属会话中明确要求记住的内容整理到记忆文件。", "Collect explicit requests to remember information from the bot’s home chat in its memory file.")}</p>
+    <Group title={t("安排", "Schedule")}>
+      <Row label={t("自动运行", "Run automatically")}><Switch label={t("自动运行", "Run automatically")} checked={setting.on}
+        disabled={busy} onChange={() => configure({ [kind]: { on: !setting.on } })}/></Row>
+      <Row label={t("频率", "Frequency")}><Select value={setting.every} aria-label={t("频率", "Frequency")} disabled={busy}
+        onChange={e => configure({ [kind]: { every: e.target.value } })}>
+        {frequencies[kind].map(([id,zh,en]) => <option key={id} value={id}>{t(zh,en)}</option>)}
+      </Select></Row>
+      {patrol && <Row label={t("仅工作日", "Weekdays only")}><Switch label={t("仅工作日", "Weekdays only")} checked={setting.weekdaysOnly}
+        disabled={busy} onChange={() => configure({ lookAround: { weekdaysOnly: !setting.weekdaysOnly } })}/></Row>}
+    </Group>
+    {patrol && <div className="bot-settings-form">
+      <Field label={t("关注内容", "Focus")} hint={t("留空可检查所有失败和待审批任务。", "Leave blank to check all failed tasks and approval requests.")}>
+        <input value={focus} maxLength={500} onChange={e => setFocus(e.target.value)}/>
+      </Field>
+      <Button disabled={busy || focus === (setting.focus || "")} onClick={() => configure({ lookAround: { focus } })}>{t("保存", "Save")}</Button>
+    </div>}
+    <div className="bot-run-now"><small>{last ? t("上次运行", "Last run") + " · " + new Date(last).toLocaleString()
+      : t("尚未运行", "Hasn’t run yet")}</small>
+      <Button disabled={busy || bot.paused} onClick={() => run(patrol ? "botRunPatrol" : "botRunTidy", { id: bot.id })}>
+        {t("立即运行", "Run now")}
+      </Button></div>
+    <Notice>{bot.maintenanceError}</Notice>
+  </>;
+}
+
+function AccessSettings({ activeConnectors, access, configure, busy }) {
+  const t = useLanguage();
+  const connectors = platforms.filter(p => activeConnectors.includes(p.id));
+  const [channel, setChannel] = useState(connectors[0]?.id || "");
+  const [sender, setSender] = useState("");
+  const selectedChannel = connectors.find(p => p.id === channel)?.id || connectors[0]?.id || "";
+  const members = access.members || [];
+  function setMembers(next) { return configure({ access: { ...access, members: next } }); }
+  return <>
+    <Group title={t("允许向此 Bot 发送消息的人", "People who can message this bot")}>
+      {accessModes.map(([mode, zh, en]) => <div className="bot-option" key={mode}>
+        <button type="button" className="bot-option-content" aria-pressed={access.mode === mode} disabled={busy}
+          onClick={() => configure({ access: { ...access, mode } })}>
+          <span className="bot-option-label">{t(zh,en)}</span>{access.mode === mode && <Check size={15}/>}
+        </button></div>)}
+    </Group>
+    {access.mode === "allowlist" && <>
+      <Group title={t("指定成员", "Specific people")}>
+        {members.map(member => <Row key={JSON.stringify(member)} label={member.sender}
+          value={platforms.find(p => p.id === member.channel)?.name || member.channel}>
+          <Button disabled={busy} onClick={() => setMembers(members.filter(m => m.channel !== member.channel || m.sender !== member.sender))}>
+            {t("移除", "Remove")}</Button>
+        </Row>)}
+        {!members.length && <p className="bot-settings-note">{t("尚未添加成员", "No people added yet")}</p>}
+      </Group>
+      {selectedChannel ? <form className="bot-settings-form" onSubmit={async e => {
+        e.preventDefault();
+        if (await setMembers([...members, { channel: selectedChannel, sender: sender.trim() }])) setSender("");
+      }}>
+        <Field label={t("频道", "Channel")}><Select value={selectedChannel} onChange={e => setChannel(e.target.value)}>
+          {connectors.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </Select></Field>
+        <Field label={t("发送者 ID", "Sender ID")}><input value={sender} maxLength={1024} onChange={e => setSender(e.target.value)}/></Field>
+        <Button type="submit" disabled={busy || !sender.trim() || members.length >= 200 || members.some(m => m.channel === selectedChannel && m.sender === sender.trim())}>
+          {t("添加成员", "Add person")}</Button>
+      </form> : <p className="bot-settings-note">{t("先为此 Bot 启用频道连接器，即可添加该频道的成员。", "Enable a channel connector for this bot to add people from that channel.")}</p>}
+    </>}
+  </>;
+}
+
+function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenChat, onEdit }) {
+  const t = useLanguage();
+  const [section, setSection] = useState("main");
+  const scroller = useRef(null);
+  const lock = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const account = state.accounts.find(a => a.id === bot.accountId);
+  const provider = account?.provider || bot.provider;
+  const permission = state.botPermissionDefaults?.find(p => p.botId === bot.id)?.permission ?? null;
+  const inherited = t("与聊天相同", "Same as chats");
+  const access = bot.access || { mode: "owner", members: [] };
+  const lookAround = bot.lookAround || { on: false, every: "every-4h" };
+  const tidyUp = bot.tidyUp || { on: false, every: "night" };
+  const local = /Mac/i.test(navigator.platform) ? t("本地 Mac", "Local Mac") : /Win/i.test(navigator.platform)
+    ? t("本地 Windows 电脑", "Local Windows PC") : t("本地电脑", "Local computer");
+  const connectors = bot.connectors || [];
+  const boundChannels = (state.channels || []).filter(c => c.configured && c.botId === bot.id);
+  const activeConnectors = boundChannels.filter(c => connectors.includes(c.id)).map(c => c.id);
+  const patrolSupported = provider === "claude" || provider === "codex";
+  function goto(next) {
+    setError("");
+    setSection(next);
+    scroller.current?.scrollTo(0, 0);
+  }
+  async function run(command, payload) {
+    if (lock.current) return false;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try { await invoke(command, payload); await refresh(); return true; }
+    catch (err) { setError(errorText(err)); return false; }
+    finally { lock.current = false; setBusy(false); }
+  }
+  const configure = patch => run("botConfigure", { id: bot.id, ...patch });
+  const label = id => t(...pageNames[id]);
+  const scheduleValue = (kind, setting) => {
+    const option = frequencies[kind].find(([id]) => id === setting.every);
+    return option ? t(option[1], option[2]) : "";
+  };
+  const accessLabel = accessModes.find(([mode]) => mode === access.mode) || accessModes[0];
+  return <div className="page-scroll" ref={scroller}><article className="settings-page bot-settings" aria-label={bot.name + " · " + label(section)}>
+    <header className="bot-settings-crumb">
+      <IconButton icon={ChevronLeft} label={t("返回", "Back")} onClick={section === "main" ? onBack : () => goto("main")}/>
+      {section === "main" ? <span>{bot.name}</span> : <button type="button" onClick={() => goto("main")}>{bot.name}</button>}
+      <span aria-hidden="true">/</span><h1>{label(section)}</h1>
+    </header>
+    <Notice>{error}</Notice>
+    {section === "main" && <>
+      <div className="bot-profile-tile">
+        <button className="bot-profile-name" type="button" onClick={onEdit} title={t("编辑 Bot", "Edit bot")}>
+          <BotAvatar bot={bot} size={34}/><strong>{bot.name}</strong><Pencil size={13} aria-hidden="true"/>
+        </button>
+        {onOpenChat && <IconButton icon={MessageSquare} label={t("打开 Bot 专属会话", "Open bot home chat")}
+          disabled={!bot.homeChatId && (!agentsById[provider]?.chat || state.agentSettings?.agents?.[provider]?.enabled === false)}
+          onClick={onOpenChat}/>}
+      </div>
+      <Group title={t("智能体", "Agent")}>
+        <Row icon={Bot} label={t("智能体","Agent")} value={providerName(provider)} open={onEdit}/>
+        <Row icon={Shield} label={label("permission")} value={permission ? permissionInfo(permission, provider, t).title : inherited} open={() => goto("permission")}/>
+        <Row icon={Laptop} label={label("host")} value={local} open={() => goto("host")}/>
+        <Row icon={Activity} label={bot.paused ? t("已暂停", "Paused") : t("已启用", "Enabled")}>
+          <Switch label={t("启用 Bot", "Enable bot")} checked={!bot.paused} disabled={busy} onChange={() => configure({ paused: !bot.paused })}/>
+        </Row>
+      </Group>
+      <Group title={t("计划", "Schedule")}>
+        {patrolSupported && <Row icon={Eye} label={label("lookAround")} value={scheduleValue("lookAround",lookAround)} open={() => goto("lookAround")}>
+          <Switch label={label("lookAround")} checked={lookAround.on} disabled={busy} onChange={() => configure({ lookAround: { on: !lookAround.on } })}/>
+        </Row>}
+        <Row icon={Moon} label={label("tidyUp")} value={scheduleValue("tidyUp",tidyUp)} open={() => goto("tidyUp")}>
+          <Switch label={label("tidyUp")} checked={tidyUp.on} disabled={busy} onChange={() => configure({ tidyUp: { on: !tidyUp.on } })}/>
+        </Row>
+      </Group>
+      <Group title={t("事项", "Items")}>
+        <Row icon={Hourglass} label={t("多久算长期无活动", "Mark inactive after")}>
+          <Select aria-label={t("多久算长期无活动", "Mark inactive after")} value={bot.itemsStale ?? 5} disabled={busy}
+            onChange={e => configure({ itemsStale: e.target.value === "never" ? "never" : Number(e.target.value) })}>
+            {[3,5,7,14].map(days => <option value={days} key={days}>{t(days + " 天", days + " days")}</option>)}
+            <option value="never">{t("永不", "Never")}</option>
+          </Select>
+        </Row>
+      </Group>
+      <Group title={t("灵魂与记忆", "Soul and memory")}>
+        <Row icon={Smile} label={label("soul")} open={() => goto("soul")}/>
+        <Row icon={Brain} label={label("memory")} value={t("1 个文件", "1 file")} open={() => goto("memory")}/>
+      </Group>
+      <Group title={t("访问权限", "Access")}>
+        <Row icon={Plug} label={label("connectors")} value={activeConnectors.length ? String(activeConnectors.length) : t("无", "None")} open={() => goto("connectors")}/>
+        <Row icon={Users} label={label("access")} value={t(accessLabel[1], accessLabel[2])} open={() => goto("access")}/>
+        <Row icon={Wrench} label={label("tools")} open={() => goto("tools")}/>
+      </Group>
+    </>}
+    {section === "permission" && <Group title={t("Bot 默认权限", "Bot defaults")}>
+      {[null, ...(state.permissionModes?.[provider] || [])].map(mode =>
+        <div className="bot-option" key={mode || "inherit"}><button type="button" className="bot-option-content"
+          aria-pressed={permission === mode} disabled={busy} onClick={() => run("setDefaultPermission", { botId:bot.id, permission:mode, expected:permission })}>
+          <span className="bot-option-label">{mode ? permissionInfo(mode, provider, t).title : inherited}
+            <small>{mode ? permissionInfo(mode, provider, t).detail : t("沿用会话的智能体默认权限。", "Follow the agent’s default chat permissions.")}</small></span>
+          {permission === mode && <Check size={15}/>}
+        </button></div>)}
+    </Group>}
+    {section === "host" && <Group title={local}>
+      <Row icon={FolderOpen} label={t("Bot 专属目录", "Bot home directory")} value={bot.homePath}/>
+      <Row icon={FolderOpen} label={t("原有会话的备用工作目录", "Fallback directory for existing chats")} value={bot.cwd || t("默认", "Default")} open={onEdit}/>
+    </Group>}
+    {(section === "lookAround" || section === "tidyUp") && <ScheduleDetails key={section} kind={section}
+      setting={section === "lookAround" ? lookAround : tidyUp} bot={bot} configure={configure} run={run} busy={busy}/>}
+    {(section === "soul" || section === "memory") && <BotFile key={section} bot={bot} kind={section} invoke={invoke}/>}
+    {section === "connectors" && <>
+      <Group title={t("绑定到此 Bot 的频道", "Channels assigned to this bot")}>
+        {platforms.filter(p => boundChannels.some(c => c.id === p.id)).map(p => {
+          const channel = boundChannels.find(c => c.id === p.id);
+          const enabled = connectors.includes(p.id);
+          return <Row key={p.id} label={<span className="bot-platform"><PlatformIcon id={p.id}/>{p.name}</span>}
+            value={statusLabel(channel.status, t)}>
+            <Switch label={p.name} checked={enabled} disabled={busy} onChange={() =>
+              configure({ connectors: enabled ? connectors.filter(id => id !== p.id) : [...connectors, p.id] })}/>
+          </Row>;
+        })}
+        {!boundChannels.length && <p className="bot-settings-note">{t("尚未给此 Bot 绑定频道。", "No channels are assigned to this bot.")}</p>}
+      </Group>
+      <Button onClick={() => select("integrations-channels")}>{t("配置频道", "Configure channels")}</Button>
+    </>}
+    {section === "access" && <AccessSettings activeConnectors={activeConnectors} access={access} configure={configure} busy={busy}/>}
+    {section === "tools" && <>
+      <NativeCatalog page="extensions" bot={bot} account={account} invoke={invoke}/>
+      {provider === "codex" && <NativeCatalog page="mcp" bot={bot} account={account} invoke={invoke}/>}
+    </>}
+  </article></div>;
+}
+
+export function BotSettings(props) {
+  return props.bot ? <BotSettingsView key={props.bot.id} {...props}/> : null;
+}
