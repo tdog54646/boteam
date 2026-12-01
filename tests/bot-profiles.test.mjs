@@ -1,0 +1,244 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Workspace } from '../desktop/workspace.mjs'
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'boteam-bot-profile-'))
+  const calls = []
+  const adapter = { permissionModes:['default','full'], run: async ({bot,prompt,cwd,emit,permission}) => {
+    calls.push({id:bot.id,prompt,cwd,permission})
+    emit({type:'identity',key:'fixture',value:'Fixture'})
+    emit({type:'text',value:'OK'})
+  }}
+  const workspace = new Workspace({root,adapters:{codex:adapter}})
+  t.after(async () => { await workspace.close(); await rm(root,{recursive:true,force:true}) })
+  workspace.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('a','codex','fixture',?)",JSON.stringify({status:'ready'}))
+  const create = name => workspace.handle('createBot',{name,accountId:'a'})
+  return { workspace, calls, create, root }
+}
+
+test('Home is unique, uses its Bot folder and reads the latest operator-edited instructions', async t => {
+  const {workspace:w,create,calls} = await fixture(t)
+  const id = await create('Cedar')
+  const [chatId,again] = await Promise.all([w.handle('botHome',{id}),w.handle('botHome',{id})])
+  assert.equal(chatId,again)
+  const before = await w.handle('botFiles',{id})
+  await w.handle('botSaveFiles',{id,revision:before.revision,soul:'Answer in a table.',memory:'Call me Fern.'})
+  await assert.rejects(w.handle('botSaveFiles',{id,revision:before.revision,soul:'stale'}),/更新/)
+  await w.handle('send',{chatId,recipients:[id],text:'hello'})
+  await w.lanes.get(chatId+'/'+id)
+  assert.equal(calls[0].cwd,before.homePath)
+  assert.match(calls[0].prompt,/Answer in a table/)
+  assert.match(calls[0].prompt,/Call me Fern/)
+  assert.equal(w.snapshot().bots.find(b=>b.id===id).homeChatId,chatId)
+  await w.handle('botConfigure',{id,paused:true})
+  assert.equal(await w.handle('botHome',{id}),chatId)
+  assert.ok(w.snapshot().messages.some(message => message.chatId===chatId && message.text==='OK'))
+  await assert.rejects(w.handle('send',{chatId,recipients:[id],text:'held'}),/暂停/)
+})
+
+test('Bot-owned files refuse links to other files',async t=>{
+  const {workspace:w,create,root} = await fixture(t)
+  const id = await create('Cedar')
+  const {homePath,revision} = await w.handle('botFiles',{id})
+  const outside = join(root,'outside')
+  await writeFile(outside,'private')
+  await unlink(join(homePath,'MEMORY.md'))
+  await symlink(outside,join(homePath,'MEMORY.md'))
+  await assert.rejects(w.handle('botFiles',{id}))
+  await assert.rejects(w.handle('botSaveFiles',{id,revision,memory:'overwritten'}))
+  assert.equal(await readFile(outside,'utf8'),'private')
+})
+
+test('Bot groups route to the default, all, or explicit members and survive a restart', async t=>{
+  const {workspace:w,create,calls,root} = await fixture(t)
+  const a = await create('A'), b = await create('B')
+  await assert.rejects(w.handle('botCreateGroup',{name:'Room',members:[a]}))
+  const id = await w.handle('botCreateGroup',{name:'Room',members:[a,b]})
+  assert.equal(w.snapshot().chats.find(c=>c.id===id).botGroup,true)
+  await w.handle('send',{chatId:id,recipients:[],text:'first'})
+  await Promise.all([...w.lanes.values()])
+  assert.deepEqual(calls.map(c=>c.id),[a])
+  await w.handle('botSetGroupReply',{id,replyMode:{kind:'all'}})
+  await w.handle('send',{chatId:id,recipients:[],text:'everyone'})
+  await Promise.all([...w.lanes.values()])
+  assert.equal(calls.length,3)
+  await w.handle('botSetGroupReply',{id,replyMode:{kind:'mentions'}})
+  await w.handle('send',{chatId:id,recipients:[],text:'notes only'})
+  assert.equal(w.db.get('SELECT COUNT(*) AS n FROM tasks WHERE chatId=?',id).n,3)
+  await w.handle('send',{chatId:id,recipients:[b],text:'just B'})
+  await Promise.all([...w.lanes.values()])
+  assert.equal(calls.at(-1).id,b)
+  assert.ok(w.snapshot().messages.some(m=>m.text==='notes only'))
+  const home = await w.handle('botHome',{id:a})
+  const files = await w.handle('botFiles',{id:a})
+  await w.handle('botSaveFiles',{id:a,revision:files.revision,memory:'durable'})
+  await w.close()
+  const reopened = new Workspace({root,adapters:w.adapters})
+  try {
+    assert.equal(await reopened.handle('botHome',{id:a}),home)
+    assert.equal((await reopened.handle('botFiles',{id:a})).memory,'durable')
+    assert.deepEqual(reopened.botProfiles.groupMode(id),{kind:'mentions'})
+    await reopened.handle('editGroup',{id,members:[b],replyMode:{kind:'bot',botId:b},name:'Revised'})
+    assert.deepEqual(reopened.botProfiles.groupMode(id),{kind:'bot',botId:b})
+    await assert.rejects(reopened.handle('editGroup',{id,members:[b],replyMode:{kind:'bot',botId:a},name:'Invalid'}))
+    assert.equal(reopened.db.get('SELECT name FROM chats WHERE id=?',id).name,'Revised')
+  } finally { await reopened.close() }
+})
+
+test('changing the agent resets its native thread and scoped permissions but preserves Home history',async t=>{
+  const {workspace:w,create} = await fixture(t)
+  const id = await create('Home'), chatId = await w.handle('botHome',{id})
+  w.adapters.codex.run = async ({emit,account,threadId})=>{
+    assert.equal(threadId,null)
+    emit({type:'identity',key:account.identity,value:'old'})
+    emit({type:'session',value:'old-thread'})
+    emit({type:'text',value:'A saved answer'})
+  }
+  await w.handle('send',{chatId,recipients:[id],text:'first'})
+  await Promise.all([...w.lanes.values()])
+  await w.handle('setDefaultPermission',{botId:id,permission:'full',expected:null})
+  w.adapters.claude = {permissionModes:['default'],run:async({emit,account,threadId,permission})=>{
+    assert.equal(threadId,null)
+    assert.equal(permission,'default')
+    emit({type:'identity',key:account.identity,value:'new'})
+    emit({type:'session',value:'new-thread'})
+    emit({type:'text',value:'Another answer'})
+  }}
+  w.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('new','claude','other',?)",JSON.stringify({status:'ready'}))
+  await w.handle('editBot',{id,accountId:'new'})
+  await w.handle('send',{chatId,recipients:[id],text:'second'})
+  await Promise.all([...w.lanes.values()])
+  assert.equal(await w.handle('botHome',{id}),chatId)
+  assert.deepEqual(w.db.all("SELECT text FROM messages WHERE author='bot' ORDER BY rowid").map(m=>m.text),['A saved answer','Another answer'])
+  assert.equal(w.db.get('SELECT threadId FROM threads WHERE chatId=?',chatId).threadId,'new-thread')
+})
+
+test('installed but signed-out provider can own a Bot and verifies sign-in at first send',async t=>{
+  const {workspace:w,root} = await fixture(t)
+  w.accounts.locateSystem = async ()=>({bin:join(root,'fixture-cli'),source:root})
+  w.adapters.codex.inspectNative = async ()=>'signed-out'
+  const id = await w.handle('createBot',{provider:'codex',name:'Offline'})
+  const profile = w.snapshot().bots.find(b=>b.id===id)
+  assert.deepEqual(profile.access,{mode:'owner',members:[]})
+  assert.deepEqual(profile.connectors,[])
+  const chatId = await w.handle('botHome',{id})
+  await w.handle('send',{chatId,recipients:[id],text:'test'})
+  await Promise.all([...w.lanes.values()])
+  assert.equal(w.snapshot().tasks.at(-1).status,'failed')
+  w.adapters.codex.inspectNative = async ()=>'signed-in'
+  w.adapters.codex.run = async ({emit,account})=>{
+    emit({type:'identity',key:account.identity,value:'local user'})
+    emit({type:'text',value:'logged in'})
+  }
+  await w.handle('send',{chatId,recipients:[id],text:'again'})
+  await Promise.all([...w.lanes.values()])
+  assert.equal(w.snapshot().tasks.at(-1).status,'done')
+})
+
+test('local maintenance takes only explicit Home memories, filters patrol findings, and honors stale and paused settings',async t=>{
+  const {workspace:w,create,calls} = await fixture(t)
+  const id = await create('Birch'), chatId = await w.handle('botHome',{id})
+  await w.handle('send',{chatId,recipients:[id],text:'记住：折扣以百分数表示。'})
+  await w.lanes.get(chatId+'/'+id)
+  const otherChat = await w.handle('createChat',{kind:'direct',members:[id]})
+  await w.handle('send',{chatId:otherChat,recipients:[id],text:'记住：无关会话。'})
+  await w.lanes.get(otherChat+'/'+id)
+  w.adapters.codex.run = async ()=>{ throw new Error('CI offline') }
+  await w.handle('send',{chatId,recipients:[id],text:'fix payments CI'})
+  await w.lanes.get(chatId+'/'+id)
+  await w.handle('botConfigure',{id,lookAround:{focus:'payments',every:'mornings'},tidyUp:{every:'night'}})
+  const now = +new Date(2026,11,7,9)
+  w.db.run('UPDATE bot_profiles SET patrolSince=?,tidySince=? WHERE botId=?',now-86400000,now-86400000,id)
+  w.botProfiles.maintenance.tick(now)
+  const profile = ()=>w.snapshot().bots.find(b=>b.id===id)
+  assert.equal(profile().lastPatrol,now)
+  assert.equal(profile().lastTidy,now)
+  const text = (await w.handle('botFiles',{id})).memory
+  assert.equal(text,'- 折扣以百分数表示。')
+  assert.equal(profile().items.length,1)
+  assert.equal(profile().items[0].title,'fix payments CI')
+  const itemId = profile().items[0].id
+  w.db.run('UPDATE bot_items SET updatedAt=? WHERE id=?',Date.now()-6*86400000,itemId)
+  assert.equal(profile().items[0].status,'stale')
+  await w.handle('botConfigure',{id,itemsStale:'never'})
+  assert.equal(profile().items[0].status,'open')
+  await w.handle('botSetItem',{id,itemId,status:'done'})
+  await w.handle('botConfigure',{id,paused:true})
+  await assert.rejects(w.handle('botRunPatrol',{id}),/暂停/)
+  w.botProfiles.maintenance.tick(now+86400000)
+  assert.equal(profile().lastPatrol,now)
+  assert.equal(calls.length,2)
+})
+
+test('owner side chats and group members use the right Bot memory, folder and native sessions',async t=>{
+  const {workspace:w,create,root} = await fixture(t)
+  const a = await create('Juniper'), b = await create('Cedar')
+  const dirs = new Map(), seen = []
+  for (const [id,token] of [[a,'juniper'],[b,'cedar']]) {
+    const files = await w.handle('botFiles',{id})
+    await w.handle('botSaveFiles',{id,revision:files.revision,soul:'role-'+token,memory:'memory-'+token})
+    dirs.set(id,files.homePath)
+  }
+  const home = await w.handle('botHome',{id:a}), side = await w.handle('botSideChat',{id:a})
+  const group = await w.handle('botCreateGroup',{name:'Room',members:[a,b],replyMode:{kind:'all'}})
+  w.adapters.codex.run = async ({emit,bot,account,cwd,chatId,threadId,prompt})=>{
+    assert.equal(cwd,dirs.get(bot.id))
+    const token = bot.id === a ? 'juniper':'cedar'
+    const other = bot.id === a ? 'cedar':'juniper'
+    assert.ok(prompt.includes('role-'+token) && prompt.includes('memory-'+token))
+    assert.ok(!prompt.includes('memory-'+other))
+    const session = chatId+'-'+bot.id
+    if (threadId) assert.equal(threadId,session)
+    emit({type:'identity',key:account.identity,value:'Fixture'})
+    emit({type:'session',value:session})
+    emit({type:'text',value:'ok'})
+    seen.push({chatId,id:bot.id,threadId})
+  }
+  for (const id of [home,side,group,group]) {
+    await w.handle('send',{chatId:id,recipients:id===group ? []:[a],text:'work'})
+    await Promise.all([...w.lanes.values()])
+  }
+  assert.equal(seen.length,6)
+  assert.equal(seen.filter(call=>call.threadId).length,2)
+  assert.equal(w.snapshot().chats.find(c=>c.id===side).sideBotId,a)
+  await w.close()
+  const reopened = new Workspace({root,adapters:w.adapters})
+  try { assert.equal(reopened.snapshot().chats.find(c=>c.id===side).sideBotId,a) } finally { await reopened.close() }
+})
+
+test('a backup restored to another data root preserves Bot homes, side chats, group routing and files',async t=>{
+  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore} = await import('../desktop/settings-data.mjs')
+  const {workspace:w,create,root} = await fixture(t)
+  const destination = await mkdtemp(join(tmpdir(),'boteam-bot-profile-restore-'))
+  t.after(()=>rm(destination,{recursive:true,force:true}))
+  const a = await create('Juniper'), b = await create('Cedar')
+  const home = await w.handle('botHome',{id:a}), side = await w.handle('botSideChat',{id:a})
+  const group = await w.handle('botCreateGroup',{name:'Room',members:[a,b],replyMode:{kind:'all'}})
+  const legacy = await w.handle('createChat',{kind:'group',name:'Project group',members:[a,b]})
+  await w.handle('editGroup',{id:legacy,members:[a,b],replyMode:{kind:'bot',botId:b}})
+  const before = await w.handle('botFiles',{id:a})
+  await w.handle('botSaveFiles',{id:a,revision:before.revision,memory:'restored facts'})
+  const archive = join(destination,'backup.boteam'), target = join(destination,'restored')
+  await exportWorkspaceBackup(root,archive)
+  const empty = new Workspace({root:target,adapters:w.adapters})
+  await empty.close()
+  await stageWorkspaceRestore(target,archive)
+  await applyWorkspaceRestore(target)
+  const restored = new Workspace({root:target,adapters:w.adapters})
+  try {
+    const after = await restored.handle('botFiles',{id:a})
+    assert.equal(after.memory,'restored facts')
+    assert.ok(after.homePath.startsWith(target+'/'))
+    assert.equal(await restored.handle('botHome',{id:a}),home)
+    assert.equal(restored.snapshot().chats.find(c=>c.id===side).sideBotId,a)
+    assert.deepEqual(restored.botProfiles.groupMode(group),{kind:'all'})
+    assert.equal(restored.botProfiles.ownedDirectory(group,a),after.homePath)
+    assert.deepEqual(restored.botProfiles.groupMode(legacy),{kind:'bot',botId:b})
+    assert.equal(restored.botProfiles.ownedDirectory(legacy,a),null)
+  } finally { await restored.close() }
+})
+

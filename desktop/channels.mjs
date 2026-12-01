@@ -163,6 +163,7 @@ export class Channels {
         const { id: appId, region } = credentials
         this.db.run('INSERT OR REPLACE INTO channel_public VALUES(?,?)', id, JSON.stringify({ id: appId, region }))
         if (changed) {
+          if (row) this.workspace.botProfiles.forgetChannelMembers(id)
           this.db.run('DELETE FROM channel_keys WHERE channel=?', id)
           this.db.run('DELETE FROM channel_access WHERE channel=?', id)
           this.db.run('DELETE FROM channel_policies WHERE channel=?', id)
@@ -177,7 +178,10 @@ export class Channels {
     } else if (method === 'channelRemove' && row) {
       this.cancelSetup(id)
       this.stop(id)
-      this.db.run('DELETE FROM channels WHERE id=?', id)
+      this.db.transaction(() => {
+        this.workspace.botProfiles.forgetChannelMembers(id)
+        this.db.run('DELETE FROM channels WHERE id=?', id)
+      })
     } else if (method === 'channelRefresh') {
       if (row?.enabled && this.sessions.get(id)?.status !== 'connected') this.start(id)
     } else if (method === 'channelPair' && (row || p.setupId)) {
@@ -231,6 +235,7 @@ export class Channels {
         enabled=1,credentials=excluded.credentials,generation=excluded.generation`, row.id, previous?.botId || '', credentials, row.generation)
       this.db.run('DELETE FROM channel_keys WHERE channel=?', row.id)
       if (!sameAccount) {
+        if (previous) this.workspace.botProfiles.forgetChannelMembers(row.id)
         this.db.run('DELETE FROM channel_access WHERE channel=?', row.id)
         this.db.run('DELETE FROM channel_policies WHERE channel=?', row.id)
       }
@@ -309,6 +314,7 @@ export class Channels {
             const previous = this.db.get('SELECT nativeId FROM channel_identities WHERE channel=?', row.id)
             this.db.transaction(() => {
               if (previous && previous.nativeId !== identity) {
+                this.workspace.botProfiles.forgetChannelMembers(row.id)
                 this.db.run('DELETE FROM channel_access WHERE channel=?', row.id)
                 this.db.run('DELETE FROM channel_policies WHERE channel=?', row.id)
                 this.permissions.reset(row.id)
@@ -398,10 +404,13 @@ export class Channels {
     const args = [row.id, identity, room, sender]
     const paired = () => !!this.db.get('SELECT id FROM channel_access WHERE channel=? AND identity=? AND room=? AND sender=?', ...args)
     const policy = () => this.access.decision(row.id, { ...event, paired: paired() })
-    const decision = policy()
-    if (decision === 'deny') return
+    const bot = this.db.get(`SELECT b.id FROM channels c JOIN bots b ON b.id=c.botId
+      WHERE c.id=? AND c.enabled=1 AND b.archived=0`, row.id)
     if (this.db.get('SELECT 1 FROM channel_events WHERE channel=? AND identity=? AND room=? AND event=?', row.id, identity, room, id)) return
     const recordEvent = () => this.db.run('INSERT INTO channel_events VALUES(?,?,?,?,?)', row.id, identity, room, id, Date.now())
+    if (bot && !this.workspace.botProfiles.allows(bot.id,row.id,sender)) { recordEvent(); return }
+    const decision = policy()
+    if (decision === 'deny') return
     if (decision === 'pair') {
       const now = Date.now()
       for (const [key, req] of live.pending) if (req.expiresAt <= now) live.pending.delete(key)
@@ -418,8 +427,6 @@ export class Channels {
       }
       return
     }
-    const bot = this.db.get(`SELECT b.id FROM channels c JOIN bots b ON b.id=c.botId
-      WHERE c.id=? AND c.enabled=1 AND b.archived=0`, row.id)
     if (!bot) {
       recordEvent()
       if (live.detail !== missingBot) { live.detail = missingBot; this.workspace.notify() }
@@ -431,7 +438,7 @@ export class Channels {
       if (signal.aborted || live.identity !== identity || !this.db.get(
         'SELECT 1 FROM channels c JOIN bots b ON b.id=c.botId WHERE c.id=? AND c.enabled=1 AND b.id=? AND b.archived=0', row.id, botId))
         throw new ChannelError('频道连接或绑定的 Bot 已更改。')
-      if (policy() !== 'allow') throw new ChannelError('发送者授权已撤销。')
+      if (!this.workspace.botProfiles.allows(botId,row.id,sender) || policy() !== 'allow') throw new ChannelError('发送者授权已撤销。')
     }
     if (live.pendingReplies >= 32) {
       recordEvent()

@@ -10,7 +10,7 @@ export async function agentTerminalCommand(workspace, chatId, botId) {
   const row = workspace.db.get(`SELECT tc.permission,tc.localProvider,m.botId FROM agent_terminal_chats tc
     LEFT JOIN members m ON m.chatId=tc.chatId LEFT JOIN chat_organization o ON o.chatId=tc.chatId
     WHERE tc.chatId=? AND coalesce(o.archived,0)=0`,chatId)
-  if (!row || row.botId !== (botId || null)) throw new Error('请选择可用的智能体终端会话。')
+  if (!row || (row.localProvider ? botId != null && botId !== 'agent:' + row.localProvider : row.botId !== (botId || null))) throw new Error('请选择可用的智能体终端会话。')
   const account = row.botId && workspace.db.account(workspace.bot(row.botId).accountId)
   const agent = agentsById[row.localProvider || account?.provider]
   if (!agent || readAgentSettings(workspace.db).agents[agent.id]?.enabled === false) throw new Error('此智能体已停用。')

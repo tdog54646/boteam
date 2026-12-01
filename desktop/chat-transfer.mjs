@@ -29,7 +29,7 @@ export function chatText(db, chat, format) {
   const recipientNames = new Map(chat.kind === 'group' ? db.all(
     `SELECT DISTINCT b.id,b.name FROM messages m JOIN json_each(m.recipients) r JOIN bots b ON b.id=r.value
      WHERE m.chatId=?`, chat.id).map(b => [b.id, b.name]) : [])
-  const role = m => m.author === 'user' ? '用户' : (m.author === 'bot' ? 'Bot · ' : '') + m.name.replaceAll(/\s+/g, ' ')
+  const role = m => m.author === 'user' ? '用户' : (m.author === 'bot' && chat.kind !== 'agent' ? 'Bot · ' : '') + m.name.replaceAll(/\s+/g, ' ')
   for (const m of messages) {
     const attachments = files.get(m.id)
     if (!m.text && !attachments) continue

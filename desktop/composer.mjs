@@ -1,3 +1,4 @@
+import { composerTable } from './agent-sessions.mjs'
 import { isSystemAccount } from './auth-errors.mjs'
 import { redact } from './native.mjs'
 import { permissionCapability } from './permission-modes.mjs'
@@ -27,7 +28,8 @@ export class ComposerSettings {
     this.recentQuota = new Map()
   }
   member(chatId, botId) {
-    const bot = this.workspace.bot(botId)
+    const bot = this.workspace.scopeActor({chatId,botId})
+    if (bot.ordinary) return bot
     if (!this.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?', chatId, botId))
       throw new Error('该 Bot 不属于当前会话。')
     return bot
@@ -59,6 +61,10 @@ export class ComposerSettings {
     }
     if (permission !== null) {
       this.validateMode(provider, permission)
+      if (project && !bot && permissionCapability(permission)) {
+        await this.workspace.agentLaunchAccount(provider)
+        bot = this.workspace.scopeActor({botId:'agent:' + provider})
+      }
       await this.validateNativePermission(permission, { botId: bot?.id, ...(project && { catalogProject: { projectId } }) })
       this.workspace.lifetime.signal.throwIfAborted()
     }
@@ -90,7 +96,7 @@ export class ComposerSettings {
   }
   read(chatId, bot) {
     const row = this.db.get(
-      'SELECT * FROM composer_settings WHERE chatId=? AND botId=?',
+      `SELECT * FROM ${composerTable(bot)} WHERE chatId=? AND botId=?`,
       chatId,
       bot.id,
     )
@@ -135,35 +141,36 @@ export class ComposerSettings {
     }
     return chatId => {
       this.member(chatId, botId)
+      const table = composerTable(bot)
       this.db.run(
-        "INSERT OR IGNORE INTO composer_settings(chatId,botId,permission) VALUES(?,?,'inherit')",
+        `INSERT OR IGNORE INTO ${table}(chatId,botId,permission) VALUES(?,?,'inherit')`,
         chatId,
         botId,
       )
       if (hasModel)
         this.db.run(
-          'UPDATE composer_settings SET model=? WHERE chatId=? AND botId=?',
+          `UPDATE ${table} SET model=? WHERE chatId=? AND botId=?`,
           p.model,
           chatId,
           botId,
         )
       if (hasEffort)
         this.db.run(
-          'UPDATE composer_settings SET effort=? WHERE chatId=? AND botId=?',
+          `UPDATE ${table} SET effort=? WHERE chatId=? AND botId=?`,
           p.effort,
           chatId,
           botId,
         )
       if (hasPermission) {
         this.db.run(
-          'UPDATE composer_settings SET permission=? WHERE chatId=? AND botId=?',
+          `UPDATE ${table} SET permission=? WHERE chatId=? AND botId=?`,
           p.permission ?? 'inherit',
           chatId,
           botId,
         )
         if (planIsPermission && !hasPlan && p.permission !== 'plan') {
           this.db.run(
-            'UPDATE composer_settings SET planMode=0 WHERE chatId=? AND botId=?',
+            `UPDATE ${table} SET planMode=0 WHERE chatId=? AND botId=?`,
             chatId,
             botId,
           )
@@ -172,11 +179,11 @@ export class ComposerSettings {
       if (hasPlan) {
         if (planIsPermission) {
           if (p.planMode || previous.permission === 'plan') {
-            this.db.run('UPDATE composer_settings SET permission=? WHERE chatId=? AND botId=?',
+            this.db.run(`UPDATE ${table} SET permission=? WHERE chatId=? AND botId=?`,
               p.planMode ? 'plan' : 'default', chatId, botId)
           }
         } else {
-          this.db.run('UPDATE composer_settings SET planMode=? WHERE chatId=? AND botId=?',
+          this.db.run(`UPDATE ${table} SET planMode=? WHERE chatId=? AND botId=?`,
             Number(p.planMode), chatId, botId)
         }
       }
@@ -338,8 +345,8 @@ export class ComposerSettings {
     )
     return { accountId, model, scope: model ? 'model' : 'account', windows, updatedAt }
   }
-  async refresh({ chatId, botId, draftModel }) {
-    const bot = chatId ? this.member(chatId, botId) : this.workspace.bot(botId)
+  async refresh({ chatId, botId, draftModel, draft }) {
+    const bot = chatId ? this.member(chatId, botId) : this.workspace.scopeActor({botId, draft})
     let account = this.db.account(bot.accountId)
     if (isSystemAccount(account)) account = await this.workspace.accounts.current(account)
     const adapter = this.workspace.adapters[account.provider]

@@ -1,3 +1,4 @@
+import { composerTable, forkContextTable } from './agent-sessions.mjs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { createChatWorktrees } from './chat-worktrees.mjs'
@@ -62,7 +63,7 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
   if (db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?', sourceId))
     throw new Error('请在智能体的原生终端中管理会话历史。')
   const cutoff = historicalCutoff(db, sourceId, throughMessageId)
-  const members = db.all('SELECT b.* FROM members m JOIN bots b ON b.id=m.botId WHERE m.chatId=? ORDER BY m.rowid', sourceId)
+  const members = workspace.conversationActors(sourceId)
   const keys = members.map(bot => sourceId + '/' + bot.id)
   if (keys.some(key => threadEdits.has(key)) || [...lanes.keys()].some(key => key.startsWith(sourceId + '/')))
     throw new Error('此会话正在处理任务，请稍后创建分支。')
@@ -71,7 +72,7 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
   const chatId = randomUUID()
   const nativeForks = new Map()
   let worktrees
-  const nativeHistoryOnly = source.kind === 'direct' &&
+  const nativeHistoryOnly = source.kind !== 'group' &&
     !db.get('SELECT 1 FROM messages WHERE chatId=? LIMIT 1', sourceId)
   for (const [index, bot] of members.entries()) threadEdits.set(keys[index], { chatId: sourceId, botId: bot.id, accountId: bot.accountId })
   try {
@@ -98,17 +99,18 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
       workspace.addMembers(chatId, members, sourceId)
       db.run('INSERT INTO chat_forks VALUES(?,?)', chatId, sourceId)
       inheritProject(db, sourceId, chatId, worktrees?.directories.get(members[0]?.id))
-      db.run(`INSERT INTO composer_settings(chatId,botId,model,effort,permission,planMode)
-        SELECT ?,botId,model,effort,permission,planMode FROM composer_settings WHERE chatId=?`, chatId, sourceId)
+      const settings = source.kind === 'agent' ? composerTable(members[0]) : 'composer_settings'
+      db.run(`INSERT INTO ${settings}(chatId,botId,model,effort,permission,planMode)
+        SELECT ?,botId,model,effort,permission,planMode FROM ${settings} WHERE chatId=?`, chatId, sourceId)
       const { messageIds, lastMessage } = copyTimeline(db, sourceId, chatId, nativeForks, cutoff)
       for (const bot of members) {
         const cwd = worktrees?.directories.get(bot.id) || workspace.chatDirectory(sourceId, bot)
         const branch = nativeForks.get(bot.id)
-        const inheritedSeed = db.get('SELECT seedMessageId FROM fork_member_context WHERE chatId=? AND botId=?',
+        const inheritedSeed = db.get(`SELECT seedMessageId FROM ${forkContextTable(bot)} WHERE chatId=? AND botId=?`,
           sourceId, bot.id)?.seedMessageId
         const seed = branch ? messageIds.get(inheritedSeed) ?? null : lastMessage
-        db.run('INSERT INTO fork_member_context(chatId,botId,cwd,seedMessageId) VALUES(?,?,?,?)',
-          chatId, bot.id, cwd, source.kind === 'direct' ? seed : null)
+        db.run(`INSERT INTO ${forkContextTable(bot)}(chatId,botId,cwd,seedMessageId) VALUES(?,?,?,?)`,
+          chatId, bot.id, cwd, source.kind !== 'group' ? seed : null)
         if (!branch) continue
         db.retainNativeAttachments(sourceId, chatId, bot.id)
         workspace.associateThread(chatId, bot.id, bot.accountId, branch.threadId, cwd)
@@ -131,7 +133,7 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
 // Providers without a native fork start a fresh session. Supply the frozen
 // direct-chat transcript on its first ordinary turn, bounded like group history.
 // Group members already receive their own budgeted public history via groupPrompt.
-export function directForkPrompt(db, attachmentsDirectory, chatId, throughId, prompt) {
+export function directForkPrompt(db, attachmentsDirectory, chatId, throughId, prompt, heading = '分支建立前的聊天记录（从旧到新）') {
   const budget = 24_000
   const rows = db.db.prepare(`WITH completed AS MATERIALIZED (
     SELECT id,messageId FROM tasks WHERE chatId=? AND status='done')
@@ -161,6 +163,6 @@ export function directForkPrompt(db, attachmentsDirectory, chatId, throughId, pr
     remaining = available - bytes.length
   }
   if (!blocks.length && !omitted) return prompt
-  return '分支建立前的聊天记录（从旧到新）\n' + (omitted ? '部分早期内容已省略。\n' : '') +
+  return heading + '\n' + (omitted ? '部分早期内容已省略。\n' : '') +
     blocks.reverse().join('\n\n') + '\n\n当前请求\n' + prompt
 }

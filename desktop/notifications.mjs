@@ -26,8 +26,9 @@ export function deliverNotification(workspace, type, detail) {
 
 export function notifyTask(workspace, taskId, status) {
   if (!workspace.showNotification) return
-  const row = workspace.db.get(`SELECT t.chatId,b.name AS bot,s.name AS scheduleName
-    FROM tasks t JOIN bots b ON b.id=t.botId
+  const row = workspace.db.get(`SELECT t.chatId,coalesce(b.name,m.name) AS bot,s.name AS scheduleName
+    FROM tasks t LEFT JOIN bots b ON b.id=t.botId
+    LEFT JOIN messages m ON m.taskId=t.id AND m.author='bot'
     LEFT JOIN schedule_runs r ON r.id=t.messageId
     LEFT JOIN schedules s ON s.id=r.scheduleId WHERE t.id=?`, taskId)
   if (!row) return

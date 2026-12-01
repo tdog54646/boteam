@@ -44,11 +44,17 @@ export async function withAcpTurn(task, options, onEvent, work) {
   signal?.throwIfAborted()
   const pool = chatId && bot?.id ? workspacePool(sessionLifetime) : null
   const key = (session) => JSON.stringify([chatId, bot.id, account.id || account.identity, session])
-  const saved = pool && threadId && pool.sessions.get(key(threadId))
+  let saved = pool && threadId && pool.sessions.get(key(threadId))
   const launchKey = JSON.stringify([account.bin, task.cwd, options.args])
-  if (saved && saved.launchKey !== launchKey)
-    throw new Error('此智能体将会话保存在进程内。更改启动命令或工作目录需要新建聊天。')
   if (saved?.busy) throw new Error('此智能体正在处理上一条消息。')
+  if (saved && saved.launchKey !== launchKey) {
+    if (!task.recoverSession) throw new Error('此智能体将会话保存在进程内。更改启动命令或工作目录需要新建聊天。')
+    pool.sessions.delete(key(threadId))
+    await saved.child.close()
+    signal?.throwIfAborted()
+    sessionLifetime?.throwIfAborted()
+    saved = null
+  }
   const child = saved?.child || openStructuredProcess(options)
   const lease = saved || { child, launchKey, chatId }
   if (!saved && pool) {

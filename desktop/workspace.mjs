@@ -1,3 +1,4 @@
+import { agentActor, composerTable, forkContextTable, goalTable } from './agent-sessions.mjs'
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { chatPermission, readAgentSettings, saveAgentSettings, surfacePermission } from './agent-settings.mjs'
 import { randomUUID } from 'node:crypto'
@@ -9,6 +10,8 @@ import { beginChatTitle, applyNativeTitle, suggestChatTitle } from './chat-title
 import { WorkspacePanel } from './workspace-panel.mjs'
 import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
+import { BotProfiles } from './bot-profiles.mjs'
+import { botFiles } from './bot-files.mjs'
 import { notificationSettings, setNotificationSetting, syncNotificationLanguage, notifyTask } from './notifications.mjs'
 import { Schedules } from './schedules.mjs'
 import { Accounts } from './accounts.mjs'
@@ -31,6 +34,7 @@ import { readAntigravityChildren } from './adapters/antigravity-subagents.mjs'
 import { agentActivity } from './adapters/chat-activity.mjs'
 import { draftProjectCwd, chatProjectCwd, configureNewChatProject, inheritProject, manageProject, projectDirectories, projectWorktrees } from './projects.mjs'
 
+const sessionActions = new Set(['send','composerActions','setComposerSettings','slashInfo','threadGoal','refreshQuota','forkChat','forkChatInWorktree'])
 const active = "('queued','running','approval')"
 const stamp = () => new Date().toISOString()
 function catalogKey(account) {
@@ -118,6 +122,7 @@ export class Workspace {
     this.closed = false
     this.schedules = new Schedules(this)
     this.channels = new Channels(this, { safeStorage: options.safeStorage, connectors: options.channelConnectors })
+    this.botProfiles = new BotProfiles(this)
     this.reviews = new GroupReviews(this)
     this.reviews.recover()
   }
@@ -128,6 +133,7 @@ export class Workspace {
     const permissionModes = Object.fromEntries(Object.entries(this.adapters)
       .map(([name, adapter]) => [name, adapter.permissionModes || ['default']]))
     const state = this.db.snapshot()
+    this.botProfiles.snapshot(state)
     state.groupReviews = this.db.all(`SELECT r.chatId,r.parentTaskId,c.taskId AS reviewTaskId,c.detachedSession,r.resumeTaskId,r.stopped,r.mode,
       p.botId AS writerId,t.botId AS reviewerId,t.status AS childStatus FROM group_reviews r
       JOIN group_review_children c ON c.delegationId=r.id
@@ -165,6 +171,7 @@ export class Workspace {
   }
   chatBot(id, settings = readAgentSettings(this.db)) {
     const bot = this.bot(id)
+    if (this.botProfiles.isPaused(id)) throw new Error('此 Bot 已暂停。')
     const {provider} = this.db.account(bot.accountId)
     if (settings.agents[provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
     if (agentsById[provider]?.chat === false) throw new Error('此智能体仅支持 CLI 终端。')
@@ -173,6 +180,20 @@ export class Workspace {
   members(ids) {
     if (!Array.isArray(ids) || !ids.length || ids.length > 100) throw new Error('请选择成员。')
     return [...new Set(ids)].map((id) => this.bot(id))
+  }
+  scopeActor({chatId, draft, botId}, allowArchived = false) {
+    if (chatId && draft) throw new Error('请选择草稿或已有会话。')
+    if (draft) requireDraftId(draft)
+    const provider = chatId ? this.db.get('SELECT provider FROM agent_sessions WHERE chatId=?',chatId)?.provider
+      : draft?.kind === 'agent' ? draft.provider
+      : !draft && typeof botId === 'string' && botId.startsWith('agent:') ? botId.slice(6) : null
+    if (provider != null) return agentActor(this.db, provider, botId, draft?.accountId)
+    return this.bot(botId, allowArchived)
+  }
+  conversationActors(chatId) {
+    const ordinary = this.db.get('SELECT provider FROM agent_sessions WHERE chatId=?', chatId)
+    return ordinary ? [agentActor(this.db, ordinary.provider)] : this.db.all(
+      'SELECT b.* FROM members m JOIN bots b ON b.id=m.botId WHERE m.chatId=? ORDER BY m.rowid', chatId)
   }
   async accountOperation(operation) {
     this.pendingAccounts.add(operation)
@@ -185,13 +206,14 @@ export class Workspace {
   chatDirectory(chatId, bot, draft) {
     if (draft) {
       requireDraftId(draft)
-      if (chatId || !Array.isArray(draft.members) || !draft.members.includes(bot.id))
+      if (chatId || (bot.ordinary ? draft.kind !== 'agent' || draft.provider !== bot.provider
+        : !Array.isArray(draft.members) || !draft.members.includes(bot.id)))
         throw new Error('该 Bot 不属于当前草稿。')
     }
     const thread = chatId && this.db.get('SELECT cwd FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
-    const fork = chatId && this.db.get('SELECT cwd FROM fork_member_context WHERE chatId=? AND botId=?', chatId, bot.id)
+    const fork = chatId && this.db.get(`SELECT cwd FROM ${forkContextTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
     const tree = chatId && memberWorktree(this.db, chatId, bot.id)
-    return thread?.cwd || (tree?.gitDir && tree.cwd) || fork?.cwd || (draft ? draftProjectCwd(this.db, draft) : chatProjectCwd(this.db,chatId)) || bot.cwd ||
+    return thread?.cwd || (tree?.gitDir && tree.cwd) || fork?.cwd || (chatId && !bot.ordinary && this.botProfiles.ownedDirectory(chatId, bot.id)) || (draft ? draftProjectCwd(this.db, draft) : chatProjectCwd(this.db,chatId)) || bot.cwd ||
       this.db.get("SELECT json_extract(info,'$.cwd') AS cwd FROM accounts WHERE id=?", bot.accountId)?.cwd ||
       join(this.root, 'workspaces', chatId || draft?.id || '.catalog')
   }
@@ -201,8 +223,7 @@ export class Workspace {
     const directories = new Map()
     const standalone = this.db.get('SELECT localProvider FROM agent_terminal_chats WHERE chatId=?',chatId)?.localProvider
     if (standalone) return [{botId:null,names:[agentsById[standalone]?.label || standalone],directory:chatProjectCwd(this.db,chatId) || join(this.root,'workspaces',chatId)}]
-    const members = this.db.all(`SELECT b.* FROM members m JOIN bots b ON b.id=m.botId
-      WHERE m.chatId=? ORDER BY m.rowid`, chatId)
+    const members = this.conversationActors(chatId)
     for (const bot of members) {
       const cwd = this.chatDirectory(chatId, bot)
       if (typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\0')) continue
@@ -213,6 +234,7 @@ export class Workspace {
     return [...directories.values()]
   }
   async ensureChatDirectory(chatId, bot, draft) {
+    if (!bot.ordinary && chatId && this.botProfiles.ownedDirectory(chatId,bot.id)) botFiles(this.root,bot.id)
     return this.ensureDirectory(this.chatDirectory(chatId, bot, draft), bot)
   }
   async ensureDirectory(cwd, bot) {
@@ -232,7 +254,8 @@ export class Workspace {
     throw new Error('原生工作目录已不存在，请恢复目录或新建会话。')
   }
   nativeContext({ chatId, botId, draft, settings: draftSettings, catalogProject }) {
-    const bot = chatId ? this.composer.member(chatId, botId) : this.bot(botId)
+    const bot = chatId ? this.composer.member(chatId, botId) : this.scopeActor({botId,draft})
+    botId = bot.id
     const account = this.db.account(bot.accountId)
     if (this.accounts.updating.has(account.id) || account.status !== 'ready')
       throw new Error(account.reason || '请先完成绑定账号的原生登录。')
@@ -250,7 +273,7 @@ export class Workspace {
     }
   }
   async nativeScope(p) {
-    const binding = this.db.account(this.bot(p.botId).accountId)
+    const binding = this.db.account(this.scopeActor(p).accountId)
     if (isSystemAccount(binding)) await this.accounts.current(binding)
     const scope = this.nativeContext(p)
     await this.ensureDirectory(scope.cwd, scope.bot)
@@ -267,7 +290,7 @@ export class Workspace {
       this.db.all('SELECT id FROM accounts').map(row => this.db.account(row.id))) }
   }
   async composerActions(p) {
-    const binding = this.db.account(this.bot(p.botId).accountId)
+    const binding = this.db.account(this.scopeActor(p).accountId)
     if (isSystemAccount(binding)) await this.accounts.current(binding)
     const scope = this.nativeContext(p)
     const adapter = this.adapters[scope.account.provider]
@@ -314,7 +337,7 @@ export class Workspace {
   }
   async slashInfo(p) {
     const name = slashName(p.name)
-    const accountId = this.bot(p.botId).accountId
+    const accountId = this.scopeActor(p).accountId
     const revision = this.bindingRevisions.get(accountId)
     const scope = await this.nativeScope(p)
     const adapter = this.adapters[scope.account.provider]
@@ -344,14 +367,14 @@ export class Workspace {
         this.lifetime.signal.throwIfAborted()
         if (result.threadId === scope.threadId) throw new Error('原生工具未返回独立的分支线程。')
         this.db.transaction(() => {
-          this.db.run('INSERT INTO chats VALUES(?,?,?,?)', id, 'direct', bot.name + ' · 分支', stamp())
+          this.db.run('INSERT INTO chats VALUES(?,?,?,?)', id, bot.ordinary ? 'agent' : 'direct', bot.name + ' · 分支', stamp())
           this.addMembers(id, [bot], chatId)
           this.associateThread(id, botId, bot.accountId, result.threadId, scope.cwd)
           this.db.run('INSERT INTO chat_forks VALUES(?,?)', id, chatId)
           inheritProject(this.db, chatId, id, scope.cwd)
           this.db.retainNativeAttachments(chatId, id, botId)
-          this.db.run(`INSERT INTO composer_settings(chatId,botId,model,effort,permission,planMode)
-            SELECT ?,botId,model,effort,permission,planMode FROM composer_settings WHERE chatId=? AND botId=?`,
+          this.db.run(`INSERT INTO ${composerTable(bot)}(chatId,botId,model,effort,permission,planMode)
+            SELECT ?,botId,model,effort,permission,planMode FROM ${composerTable(bot)} WHERE chatId=? AND botId=?`,
             id, chatId, botId)
         })
       } catch (error) {
@@ -370,7 +393,9 @@ export class Workspace {
   }
   async prepareSlash(p, draft) {
     if (p.replyToMessageId != null) throw new Error('原生命令不能携带群消息引用。')
-    const { slash, chatId, recipients } = p
+    const { slash, chatId } = p
+    const recipients = p.recipients ?? (draft?.kind === 'agent' || (chatId && this.db.get('SELECT 1 FROM agent_sessions WHERE chatId=?',chatId))
+      ? [this.scopeActor({chatId,draft}).id] : null)
     const name = slashName(slash?.name)
     if ((!chatId && !draft) || !Array.isArray(recipients) || recipients.length !== 1 || recipients[0] !== slash.botId)
       throw new Error('快捷命令每次只能发送给所选成员。')
@@ -397,6 +422,7 @@ export class Workspace {
   async threadGoal({ chatId, botId, action, objective, status = 'active', replyToMessageId }) {
     if (replyToMessageId != null) throw new Error('原生目标不能携带群消息引用。')
     const bot = this.composer.member(chatId, botId)
+    botId = bot.id
     const account = this.db.account(bot.accountId)
     const adapter = this.adapters[account.provider]
     if (!adapter.threadGoal) throw new Error('此原生工具未提供会话目标。')
@@ -405,9 +431,9 @@ export class Workspace {
     if (action === 'set') objective = required(objective, 12000)
     const key = chatId + '/' + botId
     const currentThread = this.db.get('SELECT threadId FROM threads WHERE chatId=? AND botId=?', chatId, botId)
-    const pending = this.db.get('SELECT objective FROM pending_chat_goals WHERE chatId=? AND botId=?', chatId, botId)
+    const pending = this.db.get(`SELECT objective FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, botId)
     const forgetPending = () => {
-      if (pending) this.db.run('DELETE FROM pending_chat_goals WHERE chatId=? AND botId=?', chatId, botId)
+      if (pending) this.db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, botId)
     }
     if (pending && action === 'get')
       return { threadId: currentThread?.threadId ?? null, goal: { ...pending, status: 'paused' } }
@@ -506,38 +532,52 @@ export class Workspace {
     return options
   }
   async saveBot(p, editing) {
-    // TODO: add an explicit API-key Bot account type here in a future release.
     const prev = editing ? this.bot(p.id) : null
-    const account = this.db.account(prev?.accountId ?? p.accountId)
-    const name = required(p.name)
-    const cwd = directory(editing ? p.cwd : p.cwd || account.cwd)
-    const model = p.model ?? prev?.model ?? ''
-    const effort = p.effort ?? prev?.effort ?? ''
+    const accountId = p.provider !== undefined ? await this.botProfiles.accountFor(p.provider) : p.accountId ?? prev?.accountId
+    const account = this.db.account(accountId)
+    const changed = prev && accountId !== prev.accountId
+    if ((!prev || changed) && (agentsById[account.provider]?.chat === false ||
+        readAgentSettings(this.db).agents[account.provider]?.enabled === false))
+      throw new Error('请选择已启用且支持聊天的智能体。')
+    const name = required(p.name ?? prev?.name)
+    const id = prev?.id ?? randomUUID()
+    const cwd = directory(p.cwd ?? prev?.cwd ?? account.cwd)
+    const model = p.model ?? (changed ? '' : prev?.model) ?? ''
+    const effort = p.effort ?? (changed ? '' : prev?.effort) ?? ''
     if (typeof model !== 'string' || typeof effort !== 'string')
       throw new Error('请选择原生工具列出的模型和思考强度。')
-    if ((model || effort) && (!prev || model !== prev.model || effort !== prev.effort)) {
+    if ((model || effort) && (!prev || changed || model !== prev.model || effort !== prev.effort)) {
       const catalog = await this.botOptions(account.id)
       validateSelection(catalog, model, effort)
     }
-    const id = prev?.id ?? randomUUID()
-    if (prev) {
-      this.bot(id)
-      this.db.run(
-        'UPDATE bots SET name=?,cwd=?,model=?,effort=? WHERE id=?',
-        name, cwd, model, effort, id,
-      )
-    } else {
-      this.db.account(account.id)
-      this.db.run(
-        'INSERT INTO bots(id,accountId,name,cwd,model,effort) VALUES(?,?,?,?,?,?)',
-        id, account.id, name, cwd, model, effort,
-      )
-    }
+    if (editing && this.bot(id).accountId !== prev.accountId) throw new Error('Bot 智能体已在其他窗口更改，请重试。')
+    this.db.account(account.id)
+    this.db.transaction(() => {
+      if (prev) {
+        if (changed) this.botProfiles.replaceBinding(id,account.id)
+        this.db.run('UPDATE bots SET accountId=?,name=?,cwd=?,model=?,effort=? WHERE id=?',account.id,name,cwd,model,effort,id)
+        this.db.run('UPDATE chats SET name=? WHERE id=(SELECT homeChatId FROM bot_profiles WHERE botId=?)',name,id)
+      } else {
+        this.db.run('INSERT INTO bots(id,accountId,name,cwd,model,effort) VALUES(?,?,?,?,?,?)',id,account.id,name,cwd,model,effort)
+        this.botProfiles.row(id)
+        if (p.provider !== undefined || p.access !== undefined || p.connectors !== undefined)
+          this.botProfiles.configure({id,access:p.access ?? {mode:'owner',members:[]},connectors:p.connectors ?? []})
+        botFiles(this.root,id)
+      }
+    })
     this.notify()
     return id
   }
   async handle(method, p = {}, context = {}) {
     if (this.closed) throw new Error('工作台已关闭。')
+    if (sessionActions.has(method) && typeof p.chatId === 'string') {
+      const missing = this.db.get(`SELECT s.provider FROM agent_sessions s
+        LEFT JOIN accounts a ON a.provider=s.provider AND a.identity='native:' || s.provider
+        WHERE s.chatId=? AND a.id IS NULL AND NOT EXISTS(SELECT 1 FROM agent_terminal_chats t WHERE t.chatId=s.chatId)`, p.chatId)
+      if (missing) await this.accountOperation(this.agentLaunchAccount(missing.provider))
+    }
+    if (['botHome','botSideChat','botFiles','botSaveFiles','botConfigure','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem'].includes(method))
+      return this.botProfiles.handle(method,p)
     if (typeof method === 'string' && method.startsWith('panel')) return this.accountOperation(this.panel.handle(method, p, context.terminals))
     if (typeof method === 'string' && method.startsWith('schedule:')) return this.accountOperation(this.schedules.handle(method, p))
     switch (method) {
@@ -568,10 +608,11 @@ export class Workspace {
       case 'createLocalAgentTerminal': {
         const agent = agentsById[p.provider]
         const settings = readAgentSettings(this.db)
-        if (!agent || settings.agents[agent.id]?.enabled === false) throw new Error('请选择已启用的智能体。')
+        if (!Object.hasOwn(agentsById,p.provider) || settings.agents[agent.id]?.enabled === false) throw new Error('请选择已启用的智能体。')
         const id = randomUUID()
         this.db.transaction(() => {
-          this.db.run('INSERT INTO chats VALUES(?,?,?,?)',id,'direct',agent.label,stamp())
+          this.db.run('INSERT INTO chats VALUES(?,?,?,?)',id,'agent',agent.label,stamp())
+          this.db.run('INSERT INTO agent_sessions VALUES(?,?)',id,agent.id)
           this.db.run('INSERT INTO agent_terminal_chats(chatId,permission,localProvider) VALUES(?,?,?)',
             id,surfacePermission(agent,settings,'terminal'),agent.id)
           configureNewChatProject(this.db,id,p)
@@ -581,8 +622,8 @@ export class Workspace {
       }
       case 'agentLaunchAccount':
         return this.accountOperation(this.agentLaunchAccount(p.provider))
-      case 'agentLaunchBot':
-        return this.accountOperation(this.agentLaunchBot(p.provider))
+      case 'createAgentChat':
+        return this.accountOperation(this.createAgentChat(p))
       case 'snapshot':
         return this.snapshot()
       case 'profileStats':
@@ -675,7 +716,7 @@ export class Workspace {
         this.db.run('UPDATE bots SET archived=1 WHERE id=?', p.id)
         break
       case 'createChat':
-        return this.createChat(p)
+        return p.kind === 'agent' ? this.accountOperation(this.createAgentChat(p)) : this.createChat(p)
       case 'createProject':
       case 'updateProject':
       case 'setProjectPinned':
@@ -717,6 +758,12 @@ export class Workspace {
           )
           this.db.run('DELETE FROM members WHERE chatId=?', p.id)
           this.addMembers(p.id, members)
+          const replyMode = this.botProfiles.groupMode(p.id)
+          if (replyMode) {
+            if (members.length > 32) throw new Error('每组最多 32 个 Bot。')
+            const kept = replyMode.kind !== 'bot' || members.some(bot => bot.id === replyMode.botId)
+            this.botProfiles.editGroup({id:p.id,replyMode:p.replyMode ?? (kept ? replyMode : {kind:'mentions'})})
+          }
         })
         break
       }
@@ -738,7 +785,8 @@ export class Workspace {
   addMembers(chatId, bots, sourceChatId) {
     const settings = readAgentSettings(this.db)
     for (const bot of bots) {
-      this.db.run('INSERT INTO members VALUES(?,?)', chatId, bot.id)
+      if (bot.ordinary) this.db.run('INSERT INTO agent_sessions VALUES(?,?)',chatId,bot.provider)
+      else this.db.run('INSERT INTO members VALUES(?,?)', chatId, bot.id)
       const permission = sourceChatId
         ? this.db.get('SELECT permission FROM chat_agent_permissions WHERE chatId=? AND botId=?', sourceChatId, bot.id)?.permission || 'default'
         : this.agentPermission(this.db.account(bot.accountId).provider, settings)
@@ -750,12 +798,11 @@ export class Workspace {
     if (readAgentSettings(this.db).agents[provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
     return this.accounts.systemDefault(provider)
   }
-  async agentLaunchBot(provider) {
-    const accountId = await this.agentLaunchAccount(provider)
-    return this.accounts.serialize(async () => {
-      const bot = this.db.get('SELECT id FROM bots WHERE accountId=? AND archived=0 ORDER BY rowid LIMIT 1',accountId)
-      return bot?.id || this.saveBot({accountId, name:agentsById[provider].label}, false)
-    })
+  async createAgentChat(p) {
+    if (p.members?.length || p.terminal || !Object.hasOwn(agentsById,p.provider) || !agentsById[p.provider].chat)
+      throw new Error('请选择支持聊天的智能体，其他智能体可在 CLI 终端打开。')
+    const accountId = await this.agentLaunchAccount(p.provider)
+    return this.createChat({...p, kind:'agent', accountId})
   }
   createChat(p) {
     const id = randomUUID()
@@ -764,6 +811,17 @@ export class Workspace {
     return id
   }
   insertChat(id, p) {
+    if (p.kind === 'agent') {
+      const actor = agentActor(this.db, p.provider, null, p.accountId)
+      if (!actor.accountId || !agentsById[p.provider].chat || p.members?.length || p.terminal)
+        throw new Error('请选择支持普通聊天的本机智能体。')
+      if (readAgentSettings(this.db).agents[p.provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
+      this.db.run('INSERT INTO chats VALUES(?,?,?,?)', id,'agent',actor.name,stamp())
+      this.addMembers(id,[actor])
+      configureNewChatProject(this.db,id,p)
+      this.db.run('INSERT INTO chat_title_requests(chatId) VALUES(?)',id)
+      return
+    }
     const bots = this.members(p.members)
     if (!['direct', 'group'].includes(p.kind) || (p.kind === 'direct' && bots.length !== 1))
       throw new Error('请选择有效的会话成员。')
@@ -800,8 +858,15 @@ export class Workspace {
     const committed = () => this.db.get("SELECT id FROM messages WHERE chatId=? AND id=? AND author='user'", chatId, chatId)
     const result = { chatId, messageId: chatId }
     if (committed()) return result
-    const bots = this.members(draft.members)
-    if (!['direct', 'group'].includes(draft.kind) || (draft.kind === 'direct' && bots.length !== 1))
+    let bots
+    if (draft.kind === 'agent') {
+      if (!Object.hasOwn(agentsById,draft.provider) || !agentsById[draft.provider].chat || draft.members?.length)
+        throw new Error('请选择支持普通聊天的本机智能体。')
+      await this.agentLaunchAccount(draft.provider)
+      bots = [this.scopeActor({draft})]
+      if (p.recipients == null) p = {...p,recipients:[bots[0].id]}
+    } else bots = this.members(draft.members)
+    if (!['direct', 'group','agent'].includes(draft.kind) || (draft.kind === 'direct' && bots.length !== 1))
       throw new Error('请选择有效的会话成员。')
     const bindings = await Promise.all(bots.map(async bot => catalogKey(await this.accounts.current(this.db.account(bot.accountId)))))
     for (const values of [settings, pausedGoals]) {
@@ -822,7 +887,7 @@ export class Workspace {
       if (Object.hasOwn(pausedGoals, bot.id)) {
         if (!this.accounts.adapter(this.db.account(bot.accountId).provider).threadGoal)
           throw new Error('此原生工具未提供会话目标。')
-        goals.push([bot.id, required(pausedGoals[bot.id], 12000)])
+        goals.push([bot, required(pausedGoals[bot.id], 12000)])
       }
     }
     let submission = { ...p, chatId }, slash, objective
@@ -848,8 +913,8 @@ export class Workspace {
     const scope = draft.legacyHome === true && draft.kind === 'direct' ? 'home:' + bots[0].id : 'draft:' + chatId
     this.send(submission, objective, slash, { draft, scope, apply: () => {
       for (const save of saves) save(chatId)
-      for (const [botId, goal] of goals)
-        this.db.run('INSERT INTO pending_chat_goals VALUES(?,?,?)', chatId, botId, goal)
+      for (const [actor, goal] of goals)
+        this.db.run(`INSERT INTO ${goalTable(actor)} VALUES(?,?,?)`, chatId, actor.id, goal)
     } })
     return result
   }
@@ -879,15 +944,25 @@ export class Workspace {
       throw new Error('请先恢复已归档的聊天，再发送消息。')
     if (!Array.isArray(attachmentIds)) throw new Error('附件列表无效。')
     if (this.db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?',chatId)) throw new Error('请在智能体终端中输入消息。')
-    const bots = this.members(recipients)
-    const agentSettings = readAgentSettings(this.db)
-    for (const bot of bots) this.chatBot(bot.id,agentSettings)
+    const session = this.db.get('SELECT provider FROM agent_sessions WHERE chatId=?',chatId)
+    let bots
+    if (session) {
+      const actor = agentActor(this.db,session.provider)
+      if (recipients != null && (!Array.isArray(recipients) || recipients.length !== 1 || recipients[0] !== actor.id))
+        throw new Error('接收人必须属于当前会话。')
+      if (readAgentSettings(this.db).agents[session.provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
+      bots = [actor]
+    } else {
+      bots = this.botProfiles.groupRecipients(chatId,recipients) ?? this.members(recipients)
+      const agentSettings = readAgentSettings(this.db)
+      for (const bot of bots) this.chatBot(bot.id,agentSettings)
+    }
     if (!nativeActions || typeof nativeActions !== 'object' || Array.isArray(nativeActions) ||
         Object.keys(nativeActions).some(id => !bots.some(bot => bot.id === id)))
       throw new Error('请将所选扩展发给对应的成员。')
     const extensionIdsByBot = new Map()
     for (const bot of bots) {
-      if (!this.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?', chatId, bot.id))
+      if (!bot.ordinary && !this.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?', chatId, bot.id))
         throw new Error('接收人必须属于当前会话。')
       if (this.accounts.updating?.has(bot.accountId))
         throw new Error('账号正在更新，请在更新完成后重试。')
@@ -904,7 +979,7 @@ export class Workspace {
         extensionIdsByBot.set(bot.id, ids.slice())
       }
     }
-    const hasContent = attachmentIds.length || bots.every(bot => extensionIdsByBot.get(bot.id)?.length)
+    const hasContent = attachmentIds.length || bots.length > 0 && bots.every(bot => extensionIdsByBot.get(bot.id)?.length)
     const message = hasContent && text === '' ? '' : required(text, 200_000)
     if (expectedProjectCwd !== undefined && expectedProjectCwd !== chatProjectCwd(this.db,chatId))
       throw new Error('聊天工作目录已在其他窗口更改，请确认后重新发送。')
@@ -935,7 +1010,7 @@ export class Workspace {
     }) : null
     if (first?.scope.startsWith('draft:'))
       this.db.run('UPDATE attachments SET scope=? WHERE scope=? AND messageId IS NULL', chatId, first.scope)
-    const titleDescription = !delivery && !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
+    const titleDescription = bots.length > 0 && !delivery && !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
     const prompt = [slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
     this.db.run('UPDATE chats SET updatedAt=? WHERE id=?', now, chatId)
     const tasks = bots.map((bot) => {
@@ -1153,7 +1228,26 @@ export class Workspace {
       origin?.checkPermission()
       let nativeThreadId = thread?.threadId ?? null
       const seed = !goalObjective && !slashCommand && !publishReview && groupCutoff == null &&
-        this.db.get('SELECT seedMessageId FROM fork_member_context WHERE chatId=? AND botId=?', chatId, bot.id)?.seedMessageId
+        this.db.get(`SELECT seedMessageId FROM ${forkContextTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)?.seedMessageId
+      const priorReply = () => this.db.get(`SELECT m.id FROM messages m JOIN tasks t ON m.taskId=t.id
+        WHERE m.chatId=? AND t.status='done' AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
+        ORDER BY m.rowid DESC LIMIT 1`,chatId,messageId)?.id
+      const withHistory = through => directForkPrompt(this.db,this.attachments.dir,chatId,through,prompt,'此前的聊天记录（从旧到新）')
+      const recoverSession = bot.ordinary && thread && !goalObjective && !slashCommand ? newId => {
+        controller.signal.throwIfAborted()
+        const through = priorReply()
+        if (!through && this.db.get('SELECT 1 FROM chat_forks WHERE chatId=?',chatId))
+          throw new Error('此原生分支的进程已退出，当前没有可用于恢复的本地聊天记录。')
+        const restored = through ? withHistory(through) : prompt
+        if (!this.db.run(`UPDATE threads SET threadId=? WHERE chatId=? AND botId=? AND accountId=? AND threadId=?`,
+          newId,chatId,bot.id,account.id,thread.threadId).changes) throw new Error('原生会话关联已更改。')
+        this.event(id,through ? '已从本地聊天记录恢复上下文。' : '已重新启动本机智能体。')
+        return restored
+      } : undefined
+      if (bot.ordinary && !thread && !seed && !slashCommand && !goalObjective) {
+        const previous = priorReply()
+        if (previous) prompt = withHistory(previous)
+      }
       if (seed) prompt = directForkPrompt(this.db, this.attachments.dir, chatId, seed, prompt)
       if (groupCutoff != null) {
         prompt = groupPrompt(this.db, {
@@ -1167,6 +1261,10 @@ export class Workspace {
       state.nativeActive = true
       // Recovery can safely replay an interrupted preflight until this point.
       this.db.run('UPDATE tasks SET startedAt=? WHERE id=?',stamp(),id)
+      if (!bot.ordinary) {
+        if (this.botProfiles.isPaused(bot.id)) throw new Error('此 Bot 已暂停。')
+        prompt = this.botProfiles.runPrompt(bot,chatId,prompt)
+      }
       await this.adapters[account.provider].run({
         reviewDelegation,
         account,
@@ -1186,6 +1284,7 @@ export class Workspace {
           this.db.get('SELECT 1 FROM chat_title_requests WHERE chatId=? AND messageId=? AND botId=?',
             chatId, messageId, bot.id) && titleDescription : undefined,
         ...this.protections(account, permission),
+        recoverSession,
         sessionLifetime: separateSession ? undefined : this.lifetime.signal,
         signal: controller.signal,
         emit: (event) => {
@@ -1213,7 +1312,7 @@ export class Workspace {
                 break
               case 'goal':
                 if (goalObjective && event.value?.objective === goalObjective)
-                  this.db.run('DELETE FROM pending_chat_goals WHERE chatId=? AND botId=?', chatId, bot.id)
+                  this.db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
                 if (event.value?.status) this.event(id, '原生目标 · ' + event.value.status)
                 break
               case 'text': {
@@ -1278,9 +1377,9 @@ export class Workspace {
           this.db.run('UPDATE messages SET text=?,segments=?,nativeThreadId=? WHERE id=?', text, savedSegments, publish ? nativeThreadId : null, replyId)
           this.db.run("UPDATE tasks SET status='done',approval=NULL,completedAt=? WHERE id=?", stamp(), id)
           if (goalObjective)
-            this.db.run('DELETE FROM pending_chat_goals WHERE chatId=? AND botId=?', chatId, bot.id)
+            this.db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
           if (seed && nativeThreadId)
-            this.db.run('UPDATE fork_member_context SET seedMessageId=NULL WHERE chatId=? AND botId=?', chatId, bot.id)
+            this.db.run(`UPDATE ${forkContextTable(bot)} SET seedMessageId=NULL WHERE chatId=? AND botId=?`, chatId, bot.id)
           if (publish) this.db.publishGroupMessage(chatId, replyId)
           if (groupCutoff != null && nativeThreadId && !separateSession) {
             this.db.run(`INSERT INTO group_delivery(chatId,botId,threadId,throughSeq) VALUES(?,?,?,?)
@@ -1543,6 +1642,7 @@ export class Workspace {
     for (const release of this.reviews.heldCheckouts.values()) release()
     this.reviews.heldCheckouts.clear()
     this.schedules.close()
+    this.botProfiles.maintenance.close()
     this.channels.close()
     this.panel.terminals.close()
     const idleSessions = closeWorkspaceAcpSessions(this.lifetime.signal)

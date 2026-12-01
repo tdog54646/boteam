@@ -17,7 +17,8 @@ const supportedTables = new Set((
   'members messages tasks subagent_entries threads group_delivery composer_settings context_usage token_metrics ' +
   'pending_chat_goals quota_usage attachments attachment_folders fork_attachments fork_member_context ' +
   'chat_title_requests native_fork_attachments schedules schedule_runs channel_chats channel_deliveries channel_events ' +
-  'bot_permission_defaults project_permission_defaults'
+  'bot_permission_defaults project_permission_defaults bot_profiles bot_groups bot_items bot_side_chats chat_agent_permissions agent_terminal_chats ' +
+  'agent_sessions agent_composer_settings agent_pending_goals agent_fork_context'
 ).split(' '))
 const allowedSetting = key => ['onboarded', 'scheduleLocalZone'].includes(key) || /^notification\./.test(key)
 const sqlName = name => '"' + name.replaceAll('"','""') + '"'
@@ -227,7 +228,10 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
     const row = JSON.parse(cells)
     if (!row || typeof row !== 'object' || Array.isArray(row)) throw corrupt()
     for (const key of ['id','botId','chatId','accountId','attachmentId','messageId','projectId','sourceChatId']) {
-      if (row[key] != null && (!safeIdentifier(row[key]))) throw corrupt()
+      if (row[key] == null || safeIdentifier(row[key])) continue
+      // Provider actor IDs are database keys and never used as filesystem components.
+      if (key === 'botId' && typeof row[key] === 'string' && /^agent:[a-z0-9-]+$/.test(row[key])) continue
+      throw corrupt()
     }
     if (name === 'accounts') row.info = localBindings.get(row.provider,row.identity)?.info || safeAccount(row.info, row.provider, row.identity)
     if (name === 'settings' && !allowedSetting(row.key)) throw corrupt()

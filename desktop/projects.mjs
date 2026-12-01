@@ -4,7 +4,7 @@ import { basename, isAbsolute, relative, sep } from 'node:path'
 import { listGitWorktrees } from './panel-git.mjs'
 import { protectedNativePaths } from './codex-permissions.mjs'
 import { redact } from './native.mjs'
-import { insertSection, requireSection, requireIdleChats } from './chat-management.mjs'
+import { closeArchivedTerminal, insertSection, requireSection, requireIdleChats } from './chat-management.mjs'
 
 function canonicalFolder(path) {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0'))
@@ -216,7 +216,7 @@ export function manageProject(workspace, method, p) {
       return sectionId
     }
     case 'archiveProjectChats': {
-      const count = db.transaction(() => {
+      const archived = db.transaction(() => {
         requireProject(db, p.projectId)
         const ids = db.all(`SELECT p.chatId FROM chat_projects p LEFT JOIN chat_organization o ON o.chatId=p.chatId
           WHERE p.projectId=? AND coalesce(o.archived,0)=0`,p.projectId).map(row => row.chatId)
@@ -226,15 +226,16 @@ export function manageProject(workspace, method, p) {
           const confirmed = new Set(p.expectedChatIds)
           if (ids.some(id => !confirmed.has(id))) throw new Error('项目聊天已在其他窗口修改，请重新确认归档。')
         }
-        if (!ids.length) return 0
+        if (!ids.length) return ids
         requireIdleChats(workspace, ids)
         db.run(`INSERT INTO chat_organization(chatId,archived)
           SELECT value,1 FROM json_each(?) WHERE true
           ON CONFLICT(chatId) DO UPDATE SET archived=1`, JSON.stringify(ids))
-        return ids.length
+        return ids
       })
-      if (count) workspace.notify()
-      return count
+      for (const id of archived) closeArchivedTerminal(workspace,id)
+      if (archived.length) workspace.notify()
+      return archived.length
     }
     case 'updateProject': {
       db.transaction(() => {

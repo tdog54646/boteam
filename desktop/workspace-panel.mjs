@@ -129,9 +129,11 @@ export class WorkspacePanel {
     }
     const managed = join(app.root, 'workspaces')
     let cwd
-    const standalone = chatId && !botId && app.db.get('SELECT localProvider FROM agent_terminal_chats WHERE chatId=?',chatId)?.localProvider
-    if (standalone) cwd = chatProjectCwd(app.db,chatId) || join(managed,chatId)
-    else if (chatId) {
+    if (chatId && app.db.get('SELECT 1 FROM agent_sessions WHERE chatId=?',chatId)) {
+      const actor = app.scopeActor({chatId,botId})
+      return realpath(await app.ensureChatDirectory(chatId,actor))
+    }
+    if (chatId) {
       if (!app.db.get('SELECT 1 FROM chats WHERE id=?', chatId)) throw new Error('会话已不存在。')
       botId ||= app.db.get(`SELECT m.botId FROM members m JOIN bots b ON b.id=m.botId
         WHERE m.chatId=? ORDER BY b.archived,m.rowid LIMIT 1`, chatId)?.botId
@@ -139,7 +141,7 @@ export class WorkspacePanel {
         throw new Error('该 Bot 不属于当前会话。')
       return realpath(await app.ensureChatDirectory(chatId, app.bot(botId, true)))
     } else if (draft) {
-      const bot = app.bot(botId || draft.members?.[0])
+      const bot = app.scopeActor({botId:botId || draft.members?.[0],draft})
       return realpath(await app.ensureChatDirectory(null, bot, draft))
     } else if (botId) {
       const bot = app.bot(botId)
@@ -153,7 +155,11 @@ export class WorkspacePanel {
 
   async handle(method, p, terminals = this.terminals) {
     const scopeId = p.chatId || p.draft?.id
-    const scope = JSON.stringify([scopeId || '', p.botId || '', p.fileTaskId || ''])
+    const provider = p.chatId ? this.workspace.db.get('SELECT provider FROM agent_sessions WHERE chatId=?',p.chatId)?.provider
+      : p.draft?.kind === 'agent' ? p.draft.provider : null
+    const actorId = provider ? 'agent:' + provider : p.botId
+    if (p.botId != null && actorId !== p.botId) throw new Error('所选智能体不属于当前会话。')
+    const scope = JSON.stringify([scopeId || '', actorId || '', p.fileTaskId || ''])
     if (['panelTerminalRead', 'panelTerminalInput', 'panelTerminalInterrupt', 'panelTerminalStop', 'panelTerminalResize', 'panelTerminalClose'].includes(method))
       return terminals.handle(method, scope, p)
     const initialCwd = this.projectCwd(p)
@@ -205,7 +211,7 @@ export class WorkspacePanel {
       case 'panelTerminalStart': {
         const program = method === 'panelAgentStart'
           ? await agentTerminalCommand(this.workspace,p.chatId,p.botId) : null
-        if (method === 'panelAgentStart' && (this.workspace.closed || p.botId && this.workspace.bot(p.botId).archived ||
+        if (method === 'panelAgentStart' && (this.workspace.closed || p.botId && this.workspace.scopeActor(p,true).archived ||
           this.workspace.db.get('SELECT 1 FROM chat_organization WHERE chatId=? AND archived=1', p.chatId)))
           throw new Error('智能体终端已关闭。')
         if (p.chatId && !this.workspace.db.get('SELECT 1 FROM chats WHERE id=?', p.chatId))

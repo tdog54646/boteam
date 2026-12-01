@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { Workspace } from '../desktop/workspace.mjs'
+import { geminiQuotaWindows } from '../desktop/antigravity-quota.mjs'
 
 async function fixture(t, adapter) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-composer-'))
@@ -480,9 +481,10 @@ test('draft command discovery uses validated member settings and separates draft
   await read({ chatId: dm })
   app.associateThread(dm, bot, 'a', 'native-session', app.root)
   await read({ chatId: dm })
+  const initialMode = process.platform === 'darwin' ? 'full' : 'default'
   assert.deepEqual(seen.map(s => [s.bot.model, s.bot.effort, s.permission, s.threadId]), [
-    ['fast', 'low', 'read-only', null], ['fast', 'low', 'read-only', null], ['', '', 'default', null],
-    ['', '', 'default', null], ['', '', 'default', 'native-session'],
+    ['fast', 'low', 'read-only', null], ['fast', 'low', 'read-only', null], ['', '', initialMode, null],
+    ['', '', initialMode, null], ['', '', initialMode, 'native-session'],
   ])
   assert.notEqual(seen[0].cwd, seen[1].cwd)
   assert.deepEqual(app.snapshot().nativeThreads.map(row => row.threadId), ['native-session'])
@@ -580,9 +582,39 @@ test('usage settings refresh an account without a bot and share quota state with
   app.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
     'unbound', 'codex', 'other', JSON.stringify({ status: 'ready' }))
   const result = await app.handle('settingsAccountQuota', { accountId: 'unbound' })
+  assert.deepEqual(await app.handle('settingsAccountQuota', { accountId: 'unbound', force: false }), result)
   assert.deepEqual(seen, [['unbound', '']])
   assert.equal(result.windows[0].remainingPercent, 42)
   assert.deepEqual(app.snapshot().quotas, [result])
+})
+
+test('a sidebar Gemini lookup has a distinct cache and retains native family information for opaque IDs', async t => {
+  const { app } = await fixture(t, {})
+  const calls = []
+  app.adapters.antigravity = { async quota({ model, modelFamily }) {
+    calls.push([model, modelFamily])
+    return modelFamily ? { scope: 'model', model: 'native-7', windows: [
+      { minutes: 300, remainingPercent: 81, modelFamily: 'gemini' },
+    ] } : { scope: 'model', model, windows: [{ minutes: 300, remainingPercent: 12 }] }
+  } }
+  const accountId = 'agy'
+  app.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
+    accountId, 'antigravity', 'google:fixture', JSON.stringify({ status: 'ready', model: 'claude' }))
+  const query = params => app.handle('settingsAccountQuota', { accountId, force: false, ...params })
+  assert.equal((await query({})).model, 'claude')
+  assert.equal((await query({ modelFamily:'gemini' })).model, 'native-7')
+  await query({ modelFamily:'gemini' })
+  await query({ model:'claude' })
+  assert.deepEqual(calls, [['claude', undefined], ['claude', 'gemini']])
+  assert.deepEqual(app.snapshot().quotas.filter(q => geminiQuotaWindows(q).length).map(q => q.model), ['native-7'])
+})
+
+test('Gemini quotas recognize historical model and group names without mixing incompatible windows', () => {
+  const shared = { group:'Gemini Models' }, foreign = { group:'Third Party Models' }
+  assert.deepEqual(geminiQuotaWindows({ model:'opaque', windows:[shared, foreign] }), [shared])
+  assert.deepEqual(geminiQuotaWindows({ model:'model_gemini_pro', windows:[{}, { group:'Claude Models' }] }), [{}])
+  assert.deepEqual(geminiQuotaWindows({ model:'claude-sonnet', windows:[shared] }), [])
+  assert.deepEqual(geminiQuotaWindows({ scope:'account', windows:[shared] }), [])
 })
 
 test('project and bot permission defaults reach draft and chat scopes without replacing explicit chat choices', async t => {

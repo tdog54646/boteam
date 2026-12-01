@@ -70,13 +70,13 @@ export function structuredCliLaunch(id, permission, { account, threadId, bot = {
   return { args, env }
 }
 
-function sessionIdentity(task, sessionId) {
+function sessionIdentity(task, sessionId, recover = false) {
   if (
     typeof sessionId !== 'string' ||
     !sessionId ||
     sessionId.length > 512 ||
     /[\x00-\x1f]/.test(sessionId) ||
-    (task.threadId && task.threadId !== sessionId)
+    (task.threadId && task.threadId !== sessionId && !recover)
   )
     throw new Error('原生智能体返回了不匹配的会话。')
   task.emit({
@@ -84,7 +84,9 @@ function sessionIdentity(task, sessionId) {
     value: agentsById[task.account.provider].label + ' · 本机 CLI',
     key: task.account.identity,
   })
+  const prompt = recover ? task.recoverSession(sessionId) : task.prompt
   task.emit({ type: 'session', value: sessionId })
+  return prompt
 }
 
 function acpUpdate(task, update, tools) {
@@ -226,8 +228,9 @@ async function runAcp(task, launch, permission) {
           }
           params.mcpServers.push(bridge.acpConfig)
         }
+        const recover = Boolean(threadId && !lease.session && !caps.loadSession && !caps.sessionCapabilities?.resume && task.recoverSession)
         let method = 'session/new'
-        if (threadId && !lease.session) {
+        if (threadId && !lease.session && !recover) {
           params.sessionId = threadId
           if (caps.loadSession) method = 'session/load'
           else if (caps.sessionCapabilities?.resume) method = 'session/resume'
@@ -248,8 +251,8 @@ async function runAcp(task, launch, permission) {
         }
         if (!session || typeof session !== 'object' || Array.isArray(session))
           throw new Error('原生智能体无法恢复或创建此会话。')
-        sessionId = session.sessionId ?? threadId
-        if (!sessionId || (threadId && sessionId !== threadId))
+        sessionId = session.sessionId ?? (recover ? null : threadId)
+        if (!sessionId || (threadId && !recover && sessionId !== threadId))
           throw new Error('原生智能体未返回所请求的会话。')
         let configs = session.configOptions
         if (lease.session && permission === 'native' && lease.enforced) {
@@ -291,12 +294,12 @@ async function runAcp(task, launch, permission) {
           confirmedMode = true
         }
         const images = caps.promptCapabilities?.image ? await inlineImages(task.attachments) : []
-        sessionIdentity(task, sessionId)
+        const prompt = sessionIdentity(task, sessionId, recover)
         ready = true
         const started = performance.now()
         const result = await request(
           'session/prompt',
-          { sessionId, prompt: [{ type: 'text', text: task.prompt }, ...images] },
+          { sessionId, prompt: [{ type: 'text', text: prompt }, ...images] },
           0,
         )
         ready = false

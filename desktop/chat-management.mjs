@@ -71,6 +71,12 @@ function deleteRecords(db, chatId) {
   return unlinked
 }
 
+export function closeArchivedTerminal(workspace,chatId) {
+  if (!workspace.db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?',chatId)) return
+  workspace.panel.terminals.closeChat(chatId,{retainedOnly:true})
+  workspace.closeWindowChatTerminals?.(chatId,{retainedOnly:true})
+}
+
 export async function manageChat(workspace, method, p) {
   const { db } = workspace
   const { chatId } = p
@@ -103,10 +109,7 @@ export async function manageChat(workspace, method, p) {
       if (field === 'archived' && p.archived) requireIdleChats(workspace, [chatId])
       db.run(`INSERT INTO chat_organization(chatId,${field}) VALUES(?,?)
         ON CONFLICT(chatId) DO UPDATE SET ${field}=excluded.${field}`, chatId, Number(p[field]))
-      if (field === 'archived' && p.archived && db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?', chatId)) {
-        workspace.panel.terminals.closeChat(chatId, {retainedOnly:true})
-        workspace.closeWindowChatTerminals?.(chatId, {retainedOnly:true})
-      }
+      if (field === 'archived' && p.archived) closeArchivedTerminal(workspace,chatId)
       break
     }
     case 'deleteChat': {

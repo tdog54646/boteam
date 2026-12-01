@@ -105,6 +105,20 @@ export class Database {
       CREATE TABLE IF NOT EXISTS agent_terminal_chats(
         chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,permission TEXT NOT NULL,localProvider TEXT
       );
+      CREATE TABLE IF NOT EXISTS agent_sessions(
+        chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,provider TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_composer_settings(
+        chatId TEXT PRIMARY KEY REFERENCES agent_sessions(chatId) ON DELETE CASCADE,botId TEXT NOT NULL,
+        model TEXT,effort TEXT,permission TEXT NOT NULL DEFAULT 'inherit',planMode INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS agent_pending_goals(
+        chatId TEXT PRIMARY KEY REFERENCES agent_sessions(chatId) ON DELETE CASCADE,botId TEXT NOT NULL,objective TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_fork_context(
+        chatId TEXT PRIMARY KEY REFERENCES agent_sessions(chatId) ON DELETE CASCADE,botId TEXT NOT NULL,
+        cwd TEXT NOT NULL,seedMessageId TEXT REFERENCES messages(id) ON DELETE SET NULL
+      );
       CREATE TABLE IF NOT EXISTS messages(
         id TEXT PRIMARY KEY,chatId TEXT NOT NULL REFERENCES chats(id),botId TEXT,author TEXT NOT NULL,
         name TEXT NOT NULL,text TEXT NOT NULL,createdAt TEXT NOT NULL,recipients TEXT NOT NULL,taskId TEXT,
@@ -192,6 +206,10 @@ export class Database {
     `)
     if (!this.all('PRAGMA table_info(agent_terminal_chats)').some(column => column.name === 'localProvider'))
       this.db.exec('ALTER TABLE agent_terminal_chats ADD COLUMN localProvider TEXT')
+    this.transaction(() => this.db.exec(`INSERT OR IGNORE INTO agent_sessions(chatId,provider)
+      SELECT t.chatId,t.localProvider FROM agent_terminal_chats t WHERE t.localProvider IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM members m WHERE m.chatId=t.chatId);
+      UPDATE chats SET kind='agent' WHERE kind='direct' AND id IN (SELECT chatId FROM agent_sessions)`))
     // Preserve approval prompts for workspaces created before the agent settings page.
     this.db.exec(`INSERT OR IGNORE INTO settings(key,value) SELECT 'local-agent-settings',
       CASE WHEN EXISTS(SELECT 1 FROM accounts) OR EXISTS(SELECT 1 FROM chats)
@@ -336,6 +354,8 @@ export class Database {
       if (!byChat.has(chatId)) byChat.set(chatId, [])
       byChat.get(chatId).push(botId)
     }
+    const sessions = new Map(this.all(`SELECT s.chatId,s.provider,a.id AS accountId FROM agent_sessions s
+      LEFT JOIN accounts a ON a.provider=s.provider AND a.identity='native:' || s.provider`).map(row => [row.chatId,row]))
     const byMessage = new Map()
     for (const {messageId, fileCount, skippedCount, ...file} of this.all(
       `SELECT ma.messageId,a.id,name,size,kind,fileCount,skippedCount FROM message_attachments ma
@@ -347,7 +367,7 @@ export class Database {
     return {
       botPermissionDefaults: this.all('SELECT * FROM bot_permission_defaults'),
       projectPermissionDefaults: this.all('SELECT * FROM project_permission_defaults'),
-      composerSettings: this.all('SELECT * FROM composer_settings').map(row => ({
+      composerSettings: this.all('SELECT * FROM composer_settings UNION ALL SELECT * FROM agent_composer_settings').map(row => ({
         ...row, permission: row.permission === 'inherit' ? null : row.permission, planMode: Boolean(row.planMode) || row.permission === 'plan',
       })),
       contextUsage: this.all('SELECT * FROM context_usage'),
@@ -405,6 +425,8 @@ export class Database {
         ...c,
         pinned: Boolean(c.pinned), unread: Boolean(c.unread), archived: Boolean(c.archived),
         canSelectInitialProject: Boolean(c.canSelectInitialProject),
+        ...(sessions.has(c.id) && { provider:sessions.get(c.id).provider, accountId:sessions.get(c.id).accountId,
+          actorId:'agent:' + sessions.get(c.id).provider }),
         members: byChat.get(c.id) || [],
       })),
       messages: this.all('SELECT * FROM messages ORDER BY rowid').map((m) => ({

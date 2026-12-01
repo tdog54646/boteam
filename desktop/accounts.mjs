@@ -97,7 +97,12 @@ export class Accounts {
       delete info.reason
       const record = JSON.stringify(info)
       if (known?.info === record) return known.id
-      const id = known?.id || randomUUID()
+      // A removed system binding may still own ordinary native threads. Reuse its
+      // ID on rediscovery so those threads remain associated with their original account.
+      const previous = !known && this.db.get(`SELECT t.accountId FROM threads t JOIN agent_sessions s ON s.chatId=t.chatId
+        WHERE s.provider=? AND t.botId=? AND NOT EXISTS(SELECT 1 FROM accounts a WHERE a.id=t.accountId)
+        ORDER BY t.rowid DESC LIMIT 1`,provider,'agent:' + provider)
+      const id = known?.id || previous?.accountId || randomUUID()
       if (known) {
         this.db.run('UPDATE accounts SET info=? WHERE id=?',record,id)
         this.workspace.invalidateCatalogs(id)
