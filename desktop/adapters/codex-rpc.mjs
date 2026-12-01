@@ -80,14 +80,16 @@ export class CodexRpc {
       permissionMode === 'full'
         ? codexFullInvocation(bin, args, source, protectedPaths)
         : [bin, args]
+    // The independent client identifies itself in initialize. A launcher such
+    // as Codex Desktop can otherwise mark BoTeam's sessions as its own.
+    const env = systemDefault ? localAgentEnv(bin,{CODEX_HOME:source}) : nativeEnv({
+      CODEX_HOME: source,
+      ...(permissionMode === 'full' && { CODEX_CA_CERTIFICATE: '/etc/ssl/cert.pem' }),
+    })
+    delete env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE
     this.#child = spawn(command, commandArgs, {
       cwd: systemDefault ? tmpdir() : source,
-      // This mode isolates user keychains. Use the system's public CA bundle
-      // for native TLS verification inside the same account boundary.
-      env: systemDefault ? localAgentEnv(bin,{CODEX_HOME:source}) : nativeEnv({
-        CODEX_HOME: source,
-        ...(permissionMode === 'full' && { CODEX_CA_CERTIFICATE: '/etc/ssl/cert.pem' }),
-      }),
+      env,
       detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
@@ -136,7 +138,11 @@ export class CodexRpc {
       this.#pending.delete(msg.id)
       clearTimeout(p.timeout)
       if (msg.error) {
-        const error = nativeError(msg.error.message, msg.error.data?.codexErrorInfo)
+        const writer = msg.error.code === -32600 && p.method === 'thread/resume' &&
+          /^thread ([0-9a-f-]{36}) already has an active writer$/i.exec(msg.error.message)
+        const error = writer
+          ? Object.assign(new Error('此 Codex 会话正在另一个进程中打开。请在该进程释放会话后重试。'), { writerThreadId: writer[1] })
+          : nativeError(msg.error.message, msg.error.data?.codexErrorInfo)
         const unknown =
           msg.error.code === -32600 &&
           String(msg.error.message).startsWith(

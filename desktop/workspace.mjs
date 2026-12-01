@@ -1288,6 +1288,19 @@ export class Workspace {
             chatId, messageId, bot.id) && titleDescription : undefined,
         ...this.protections(account, permission),
         recoverSession,
+        adoptFork: account.provider === 'codex' && isSystemAccount(account) && thread && !relation && !goalObjective && !slashCommand && !publishReview
+          ? (parentId, childId) => {
+            controller.signal.throwIfAborted()
+            if (!state.verified || parentId !== thread.threadId || typeof childId !== 'string' ||
+                !childId || childId.length > 512 || childId === parentId)
+              throw new Error('原生会话关联不符。')
+            this.db.transaction(() => {
+              if (!this.db.run('UPDATE threads SET threadId=? WHERE chatId=? AND botId=? AND accountId=? AND threadId=? AND cwd=?',
+                childId,chatId,bot.id,account.id,parentId,thread.cwd).changes) throw new Error('原生会话关联已更改。')
+              this.db.run('UPDATE group_delivery SET threadId=? WHERE chatId=? AND botId=? AND threadId=?',childId,chatId,bot.id,parentId)
+              this.event(id,'原 Codex 会话正由其他进程使用，已从原生历史创建分支并继续。')
+            })
+          } : undefined,
         sessionLifetime: separateSession ? undefined : this.lifetime.signal,
         signal: controller.signal,
         emit: (event) => {

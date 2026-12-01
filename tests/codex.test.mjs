@@ -1094,3 +1094,41 @@ test('a Codex rail subscription requires an authenticated paid workspace and its
     {nativeAccount:{...paid.nativeAccount,planType:'free'}},{nativeAccount:{...paid.nativeAccount,type:'apiKey'}}])
     assert.equal(await probe(scenario),null)
 })
+
+test('Codex forks an externally held thread before submitting once, and never retries a submitted turn', async t => {
+  const f = await fixture(t)
+  const old = process.env.OPENAI_API_KEY
+  const launcher = process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE
+  process.env.OPENAI_API_KEY = 'fixture-only'
+  process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE = 'Codex Desktop'
+  t.after(() => { if (old == null) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = old })
+  t.after(() => {
+    if (launcher == null) delete process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE
+    else process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE = launcher
+  })
+  const threadId = '00000000-1111-7222-8333-000000000001'
+  const account = {provider:'codex',source:f.source,bin:f.bin,managed:false,identity:'native:codex'}
+  const bindings = []
+  const task = {account,cwd:f.base,bot:{},prompt:'hello',threadId,approve:()=>false,emit:()=>{},
+    adoptFork:(parent,child)=>bindings.push([parent,child])}
+  const auditFile = path.join(f.base,'audit')
+  const calls = async () => (await fs.readFile(auditFile,'utf8')).trim().split('\n').map(JSON.parse)
+  await f.scenario({system:true,audit:true,writerAt:'thread/resume'})
+  await run(task)
+  assert.deepEqual(bindings,[[threadId,'writable-child']])
+  let requests = await calls()
+  assert.deepEqual(requests.filter(r=>r.method==='turn/start').map(r=>r.p.threadId),['writable-child'])
+  const fork = requests.find(r=>r.method==='thread/fork').p
+  const resume = requests.find(r=>r.method==='thread/resume').p
+  for (const key of ['threadId','cwd','modelProvider','sandbox','approvalPolicy','config'])
+    assert.deepEqual(fork[key],resume[key])
+  await fs.writeFile(auditFile,'')
+  await f.scenario({system:true,audit:true,writerAt:'turn/start'})
+  await assert.rejects(run(task))
+  requests = await calls()
+  assert.equal(requests.filter(r=>r.method==='turn/start').length,1)
+  assert.ok(!requests.some(r=>r.method==='thread/fork'))
+  await f.scenario({system:true,audit:true,writerAt:'thread/resume',noFork:true})
+  await assert.rejects(run(task),/当前 CLI 不支持从历史创建分支/)
+  assert.equal(bindings.length,1)
+})

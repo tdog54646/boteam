@@ -1019,7 +1019,31 @@ export async function run(scope) {
             (meta['x-codex-turn-metadata']?.turn_id ?? meta.turnId) === bridgeTurn),
         }, scope.signal)
       }
-      const opened = await openThread(rpc, hints, scope, { delegation: bridge?.config })
+      const opened = await openThread(rpc, hints, scope, { delegation: bridge?.config }).catch(async error => {
+        if (!threadId || error.writerThreadId !== threadId || !scope.adoptFork ||
+            !isSystemAccount(scope.account) || trackGoal || scope.slashCommand) throw error
+        // The CLI rejected the resume before any turn was submitted. Read the
+        // native history through a verified fork, leaving the other writer alone.
+        let child
+        try {
+          child = await openThread(rpc, hints, { ...scope, threadId:null }, {
+            fork:{ parentId:threadId }, delegation:bridge?.config,
+          })
+        } catch (forkError) {
+          if (forkError.rpcCode === -32601)
+            throw new Error('此 Codex 会话已在其他进程中打开，当前 CLI 不支持从历史创建分支。请关闭另一端的会话后重试。')
+          throw forkError
+        }
+        try {
+          if (!child.thread.cwd || await fs.realpath(child.thread.cwd) !== await fs.realpath(scope.cwd))
+            throw new Error('Codex 未在当前工作目录恢复会话。')
+          await scope.adoptFork(threadId, child.thread.id)
+        } catch (error) {
+          await rpc.request('thread/archive', {threadId:child.thread.id}).catch(() => {})
+          throw error
+        }
+        return child
+      })
       const session = opened.thread.id
       if (bridge) {
         bridgeThread = session
