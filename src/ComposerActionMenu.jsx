@@ -1,4 +1,5 @@
 import { useLanguage } from "./preferences";
+import { agentsById } from "../desktop/agent-catalog.mjs";
 import React, { useLayoutEffect, useRef } from "react";
 import {
   Check,
@@ -21,10 +22,14 @@ import {
 
 const permissions = (tr) => ({
   inherit: {
-    title: tr("使用项目或 Bot 默认权限", "Use project or bot default"),
-    detail: tr("跟随设置中的工具审批与文件访问选项", "Follow tool approval and file access settings"),
+    title: tr("使用默认权限", "Use default permissions"),
+    detail: tr("使用会话的初始权限，以及项目或 Bot 的权限设置", "Use the initial chat permission and any project or bot overrides"),
     icon: ShieldCheck,
   },
+  ask: { title: tr("请求批准", "Ask for approval"), detail: tr("执行尚未获准的操作前询问", "Ask before unapproved actions"), icon: Hand },
+  auto: { title: tr("替我批准", "Approve for me"), detail: tr("使用智能体的自动审批模式", "Use automatic approval when supported by the agent"), icon: ShieldCheck },
+  "accept-edits": { title: tr("自动接受编辑", "Accept edits"), detail: tr("自动批准文件编辑", "Automatically approve file edits"), icon: SquarePen },
+  native: { title: tr("智能体自己的设置", "Agent’s own settings"), detail: tr("沿用原生工具配置的权限", "Follow permissions configured in the CLI"), icon: ShieldCheck },
   default: {
     title: tr("默认权限", "Default permissions"),
     detail: tr("由原生工具在需要时请求批准", "Let the CLI request approval when needed"),
@@ -37,7 +42,7 @@ const permissions = (tr) => ({
   },
   full: {
     title: tr("完全访问权限", "Full access"),
-    detail: tr("可不受限制地访问互联网和你电脑上的任何文件", "Allow unrestricted internet and file access"),
+    detail: tr("允许智能体按其原生完全访问模式运行操作", "Run actions using the agent’s full access mode"),
     icon: ShieldAlert,
   },
   "read-only": { title: tr("只读", "Read-only"), detail: tr("允许查看文件并分析内容", "Read and analyze files"), icon: Eye },
@@ -55,6 +60,9 @@ const permissions = (tr) => ({
 });
 
 export function permissionInfo(id, provider, tr) {
+  if (id === "ask" && provider === "codex")
+    return { title: tr("请求批准（只读沙箱）", "Ask for approval (read-only sandbox)"),
+      detail: tr("在只读沙箱外执行操作时请求批准", "Ask before operations outside the read-only sandbox"), icon: Hand };
   if (id === "default" && provider === "codex")
     return {
       title: tr("请求批准", "Ask for approval"),
@@ -132,11 +140,7 @@ export function ApprovalMenu({
       <div className="approval-heading">
         <span>
           {tr("应如何批准", "How should")}{" "}
-          {provider === "codex"
-            ? "ChatGPT"
-            : provider === "claude"
-              ? "Claude"
-              : "Antigravity"}{" "}
+          {provider === "codex" ? "ChatGPT" : agentsById[provider]?.label || provider}{" "}
           {tr("操作？", "actions be approved?")}
         </span>
         <button type="button" onClick={onLearn}>
@@ -198,9 +202,9 @@ export function ApprovalDetails({ modes, provider, onReadOnly, busy }) {
           <section key={mode}>
             <h3>{title}</h3>
             <p>
-              {mode === "full"
+              {mode === "full" && agentsById[provider]?.managedLogin
                 ? tr("允许原生工具在工作区外读写文件并使用网络。BoTeam 仍隔离订阅账号的登录凭据。", "Allow the CLI to use the network and read or write files outside the workspace. BoTeam keeps subscription credentials isolated.")
-                : detail + "。"}
+                : detail}
             </p>
           </section>
         );

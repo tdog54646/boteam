@@ -1,8 +1,7 @@
+import { agentCatalog } from "../desktop/agent-catalog.mjs";
 import { useLanguage } from "./preferences";
 import React, { useEffect, useRef } from "react";
-import codexIcon from "../assets/providers/codex.svg";
-import claudeIcon from "../assets/providers/claude.svg";
-import antigravityIcon from "../assets/providers/antigravity.svg";
+import "../assets/providers/provider-icons.css";
 import {
   Check,
   ChevronDown,
@@ -12,16 +11,28 @@ import {
   X,
 } from "lucide-react";
 
-export const providers = {
-  codex: "Codex",
-  claude: "Claude Code",
-  antigravity: "Antigravity",
-};
-const providerIcons = { codex: codexIcon, claude: claudeIcon, antigravity: antigravityIcon };
+export const providers = Object.fromEntries(agentCatalog.map(agent => [agent.id, agent.label]));
+export const managedProviders = Object.fromEntries(
+  agentCatalog.filter(agent => agent.managedLogin).map(agent => [agent.id, agent.label]),
+);
+const iconAssets = import.meta.glob("../assets/providers/*.{png,svg}", {
+  eager: true,
+  query: "?url",
+  import: "default",
+});
+const providerIcons = new Map(Object.entries(iconAssets).map(([path, url]) => [
+  path.split("/").pop().split(".")[0], url,
+]));
+const sharedProviderIcons = new Map([
+  ["claude-agent-teams", "claude"],
+  ["opencode2", "opencode"],
+  ["qoder-cn", "qoder"],
+]);
 export const providerName = (provider) =>
   providers[provider] || provider || "原生工具";
 export const identityLabel = (account) =>
   account?.email ||
+  (account?.loginState === "native" && providerName(account.provider) + " CLI") ||
   (account?.identity?.startsWith("source:")
     ? "本机配置 · 身份待核实"
     : account?.identity) ||
@@ -64,7 +75,7 @@ export function Brand() {
   );
 }
 export function ProviderIcon({ provider, size = "normal" }) {
-  const src = providerIcons[provider];
+  const src = providerIcons.get(sharedProviderIcons.get(provider) ?? provider);
   return (
     <span className={`provider-icon ${provider || "unknown"} ${size}`} aria-hidden="true">
       {src ? <img src={src} alt="" draggable={false} /> : <Command />}
