@@ -44,14 +44,16 @@ export function botFiles(root, id) {
   return result
 }
 
+function validateBotFileText(text) {
+  if (typeof text !== 'string' || text.includes('\0') || Buffer.byteLength(text) > limit)
+    throw new Error('Bot 配置文件必须为 128 KB 以内的文本。')
+}
+
 export function saveBotFiles(root, id, patch) {
   const current = botFiles(root, id)
   if (current.revision !== patch.revision) throw new Error('Bot 文件已在其他位置更新，请重新读取后保存。')
   const edits = Object.keys(files).filter(key => Object.hasOwn(patch,key) && patch[key] !== current[key])
-  for (const key of edits) {
-    if (typeof patch[key] !== 'string' || patch[key].includes('\0') || Buffer.byteLength(patch[key]) > limit)
-      throw new Error('Bot 配置文件必须为 128 KB 以内的文本。')
-  }
+  for (const key of edits) validateBotFileText(patch[key])
   const pending = new Map()
   try {
     for (const key of edits) {
@@ -65,4 +67,15 @@ export function saveBotFiles(root, id, patch) {
     for (const tmp of pending.values()) { try { unlinkSync(tmp) } catch (error) { if (error.code !== 'ENOENT') throw error } }
   }
   return botFiles(root,id)
+}
+
+// The Files tab presents a per-file revision; the settings editor versions the pair.
+export function saveBotProfileDocument(root, id, name, {content, revision}) {
+  const key = Object.keys(files).find(key => files[key].toLowerCase() === name.toLowerCase())
+  if (!key) return null
+  const current = botFiles(root,id)
+  if (!revision || digest(current[key]) !== revision)
+    throw new Error('文件已被修改，请重新打开后保存。')
+  saveBotFiles(root,id,{[key]:content,revision:current.revision})
+  return {path:files[key], revision:digest(content)}
 }

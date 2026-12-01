@@ -31,7 +31,7 @@ function Loading({ load }) {
   return null;
 }
 
-export function FilesView({ initialPath = "", call, open }) {
+export function FilesView({ initialPath = "", rootLabel, call, open }) {
   const tr = useLanguage();
   const [path, setPath] = useState(initialPath);
   const load = usePanelLoad(() => call("panelFiles", { path }), [call, path]);
@@ -40,7 +40,7 @@ export function FilesView({ initialPath = "", call, open }) {
     <div className="wp-tools">
       <IconButton icon={ArrowUp} label={tr("上一级目录", "Parent directory")} disabled={!path} onClick={() => setPath(parent)} />
       <span className="wp-tool-title" title={load.data?.root}>
-        {path || load.data?.root?.split(/[\\/]/).filter(Boolean).at(-1) || tr("工作目录", "Working directory")}
+        {path || rootLabel || load.data?.root?.split(/[\\/]/).filter(Boolean).at(-1) || tr("工作目录", "Working directory")}
       </span>
       <IconButton icon={FilePlus2} label={tr("在此目录新建页面", "Create page in this directory")} onClick={() => open({ type: "page", directory: path })} />
       <IconButton icon={RefreshCw} label={tr("刷新文件", "Refresh files")} onClick={load.reload} />

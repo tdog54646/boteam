@@ -1,6 +1,7 @@
 import { agentTerminalCommand } from './agent-terminal.mjs'
+import { botFiles, saveBotProfileDocument } from './bot-files.mjs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, join, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { localPath, panelFiles, panelRead, panelSave, resolveWorkspaceFilePath } from './panel-files.mjs'
 import { panelChanges, panelDiff } from './panel-git.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
@@ -115,8 +116,12 @@ export class WorkspacePanel {
     return draft && !chatId ? draftProjectCwd(this.workspace.db, draft) : chatProjectCwd(this.workspace.db, chatId)
   }
 
-  async directory({ chatId, botId, draft, fileTaskId }) {
+  async directory({ chatId, botId, draft, fileTaskId, botWorkspace }) {
     const app = this.workspace
+    if (botWorkspace) {
+      app.bot(botId)
+      return realpath(botFiles(app.root,botId).homePath)
+    }
     if (fileTaskId !== undefined) {
       if (!chatId || !botId || typeof fileTaskId !== 'string' || !sessionUuid.test(fileTaskId))
         throw new Error('请选择当前群成员的委派任务。')
@@ -154,6 +159,9 @@ export class WorkspacePanel {
   }
 
   async handle(method, p, terminals = this.terminals) {
+    if (p.botWorkspace && (!p.botId || p.chatId || p.draft || p.fileTaskId ||
+        !['panelFiles','panelSearch','panelRead','panelSave','panelReveal'].includes(method)))
+      throw new Error('请选择 Bot 工作区内的文件。')
     const scopeId = p.chatId || p.draft?.id
     const provider = p.chatId ? this.workspace.db.get('SELECT provider FROM agent_sessions WHERE chatId=?',p.chatId)?.provider
       : p.draft?.kind === 'agent' ? p.draft.provider : null
@@ -200,6 +208,10 @@ export class WorkspacePanel {
       }
       case 'panelSave': {
         const name = localPath(root, p.path)
+        if (p.botWorkspace) {
+          const profile = saveBotProfileDocument(this.workspace.root,p.botId,relative(root,name),p)
+          if (profile) return profile
+        }
         const previous = this.writes.get(name) || Promise.resolve()
         const save = previous.catch(() => {}).then(() => panelSave(root, p))
         this.writes.set(name, save)

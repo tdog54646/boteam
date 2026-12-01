@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Workspace } from '../desktop/workspace.mjs'
+import { PanelTerminals } from '../desktop/panel-terminals.mjs'
 import { ensureMemberWorktree } from '../desktop/member-worktrees.mjs'
 
 async function fixture(t) {
@@ -44,19 +45,26 @@ test('files, project search and markdown saves share the conversation directory'
   assert.equal((await call('panelFiles', { chatId: null })).root, cwd)
 })
 
-test('a draft can use its project workspace before the first message creates the chat', async t => {
-  const { temp, workspace, botId } = await fixture(t)
-  const folder = join(temp, 'draft-project')
-  await mkdir(folder)
-  const projectId = await workspace.handle('createProject', { name: '草稿项目', folders: [folder] })
-  const draft = { id: crypto.randomUUID(), kind: 'direct', members: [botId], projectId }
-  const panel = { draft, botId, expectedProjectCwd: folder }
-  await workspace.handle('panelSave', { ...panel, path: 'notes.md', content: '草稿内容' })
-  assert.equal(workspace.db.get('SELECT id FROM chats WHERE id=?', draft.id), undefined)
-  assert.equal(await readFile(join(folder, 'notes.md'), 'utf8'), '草稿内容')
-  const { chatId } = await workspace.handle('sendDraft', { draft, recipients: [botId], text: '读取笔记' })
-  const loaded = await workspace.handle('panelRead', { chatId, botId, path: 'notes.md' })
-  assert.equal(loaded.content, '草稿内容')
+test('Bot inspector files belong to its private home even before a chat is opened', async t => {
+  const {workspace, botId, cwd} = await fixture(t)
+  const call = (method, args = {}) => workspace.handle(method, {botId, botWorkspace:true, ...args})
+  const files = await workspace.handle('botFiles', {id:botId})
+  assert.equal((await call('panelFiles')).root, await realpath(files.homePath))
+  assert.equal(workspace.snapshot().bots.find(bot => bot.id === botId).homeChatId, null)
+  await call('panelSave', {path:'notes.md', content:'private notes'})
+  assert.equal((await call('panelRead', {path:'notes.md'})).content,'private notes')
+  await assert.rejects(stat(join(cwd,'notes.md')), {code:'ENOENT'})
+  const memory = await call('panelRead', {path:'MEMORY.md'})
+  await call('panelSave', {path:memory.path, content:'Remember this', revision:memory.revision})
+  assert.equal((await workspace.handle('botFiles', {id:botId})).memory, 'Remember this')
+  await assert.rejects(call('panelSave', {path:'MEMORY.md',content:'x'.repeat(132000),revision:(await call('panelRead',{path:'MEMORY.md'})).revision}))
+  await assert.rejects(workspace.handle('botSaveFiles',{id:botId,revision:files.revision,memory:'old settings edit'}))
+  const current = await workspace.handle('botFiles',{id:botId})
+  await workspace.handle('botSaveFiles',{id:botId,revision:current.revision,memory:'edited in settings'})
+  await assert.rejects(call('panelSave',{path:memory.path,revision:memory.revision,content:'outdated inspector edit'}))
+  await assert.rejects(call('panelRead', {path:join(cwd,'other'), allowWorkspaceAbsolute:true}))
+  await assert.rejects(call('panelFiles', {chatId:workspace.snapshot().chats[0].id}))
+  await assert.rejects(call('panelFiles', {botId:'other-bot'}))
 })
 
 test('a delegated file panel resolves the task worktree and verifies its chat, member and checkout', async t => {
@@ -97,6 +105,21 @@ test('a delegated file panel resolves the task worktree and verifies its chat, m
   await assert.rejects(call('panelRead', {path:'legacy-only.md',allowWorkspaceAbsolute:true,fileTaskId}))
   workspace.db.run('UPDATE group_review_children SET cwd=? WHERE taskId=?',cwd,fileTaskId)
   await assert.rejects(call('panelRead', {...file,fileTaskId}), /工作树/)
+})
+
+test('a draft can use its project workspace before the first message creates the chat', async t => {
+  const { temp, workspace, botId } = await fixture(t)
+  const folder = join(temp, 'draft-project')
+  await mkdir(folder)
+  const projectId = await workspace.handle('createProject', { name: '草稿项目', folders: [folder] })
+  const draft = { id: crypto.randomUUID(), kind: 'direct', members: [botId], projectId }
+  const panel = { draft, botId, expectedProjectCwd: folder }
+  await workspace.handle('panelSave', { ...panel, path: 'notes.md', content: '草稿内容' })
+  assert.equal(workspace.db.get('SELECT id FROM chats WHERE id=?', draft.id), undefined)
+  assert.equal(await readFile(join(folder, 'notes.md'), 'utf8'), '草稿内容')
+  const { chatId } = await workspace.handle('sendDraft', { draft, recipients: [botId], text: '读取笔记' })
+  const loaded = await workspace.handle('panelRead', { chatId, botId, path: 'notes.md' })
+  assert.equal(loaded.content, '草稿内容')
 })
 
 test('Git changes include staged, unstaged and new text and use literal subdirectory paths', async t => {
@@ -142,6 +165,100 @@ test('shell keeps cwd between commands, interrupts foreground work and closes by
   await readUntil(/finished456/)
   await call('panelTerminalClose', { id })
   await assert.rejects(call('panelTerminalRead', { id, offset: 0 }))
+})
+
+async function waitForTerminal(read, condition) {
+  const deadline = Date.now() + 5000
+  let state
+  do {
+    state = await read()
+    if (condition(state)) return state
+    await new Promise(resolve => setTimeout(resolve, 20))
+  } while (Date.now() < deadline)
+  assert.fail('Timed out waiting for terminal: ' + JSON.stringify(state))
+}
+
+test('a retained CLI accepts interrupts, can be stopped in place, and restarts with a fresh process', { skip: process.platform === 'win32' }, async t => {
+  const { workspace, temp } = await fixture(t)
+  const bin = join(temp, 'interactive-cli')
+  await writeFile(bin, `#!${process.execPath}
+process.on('SIGINT', () => console.log('interrupted'))
+process.on('SIGTERM', () => {})
+console.log('ready ' + process.pid)
+setInterval(() => {}, 1000)
+`, {mode:0o755})
+  workspace.accounts.locate = async () => ({bin})
+  const chatId = await workspace.handle('createLocalAgentTerminal', {provider:'aider'})
+  const call = (name, extra = {}) => workspace.handle(name, {chatId, ...extra})
+  const {id} = await call('panelAgentStart')
+  const read = () => call('panelTerminalRead', {id})
+  const first = await waitForTerminal(read, s => /ready \d+/.test(s.output))
+  await assert.rejects(call('panelTerminalStop', {chatId:'other', id}), /关闭/)
+  await call('panelTerminalInterrupt', {id})
+  assert.equal((await waitForTerminal(read, s => s.output.includes('interrupted'))).exited, false)
+  await call('panelTerminalStop', {id})
+  await call('panelTerminalStop', {id})
+  await waitForTerminal(read, s => s.exited)
+  assert.equal((await call('panelAgentStart')).id, id)
+  const fresh = await call('panelAgentStart', {restart:true})
+  assert.notEqual(fresh.id, id)
+  const second = await waitForTerminal(() => call('panelTerminalRead', {id:fresh.id}), s => /ready \d+/.test(s.output))
+  assert.notEqual(second.output, first.output)
+  await assert.rejects(read(), /关闭/)
+})
+
+test('at capacity only exited retained sessions can be evicted, after validating a new launch', async t => {
+  const {workspace, cwd} = await fixture(t)
+  const terminals = workspace.panel.terminals
+  for (let i = 0; i < 31; i++) terminals.sessions.set('shell-' + i, {scope:'[]', retained:false, exited:true})
+  const recent = {scope:'["old"]', retained:true, exited:false}
+  terminals.sessions.set('old', recent)
+  const start = (options = {}) => terminals.start('["new"]', cwd, options,
+    {command:process.execPath, args:['-e', ''], retain:true})
+  assert.throws(() => start(), /关闭一个终端/)
+  recent.exited = true
+  assert.throws(() => start({cols:0}), /尺寸/)
+  assert.equal(terminals.sessions.get('old'), recent)
+  const {id} = start()
+  assert.ok(terminals.sessions.has(id))
+  assert.equal(terminals.sessions.has('old'), false)
+  assert.ok(terminals.sessions.has('shell-0'))
+  assert.equal(terminals.sessions.size, 32)
+})
+
+test('archiving stops retained agent terminals in every window and rejects an in-flight launch', { skip: process.platform === 'win32' }, async t => {
+  const {workspace, temp} = await fixture(t)
+  const windowTerminals = new PanelTerminals()
+  t.after(() => windowTerminals.close())
+  workspace.closeWindowChatTerminals = (id, options) => windowTerminals.closeChat(id, options)
+  const bin = join(temp, 'archive-cli')
+  await writeFile(bin, '#!/bin/sh\nexec sleep 60\n', {mode:0o755})
+  workspace.accounts.locate = async () => ({bin})
+  const chatId = await workspace.handle('createLocalAgentTerminal', {provider:'aider'})
+  const local = (method, args) => workspace.handle(method, {chatId, ...args})
+  const inWindow = (method, args) => workspace.handle(method, {chatId, ...args}, {terminals:windowTerminals})
+  const first = await local('panelAgentStart')
+  const second = await inWindow('panelAgentStart')
+  const shell = await inWindow('panelTerminalStart')
+  await assert.rejects(inWindow('panelTerminalStop', {id:shell.id}), /智能体/)
+  const firstProcess = workspace.panel.terminals.sessions.get(first.id)
+  const secondProcess = windowTerminals.sessions.get(second.id)
+  const located = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  workspace.accounts.locate = async () => { located.resolve(); await resume.promise; return {bin} }
+  const launching = inWindow('panelAgentStart')
+  await located.promise
+  await local('setChatArchived', {archived:true})
+  resume.resolve()
+  await assert.rejects(launching, /关闭/)
+  await assert.rejects(inWindow('panelAgentStart'), /终端/)
+  await assert.rejects(local('panelTerminalRead', {id:first.id}), /关闭/)
+  await assert.rejects(inWindow('panelTerminalRead', {id:second.id}), /关闭/)
+  assert.equal((await inWindow('panelTerminalRead', {id:shell.id})).exited, false)
+  await waitForTerminal(() => ({exited:firstProcess.exited && secondProcess.exited}), s => s.exited)
+  await local('setChatArchived', {archived:false})
+  const reopened = await inWindow('panelAgentStart')
+  assert.notEqual(reopened.id, second.id)
 })
 
 test('chat directory choices group members by resolved path and leave managed directories uncreated', async t => {
