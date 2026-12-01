@@ -290,7 +290,8 @@ else {
       }
     }
     ipcMain.handle('workspace:invoke', localHandler(async (context, method, payload = {}) => {
-      if (method === 'snapshot') return {...workspace.snapshot(), agentUpdates:updates.snapshot()}
+      if (method === 'snapshot') return {...workspace.snapshot(), agentUpdates:updates.snapshot(), agentVersions:updates.versionSnapshot()}
+      if (method === 'checkAgentVersions') return updates.checkVersions(payload)
       if (method === 'agentUpdateLog') return updates.read(payload.provider)
       if (typeof method === 'string' && method.startsWith('data:')) return dataAction(context, method, payload)
       if (method === 'agentOpenGuide') {
