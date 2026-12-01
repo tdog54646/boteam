@@ -1,4 +1,5 @@
 import { installationCommand } from './agent-terminal.mjs'
+import { AgentUpdates } from './agent-updates.mjs'
 import { agentsById } from './agent-catalog.mjs'
 import electron, { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, safeStorage, shell } from 'electron'
 import { writeFile } from 'node:fs/promises'
@@ -156,7 +157,7 @@ else {
       notify,
       closeWindowChatTerminals(id, options) { for (const context of windows.values()) context.terminals.closeChat(id, options) },
       hasWindowChatTerminal: id => Array.from(windows.values()).some(context => context.terminals.hasLiveChat(id)),
-      locate: (provider, source) => locate(provider, source, { userData: app.getPath('userData') }),
+      locate: (provider, source, options) => locate(provider, source, { ...options, userData: app.getPath('userData') }),
       discoverySources,
       installAntigravityCli: signal => installAntigravityCli({ signal }),
       async makeThumbnail(path, maxDimension = 240) {
@@ -205,7 +206,8 @@ else {
     })
     let dataOperation = null
     let restoring = false
-    const busyForRestore = () => workspace.closed || workspace.running.size > 0 || workspace.lanes.size > 0 ||
+    const updates = new AgentUpdates({locate:provider => workspace.accounts.locateSystem(provider), notify})
+    const busyForRestore = () => workspace.closed || updates.busy || workspace.running.size > 0 || workspace.lanes.size > 0 ||
       workspace.threadEdits.size > 0 || workspace.accounts.logins.size > 0 || workspace.channels.setups.size > 0 ||
       [...windows.values()].some(({terminals}) => [...terminals.sessions.values()].some(session => !session.exited)) ||
       !!workspace.db.get("SELECT 1 FROM tasks WHERE status IN ('queued','running','approval') LIMIT 1")
@@ -288,12 +290,15 @@ else {
       }
     }
     ipcMain.handle('workspace:invoke', localHandler(async (context, method, payload = {}) => {
+      if (method === 'snapshot') return {...workspace.snapshot(), agentUpdates:updates.snapshot()}
+      if (method === 'agentUpdateLog') return updates.read(payload.provider)
       if (typeof method === 'string' && method.startsWith('data:')) return dataAction(context, method, payload)
       if (method === 'agentOpenGuide') {
         if (!Object.hasOwn(agentsById,payload.provider)) throw new Error('请选择有效的智能体。')
         return shell.openExternal(agentsById[payload.provider].homepage)
       }
       if (method === 'manageAgentInstallation') {
+        if (payload.action === 'update') return updates.start(payload.provider)
         const program = installationCommand(payload.provider,payload.action)
         return context.terminals.start(JSON.stringify(['installation',payload.provider]),program.cwd,payload,program)
       }
@@ -379,7 +384,7 @@ else {
     app.on('activate', () => {
       if (!windows.size) openWindow()
     })
-    app.on('window-all-closed', () => app.quit())
+    app.on('window-all-closed', () => { if (!updates.busy) app.quit() })
     let readyToQuit = false
     app.on('before-quit', (event) => {
       if (readyToQuit) return
@@ -388,7 +393,7 @@ else {
       clearHtmlPreviews()
       for (const context of windows.values()) context.terminals.close()
       if (!workspace.closed)
-        workspace.close().finally(() => {
+        Promise.allSettled([updates.close(), workspace.close()]).finally(() => {
           readyToQuit = true
           app.quit()
         })
