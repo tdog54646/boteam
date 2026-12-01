@@ -480,6 +480,12 @@
   box-shadow: 0 1px 3px #0000000d;
 }
 
+.usage-period { margin: 0; }
+.usage-period button { flex: none; white-space: nowrap; }
+.token-account-name { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
+.token-account-name .row-copy { overflow-wrap: anywhere; }
+.token-account-total { font-variant-numeric: tabular-nums; }
+
 @media (max-width: 650px) {
   .settings-row {
     gap: 8px;
@@ -518,8 +524,8 @@
 }
 
 /* Include body-level dialogs while settings are open, and the settings navigation beside archived chats. */
-body:has(> #root > .settings-shell) *,
-.settings-navigation * {
+body:has(> #root > :is(.settings-shell, .profile-shell)) *,
+.settings-navigation *, .bot-settings-scroll.embedded * {
   font-weight: 400 !important;
 }
 

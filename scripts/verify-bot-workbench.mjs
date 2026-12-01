@@ -1,0 +1,187 @@
+// Runs against the desktop entry point or BOTEAM_TEST_EXECUTABLE using an isolated profile.
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
+import { _electron as electron, expect } from '@playwright/test'
+import { Workspace } from '../desktop/workspace.mjs'
+import { agentCatalog } from '../desktop/agent-catalog.mjs'
+
+const root = await realpath(await mkdtemp(join(tmpdir(),'boteam-bot-workbench-')))
+const profile = join(root,'profile'), home = join(root,'home'), bin = join(home,'.local','bin')
+const templateFile = join(root,'export.boteambot')
+const soul = 'Summarize every decision in one sentence.'
+const memory = 'The fixture project is named Rowan.'
+const errors = []
+let app, page, source, other
+
+async function seed() {
+  await mkdir(bin,{recursive:true})
+  await writeFile(join(bin,'opencode'), '#!/bin/sh\nexit 0\n',{mode:0o700})
+  const ws = new Workspace({root:profile,adapters:{}})
+  try {
+    for (const agent of agentCatalog) if (agent.id !== 'opencode')
+      await ws.handle('setAgentSettings',{provider:agent.id,enabled:false})
+    await ws.handle('setAgentSettings',{defaultAgent:'opencode'})
+    ws.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
+      'fixture','opencode','local-fixture',JSON.stringify({status:'ready',source:home,managed:false,bin:join(bin,'opencode')}))
+    source = await ws.handle('createBot',{name:'Cedar',accountId:'fixture'})
+    other = await ws.handle('createBot',{name:'Robin',accountId:'fixture'})
+    const files = await ws.handle('botFiles',{id:source})
+    await ws.handle('botSaveFiles',{id:source,revision:files.revision,soul,memory})
+    await ws.handle('botCreateGroup',{name:'Local notes',members:[source,other],replyMode:{kind:'mentions'}})
+    await ws.handle('finishOnboarding')
+  } finally { await ws.close() }
+}
+
+async function launch() {
+  const executable = process.env.BOTEAM_TEST_EXECUTABLE
+  app = await electron.launch({
+    ...(executable && {executablePath:resolve(executable)}),
+    args:[...(executable ? [] : ['.']),'--user-data-dir='+profile],
+    env:{HOME:home,USERPROFILE:home,PATH:[bin,'/usr/bin','/bin'].join(delimiter),
+      ...Object.fromEntries(['LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','TMPDIR','SystemRoot'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]))},
+  })
+  assert.equal(await realpath(await app.evaluate(({app})=>app.getPath('userData'))),profile)
+  await app.evaluate(({clipboard,dialog},path)=>{
+    // Replace the clipboard sink before any copy action. Never access the user's clipboard.
+    clipboard.writeText = value => { globalThis.fixtureClipboard = value }
+    dialog.showSaveDialog = async (_,options) => {
+      if (!options.defaultPath?.endsWith('.boteambot')) throw Error('Unexpected save dialog')
+      return {canceled:false,filePath:path}
+    }
+    dialog.showOpenDialog = async (_,options) => {
+      if (!options.filters?.some(f=>f.extensions.includes('boteambot'))) throw Error('Unexpected open dialog')
+      return {canceled:false,filePaths:[path]}
+    }
+  },templateFile)
+  page = await app.firstWindow()
+  page.setDefaultTimeout(10000)
+  page.on('pageerror',error=>errors.push(error.message))
+}
+
+const snapshot = () => page.evaluate(()=>window.boteam.invoke('snapshot'))
+const bot = async id => (await snapshot()).bots.find(item=>item.id===id)
+const row = id => page.locator('[data-bot-id="'+id+'"] .sidebar-bot-heading > button.rail-row')
+const button = (scope,name) => scope.getByRole('button',{name,exact:true})
+const region = () => page.getByRole('region',{name:'Bots',exact:true})
+const menu = () => page.getByRole('menu')
+async function action(id,label) {
+  await row(id).click({button:'right'})
+  await menu().getByRole('menuitem',{name:label,exact:true}).click()
+}
+async function importPreview(window,name,includesMemory) {
+  const form = window.getByRole('dialog',{name:'创建 Bot'})
+  await expect(form.getByRole('textbox',{name:'Bot 名称'})).toHaveValue('Cedar renamed')
+  const doc = form.locator('details').filter({hasText:'SOUL.md'})
+  await doc.locator('summary').click()
+  await expect(doc.locator('pre')).toHaveText(soul)
+  const memoryDoc = form.locator('details').filter({hasText:'MEMORY.md'})
+  if (includesMemory) {
+    await memoryDoc.locator('summary').click()
+    await expect(memoryDoc.locator('pre')).toHaveText(memory)
+  } else await expect(memoryDoc).toHaveCount(0)
+  await expect(form.getByRole('combobox',{name:'智能体',exact:true})).toHaveValue('')
+  await form.getByRole('combobox',{name:'智能体',exact:true}).selectOption('fixture')
+  await form.getByRole('textbox',{name:'Bot 名称'}).fill(name)
+  await button(form,'创建 Bot').click()
+  await expect(form).toHaveCount(0)
+  await expect.poll(async()=>(await snapshot()).bots.some(b=>b.name===name)).toBe(true)
+  const copy = (await snapshot()).bots.find(b=>b.name===name)
+  assert.notEqual(copy.homePath,(await bot(source)).homePath)
+  assert.deepEqual(copy.access,{mode:'owner',members:[]})
+  assert.deepEqual(copy.connectors,[])
+  const files = await page.evaluate(id=>window.boteam.invoke('botFiles',{id}),copy.id)
+  assert.equal(files.soul,soul)
+  assert.equal(files.memory,includesMemory ? memory : '')
+  return copy.id
+}
+
+try {
+  await seed()
+  await launch()
+  // Keep Robin open while acting on Cedar. Keyboard opening and focus restoration use the same row.
+  await row(other).click()
+  await expect(row(other)).toHaveAttribute('aria-current','page')
+  await row(source).focus()
+  await row(source).press('Shift+F10')
+  await expect(menu().getByRole('menuitem')).toHaveCount(7)
+  await expect(menu().getByRole('menuitem',{name:'重命名'})).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(menu().getByRole('menuitem',{name:'删除 Bot'})).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(row(source)).toBeFocused()
+  await row(source).dispatchEvent('contextmenu', {button:2, clientX:10000, clientY:10000})
+  const bounded = await menu().evaluate(el=>{
+    const b=el.getBoundingClientRect()
+    return b.left>=0 && b.top>=0 && b.right<=innerWidth && b.bottom<=innerHeight
+  })
+  assert.equal(bounded,true)
+  await page.keyboard.press('Escape')
+  await action(source,'重命名')
+  const name = page.getByRole('textbox',{name:'Bot 名称',exact:true})
+  await name.fill('Cedar renamed')
+  await name.press('Enter')
+  await expect(row(source)).toContainText('Cedar renamed')
+  await action(source,'暂停 Bot')
+  await expect(row(source)).toContainText('已暂停')
+  await action(source,'复制路径')
+  assert.equal(await app.evaluate(()=>globalThis.fixtureClipboard),(await bot(source)).homePath)
+  await action(source,'静音通知')
+  await expect.poll(async()=>(await bot(source)).notifications.muted).toBe(true)
+  await action(source,'标记为未读')
+  await expect(row(source).getByRole('img',{name:'未读'})).toBeVisible()
+  assert.equal((await bot(other)).notifications.muted,false)
+  assert.equal((await bot(other)).paused,false)
+  await app.close()
+  app = null
+  await launch()
+  await expect(row(source)).toContainText('已暂停')
+  await expect(row(source).getByRole('img',{name:'未读'})).toBeVisible()
+  await action(source,'标记为已读')
+  await expect(row(source).getByRole('img',{name:'未读'})).toHaveCount(0)
+  await action(source,'恢复 Bot')
+  await expect.poll(async()=>(await bot(source)).paused).toBe(false)
+  await action(source,'取消静音')
+  await expect.poll(async()=>(await bot(source)).notifications.muted).toBe(false)
+  await action(source,'Bot 设置…')
+  const panel = page.getByRole('complementary',{name:'Cedar renamed 的 Bot 面板'})
+  await button(panel,'分享 Bot').click()
+  await expect(panel.getByRole('checkbox',{name:/灵魂/})).toBeChecked()
+  await expect(panel.getByRole('checkbox',{name:/记忆/})).not.toBeChecked()
+  await button(panel,'复制分享链接').click()
+  await expect(panel.getByRole('status')).toHaveText('已复制分享链接')
+  const link = await app.evaluate(()=>globalThis.fixtureClipboard)
+  assert.match(link,/^boteam:\/\/bot\/import#[A-Za-z0-9_-]+$/)
+  await panel.getByRole('checkbox',{name:/记忆/}).check()
+  await button(panel,'导出分享文件').click()
+  await expect(panel.getByRole('status')).toHaveText('已保存分享文件')
+  assert.deepEqual(JSON.parse(await readFile(templateFile,'utf8')).files,{soul,memory})
+  // A mentions-only local note exercises the real clickable link without dispatching to any provider.
+  await button(region(),'Local notes').click()
+  await page.getByRole('textbox',{name:'消息内容',exact:true}).fill(link)
+  await button(page,'发送消息').click()
+  const [preview] = await Promise.all([app.waitForEvent('window'),
+    page.getByRole('link',{name:'导入分享的 Bot',exact:true}).click()])
+  preview.on('pageerror',error=>errors.push(error.message))
+  await importPreview(preview,'Link copy',false)
+  await preview.close()
+  await button(region(),'添加 Bot 或群组').click()
+  await menu().getByRole('menuitem',{name:'新建 Bot',exact:true}).click()
+  await button(page.getByRole('dialog'),'导入分享文件').click()
+  const imported = await importPreview(page,'File copy',true)
+  await action(imported,'删除 Bot')
+  const confirmation = page.getByRole('dialog')
+  await button(confirmation,'取消').click()
+  await expect(row(imported)).toBeVisible()
+  await action(imported,'删除 Bot')
+  await button(confirmation,'确认移除').click()
+  await expect(row(imported)).toHaveCount(0)
+  assert.equal(Boolean((await bot(imported)).archived),true)
+  assert.equal(Boolean((await bot(source)).archived),false)
+  assert.deepEqual(errors,[])
+  console.log('Passed Bot context menu, restart, clipboard path, link preview/import, scoped file export/import, and deletion confirmation.')
+} finally {
+  if (app) await app.close()
+  await rm(root,{recursive:true,force:true})
+}

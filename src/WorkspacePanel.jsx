@@ -190,7 +190,7 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
 }
 
 export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, bots = [], agents = [], invoke, visible = true, expanded = false,
-  onToggleExpanded, onClose, request }) {
+  onToggleExpanded, onClose, onBotHome, request }) {
   const tr = useLanguage();
   const [tabs, setTabs] = useState(() => {
     const drafts = draftsByScope.get(draftScope);
@@ -282,6 +282,7 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
       </div>
       <IconButton icon={Plus} label={tr("添加标签页", "Add tab")} onClick={() => openTab({ type: "home" })} />
       <div className="wp-header-spacer" />
+      {onBotHome && <IconButton icon={Bot} label={tr("返回 Bot 主页", "Back to bot home")} onClick={onBotHome} />}
       <IconButton icon={expanded ? Minimize2 : Maximize2} label={expanded ? tr("恢复侧栏大小", "Restore sidebar width") : tr("展开工作区", "Expand workspace")}
         onClick={onToggleExpanded} />
       <IconButton icon={PanelRight} label={tr("关闭右侧工作区", "Close workspace")} className="wp-toggle" onClick={onClose} />

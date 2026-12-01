@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Activity, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen,
-  Hourglass, Laptop, MessageSquare, Moon, Pencil, Plug, Share2, Shield, Smile, Users, Wrench,
+  Activity, BookOpen, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen,
+  Hourglass, Laptop, MessageSquare, Moon, Pencil, Plug, Share2, Shield, Smile, Trash2, Users, Wrench,
 } from "lucide-react";
 import { platforms } from "../desktop/channels/catalog.mjs";
 import { agentsById } from "../desktop/agent-catalog.mjs";
+import { BotForm } from "./Bots";
 import { BotSharing } from "./BotSharing";
 import { BotAvatar } from "./BotAvatar";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
@@ -15,10 +16,10 @@ import { Button, errorText, Field, IconButton, Notice, providerName, Select } fr
 import "./bot-settings.css";
 
 const pageNames = {
-  sharing:["分享","Sharing"],
   main: ["设置", "Settings"], permission: ["权限", "Permissions"], host: ["电脑", "Computer"],
   lookAround: ["巡视", "Look around"], tidyUp: ["记忆维护", "Memory upkeep"], soul: ["灵魂", "Soul"],
   memory: ["记忆", "Memory"], connectors: ["连接器", "Connectors"], access: ["谁可以提问", "Who can ask"], tools: ["工具", "Tools"],
+  skills:["技能","Skills"], sharing:["分享","Sharing"], agent:["智能体","Agent"],
 };
 const frequencies = {
   lookAround: [
@@ -172,9 +173,9 @@ function AccessSettings({ activeConnectors, access, configure, busy }) {
   </>;
 }
 
-function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenChat, onEdit }) {
+function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenChat, onEdit, onRemove, onReauthorize, embedded, initialSection }) {
   const t = useLanguage();
-  const [section, setSection] = useState("main");
+  const [section, setSection] = useState(Object.hasOwn(pageNames, initialSection) ? initialSection : "main");
   const scroller = useRef(null);
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -213,7 +214,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
     return option ? t(option[1], option[2]) : "";
   };
   const accessLabel = accessModes.find(([mode]) => mode === access.mode) || accessModes[0];
-  return <div className="page-scroll" ref={scroller}><article className="settings-page bot-settings" aria-label={bot.name + " · " + label(section)}>
+  return <div className={"page-scroll bot-settings-scroll" + (embedded ? " embedded" : "")} ref={scroller}><article className="settings-page bot-settings" aria-label={bot.name + " · " + label(section)}>
     <header className="bot-settings-crumb">
       <IconButton icon={ChevronLeft} label={t("返回", "Back")} onClick={section === "main" ? onBack : () => goto("main")}/>
       {section === "main" ? <span>{bot.name}</span> : <button type="button" onClick={() => goto("main")}>{bot.name}</button>}
@@ -222,16 +223,16 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
     <Notice>{error}</Notice>
     {section === "main" && <>
       <div className="bot-profile-tile">
-        <button className="bot-profile-name" type="button" onClick={onEdit} title={t("编辑 Bot", "Edit bot")}>
+        <button className="bot-profile-name" type="button" onClick={() => goto("agent")} title={t("编辑 Bot", "Edit bot")}>
           <BotAvatar bot={bot} size={34}/><strong>{bot.name}</strong><Pencil size={13} aria-hidden="true"/>
         </button>
-        <IconButton icon={Share2} label={t("分享 Bot", "Share bot")} onClick={() => goto("sharing")}/>
         {onOpenChat && <IconButton icon={MessageSquare} label={t("打开 Bot 专属会话", "Open bot home chat")}
           disabled={!bot.homeChatId && (!agentsById[provider]?.chat || state.agentSettings?.agents?.[provider]?.enabled === false)}
           onClick={onOpenChat}/>}
+        <IconButton icon={Share2} label={t("分享 Bot", "Share bot")} onClick={() => goto("sharing")}/>
       </div>
       <Group title={t("智能体", "Agent")}>
-        <Row icon={Bot} label={t("智能体","Agent")} value={providerName(provider)} open={onEdit}/>
+        <Row icon={Bot} label={label("agent")} value={providerName(provider)} open={() => goto("agent")}/>
         <Row icon={Shield} label={label("permission")} value={permission ? permissionInfo(permission, provider, t).title : inherited} open={() => goto("permission")}/>
         <Row icon={Laptop} label={label("host")} value={local} open={() => goto("host")}/>
         <Row icon={Activity} label={bot.paused ? t("已暂停", "Paused") : t("已启用", "Enabled")}>
@@ -263,9 +264,27 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
         <Row icon={Plug} label={label("connectors")} value={activeConnectors.length ? String(activeConnectors.length) : t("无", "None")} open={() => goto("connectors")}/>
         <Row icon={Users} label={label("access")} value={t(accessLabel[1], accessLabel[2])} open={() => goto("access")}/>
         <Row icon={Wrench} label={label("tools")} open={() => goto("tools")}/>
+        <Row icon={BookOpen} label={label("skills")} open={() => goto("skills")}/>
       </Group>
       <Group><Row icon={Share2} label={label("sharing")} open={() => goto("sharing")}/></Group>
+      <Group title={t("通知","Notifications")}>
+        {[
+          ["muted", t("静音通知","Mute notifications")],
+          ["approval", t("需要权限","Approval needed")],
+          ["completed", t("任务完成","Task completed")],
+          ["failed", t("无法完成","Task failed")],
+        ].map(([key,title]) => {
+          const checked = bot.notifications?.[key] ?? (key !== "muted");
+          return <Row key={key} label={<>{title}{key === "muted" && <small>{t("静音时仍显示未读圆点。","Unread dots stay visible while muted.")}</small>}</>}>
+            <Switch label={title} checked={checked} disabled={busy} onChange={() => configure({notifications:{[key]:!checked}})}/>
+          </Row>;
+        })}
+      </Group>
+      {onRemove && <button type="button" className="bot-remove" onClick={onRemove}><Trash2 size={15}/>{t("删除 Bot…","Delete bot…")}</button>}
     </>}
+    {section === "agent" && <BotForm initial={bot} accounts={state.accounts} agentSettings={state.agentSettings} invoke={invoke}
+      manageAgents={() => select("local-accounts")} reauthorize={onReauthorize || onEdit} onCancel={() => goto("main")}
+      onDone={async () => { await refresh(); goto("main"); }}/>}
     {section === "permission" && <Group title={t("Bot 默认权限", "Bot defaults")}>
       {[null, ...(state.permissionModes?.[provider] || [])].map(mode =>
         <div className="bot-option" key={mode || "inherit"}><button type="button" className="bot-option-content"
@@ -277,7 +296,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
     </Group>}
     {section === "host" && <Group title={local}>
       <Row icon={FolderOpen} label={t("Bot 专属目录", "Bot home directory")} value={bot.homePath}/>
-      <Row icon={FolderOpen} label={t("原有会话的备用工作目录", "Fallback directory for existing chats")} value={bot.cwd || t("默认", "Default")} open={onEdit}/>
+      <Row icon={FolderOpen} label={t("原有会话的备用工作目录", "Fallback directory for existing chats")} value={bot.cwd || t("默认", "Default")} open={() => goto("agent")}/>
     </Group>}
     {(section === "lookAround" || section === "tidyUp") && <ScheduleDetails key={section} kind={section}
       setting={section === "lookAround" ? lookAround : tidyUp} bot={bot} configure={configure} run={run} busy={busy}/>}
@@ -299,13 +318,14 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
     </>}
     {section === "access" && <AccessSettings activeConnectors={activeConnectors} access={access} configure={configure} busy={busy}/>}
     {section === "tools" && <>
-      <NativeCatalog page="extensions" bot={bot} account={account} invoke={invoke}/>
-      {provider === "codex" && <NativeCatalog page="mcp" bot={bot} account={account} invoke={invoke}/>}
+      <NativeCatalog botHome page="tools" bot={bot} account={account} invoke={invoke}/>
+      {provider === "codex" && <NativeCatalog botHome page="mcp" bot={bot} account={account} invoke={invoke}/>}
     </>}
+    {section === "skills" && <NativeCatalog botHome page="skills" bot={bot} account={account} invoke={invoke}/>}
     {section === "sharing" && <BotSharing bot={bot} provider={provider} invoke={invoke}/>}
   </article></div>;
 }
 
 export function BotSettings(props) {
-  return props.bot ? <BotSettingsView key={props.bot.id} {...props}/> : null;
+  return props.bot ? <BotSettingsView key={props.bot.id + "/" + (props.initialSection || "main")} {...props}/> : null;
 }

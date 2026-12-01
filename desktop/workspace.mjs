@@ -258,7 +258,7 @@ export class Workspace {
     }
     throw new Error('原生工作目录已不存在，请恢复目录或新建会话。')
   }
-  nativeContext({ chatId, botId, draft, settings: draftSettings, catalogProject }) {
+  nativeContext({ chatId, botId, draft, settings: draftSettings, catalogProject, catalogBotHome }) {
     const bot = chatId ? this.composer.member(chatId, botId) : this.scopeActor({botId,draft})
     botId = bot.id
     const account = this.db.account(bot.accountId)
@@ -269,7 +269,9 @@ export class Workspace {
     if (thread && thread.accountId !== account.id) throw new Error('原生会话与绑定账号不符。')
     if (catalogProject && (chatId || draft || !catalogProject.projectId))
       throw new Error('项目目录只能用于未绑定会话的设置查询。')
-    const cwd = catalogProject ? draftProjectCwd(this.db, catalogProject) : this.chatDirectory(chatId, bot, draft)
+    if (catalogBotHome && (chatId || draft || catalogProject || bot.ordinary)) throw new Error('请选择独立 Bot 的工作区。')
+    const cwd = catalogBotHome ? botFiles(this.root, botId).homePath
+      : catalogProject ? draftProjectCwd(this.db, catalogProject) : this.chatDirectory(chatId, bot, draft)
     const settings = chatId ? this.composer.read(chatId, bot) : draft
       ? draftActionSettings(draftSettings === undefined ? {} : draftSettings, bot, this.adapters[account.provider], this.composer.defaultPermission(bot, draft.projectId)) : {}
     return {

@@ -1,0 +1,43 @@
+.workspace-panel.bot-workbench {
+  --panel-width: clamp(325px, 30vw, 490px);
+  background: var(--canvas);
+  container-type: inline-size;
+}
+.bot-workbench-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 var(--toolbar-height);
+  padding-inline: 8px;
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
+}
+.bot-workbench-bar [role="tablist"] {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.bot-workbench-bar button { -webkit-app-region: no-drag; }
+.bot-workbench-bar [role="tab"] {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 7px;
+  padding: 5px 7px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+}
+.bot-workbench-bar [role="tab"]:hover,
+.bot-workbench-bar [role="tab"][aria-selected="true"] { background: var(--hover); color: var(--fg); }
+.bot-workbench-bar > .icon-btn { flex: none; width: 26px; height: 26px; }
+.bot-workbench-content { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: auto; }
+@container (max-width: 360px) {
+  .bot-workbench-bar { padding-inline: 4px; }
+  .bot-workbench-bar [role="tab"] { padding-inline: 5px; gap: 3px; }
+}

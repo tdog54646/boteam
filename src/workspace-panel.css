@@ -231,3 +231,6 @@
     box-shadow: -8px 0 24px rgb(0 0 0 / 7%);
   }
 }
+
+.agent-install-terminal { height: min(48vh, 420px); flex: none; }
+.agent-cli-session { overflow: hidden; }

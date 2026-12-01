@@ -16,6 +16,7 @@ import { ChatActionMenu } from "./ChatActionMenu";
 import { ChatActionDialog, useChatActions } from "./ChatActions";
 import "./chat-management.css";
 import { WorkspacePanel } from "./WorkspacePanel";
+import { BotWorkbench } from "./BotWorkbench";
 import { listSubagents } from "./Subagents";
 import { Sidebar, ChatSearch } from "./Sidebar";
 import { ProjectActionDialog, ProjectDialog } from "./ProjectDialog";
@@ -124,6 +125,7 @@ export default function App() {
   const [composerBusy, setComposerBusy] = useState(false);
   const [panel, setPanel] = useState(null);
   const panelSequence = useRef(0);
+  const botNavigation = useRef(0);
   const sourceControl = useRef(null);
   const [sourceDraft, setSourceDraft] = useState(null);
   const [drafts, setDrafts] = useState(readDrafts);
@@ -247,6 +249,7 @@ export default function App() {
     );
   }, [refresh]);
   const visit = useCallback(id => {
+    botNavigation.current++;
     setPickerProjectId(null);
     currentPage.current = id;
     setPage(id);
@@ -317,9 +320,23 @@ export default function App() {
     setError("");
     select(key);
   }, [select, updateDraft, refresh]);
-  async function openBotHome(id) {
-    try { await finishChat(await invoke("botHome", { id })); }
-    catch (err) { setError(errorText(err)); }
+  async function openBotHome(id, tab = "home") {
+    const request = ++botNavigation.current;
+    const selected = latest.current.chats.find(c => c.id === chatIdForPage(currentPage.current));
+    const editInPlace = tab === "settings" && !selected?.archived && (selected?.homeBotId === id || selected?.sideBotId === id);
+    try {
+      const chatId = editInPlace ? selected.id : await invoke("botHome", { id });
+      if (!editInPlace) await refresh();
+      if (request !== botNavigation.current) return;
+      if (!editInPlace) select(chatId);
+      setPanel({ kind: "bot", key: chatId, botId: id, tab });
+    } catch (err) {
+      if (request !== botNavigation.current) return;
+      if (tab === "settings") {
+        // A bot with a disabled agent may not have a home chat yet. Its settings are still editable.
+        setPanel({ kind: "bot", key: currentDraftId.current || chatIdForPage(currentPage.current), botId: id, tab });
+      } else setError(errorText(err));
+    }
   }
   // An unsent ordinary draft can change its agent while keeping its text, files and project.
   const launchProvider = useCallback(async (provider, projectId, { key, replaceDraft } = {}) => {
@@ -438,7 +455,12 @@ export default function App() {
   useEffect(() => { document.title = chat ? chat.name + " · BoTeam" : "BoTeam"; }, [chat?.name]);
   const workPage = ready && Boolean(chat || draft || page === "home");
   const panelKey = chat?.id || draft?.id || "home";
-  const panelVisible = Boolean(workPage && panel?.key === panelKey && panel.visible);
+  const chatBotId = chat?.homeBotId || chat?.sideBotId;
+  const chatBot = state.bots.find(bot => bot.id === chatBotId && !bot.archived && !chat?.archived);
+  const inspectorBot = workPage && panel?.kind === "bot" && (panel.key === panelKey || panel.botId === chatBot?.id)
+    ? state.bots.find(bot => bot.id === panel.botId && !bot.archived) : null;
+  const workspaceVisible = Boolean(workPage && panel?.key === panelKey && panel.visible);
+  const panelVisible = Boolean(inspectorBot || workspaceVisible);
   const initialProjectId = chat ? chat.projectId : draft?.projectId;
   const project = state.projects.find(p => p.id === initialProjectId);
   const panelCwd = chat ? chat.initialProjectCwd ?? null : draft?.folder || project?.folders[0] || null;
@@ -480,9 +502,22 @@ export default function App() {
   const firstProject = !chat?.homeBotId && !chat?.sideBotId && !chat?.botGroup && (chat ? chat.canSelectInitialProject : draft) && {
     projectId: initialProjectId, onSelect: selectInitialProject, onCreate: createInitialProject, disabled: projectBusy,
   };
-  function showPanel(request) {
-    setPanel({ key: panelKey, visible: true, expanded: false,
+  function showPanel(request, key = panelKey) {
+    setPanel({ key, visible: true, expanded: false,
       request: request && { ...request, id: ++panelSequence.current } });
+  }
+  function showBotTab(tab, section) {
+    const bot = inspectorBot || chatBot;
+    if (bot) setPanel({ kind: "bot", key: panelKey, botId: bot.id, tab, section });
+  }
+  function botSettingsProps(bot) {
+    return {
+      bot, state, invoke, refresh, select,
+      onEdit: () => setDialog({ type: "bot", id: bot.id }),
+      onRemove: () => setDialog({ type: "removeBot", id: bot.id }),
+      onReauthorize: id => setDialog({ type: "login", id }),
+      onOpenChat: () => openBotHome(bot.id),
+    };
   }
   useEffect(() => {
     if (chat && !chat.archived) navigationStorage.setItem("boteam:last-chat", chat.id);
@@ -562,7 +597,7 @@ export default function App() {
             onSelectAgent={selectAgent}
             preparing={preparing || composerBusy}
             openBotHome={openBotHome}
-            onBotSettings={id => select(botSettingsPrefix + id)}
+            onBotSettings={id => openBotHome(id, "settings")}
             openBotSideChat={id => startDraft({kind:"direct",members:[id]})}
             legacyDrafts={Object.entries(drafts).filter(([key, d]) => d.kind !== "agent" && hasComposerDraft(key))}
             onChatMenu={actions.showMenu}
@@ -625,7 +660,7 @@ export default function App() {
             {workPage && <ChatToolbar key={panelKey} chat={chat} draftChat={draft?.legacyHome ? null : draft} members={panelMembers} state={state} agents={agents}
               invoke={draft ? invokeDraft : invoke} draft={chat?.archived ? null : sourceDraft} pickSource={() => sourceControl.current?.pickFiles()} onChatMenu={actions.showMenu} onChatAction={actions.act}
               menuOpen={actions.menu?.variant === "header"}
-              workspaceVisible={panelVisible} toggleWorkspace={() => showPanel()} openWorkspace={showPanel} />}
+              workspaceVisible={panelVisible} toggleWorkspace={() => chatBot ? showBotTab("home") : showPanel()} openWorkspace={showPanel} />}
           </div>
         </header>
         {error && (
@@ -679,10 +714,8 @@ export default function App() {
         ) : page === "local-accounts" ? (
           <AgentSettings state={state} invoke={invoke} refresh={refresh} onLaunch={launchProvider}/>
         ) : page.startsWith(botSettingsPrefix) ? (
-          <BotSettings key={page} bot={state.bots.find(b => b.id === page.slice(botSettingsPrefix.length))}
-            state={state} invoke={invoke} refresh={refresh} select={select} onBack={() => select("bots")}
-            onEdit={() => setDialog({type:"bot",id:page.slice(botSettingsPrefix.length)})}
-            onOpenChat={() => openBotHome(page.slice(botSettingsPrefix.length))}/>
+          <BotSettings key={page} {...botSettingsProps(state.bots.find(b => b.id === page.slice(botSettingsPrefix.length)))}
+            onBack={() => select("bots")}/>
         ) : page === "bots" ? (
           <div className="page-scroll">
             <BotList {...state} open={setDialog} startDirect={openBotHome} openSettings={id => select(botSettingsPrefix + id)} />
@@ -691,7 +724,7 @@ export default function App() {
           <AgentTerminal key={chat.id} chatId={chat.id} botId={chat.members[0]} invoke={invoke}/>
         ) : chat ? (
           <Conversation
-            openBotSettings={id => select(botSettingsPrefix + id)}
+            openBotSettings={id => openBotHome(id, "settings")}
             onError={setError}
             onForkTurn={(messageId, inNewWorktree = false) =>
               actions.act(inNewWorktree ? "forkWorktree" : "fork", chat, { throughMessageId: messageId })}
@@ -746,9 +779,19 @@ export default function App() {
           }}
         />
       )}
+      {inspectorBot && <BotWorkbench key={inspectorBot.id} bot={inspectorBot} tab={panel.tab} section={panel.section}
+        settingsProps={botSettingsProps(inspectorBot)} onTab={showBotTab}
+        onClose={() => setPanel(null)} onOpenWorkspace={() => showPanel()}
+        onOpenHome={openBotHome} onOpenChat={select} onNewChat={() => startDraft({ kind:"direct", members:[inspectorBot.id] })}
+        onOpenAgent={(chatId, botId, agentKey) => {
+          select(chatId);
+          showPanel({ type:"agents", botId, agentKey }, chatId);
+        }}
+        onConfigureChannel={id => setDialog({ type:"channelSetup", id, botId:inspectorBot.id })}/>}
       {workPage && <WorkspacePanel key={panelScope} draftScope={panelScope} initialProjectCwd={panelCwd}
         chatId={chat?.id || draft?.id} botId={panelMembers[0]?.id} bots={panelMembers} agents={agents}
-        visible={panelVisible} expanded={panelVisible && panel.expanded}
+        visible={workspaceVisible} expanded={workspaceVisible && panel.expanded}
+        onBotHome={chatBot ? () => showBotTab("home") : undefined}
         request={panel?.key === panelKey ? panel.request : null} invoke={invokePanel}
         onClose={() => setPanel(previous => ({ ...previous, visible: false, expanded: false }))}
         onToggleExpanded={() => setPanel(previous => ({ ...previous, expanded: !previous.expanded }))} />}
@@ -773,6 +816,7 @@ export default function App() {
         </Modal>
       )}
       {dialogPlatform && <ChannelSetupDialog key={dialogPlatform.id} platform={dialogPlatform}
+        initialBotId={dialog.botId}
         config={state.channels?.find(channel => channel.id === dialogPlatform.id)} state={state}
         invoke={invoke} refreshSnapshot={refresh} onClose={close} onManageBots={() => select("bots")}/>}
       {dialog?.type === "project" && (!dialog.id || dialogProject) && (
@@ -824,7 +868,7 @@ export default function App() {
         <RemoveBot bot={dialogBot} onClose={close} onDone={async () => {
           await finishDialog();
           if (page === botSettingsPrefix + dialogBot.id) select("bots");
-          else if ((chat?.homeBotId || chat?.sideBotId) === dialogBot.id) select("home");
+          else if (chatBotId === dialogBot.id) select("home");
         }} />
       )}
       {(dialog?.type === "chat" || dialog?.type === "group" || dialog?.type === "draftGroup") && (
