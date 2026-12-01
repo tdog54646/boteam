@@ -25,7 +25,7 @@ export function protectedNativePaths(root, accounts) {
       'Library/Application Support/Antigravity',
     ].map((name) => join(home, name)),
   ]
-  for (const account of accounts)
+  for (const account of accounts.filter(a => !a.identity?.startsWith('native:')))
     for (const path of [account.source, account.origin, account.credentialSource])
       if (typeof path === 'string' && isAbsolute(path)) paths.push(path)
   return [...new Set(paths.map((path) => canonical(resolve(path))))]

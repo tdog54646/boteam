@@ -1,9 +1,10 @@
-import { access, realpath, stat } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { access, readdir, realpath, stat } from 'node:fs/promises'
+import { accessSync, closeSync, constants, openSync, readSync, statSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
-import { delimiter, join, isAbsolute, sep } from 'node:path'
+import { delimiter, dirname, join, isAbsolute, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { agentsById } from './agent-catalog.mjs'
 
 const base = homedir()
 const execFileAsync = promisify(execFile)
@@ -13,12 +14,18 @@ const userBin = [
   join(base, '.local/bin'),
   join(base, '.cargo/bin'),
   join(base, '.antigravity/antigravity/bin'),
+  ...['.volta/bin', '.asdf/shims', '.local/share/mise/shims', '.fnm/aliases/default/bin',
+    '.local/share/pnpm', 'Library/pnpm', '.yarn/bin', '.bun/bin', '.opencode/bin',
+    '.vite-plus/bin', '.grok/bin', '.nix-profile/bin'].map(dir => join(base, dir)),
   '/opt/homebrew/bin',
   '/usr/local/bin',
   '/usr/bin',
   '/bin',
   '/usr/sbin',
   '/sbin',
+  ...(process.platform === 'linux' ? ['/snap/bin', '/home/linuxbrew/.linuxbrew/bin'] : []),
+  ...(process.platform === 'win32' ? ['AppData/Roaming/npm', 'AppData/Local/pnpm',
+    'AppData/Local/qwen-code/bin', 'AppData/Local/agy/bin'].map(dir => join(base, dir)) : []),
 ]
 
 export function nativeEnv(extra = {}) {
@@ -40,6 +47,10 @@ export function nativeEnv(extra = {}) {
     'DISPLAY',
     'WAYLAND_DISPLAY',
     'XDG_RUNTIME_DIR',
+    'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
+    'XDG_CACHE_HOME',
+    'XDG_STATE_HOME',
     'DBUS_SESSION_BUS_ADDRESS',
     'SSH_AUTH_SOCK',
   ]) {
@@ -49,6 +60,39 @@ export function nativeEnv(extra = {}) {
     ...new Set([...(process.env.PATH || '').split(delimiter).filter(isAbsolute), ...userBin]),
   ].join(delimiter)
   return { ...env, ...extra }
+}
+
+// GUI discovery can find a global CLI in an NVM bin directory while env(1)
+// would resolve its Node shebang to a different version (or no Node at all).
+export function localAgentEnv(bin, extra = {}) {
+  const env = { ...process.env, ...nativeEnv(extra) }
+  const windows = process.platform === 'win32'
+  if (windows) {
+    for (const key of Object.keys(env))
+      if (key !== 'PATH' && key.toUpperCase() === 'PATH') delete env[key]
+  }
+  delete env.ELECTRON_RUN_AS_NODE
+  if (!isAbsolute(bin || '')) return env
+  const dir = dirname(bin)
+  const node = join(dir, windows ? 'node.exe' : 'node')
+  let fd
+  try {
+    accessSync(node, constants.X_OK)
+    if (!statSync(node).isFile()) return env
+    if (windows) {
+      if (!/\.(?:cmd|bat)$/i.test(bin)) return env
+    } else {
+      fd = openSync(bin, constants.O_RDONLY | constants.O_NONBLOCK)
+      const header = Buffer.alloc(2)
+      if (readSync(fd, header) !== 2 || header.toString() !== '#!') return env
+    }
+    env.PATH = [dir, ...env.PATH.split(delimiter).filter(segment => segment !== dir)].join(delimiter)
+  } catch {
+    // Compiled, removed and unreadable launchers keep the ordinary native environment.
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+  return env
 }
 
 // Human-readable fields only cross IPC. Never pass through raw native protocol frames.
@@ -97,19 +141,16 @@ export async function desktopCodexExecutable() {
 
 const providers = {
   codex: {
-    exe: 'codex',
     config: () => process.env.CODEX_HOME || join(base, '.codex'),
     apps: ['Codex.app'],
     extras: [],
   },
   claude: {
-    exe: 'claude',
     config: () => process.env.CLAUDE_CONFIG_DIR || join(base, '.claude'),
     apps: [],
     extras: [],
   },
   antigravity: {
-    exe: 'agy',
     config: () => join(base, '.gemini', 'antigravity'),
     apps: ['Antigravity.app', 'Antigravity IDE.app'],
     extras: [
@@ -121,6 +162,8 @@ const providers = {
 }
 
 export async function discoverySources(provider, home = base) {
+  if (!agentsById[provider]) throw new Error('无法识别此原生工具。')
+  if (!agentsById[provider].managedLogin) return [home]
   if (provider === 'antigravity') {
     const desktop = join(home, 'Library/Application Support/Antigravity')
     const ide = join(home, 'Library/Application Support/Antigravity IDE')
@@ -139,29 +182,58 @@ export async function discoverySources(provider, home = base) {
   return [...new Set([providers[provider]?.config(), builtin].filter(Boolean))]
 }
 
+async function versionManagerBins() {
+  const root = isAbsolute(process.env.NVM_DIR || '') ? process.env.NVM_DIR : join(base, '.nvm')
+  const nvm = join(root, 'versions', 'node')
+  const entries = await readdir(nvm, { withFileTypes: true }).catch(() => [])
+  return entries.filter(entry => /^v\d+\.\d+\.\d+$/.test(entry.name) && entry.isDirectory())
+    .map(entry => entry.name).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+    .map(name => join(nvm, name, 'bin'))
+}
+
+function executablePaths(dirs, commands) {
+  const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
+  return commands.flatMap(cmd => dirs.flatMap(dir => extensions.map(ext => join(dir, cmd + ext))))
+}
+
+async function executable(path) {
+  try {
+    await access(path, constants.X_OK)
+    return (await stat(path)).isFile()
+  } catch { return false }
+}
+
 export async function locate(provider, source, { userData = defaultUserData } = {}) {
-  const config = providers[provider]
+  const agent = agentsById[provider]
+  if (!agent) throw new Error('无法识别此原生工具。')
+  const config = providers[provider] || { config: () => base, extras: [], apps: [] }
+  if (!agent.managedLogin && source && source !== base)
+    throw new Error('此智能体使用本机 CLI 的原生配置，请检测当前用户的安装。')
   if (provider === 'codex') {
     const bin = await desktopCodexExecutable()
     if (bin) return { bin, source: source || config.config(), appInstalled: true }
   }
-  const dirs = nativeEnv().PATH.split(delimiter)
-  const paths = [...dirs.map((dir) => join(dir, config.exe)), ...config.extras]
+  const dirs = [...new Set([...nativeEnv().PATH.split(delimiter), ...await versionManagerBins()])]
+  const paths = [...executablePaths(dirs, [agent.command, ...agent.aliases]), ...config.extras]
   const appRoots = provider === 'antigravity' ? [...new Set([defaultUserData, userData])] : []
   const privateDirs = await Promise.all(appRoots.map(dir => realpath(dir).catch(() => dir)))
   let bin = null
   for (const file of paths) {
     try {
-      await access(file, constants.X_OK)
+      if (!await executable(file)) continue
       if (privateDirs.length) {
         const actual = await realpath(file)
         if (privateDirs.some(root => actual.startsWith(root + sep)) || appRoots.some(root => file.startsWith(root + sep))) continue
       }
-      if ((await stat(file)).isFile()) {
-        bin = file
-        break
-      }
+      bin = file
+      break
     } catch {}
+  }
+  if (bin && agent.requiredCommands.length) {
+    for (const cmd of agent.requiredCommands) {
+      const found = await Promise.all(executablePaths(dirs, [cmd]).map(executable))
+      if (!found.some(Boolean)) bin = null
+    }
   }
   let appInstalled = false
   for (const name of config.apps) {
@@ -181,6 +253,11 @@ export async function locate(provider, source, { userData = defaultUserData } = 
       } catch {}
     }
     return { bin, cliInstalled, source: source || config.config(), appInstalled }
+  }
+  if (provider === 'claude-agent-teams' && bin && process.platform !== 'win32') {
+    const candidates = executablePaths(dirs, ['tmux'])
+    const available = await Promise.all(candidates.map(executable))
+    return { bin, source: base, appInstalled, tmuxBin: candidates.find((_, index) => available[index]) || null }
   }
   return { bin, source: source || config.config(), appInstalled }
 }
