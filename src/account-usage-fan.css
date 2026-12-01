@@ -1,0 +1,79 @@
+.workspace-navigation-bottom {
+  --account-ease: cubic-bezier(.36,.06,.27,1);
+}
+.workspace-navigation-bottom > .workspace-destination {
+  transform: translateY(0);
+  transition: transform var(--account-duration) var(--account-ease);
+}
+.workspace-navigation-bottom[data-accounts-open] > .workspace-destination {
+  transform: translateY(calc(0px - var(--account-height)));
+}
+.account-usage-hub {
+  position: relative; z-index: 45; width: var(--nav-width);
+  display: grid; place-items: center;
+  -webkit-app-region: no-drag;
+}
+.workspace-navigation-bottom[data-accounts-open] .user-menu-trigger { background: var(--selected); }
+/* Give the list its final scroll viewport throughout the reveal.
+   The clipping edge travels with Settings and never moves the hit targets. */
+.account-rail-slot {
+  position: absolute; inset-inline: 0; bottom: 100%;
+  height: var(--account-height);
+  visibility: hidden;
+  clip-path: inset(100% 0 0);
+  transition: clip-path var(--account-duration) var(--account-ease), visibility 0s linear var(--account-duration);
+}
+.workspace-navigation-bottom[data-accounts-open] .account-rail-slot {
+  visibility: visible;
+  clip-path: inset(0);
+  transition-delay: 0s;
+}
+.account-usage-fan {
+  display: flex; flex-direction: column-reverse; align-items: center;
+  width: 100%; height: 100%; gap: 8px; padding: 8px 0;
+  overflow-x: hidden; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain;
+  -webkit-app-region: no-drag;
+  opacity: 0;
+  transition: opacity 150ms ease-in-out;
+}
+.workspace-navigation-bottom[data-accounts-open] .account-usage-fan { opacity: 1; }
+.account-fan-item {
+  position: relative; flex: 0 0 40px; width: 40px; height: 40px;
+  display: grid; place-items: center; border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line), 0 2px 4px rgb(0 0 0 / 9%);
+}
+.account-fan-item .provider-icon { width: 24px; height: 24px; }
+.account-fan-item .usage-ring { position: absolute; inset: 0; width: 100%; height: 100%; }
+.account-fan-item[data-inspected] { outline: 1px solid var(--line-strong); outline-offset: 1px; }
+.account-fan-item:focus-visible { outline: 2px solid var(--accent); }
+.account-detail-crossing { position: fixed; }
+.account-fan-detail { position: fixed; background: var(--surface); box-shadow: var(--popover-shadow); }
+.account-fan-detail {
+  width: max-content;
+  min-width: 180px;
+  max-width: min(260px, 74vw);
+  max-height: min(330px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 11px 14px;
+  border-radius: 13px;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  animation: account-detail-open 110ms ease-out;
+}
+@keyframes account-detail-open { from { opacity: 0; } }
+.account-fan-name { display: block; color: var(--fg); font-size: 13px; font-weight: 600; }
+.account-fan-provider, .account-fan-metric dt small { display: block; font-size: 11px; color: var(--muted); }
+.account-fan-detail dl { margin-top: 9px; }
+.account-fan-metric { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.account-fan-metric + .account-fan-metric { margin-top: 5px; }
+.account-fan-metric dt { color: var(--muted); }
+.account-fan-metric dd { font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.account-fan-metric.account-fan-tokens { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 7px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-navigation-bottom > .workspace-destination, .account-rail-slot, .account-usage-fan { transition: none; }
+  .account-fan-detail { animation: none; }
+}

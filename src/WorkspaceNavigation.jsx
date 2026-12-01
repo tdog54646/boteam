@@ -6,7 +6,7 @@ import { UserMenu } from "./UserMenu";
 import { useLanguage, usePreferences } from "./preferences";
 import "./workspace-navigation.css";
 
-export function WorkspaceNavigation({ section, select, disabled, settingsPage }) {
+export function WorkspaceNavigation({ section, select, disabled, settingsPage, accounts, quotas, accountTokenUsage, invoke }) {
   const t = useLanguage();
   const [hintAnchor, setHintAnchor] = useState(null);
   useEffect(() => {
@@ -21,7 +21,7 @@ export function WorkspaceNavigation({ section, select, disabled, settingsPage })
     };
   }, [hintAnchor]);
   function showHint(event) {
-    const button = event.target.closest("button");
+    const button = event.target.closest(".workspace-destination");
     if (!button || !event.currentTarget.contains(button) || button.disabled ||
         button.getAttribute("aria-expanded") === "true" ||
         (event.relatedTarget instanceof Node && button.contains(event.relatedTarget))) return;
@@ -29,7 +29,7 @@ export function WorkspaceNavigation({ section, select, disabled, settingsPage })
     setHintAnchor(button);
   }
   function leaveHint(event) {
-    const button = event.target.closest("button");
+    const button = event.target.closest(".workspace-destination");
     if (button && !(event.relatedTarget instanceof Node && button.contains(event.relatedTarget)))
       setHintAnchor(current => current === button ? null : current);
   }
@@ -48,10 +48,8 @@ export function WorkspaceNavigation({ section, select, disabled, settingsPage })
     {link("home", t("首页", "Home"), House)}
     {link("schedules", t("定时任务", "Schedules"), CalendarCheck)}
     {link("channels", t("频道", "Channels"), MessagesSquare)}
-    <div className="workspace-navigation-bottom">
-      {link("settings", t("设置", "Settings"), Settings, settingsPage)}
-      <UserMenu />
-    </div>
+    <UserMenu accounts={disabled ? [] : accounts} quotas={quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}
+      settingsButton={link("settings", t("设置", "Settings"), Settings, settingsPage)}/>
     {hintAnchor && !hintAnchor.disabled && createPortal(
       <span className="workspace-nav-tooltip" aria-hidden="true">{hintAnchor.getAttribute("aria-label")}</span>, hintAnchor)}
   </nav>;

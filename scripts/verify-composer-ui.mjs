@@ -44,6 +44,10 @@ const claudeCatalog = {
 async function launchFixtureMain() {
   const { app, dialog, nativeTheme } = await import('electron')
   const { Workspace } = await import('../desktop/workspace.mjs')
+  const { Accounts } = await import('../desktop/accounts.mjs')
+  Accounts.prototype.locateSystem = async function(provider) {
+    return {bin:provider === 'codex' ? join(this.workspace.root,'fixture-codex') : null,source:this.workspace.root}
+  }
   const original = Workspace.prototype.handle
   const { codexCommands } = await import('../desktop/adapters/codex-slash.mjs')
   const { sessionSlashCommands } = await import('../desktop/adapters/antigravity-actions.mjs')
@@ -215,6 +219,7 @@ async function seed(root) {
   const db = new Database(root)
   try {
     db.run("INSERT INTO settings VALUES('onboarded','yes')")
+    await writeFile(join(root,'fixture-codex'),'#!/bin/sh\nexit 1\n',{mode:0o700})
     await mkdir(join(root, commandDirectory))
     db.run('INSERT INTO projects(id,name) VALUES(?,?)', 'command-project', commandProject)
     db.run('INSERT INTO project_folders VALUES(?,?,?)', 'command-project', await realpath(join(root, commandDirectory)), 0)
@@ -451,8 +456,9 @@ async function verifyActionMenus(page, expect, screenshotDir, resize) {
   await expect(permission).toHaveText('完全访问')
   await permission.click()
   await expect(full).toBeChecked()
-  const request = approvals.getByRole('menuitemradio',{name:'请求批准'})
-  await expect(request).toBeFocused()
+  await expect(approvals.getByRole('menuitemradio',{name:'使用默认权限'})).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(approvals.getByRole('menuitemradio',{name:'请求批准'})).toBeFocused()
   await page.mouse.move(0, 0)
   const pos = await approvals.boundingBox()
   const trigger = await permission.boundingBox()
@@ -749,8 +755,11 @@ async function verifySlash(page, expect, screenshots, commandFixture) {
   await page.getByRole('button',{name:'切换工作台'}).click()
   await page.getByRole('menuitemcheckbox',{name:'首页',exact:true}).click()
   const home = page.getByRole('textbox',{name:'新对话消息'})
-  const homeMember = page.getByRole('combobox',{name:'选择接收 Bot'})
-  await homeMember.selectOption(first)
+  const actor = 'agent:codex'
+  const sessionAgent = page.getByRole('button',{name:'选择会话智能体'})
+  await sessionAgent.click()
+  await page.getByRole('menuitemradio',{name:'Codex',exact:true}).click()
+  await expect(sessionAgent).toContainText('Codex')
   await home.fill('/')
   await expect(menu).toBeInViewport({ratio:1})
   await expect(list.getByRole('option',{name:/MCP/})).toBeVisible()
@@ -768,7 +777,7 @@ async function verifySlash(page, expect, screenshots, commandFixture) {
   await commandFixture({ errorProject: false })
   await menu.getByRole('button', { name:'重试', exact:true }).click()
   await expect(projectCommand).toBeVisible()
-  assert.ok((await commandFixture()).some(read => read.botId === first && read.inProject))
+  assert.ok((await commandFixture()).some(read => read.botId === actor && read.inProject))
   await home.fill('')
   await projectSelector.click()
   await page.getByRole('button', { name:'不在项目中工作', exact:true }).click()
@@ -797,16 +806,19 @@ async function verifySlash(page, expect, screenshots, commandFixture) {
   const afterHome = await read()
   assert.equal(afterHome.chats.length, beforeHome + 1)
   const newChat = afterHome.chats.find(c => !state.chats.some(previous => previous.id === c.id))
-  assert.deepEqual(newChat.members, [first])
-  assert.equal(newChat.kind, 'direct')
+  assert.deepEqual(newChat.members, [])
+  assert.equal(newChat.kind, 'agent')
+  assert.equal(newChat.actorId, actor)
+  assert.equal(newChat.provider, 'codex')
+  assert.equal(afterHome.bots.length, state.bots.length)
   assert.deepEqual(afterHome.messages.filter(m => m.chatId === newChat.id && m.author === 'user').map(m => m.text), [firstDraftMessage])
-  assert.equal(afterHome.composerSettings.find(s => s.chatId === newChat.id && s.botId === first)?.permission, 'read-only')
+  assert.equal(afterHome.composerSettings.find(s => s.chatId === newChat.id && s.botId === actor)?.permission, 'read-only')
   console.log('Slash palette passed for per-tool catalogs, stale responses, IME, outside click, native argument routing and ordinary paths.')
 }
 
 async function verifyGroupQuotes(page, expect) {
   const create = name => page.evaluate(payload => window.boteam.invoke('createChat', payload), {
-    kind: 'group', name, members: [first, second, third],
+    kind: 'group', name, members: [first, second, third], projectId: 'command-project',
   })
   const chatId = await create('消息引用验收')
   await create('另一讨论组')
@@ -820,8 +832,15 @@ async function verifyGroupQuotes(page, expect) {
   const draft = page.getByRole('group', { name: '待发送引用' })
   const read = () => page.evaluate(() => window.boteam.invoke('snapshot'))
   await open('消息引用验收')
-  await button('选择接收人').click()
-  await page.getByRole('button', { name: /工程助手.*项目账号/ }).click()
+  const legacy = (await read()).chats.find(chat => chat.id === chatId)
+  assert.ok(!legacy.botGroup && legacy.projectId === 'command-project')
+  await button('群聊设置').click()
+  const groupDialog = page.getByRole('dialog', {name:'群聊设置'})
+  const respondent = groupDialog.getByRole('combobox', {name:'默认由谁回复'})
+  await expect(respondent).toHaveValue('mentions')
+  await respondent.selectOption(first)
+  await groupDialog.getByRole('button', {name:'保存修改'}).click()
+  await expect(groupDialog).toHaveCount(0)
   await field.fill('写出本周的验收阈值。')
   await field.press('Enter')
   const original = log.getByRole('article').filter({ has: page.locator('.markdown').filter({ hasText: '连续五分钟超过 2%' }) })
@@ -890,11 +909,28 @@ async function verifyGroupQuotes(page, expect) {
   assert.equal(sent.replyToMessageId, source.id)
   assert.deepEqual(sent.recipients, [second])
   assert.deepEqual(state.tasks.filter(t => t.messageId === sent.id).map(t => t.botId), [second])
+  assert.equal(state.nativeThreads.find(thread => thread.chatId === chatId && thread.botId === second)?.cwd, legacy.initialProjectCwd)
   const link = page.getByRole('button', { name: /查看引用原文/ })
   await expect(link).toContainText('工程助手')
   await expect(link).toHaveAccessibleDescription(/工程助手.*连续五分钟超过 2%/)
   await link.press('Enter')
   await expect(original).toBeFocused()
+  await button('群聊设置').click()
+  await expect(respondent).toHaveValue(first)
+  await respondent.selectOption('mentions')
+  await groupDialog.getByRole('button', {name:'保存修改'}).click()
+  await expect(groupDialog).toHaveCount(0)
+  await page.reload()
+  await button('群聊设置').click()
+  await expect(respondent).toHaveValue('mentions')
+  await groupDialog.getByRole('button', {name:'取消'}).click()
+  const note = '仅记录到旧项目群的讨论中。'
+  await field.fill(note)
+  await field.press('Enter')
+  await expect(log).toContainText(note)
+  const reopened = await read()
+  const noteId = reopened.messages.find(message => message.chatId === chatId && message.text === note).id
+  assert.ok(!reopened.tasks.some(task => task.messageId === noteId))
   console.log('Group quote checks passed for mouse and keyboard, drafts, slash controls, independent recipients and original-message navigation.')
 }
 
@@ -930,28 +966,30 @@ async function verifyGroupPicker(page, expect, resize) {
   await expect(ui.card.getByRole('slider', { disabled: false })).toHaveCount(0)
 
   await ui.model.press('Escape')
+  for (const [label, rows] of [
+    ['Token 输出速度', '本轮速度 — 会话均速 67 tok/s'],
+    ['缓存命中率', '本轮命中率 — 会话累计 70.5%'],
+  ]) {
+    await page.getByRole('button', { name: label, exact: true }).focus()
+    await expectMetricCopy(expect, page.getByRole('dialog', { name: label, exact: true }), label + ' ' + rows)
+    await page.keyboard.press('Escape')
+  }
   const ring = page.getByRole('button', { name: '上下文使用情况', exact: true })
   await ring.click()
   const context = page.getByRole('dialog', { name: '上下文使用情况', exact: true })
   await expect(ui.trigger).toContainText('Basic')
-  await expect(context).toContainText('当前模型 · Basic')
   await expect(ring.locator('.ring-track.unknown')).toHaveCount(1)
-  await expect(context.getByText('8,000 / 200,000 tokens')).toBeHidden()
-  await context.getByText('上次原生读数').click()
-  await expect(context.locator('details')).toContainText('Sonnet')
-  await expect(context.getByText('8,000 / 200,000 tokens')).toBeVisible()
+  await expectMetricCopy(expect, context, '上下文使用情况 已使用 — — / — tokens')
   await page.evaluate(({chatId, botId}) => window.boteam.invoke('send', {
     chatId, recipients: [botId], text: '验证模型切换后的上下文',
   }), {chatId: groupId, botId: second})
-  await expect(context).toContainText('1,234 / 16,000 tokens')
+  await expectMetricCopy(expect, context, '上下文使用情况 已使用 7.7% 1,234 / 16,000 tokens')
   await expect(ring.locator('.ring-track.unknown')).toHaveCount(0)
-  await expect(context.locator('details')).toHaveCount(0)
   await context.getByRole('combobox').selectOption(first)
-  await expect(context).toContainText('36,000 / 200,000 tokens')
+  await expectMetricCopy(expect, context, '上下文使用情况 已使用 18% 36,000 / 200,000 tokens')
   await context.getByRole('combobox').selectOption(third)
   await expect(ring.locator('.ring-track.unknown')).toHaveCount(1)
-  await context.getByText('上次原生读数').click()
-  await expect(context.getByText('原生工具未报告模型')).toBeVisible()
+  await expectMetricCopy(expect, context, '上下文使用情况 已使用 — — / — tokens')
   await context.getByRole('combobox').selectOption(second)
   await context.getByRole('combobox').press('Escape')
   await ui.trigger.click()
@@ -995,6 +1033,45 @@ async function verifyGroupPicker(page, expect, resize) {
   await resize(1120, 760)
 }
 
+async function expectMetricCopy(expect, panel, text) {
+  // Ignore only the member selector; every visible metric and label counts.
+  const lines = panel.locator(':scope > :not(.inspect-member)')
+  await expect.poll(async () => (await lines.allInnerTexts()).join('').replace(/\s/g, ''))
+    .toBe(text.replace(/\s/g, ''))
+}
+
+async function verifyQuotaResetHints(page, expect, panel, trigger) {
+  const times = await page.evaluate(async id => {
+    const { quotas } = await window.boteam.invoke('snapshot')
+    const windows = quotas.find(q => q.accountId === id && q.scope === 'account').windows
+    return Object.fromEntries(windows.map(w => [w.minutes, new Date(w.resetsAt).toLocaleString('zh-CN', {
+      month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit',
+    })]))
+  }, 'account-' + first)
+  const hint = page.getByRole('tooltip')
+  const short = panel.getByRole('group', { name: /^5 小时/ })
+  const week = panel.getByRole('group', { name: /^每周/ })
+  await expect(hint).toHaveCount(0)
+  await short.hover()
+  await expect(hint).toContainText(times[300])
+  await expect(hint).toBeInViewport({ratio:1})
+  await week.hover()
+  await expect(hint).toContainText(times[10080])
+  await expect(hint).toBeInViewport({ratio:1})
+  await trigger.hover()
+  await expect(hint).toHaveCount(0)
+  await panel.getByRole('combobox').focus()
+  await page.keyboard.press('Tab')
+  await expect(short).toBeFocused()
+  await expect(hint).toContainText(times[300])
+  await page.keyboard.press('Tab')
+  await expect(week).toBeFocused()
+  await expect(hint).toContainText(times[10080])
+  await short.hover()
+  await expect(week).toBeFocused()
+  await expect(hint).toContainText(times[300])
+}
+
 async function verify() {
   const { _electron, expect } = await import('@playwright/test')
   const root = await mkdtemp(join(tmpdir(), 'boteam-composer-ui-'))
@@ -1019,8 +1096,11 @@ async function verify() {
     const panel = name => page.getByRole('dialog', { name, exact: true })
     const catalogFixture = (change = {}) => app.evaluate(({ app }, change) => app.fixtureModelCatalog(change), change)
     const commandFixture = (change = {}) => app.evaluate(({ app }, change) => app.fixtureCommands(change), change)
-    await expect.poll(async () => Object.keys(await catalogFixture()).sort())
-      .toEqual([first, second, third].map(id => 'account-' + id).sort())
+    const fixtureAccounts = [first, second, third].map(id => 'account-' + id)
+    await expect.poll(async () => {
+      const reads = await catalogFixture()
+      return fixtureAccounts.every(id => reads[id] > 0)
+    }).toBe(true)
     await verifyCommandCache(page, expect, commandFixture)
     await verifyGroupQuotes(page, expect)
     await verifyDirectPicker(page, expect, pickerScreenshots, catalogFixture)
@@ -1092,26 +1172,22 @@ async function verify() {
     const quota = button('模型剩余额度')
     await quota.hover()
     const quotaPanel = panel('模型剩余额度')
-    await expect(quotaPanel).toContainText('67%')
+    await expectMetricCopy(expect, quotaPanel, '模型剩余额度 5 小时 — 每周 剩余 67%')
     await expect(quota.locator('svg g')).toHaveCount(1)
     await quota.click()
     await quotaPanel.getByRole('combobox').selectOption(first)
-    await expect(quotaPanel).toContainText('82%')
-    await expect(quotaPanel).toContainText('5 小时')
-    await expect(quotaPanel).toContainText('每周')
-    await expect(quotaPanel).not.toContainText(/内圈|外圈/)
+    await expectMetricCopy(expect, quotaPanel, '模型剩余额度 5 小时 剩余 82% 每周 剩余 67%')
     await expect(quota.locator('svg g')).toHaveCount(2)
+    await verifyQuotaResetHints(page, expect, quotaPanel, quota)
     await quotaPanel.getByRole('combobox').press('Escape')
     await button('Token 输出速度').hover()
-    await expect(panel('Token 输出速度')).toContainText('86.4 tok/s')
-    await expect(panel('Token 输出速度')).toContainText('会话均速（2 轮）')
+    await expectMetricCopy(expect, panel('Token 输出速度'), 'Token 输出速度 本轮速度 86.4 tok/s 会话均速 79.2 tok/s')
     await page.keyboard.press('Escape')
     await button('缓存命中率').hover()
-    await expect(panel('缓存命中率')).toContainText('78.5%')
-    await expect(panel('缓存命中率')).toContainText('会话累计（2 轮）')
+    await expectMetricCopy(expect, panel('缓存命中率'), '缓存命中率 本轮命中率 78.5% 会话累计 76%')
     await page.keyboard.press('Escape')
     await button('上下文使用情况').focus()
-    await expect(panel('上下文使用情况')).toContainText('36,000 / 200,000')
+    await expectMetricCopy(expect, panel('上下文使用情况'), '上下文使用情况 已使用 18% 36,000 / 200,000 tokens')
     await page.keyboard.press('Escape')
     const [speedBox, cacheBox, contextBox, quotaBox] = await Promise.all([
       button('Token 输出速度').boundingBox(),
@@ -1159,9 +1235,13 @@ async function verify() {
     assert.deepEqual(state.tasks.filter(t => t.messageId === sent.id).map(t => [t.botId,t.status]), [[first,'done']])
     assert.equal(state.composerSettings.find(s => s.botId === second).effort, 'high')
     await button('设置').click()
-    await button('订阅账号').click()
-    await expect(page.getByRole('heading', {name:'账号管理',exact:true})).toBeVisible()
+    await button('代理').click()
+    const agentsHeading = page.getByRole('heading', {name:'代理',level:1})
+    await expect(agentsHeading).toBeVisible()
     await page.reload()
+    await expect(agentsHeading).toBeVisible()
+    await button('首页').click()
+    await page.getByTitle(project, {exact:true}).click()
     await expect(button('更换模型和思考强度')).toBeVisible()
     await expect(composer).toBeFocused()
     const restored = picker(page)

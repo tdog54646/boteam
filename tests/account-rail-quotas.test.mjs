@@ -1,0 +1,59 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { accountRailQuotaReadings, subscribedRailAccounts } from '../src/accountRailQuotas.js'
+
+const now = Date.parse('2026-11-29T12:00:00Z')
+const window = (minutes, remainingPercent, options = {}) => ({ minutes, remainingPercent, ...options })
+function reading(accountId, model, windows, age = 0) {
+  return { accountId, model, scope: model ? 'model' : 'account', windows, updatedAt: new Date(now - age).toISOString() }
+}
+
+test('the rail uses current subscription evidence and groups bindings of the same provider identity', () => {
+  const proof = {key:'team-1', email:'one@example.test', plan:'Plus', expiresAt:now + 1000}
+  const accounts = [
+    {id:'native', provider:'codex', status:'ready', subscription:proof},
+    {id:'managed', provider:'codex', status:'ready', note:'Work', subscription:proof},
+    {id:'second', provider:'codex', status:'ready', subscription:{...proof,key:'team-2',email:'two@example.test'}},
+    {id:'other', provider:'antigravity', status:'ready', subscription:{...proof,plan:'Google AI Pro'}},
+    {id:'free', provider:'codex', status:'ready', plan:'free'},
+    {id:'api', provider:'claude', status:'ready'},
+    {id:'stale', provider:'codex', status:'ready', plan:'pro', subscription:{...proof,expiresAt:now}},
+    {id:'unverified', provider:'codex', status:'ready', plan:'plus'},
+  ]
+  const rows = subscribedRailAccounts(accounts, now)
+  assert.deepEqual(rows.map(row => [row.id, row.bindingIds]), [
+    ['managed',['native','managed']], ['second',['second']], ['other',['other']],
+  ])
+  assert.deepEqual(rows.map(row => row.email), ['one@example.test','two@example.test','one@example.test'])
+  assert.deepEqual(subscribedRailAccounts(accounts, now + 1000), [])
+
+  const old = reading('managed', '', [window(300,90)], 10_000)
+  const zero = reading('native', '', [window(300,0)])
+  assert.deepEqual(accountRailQuotaReadings(rows, [old,zero], now), [{...zero,accountId:'managed'}])
+})
+
+test('Antigravity keeps both periods tied to one Gemini model even when the bound model only reports a single period', () => {
+  const account = { id: 'agy', provider: 'antigravity', model: 'gemini-pro' }
+  const pro = reading('agy', 'gemini-pro', [window(300, 74)], 15_000)
+  const flash = reading('agy', 'gemini-flash', [window(10080, 52)], 3_000)
+  const claude = reading('agy', 'claude-sonnet', [window(10080, 2)])
+  const gpt = reading('agy', 'gpt-5', [window(300, 6), window(10080, 4)])
+  const shared = reading('agy', '', [window(10080, 8, { shared: true })])
+  const expired = reading('agy', 'gemini-preview', [window(10080, 9, { resetsAt: now })])
+  const snapshots = [gpt, flash, expired, pro, claude, shared]
+
+  assert.deepEqual(accountRailQuotaReadings([account], snapshots, now), [pro])
+  // A non-Gemini binding falls back to the most recent live Gemini reading.
+  assert.deepEqual(accountRailQuotaReadings([{ ...account, model: 'gpt-5' }], snapshots, now), [flash])
+  assert.deepEqual(accountRailQuotaReadings([account], [claude, gpt, shared, expired], now), [])
+})
+
+test('mixed quota group labels are filtered per window only for Antigravity', () => {
+  const accounts = [{ id: 'agy', provider: 'antigravity' }, { id: 'codex', provider: 'codex' }]
+  const valid = window(300, 74, { group: 'Gemini Pro' })
+  const other = window(10080, 11, { group: 'Claude / GPT' })
+  const mixed = reading('agy', 'native-model-128', [valid, other])
+  const generic = reading('codex', '', [other])
+  assert.deepEqual(accountRailQuotaReadings(accounts, [mixed, generic], now),
+    [{ ...mixed, windows: [valid] }, generic])
+})

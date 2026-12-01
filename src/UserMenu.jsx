@@ -1,11 +1,12 @@
 import React, { useState } from "react";
 import { Contrast, Globe, Type } from "lucide-react";
 import { ActionMenu } from "./ActionMenu";
+import { AccountUsageFan } from "./AccountUsageFan";
 import { ProfileAvatar } from "./ProfileAvatar";
 import { choices, preferenceLabels, usePreferences } from "./preferences";
 import "./user-menu.css";
 
-export function UserMenu() {
+export function UserMenu({ accounts, quotas, accountTokenUsage, invoke, settingsButton }) {
   const [anchor, setAnchor] = useState(null);
   const prefs = usePreferences();
   const { t } = prefs;
@@ -24,11 +25,8 @@ export function UserMenu() {
     })),
   }))];
   return <>
-    <button type="button" className="user-menu-trigger" aria-label={user}
-      aria-haspopup="menu" aria-expanded={!!anchor}
-      onClick={e => setAnchor(anchor ? null : { anchor: e.currentTarget })}>
-      <ProfileAvatar />
-    </button>
+    <AccountUsageFan accounts={accounts} quotas={quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}
+      settingsButton={settingsButton} user={user} menuOpen={!!anchor} onProfileClick={e => setAnchor(anchor ? null : { anchor: e.currentTarget })}/>
     {anchor && <ActionMenu label={user} variant="user" anchor={anchor} groups={groups}
       heading={<><ProfileAvatar /><span className="user-menu-name">{user}</span></>}
       onClose={() => setAnchor(null)} onAction={({ payload }) => prefs.update(payload.key, payload.value)} />}

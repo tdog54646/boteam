@@ -1,4 +1,5 @@
 // An isolated desktop acceptance run. Model turns require the explicit --live-codex switch.
+// Use --account-rail to exercise cached quota readings without starting account discovery.
 import { _electron as electron, expect } from '@playwright/test'
 import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -30,6 +31,7 @@ async function seedChannelHistory() {
   const message = '这条历史消息来自隔离工作区。'
   try {
     workspace.db.transaction(() => {
+      workspace.db.run("INSERT OR REPLACE INTO settings VALUES ('onboarded','yes')")
       workspace.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
         'fixture-account', 'claude', 'fixture', JSON.stringify({ status: 'blocked' }))
       workspace.db.run('INSERT INTO bots(id,accountId,name,cwd) VALUES(?,?,?,?)',
@@ -60,6 +62,27 @@ async function seedChannelHistory() {
         'quote-request', chatId, 'user', '频道用户', '请原样引用这条报错。', now, JSON.stringify(['antigravity']))
       workspace.db.run('INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt) VALUES(?,?,?,?,?,?,?,?)',
         'quote-task', chatId, 'antigravity', 'antigravity', 'quote-request', 'done', 'agy', now)
+      const yesterday = new Date(now)
+      yesterday.setDate(yesterday.getDate() - 1)
+      for (const [id, date, tokens] of [['yesterday', yesterday.toISOString(), 100], ['today', now, 12345]]) {
+        workspace.db.run('INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,?,?,?,?,?)',
+          'usage-message-' + id, chatId, 'user', '', 'Token 验收', date, '["antigravity"]')
+        workspace.db.run('INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt,totalTokens) VALUES(?,?,?,?,?,?,?,?,?)',
+          'usage-task-' + id, chatId, 'antigravity', 'antigravity', 'usage-message-' + id, 'done', 'agy', date, tokens)
+      }
+      // Different pools are lowest in different periods. Combining their
+      // minima would produce a 72% / 4% pair that neither pool reported.
+      workspace.composer.recordQuota('antigravity', { scope: 'model', model: 'gemini-pro', windows: [
+        { minutes: 300, remainingPercent: 72, group: 'Gemini' },
+        { minutes: 10080, remainingPercent: 30, group: 'Gemini' },
+      ] })
+      workspace.composer.recordQuota('antigravity', { scope: 'model', model: 'claude-sonnet', windows: [
+        { minutes: 300, remainingPercent: 93, group: 'Claude/GPT' },
+        { minutes: 10080, remainingPercent: 4, group: 'Claude/GPT' },
+      ] })
+      workspace.composer.recordQuota('codex', { scope: 'account', windows: [
+        { minutes: 300, remainingPercent: 81 }, { minutes: 10080, remainingPercent: 22 },
+      ] })
       workspace.db.run('INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId,segments) VALUES(?,?,?,?,?,?,?,?,?,?)',
         'quote-reply', chatId, 'antigravity', 'bot', 'Antigravity', quote, now, '[]', 'quote-task',
         JSON.stringify([{ id: 'agy-seg-0', text: quote, phase: 'final_answer' }]))
@@ -128,9 +151,9 @@ async function verifyChannelPermissionChoices(page, pending) {
   await expect(dialog.getByRole('heading', { name: '访问控制' })).toHaveCSS('font-weight', '400')
   await expect(dialog.locator('.setup-field').first()).toHaveCSS('font-weight', '400')
   for (const [id, mode, excluded] of [
-    ['fixture-bot', 'edits', 'full'],
+    ['fixture-bot', 'edits', 'workspace-auto'],
     ['codex', 'read-only', 'edits'],
-    ['antigravity', 'edits', 'full'],
+    ['antigravity', 'edits', 'auto-review'],
   ]) {
     await bot.selectOption(id)
     if (id === 'codex') {
@@ -142,6 +165,7 @@ async function verifyChannelPermissionChoices(page, pending) {
     await expect(permission).toBeEnabled()
     await expect(permission.locator(`option[value="${mode}"]`)).toHaveCount(1)
     await expect(permission.locator(`option[value="${excluded}"]`)).toHaveCount(0)
+    if (id !== 'codex') await expect(permission.locator('option[value="full"]')).toBeEnabled()
     await permission.selectOption(mode)
     await expect.poll(stored).toBe(mode)
     if (id === 'codex') await pending.evaluate(fixture => fixture.release('codex'))
@@ -202,6 +226,150 @@ async function verifyKeyboardShortcuts(page, nav, main) {
   await page.keyboard.press('Escape')
 }
 
+async function expectAccountColumn(icons, avatar, settings, collapsedY) {
+  await expect(async () => {
+    const [hub, gear, boxes] = await Promise.all([
+      avatar.boundingBox(), settings.boundingBox(),
+      icons.evaluateAll(items => items.map(item => {
+        const { x, y, width, height } = item.getBoundingClientRect()
+        return { x, y, width, height }
+      }).sort((a, b) => a.y - b.y)),
+    ])
+    expect(gear.y).toBeLessThan(collapsedY)
+    expect(boxes).toHaveLength(3)
+    for (const [index, box] of boxes.entries()) {
+      expect(Math.abs(box.x + box.width / 2 - hub.x - hub.width / 2)).toBeLessThan(2)
+      expect(box.y).toBeGreaterThanOrEqual(index ? boxes[index - 1].y + boxes[index - 1].height : gear.y + gear.height)
+      expect(box.y + box.height).toBeLessThanOrEqual(hub.y)
+    }
+  }).toPass({ timeout: 3000 })
+}
+
+async function verifyAccountRail(page) {
+  // The isolated database has no native credentials. Publish the same public
+  // evidence shape as the account probe, while exercising the real renderer.
+  const evidence = await app.evaluateHandle(({app, BrowserWindow}) => {
+    const load = process.getBuiltinModule('node:module').createRequire(app.getAppPath() + '/package.json')
+    const { Workspace } = load('./desktop/workspace.mjs')
+    const snapshot = Workspace.prototype.snapshot
+    const refresh = () => BrowserWindow.getAllWindows().forEach(win => win.webContents.send('workspace:changed'))
+    let verified = false
+    Workspace.prototype.snapshot = function () {
+      const state = snapshot.call(this)
+      const codex = state.accounts.find(account => account.id === 'codex')
+      const agy = state.accounts.find(account => account.id === 'antigravity')
+      const proof = (key, plan) => verified ? {key, email:key + '@example.test', plan, expiresAt:Date.now()+60_000} : undefined
+      codex.subscription = proof('first','Plus')
+      agy.subscription = proof('google','Google AI Pro')
+      state.accounts.push({...codex, id:'alias-of-first'}, {...codex, id:'second-codex', subscription:proof('second','Pro')})
+      state.quotas.push({accountId:'second-codex',scope:'account',updatedAt:new Date().toISOString(),
+        windows:[{minutes:300,remainingPercent:0}]})
+      return state
+    }
+    refresh()
+    return {
+      publish() { verified = true; refresh() },
+      restore() { Workspace.prototype.snapshot = snapshot; refresh() },
+    }
+  })
+  const owner = await app.browserWindow(page)
+  const original = await owner.evaluate(win => win.getBounds())
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  const avatar = nav.locator('.user-menu-trigger')
+  const settings = nav.getByRole('button', { name: '设置', exact: true })
+  const rail = nav.getByRole('group', { name: '账号用量', exact: true })
+  const icons = rail.getByRole('button')
+  const agy = rail.getByRole('button', { name: /Antigravity/ })
+  const detail = page.getByRole('tooltip')
+  const heading = page.getByRole('main').getByRole('heading', { level: 1 })
+  const toggleFullscreen = full => owner.evaluate((win, value) => {
+    if (win.isFullScreen() === value) return
+    return new Promise(resolve => {
+      win.once(value ? 'enter-full-screen' : 'leave-full-screen', () => resolve())
+      win.setFullScreen(value)
+    })
+  }, full)
+  try {
+    // Even with room to the left, the icons must stay in the navigation column.
+    const area = await app.evaluate(({ screen }, bounds) => screen.getDisplayMatching(bounds).workArea, original)
+    await owner.evaluate((win, area) => win.setBounds({
+      x: area.x + 80, y: area.y, width: Math.min(area.width - 80, 900), height: Math.min(area.height, 640),
+    }), area)
+    await page.keyboard.press('Tab')
+    await avatar.focus()
+    await expect(avatar).toBeFocused()
+    await expect(nav.locator('.account-fan-item')).toHaveCount(0)
+    await evidence.evaluate(fixture => fixture.publish())
+    await expect(icons).toHaveCount(3)
+    await heading.click()
+    await expect(rail).toHaveCount(0)
+    for (const full of [false, true]) {
+      await toggleFullscreen(full)
+      expect(await owner.evaluate(win => win.isFullScreen())).toBe(full)
+      await page.emulateMedia({ reducedMotion: full ? 'reduce' : 'no-preference' })
+      await expect(nav.locator('.account-rail-slot')).toHaveCSS('visibility', 'hidden')
+      const collapsed = (await settings.boundingBox()).y
+      // macOS can move the content after its enter-full-screen event. Hover again
+      // when the pointer lands at the previous avatar position during that resize.
+      await expect(async () => {
+        await avatar.hover()
+        await expect(icons).toHaveCount(3, { timeout: 600 })
+      }).toPass({ timeout: 5000 })
+      await expect(avatar.locator('.workspace-nav-tooltip')).toHaveCount(0)
+      if (!full) {
+        await heading.hover()
+        await avatar.hover()
+      }
+      await agy.hover()
+      await expectAccountColumn(icons, avatar, settings, collapsed)
+      expect(await owner.evaluate(win => win.getChildWindows().length)).toBe(0)
+      const short = detail.locator('dl > div').filter({ hasText: '5 小时剩余' })
+      const weekly = detail.locator('dl > div').filter({ hasText: '每周剩余' })
+      await expect(short.locator('dd')).toHaveText('72%')
+      await expect(weekly.locator('dd')).toHaveText('30%')
+      await expect(detail).toContainText('Gemini')
+      await expect(detail).not.toContainText(/Claude|GPT/i)
+      await expect(detail).toContainText('12,345')
+      await expect(agy.locator('.ring-value')).toHaveCount(2)
+      await expect(agy.locator('.ring-value').first()).toHaveAttribute('stroke-dasharray', '30 100')
+      await expect(agy.locator('.ring-value').last()).toHaveAttribute('stroke-dasharray', '72 100')
+      for (const circle of await agy.locator('.ring-value').all()) await expect(circle).not.toHaveCSS('stroke', 'none')
+      await expect(rail.locator('.provider-icon.codex img')).toHaveCount(2)
+      await expect(agy.locator('.provider-icon.antigravity img')).toBeVisible()
+      expect(await rail.locator('img').evaluateAll(images => images.every(img => img.complete && img.naturalWidth > 0))).toBe(true)
+      await expect(rail.getByRole('button', { name: /Claude Code/ })).toHaveCount(0)
+      if (full) {
+        await expect(agy).toHaveCSS('animation-duration', '0s')
+        await expect(nav.locator('.account-rail-slot')).toHaveCSS('transition-duration', '0s')
+        await rail.getByRole('button', { name: /second@example\.test.*Codex/ }).focus()
+        await expect(detail).toContainText('second@example.test')
+        await expect(short.locator('dd')).toHaveText('0%')
+        await page.keyboard.press('Escape')
+        await expect(avatar).toBeFocused()
+      } else {
+        await rail.getByRole('button', { name: /first@example\.test.*Codex/ }).hover()
+        await expect(short.locator('dd')).toHaveText('81%')
+        await expect(weekly.locator('dd')).toHaveText('22%')
+        await heading.hover()
+        await expect(rail).toHaveCount(0)
+        await avatar.click()
+        await expect(page.getByRole('menuitem', { name: '语言' })).toBeVisible()
+        await page.keyboard.press('Escape')
+        await heading.click()
+      }
+      await expect(rail).toHaveCount(0)
+      await expect.poll(async () => Math.abs((await settings.boundingBox()).y - collapsed)).toBeLessThan(1)
+    }
+  } finally {
+    await evidence.evaluate(fixture => fixture.restore())
+    await evidence.dispose()
+    await page.emulateMedia({ reducedMotion: null })
+    await toggleFullscreen(false)
+    await owner.evaluate((win, bounds) => win.setBounds(bounds), original)
+    await owner.dispose()
+  }
+}
+
 async function verifyProfile(page, nav, main) {
   const link = nav.getByRole('group', { name: '个人资料' }).getByRole('button')
   await link.click()
@@ -222,6 +390,7 @@ async function verifyProfile(page, nav, main) {
   const avatarImage = 'img.local-user-avatar, .local-user-avatar img'
   const hero = main.locator('.profile-identity').locator(avatarImage)
   const rail = page.locator('.user-menu-trigger').locator(avatarImage)
+  await verifyAccountRail(page)
   const preview = edit.locator(avatarImage)
   const png = await page.evaluate(() => {
     const canvas = document.createElement('canvas')
@@ -292,9 +461,18 @@ async function verifySettings(page) {
   const nav = page.getByRole('navigation', { name: '设置分类' })
   const main = page.getByRole('main')
   const search = nav.getByRole('searchbox', { name: '搜索设置' })
-  await expect(nav.getByRole('group')).toHaveCount(7)
+  const botNames = await page.evaluate(async () => (await window.boteam.invoke('snapshot')).bots.filter(bot => !bot.archived).map(bot => bot.name))
+  const botGroup = nav.getByRole('group', {name:'Bots',exact:true})
+  await expect(botGroup.getByRole('button')).toHaveCount(botNames.length)
+  for (const name of botNames) await expect(botGroup.getByRole('button', {name,exact:true})).toBeVisible()
+  await expect(nav.getByRole('group')).toHaveCount(6 + Number(botNames.length > 0))
   await expect(nav.locator('.settings-category > p').first()).toHaveCSS('font-weight', '400')
-  await expect(nav.locator('.rail-row')).toHaveCount(18)
+  await expect(nav.locator('.rail-row')).toHaveCount(16 + botNames.length)
+  await search.fill('Telegram 验收会话')
+  await expect(botGroup.getByRole('button')).toHaveCount(1)
+  await search.press('Enter')
+  await expect(main.locator('.bot-settings')).toContainText('Telegram 验收会话')
+  await search.fill('')
   await verifyProfile(page, nav, main)
   await search.fill('字号')
   await expect(nav.locator('.rail-row')).toHaveCount(1)
@@ -320,12 +498,40 @@ async function verifySettings(page) {
   await search.fill('unmatched fixture')
   await expect(nav.getByRole('status')).toHaveText('没有匹配的设置')
   await search.press('Escape')
-  await expect(nav.locator('.rail-row')).toHaveCount(18)
+  await expect(nav.locator('.rail-row')).toHaveCount(16 + botNames.length)
   await verifyKeyboardShortcuts(page, nav, main)
-  for (const name of ['本机配置','使用情况','常规','设备存储','备份与恢复','频道配置',
+  for (const name of ['代理','常规','设备存储','备份与恢复','频道配置',
     '插件与技能','MCP 服务器','工具审批与文件访问','Git 工作树','通知']) {
     await nav.getByRole('button', { name, exact: true }).click()
     await expect(main.getByRole('heading', { name, level: 1 })).toBeVisible()
+    if (name === '代理') {
+      const defaultMode = main.getByRole('radiogroup', { name:'智能体打开方式' })
+      const permission = main.getByRole('button', { name:'权限', exact:true })
+      const initial = await page.evaluate(async () => (await window.boteam.invoke('snapshot')).agentSettings)
+      await defaultMode.getByLabel('终端', { exact:true }).check()
+      await permission.click()
+      await page.getByRole('menuitemradio', { name:'替我批准', exact:true }).click()
+      await expect(main.getByRole('button', { name:'其他智能体的权限' })).toBeVisible()
+      await page.reload()
+      await expect(defaultMode.getByLabel('终端', { exact:true })).toBeChecked()
+      await expect(permission).toHaveText('替我批准')
+      await main.getByRole('button', { name:'按智能体选择' }).click()
+      await expect(main.getByRole('heading', { name:'已安装', exact:true })).toBeFocused()
+      // The permissions editor is available even on hosts without an installed CLI.
+      const claude = main.locator('[data-provider="claude"]')
+      await claude.getByRole('button', { name:'Claude Code 设置' }).click()
+      const override = claude.getByRole('button', { name:'Claude Code 权限' })
+      await override.click()
+      await page.getByRole('menuitemradio', { name:'请求批准', exact:true }).click()
+      await expect(claude.locator('.agent-row-name code')).toHaveText('claude --permission-mode default')
+      await override.click()
+      await page.getByRole('menuitemradio', { name:'跟随默认设置' }).click()
+      await expect(override).toHaveText('跟随默认设置')
+      await page.evaluate(async settings => {
+        await window.boteam.invoke('setAgentSettings', {openMode:settings.openMode, permission:settings.permission})
+      }, initial)
+      await expect(permission).not.toHaveText('替我批准')
+    }
     if (name === '频道配置') {
       await expect(main.getByRole('heading', { name })).toHaveCSS('font-weight', '400')
       await expect(main.locator('[data-channel="telegram"] strong')).toHaveCSS('font-weight', '400')
@@ -402,7 +608,7 @@ async function verifySidebarStyles(page, chatTitle) {
       const home = await sample('.workbench-switch', newChat)
       const group = await read(sidebar.locator('.rail-section-heading > button').first(), [...typography, 'color'])
       surfaces.push(home.primary.backgroundColor)
-      await sidebar.getByRole('button', { name: chatTitle, exact: true }).click()
+      await sidebar.getByRole('region', {name:'最近',exact:true}).getByRole('button', { name: chatTitle, exact: true }).click()
       await expect(page.getByRole('main').getByRole('log')).toBeVisible()
       expect(await sample('.workbench-switch', newChat), theme + ' 聊天侧栏').toEqual(home)
 
@@ -413,8 +619,8 @@ async function verifySidebarStyles(page, chatTitle) {
       const task = sidebar.getByRole('button', { name: '新建任务', exact: true })
       expect(await sample('.schedule-nav h1', task), theme + ' 定时任务侧栏').toEqual(home)
       await visit('设置')
-      const account = sidebar.getByRole('button', { name: '订阅账号', exact: true })
-      expect(await sample('.settings-navigation h2', account), theme + ' 设置侧栏').toEqual(home)
+      const agents = sidebar.getByRole('button', { name: '代理', exact: true })
+      expect(await sample('.settings-navigation h2', agents), theme + ' 设置侧栏').toEqual(home)
       expect(await read(sidebar.locator('.settings-category > p').first(), [...typography, 'color']),
         theme + ' 设置分组标题').toEqual(group)
     }
@@ -427,6 +633,9 @@ async function verifySidebarStyles(page, chatTitle) {
 }
 
 async function selectNativeSettings(page) {
+  const loadModels = page.getByRole('dialog').getByRole('button', {name:'读取原生模型',exact:true})
+  if (await loadModels.count()) await loadModels.click()
+  await expect.poll(() => page.evaluate(async () => (await window.boteam.invoke('snapshot')).accounts.some(a => a.identity === 'native:codex')), {timeout:80_000}).toBe(true)
   const catalog = await page.evaluate(async () => {
     const { accounts } = await window.boteam.invoke('snapshot')
     const account = accounts.find(a => a.provider === 'codex' && a.status === 'ready')
@@ -491,7 +700,7 @@ async function send(page, text, settings) {
     const task = tasks.at(-1)
     return {
       ok: task.status === 'done',
-      verified: accounts.some((a) => a.email === task.identity && a.id === task.accountId),
+      verified: accounts.some((a) => a.identity === 'native:codex' && a.id === task.accountId && task.verifiedKey === a.identity),
       native: task.tool.endsWith('/codex'),
       settingsConfirmed: task.events.some((event) =>
         event.text.includes(model) && event.text.includes(effort),
@@ -505,25 +714,24 @@ async function send(page, text, settings) {
   expect(outcome.settingsConfirmed, '原生任务应确认所选的模型和强度').toBe(true)
   return outcome.answer
 }
-try {
+async function verifyDesktop() {
   let page = await launch()
-  await expect(page.getByRole('heading', { name: '导入本机账号' })).toBeVisible()
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('设置').click()
+  await page.getByRole('navigation', {name:'设置分类'}).getByRole('button', {name:'代理',exact:true}).click()
+  const agents = page.getByRole('heading', { name: '代理', level: 1 })
+  await expect(agents).toBeVisible()
   if (live) {
-    const ready = page
-      .locator('.candidate')
-      .filter({ hasText: 'Codex' })
-      .filter({ hasText: '可运行' })
-    await expect(ready.first()).toBeVisible({ timeout: 80_000 })
-    const pro = ready.filter({ hasText: /\bpro\b/i })
-    const target = (await pro.count()) ? pro.first() : ready.first()
-    for (const candidate of await page.locator('.candidate.eligible').all()) {
-      if (await candidate.locator('input').isChecked()) await candidate.click()
-    }
-    await target.click()
-    await page.getByRole('button', { name: /导入并继续/ }).click()
-    await page.getByPlaceholder('例如，代码助手').fill(botName)
+    await button('我的 Bot').click()
+    await button('创建 Bot').click()
+    const form = page.getByRole('dialog', {name:'创建 Bot'})
+    const provider = form.getByRole('combobox', {name:/智能体/})
+    await provider.selectOption('system:codex')
+    await form.getByPlaceholder('例如，代码助手').fill(botName)
     const settings = await selectNativeSettings(page)
-    await page.getByRole('button', { name: '创建并开始聊天' }).click()
+    await form.getByRole('button', {name:'创建 Bot'}).click()
+    await expect(form).toHaveCount(0)
+    await button('打开 Bot 专属会话').click()
     const original = await savedBot(page)
     expect(original).toMatchObject(settings)
     const word = 'BOTEAM-' + randomBytes(4).toString('hex')
@@ -532,23 +740,19 @@ try {
     page = await launch()
     expect(await savedBot(page)).toEqual(original)
     expect(await send(page, '上一条消息让我记住的标记是什么？只回复标记。', settings)).toContain(word)
-    console.log(`通过桌面导入、原生选项选择（${settings.model} · ${settings.effort}）、真实 Codex 私聊、运行身份、重启后设置保留及原生续聊。`)
+    console.log(`通过本机智能体选择、原生选项选择（${settings.model} · ${settings.effort}）、真实 Codex 私聊、运行身份、重启后设置保留及原生续聊。`)
   } else {
-    await page.getByRole('button', { name: '暂时跳过' }).click()
-    await page.getByRole('button', { name: '设置', exact: true }).click()
-    await page.getByRole('button', { name: '订阅账号', exact: true }).click()
-    await page.getByRole('button', { name: '首页', exact: true }).click()
-    await page.getByRole('button', { name: '新建对话', exact: true }).click()
+    await expect(page.locator('.agent-config-row')).toHaveCount(44)
+    await button('首页').click()
+    await button('新建对话').click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    await expect(page.getByRole('heading', { name: '连接你的 AI 账号' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '选择智能体' })).toBeVisible()
     expect(await page.evaluate(async () => (await window.boteam.invoke('snapshot')).chats.length)).toBe(0)
-    await page.getByRole('button', { name: '设置', exact: true }).click()
-    await page.getByRole('button', { name: '订阅账号', exact: true }).click()
-    await expect(page.getByRole('heading', { name: '账号管理', exact: true })).toBeVisible()
+    await button('设置').click()
+    await expect(agents).toBeVisible()
     await app.close()
     page = await launch()
-    await expect(page.getByRole('heading', { name: '账号管理', exact: true })).toBeVisible()
-    const button = name => page.getByRole('button', { name, exact: true })
+    await expect(page.getByRole('heading', { name: '代理', level: 1 })).toBeVisible()
     await button('首页').click()
     const sidebar = page.locator('.sidebar')
     const sideButton = name => sidebar.getByRole('button', { name, exact: true })
@@ -678,6 +882,18 @@ try {
     await expect(page.getByText('No archived chats', { exact: true })).toBeVisible()
     console.log('通过：首次启动、设置导航与搜索、字号与通知偏好、频道聊天与操作权限、定时任务模板与管理、语言偏好及重启恢复。')
   }
+}
+
+try {
+  if (process.argv.includes('--account-rail')) {
+    await seedChannelHistory()
+    const page = await launch()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '设置', exact: true }).click()
+    await page.getByRole('navigation', { name: '设置分类' }).getByRole('group', { name: '个人资料' }).getByRole('button').click()
+    await expect(page.getByRole('main').getByRole('heading', { name: '用户', level: 1 })).toBeVisible()
+    await verifyAccountRail(page)
+    console.log('Account rail checks passed with isolated Gemini, Claude/GPT and Codex quota fixtures.')
+  } else await verifyDesktop()
 } finally {
   await app?.close().catch(() => {})
   await rm(userData, { recursive: true, force: true })
