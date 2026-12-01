@@ -36,13 +36,15 @@ export function ActionMenu({ label, groups, anchor, variant, heading, onAction, 
     function place() {
       const trigger = anchor.anchor?.getBoundingClientRect();
       const x = variant === "user" && trigger ? trigger.right + 8 : header && trigger ? trigger.right - node.offsetWidth : anchor.x ?? trigger?.left ?? edge;
-      const y = variant === "user" && trigger ? trigger.bottom - node.offsetHeight : header && trigger ? trigger.bottom + 5 : anchor.y ?? trigger?.bottom ?? edge;
+      let y = variant === "user" && trigger ? trigger.bottom - node.offsetHeight : header && trigger ? trigger.bottom + 5 : anchor.y ?? trigger?.bottom ?? edge;
+      if (variant === "agent-permissions" && trigger && y + node.offsetHeight > window.innerHeight - edge && trigger.top > node.offsetHeight + edge)
+        y = trigger.top - node.offsetHeight - 4;
       node.style.left = clamp(x, node.offsetWidth, window.innerWidth) + "px";
       node.style.top = clamp(y, node.offsetHeight, window.innerHeight) + "px";
       setBranch(null);
     }
     place();
-    node.querySelector("button")?.focus({ preventScroll: true });
+    (node.querySelector('button[aria-checked="true"]:enabled') || node.querySelector("button:enabled"))?.focus({ preventScroll: true });
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
   }, [anchor, header, variant]);
@@ -96,10 +98,11 @@ export function ActionMenu({ label, groups, anchor, variant, heading, onAction, 
 
   function row(item, submenu = false) {
     const Icon = item.icon;
-    return <button type="button" role={variant === "user" && submenu ? "menuitemradio" : "menuitem"}
-      aria-checked={variant === "user" && submenu ? item.selected : undefined} key={item.payload?.sectionId || item.payload?.projectId || item.payload?.target || item.id}
+    const radio = variant === "agent-permissions" || (variant === "user" && submenu);
+    return <button type="button" role={radio ? "menuitemradio" : "menuitem"} title={item.description}
+      aria-checked={radio ? Boolean(item.selected) : undefined} key={item.payload?.sectionId || item.payload?.projectId || item.payload?.target || item.id}
       tabIndex={-1} disabled={item.disabled} data-action={item.id}
-      className={`${branch === item.id ? "active " : ""}${header && item.danger ? "danger" : ""}`}
+      className={`${branch === item.id ? "active " : ""}${(header || variant === "bot") && item.danger ? "danger" : ""}`}
       aria-haspopup={item.children ? "menu" : undefined} aria-expanded={item.children ? branch === item.id : undefined}
       onPointerEnter={event => {
         if (event.pointerType !== "mouse" || item.disabled) return;

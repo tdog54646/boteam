@@ -137,3 +137,18 @@
 .cam-project button:disabled { opacity: .43; }
 .cam-project [role=separator] { margin: 4px 3px; background: var(--line); }
 .cam-project.cam-child { width: max-content; min-width: 150px; }
+
+.sidebar-bot-heading { display:flex; align-items:center; }
+.sidebar-bot-heading > .rail-row { flex:1; min-width:0; }
+.sidebar-bot-heading > .icon-btn { flex:none; width:24px; height:24px; }
+.sidebar-bot-heading > .icon-btn svg { width:13px; height:13px; }
+.sidebar-bot-heading small { margin-left:auto; color:var(--muted); font-weight:400; }
+.sidebar-bot-heading .chat-unread-dot { margin-left:auto; }
+.sidebar-bot-heading .rail-row > .bot-muted-icon { width:13px; height:13px; color:var(--muted); }
+.sidebar-bot-rename input { width:100%; min-width:0; padding:2px 5px; font:inherit; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:4px; }
+.chat-action-menu.cam-bot { width:min(198px, calc(100vw - 10px)); }
+.sidebar-bot .thread-row svg { width:14px; height:14px; }
+
+.bot-group-faces { width:23px; height:23px; position:relative; flex:none; }
+.bot-group-faces img { position:absolute; top:0; right:0; }
+.bot-group-faces img + img { top:auto; right:auto; bottom:0; left:0; }

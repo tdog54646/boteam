@@ -1,4 +1,5 @@
 import { BotAvatar } from "./BotAvatar";
+import { SidebarBotHeading } from "./SidebarBotHeading";
 import { agentsById } from "../desktop/agent-catalog.mjs";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -23,7 +24,7 @@ function preferences() {
 
 
 export function Sidebar({ state, page, select, open, disabled, collapse, history, onChatMenu, onChatAction,
-  menuChatId, invoke, refresh, onNewChat, installed, selectedProvider, onSelectAgent, preparing, openBotHome, openBotSideChat, legacyDrafts, dialogOpen }) {
+  menuChatId, invoke, refresh, onNewChat, installed, selectedProvider, onSelectAgent, preparing, openBotHome, openBotSideChat, onBotSettings, legacyDrafts, dialogOpen }) {
   const { t, shortcuts } = usePreferences();
   const filters = [["all", t("全部", "All")], ["unread", t("未读", "Unread")], ["running", t("进行中", "Running")]];
   const [prefs, setPrefs] = useState(preferences);
@@ -44,6 +45,8 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
   const grouped = prefs.grouped !== false;
   const visible = disabled ? [] : chats.filter(c => !c.archived);
   const botGroups = visible.filter(chat => chat.kind === "group");
+  const currentChat = chats.find(chat => chat.id === page);
+  const currentBot = bots.find(bot => bot.id === (currentChat?.homeBotId || currentChat?.sideBotId) || page === "bot-settings:" + bot.id);
   const active = visible.filter(chat => chat.kind !== "group" && !chat.homeBotId && !chat.sideBotId);
   const matches = c => filter === "all" || (filter === "unread" ? c.unread : runningIds.has(c.id));
   const pinned = active.filter(c => c.pinned && matches(c));
@@ -64,7 +67,7 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
     setPopup(null);
   }, [page]);
   useEffect(() => {
-    const anchor = popup?.type === "projectMenu" ? popup.anchor.anchor : popup?.anchor;
+    const anchor = popup?.type === "projectMenu" || popup?.type === "botMenu" ? popup.anchor.anchor : popup?.anchor;
     if (dialogOpen || (popup && !anchor?.isConnected)) {
       clearTimeout(timer.current);
       setPopup(null);
@@ -177,7 +180,11 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
     </nav>
     <nav className="rail-history" aria-label={t("聊天列表", "Chat list")}>
       <SidebarSection title={t("Bots", "Bots")} {...disclosure("bots")} actions={<>
-        <IconButton icon={SlidersHorizontal} label={t("Bot 设置", "Bot settings")} onClick={() => select("bots")}/>
+        <IconButton icon={SlidersHorizontal} label={t("Bot 设置", "Bot settings")} onClick={e => {
+          if (!bots.length) return choose(() => open({ type: "bot" }));
+          if (currentBot || bots.length === 1) return choose(() => onBotSettings((currentBot || bots[0]).id));
+          show(e,"bot-settings");
+        }}/>
         <IconButton icon={Plus} label={t("添加 Bot 或群组", "Add bot or group")} aria-haspopup="menu"
           aria-expanded={popup?.type === "bot-add"} disabled={disabled} onClick={e => show(e, "bot-add")}/>
       </>}>
@@ -186,20 +193,19 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
           const sideChats = visible.filter(chat => chat.sideBotId === bot.id);
           const current = page === bot.homeChatId || sideChats.some(chat => chat.id === page);
           const tree = disclosure("bot:" + bot.id, current);
-          return <div className="sidebar-bot" key={bot.id}>
-            <div className="sidebar-bot-heading">
-              <button type="button" className="rail-row" aria-current={current ? "page" : undefined}
-                title={t("打开主聊天", "Open home chat")} onClick={() => openBotHome(bot.id)}>
-                <BotAvatar bot={bot} size={22}/><span>{bot.name}</span>{bot.paused && <small>{t("已暂停", "Paused")}</small>}
-              </button>
-              <IconButton icon={ChevronDown} aria-expanded={tree.expanded} label={t("展开或收起", "Toggle") + " " + bot.name} onClick={tree.toggle}/>
-            </div>
+          const home = chats.find(chat => chat.id === bot.homeChatId);
+          return <div className="sidebar-bot" key={bot.id} data-bot-id={bot.id}>
+            <SidebarBotHeading bot={bot} tree={tree} current={current} unread={Boolean(home?.unread || sideChats.some(chat => chat.unread))}
+              menuAnchor={popup?.type === "botMenu" && popup.botId === bot.id ? popup.anchor : null}
+              showMenu={anchor => { clearTimeout(timer.current); setPopup({ type: "botMenu", botId: bot.id, anchor }); }}
+              dismiss={dismiss} openHome={openBotHome} openSettings={onBotSettings} remove={id => open({ type: "removeBot", id })}
+              invoke={invoke} refresh={refresh} report={setError}/>
             {tree.expanded && <div className="project-chats">
               <button className="rail-row thread-row" onClick={() => openBotHome(bot.id)}><House/><span>{t("主聊天", "Home chat")}</span></button>
               <ChatRows {...rowProps} chats={sideChats}/>
               <button className="rail-row thread-row" disabled={bot.paused} onClick={() => openBotSideChat(bot.id)}>
                 <SquarePen/><span>{t("新建 Bot 聊天", "New bot chat")}</span></button>
-              <button className="rail-row thread-row" onClick={() => select("bot-settings:" + bot.id)}><Settings/><span>{t("设置", "Settings")}</span></button>
+              <button className="rail-row thread-row" onClick={() => onBotSettings(bot.id)}><Settings/><span>{t("设置", "Settings")}</span></button>
             </div>}
           </div>;
         })}
@@ -237,6 +243,9 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
       {installed.loading && <div className="sidebar-menu-caption">{t("正在检测智能体…", "Finding agents…")}</div>}
       {!installed.loading && !installed.agents.length && <div className="sidebar-menu-caption">{installed.error || t("未检测到已启用的智能体", "No enabled agents found")}</div>}
       <hr/><MenuItem icon={<Settings size={15}/>} onClick={() => choose(() => select("local-accounts"))}>{t("管理智能体", "Manage agents")}</MenuItem>
+    </SidebarPopup>}
+    {popup?.type === "bot-settings" && <SidebarPopup popup={popup} close={dismiss} title={t("选择 Bot", "Choose a bot")}>
+      {bots.map(bot => <MenuItem key={bot.id} icon={<BotAvatar bot={bot} size={18}/>} onClick={() => choose(() => onBotSettings(bot.id))}>{bot.name}</MenuItem>)}
     </SidebarPopup>}
     {popup?.type === "bot-add" && <SidebarPopup popup={popup} close={dismiss} title={t("添加 Bot 或群组", "Add bot or group")}>
       <MenuItem icon={<Bot size={16}/>} onClick={() => choose(() => open({ type: "bot" }))}>{t("新建 Bot", "New bot")}</MenuItem>

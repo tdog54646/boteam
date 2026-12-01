@@ -95,6 +95,7 @@ export class Workspace {
     }
     this.notify = options.notify || (() => {})
     this.showNotification = options.showNotification
+    this.isChatVisible = options.isChatVisible
     this.closeWindowChatTerminals = options.closeWindowChatTerminals
     this.hasWindowChatTerminal = options.hasWindowChatTerminal
     this.pickDirectory = options.pickDirectory
@@ -582,11 +583,18 @@ export class Workspace {
         WHERE s.chatId=? AND a.id IS NULL AND NOT EXISTS(SELECT 1 FROM agent_terminal_chats t WHERE t.chatId=s.chatId)`, p.chatId)
       if (missing) await this.accountOperation(this.agentLaunchAccount(missing.provider))
     }
-    if (['botHome','botSideChat','botFiles','botSaveFiles','botConfigure','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem'].includes(method))
+    if (['botHome','botSideChat','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem'].includes(method))
       return this.botProfiles.handle(method,p)
     if (typeof method === 'string' && method.startsWith('panel')) return this.accountOperation(this.panel.handle(method, p, context.terminals))
     if (typeof method === 'string' && method.startsWith('schedule:')) return this.accountOperation(this.schedules.handle(method, p))
     switch (method) {
+      case 'setViewedChat': {
+        if (!context.window) return
+        context.viewedChatId = typeof p.chatId === 'string' && p.chatId.length <= 120 ? p.chatId : null
+        if (context.viewedChatId && context.window.isFocused() && this.db.run(
+          'UPDATE chat_organization SET unread=0 WHERE chatId=? AND unread=1',context.viewedChatId).changes) this.notify()
+        return
+      }
       case 'channelPermissionOptions':
         return this.accountOperation(this.channels.permissions.options(p))
       case 'channelSetPermission':
@@ -719,7 +727,10 @@ export class Workspace {
         if ([...this.threadEdits.values()].some(edit => edit.botId === p.id) ||
             this.db.get(`SELECT 1 FROM tasks WHERE botId=? AND status IN ${active}`, p.id))
           throw new Error('请先结束此 Bot 的任务。')
-        this.db.run('UPDATE bots SET archived=1 WHERE id=?', p.id)
+        this.db.transaction(() => {
+          this.db.run('UPDATE bots SET archived=1 WHERE id=?', p.id)
+          this.botProfiles.detachArchivedBots()
+        })
         break
       case 'createChat':
         return p.kind === 'agent' ? this.accountOperation(this.createAgentChat(p)) : this.createChat(p)

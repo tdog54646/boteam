@@ -562,6 +562,7 @@ export default function App() {
             onSelectAgent={selectAgent}
             preparing={preparing || composerBusy}
             openBotHome={openBotHome}
+            onBotSettings={id => select(botSettingsPrefix + id)}
             openBotSideChat={id => startDraft({kind:"direct",members:[id]})}
             legacyDrafts={Object.entries(drafts).filter(([key, d]) => d.kind !== "agent" && hasComposerDraft(key))}
             onChatMenu={actions.showMenu}

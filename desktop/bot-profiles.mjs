@@ -9,6 +9,7 @@ import { readAgentSettings } from './agent-settings.mjs'
 const channelIds = platforms.map(platform => platform.id)
 const lookDefault = { on:true, every:'every-4h', weekdaysOnly:true, focus:'' }
 const tidyDefault = { on:true, every:'night' }
+const defaultNotifications = { muted:false, approval:true, completed:true, failed:true }
 const invalid = () => new Error('Bot 设置无效，请检查选项。')
 const active = "('queued','running','approval')"
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -38,7 +39,18 @@ export class BotProfiles {
       DROP TRIGGER IF EXISTS bot_new_profile;`)
     if (!this.db.all('PRAGMA table_info(bot_groups)').some(column => column.name === 'usesBotWorkspace'))
       this.db.db.exec('ALTER TABLE bot_groups ADD COLUMN usesBotWorkspace INTEGER NOT NULL DEFAULT 1')
+    this.db.transaction(() => this.detachArchivedBots())
     this.maintenance = new BotMaintenance(this)
+  }
+  detachArchivedBots() {
+    // Legacy project chats keep their original members for history and directory lookups.
+    this.db.db.exec(`
+      UPDATE bot_groups SET replyMode='{"kind":"mentions"}'
+        WHERE usesBotWorkspace=1 AND json_extract(replyMode,'$.botId') IN (SELECT id FROM bots WHERE archived=1);
+      DELETE FROM members WHERE chatId IN (SELECT chatId FROM bot_groups WHERE usesBotWorkspace=1)
+        AND botId IN (SELECT id FROM bots WHERE archived=1);
+      UPDATE channels SET botId='' WHERE botId IN (SELECT id FROM bots WHERE archived=1);
+    `)
   }
   row(id) {
     if (typeof id !== 'string') throw invalid()
@@ -52,8 +64,10 @@ export class BotProfiles {
     return row
   }
   config(row) {
+    const stored = JSON.parse(row.config)
     return { paused:false,lookAround:{...lookDefault},tidyUp:{...tidyDefault},itemsStale:5,
-      access:{mode:'channel',members:[]},connectors:[...channelIds],...JSON.parse(row.config) }
+      access:{mode:'channel',members:[]},connectors:[...channelIds],...stored,
+      notifications:{...defaultNotifications,...stored.notifications} }
   }
   snapshot(state) {
     const byId = new Map(this.db.all('SELECT * FROM bot_profiles').map(row=>[row.botId,row]))
@@ -83,6 +97,11 @@ export class BotProfiles {
   }
   configure(p) {
     const row = this.row(p.id), config = this.config(row)
+    if ('notifications' in p) {
+      if (!isObject(p.notifications) || Object.entries(p.notifications).some(([key,value]) =>
+        !Object.hasOwn(defaultNotifications,key) || typeof value !== 'boolean')) throw invalid()
+      Object.assign(config.notifications,p.notifications)
+    }
     if ('paused' in p) {
       if (typeof p.paused !== 'boolean') throw invalid()
       config.paused = p.paused
@@ -122,6 +141,18 @@ export class BotProfiles {
   }
   isPaused(id) {
     return !!this.db.get("SELECT 1 FROM bot_profiles WHERE botId=? AND json_extract(config,'$.paused')=1",id)
+  }
+  setUnread(id,unread) {
+    const row = this.row(id)
+    if (typeof unread !== 'boolean') throw invalid()
+    if (unread) {
+      const chatId = row.homeChatId || this.openHome(id)
+      this.db.run(`INSERT INTO chat_organization(chatId,unread) VALUES(?,1)
+        ON CONFLICT(chatId) DO UPDATE SET unread=1`,chatId)
+    } else {
+      this.db.run(`UPDATE chat_organization SET unread=0 WHERE unread=1 AND
+        (chatId=? OR chatId IN (SELECT chatId FROM bot_side_chats WHERE botId=?))`,row.homeChatId,id)
+    }
   }
   allows(id,channel,sender) {
     const config = this.config(this.row(id))
@@ -208,8 +239,13 @@ export class BotProfiles {
     const mode = this.groupMode(id)
     if (!mode) return null
     if (mode.kind === 'mentions') return []
-    if (mode.kind === 'bot') return this.workspace.members([mode.botId])
-    return this.workspace.members(this.db.all('SELECT botId FROM members WHERE chatId=? ORDER BY rowid',id).map(row=>row.botId))
+    // A paused or removed group member stops receiving automatic turns. Explicit mentions
+    // still go through chatBot so the sender sees why their chosen recipient is unavailable.
+    const target = mode.kind === 'bot' ? mode.botId : null
+    return this.db.all(`SELECT b.* FROM members m JOIN bots b ON b.id=m.botId
+      LEFT JOIN bot_profiles p ON p.botId=b.id WHERE m.chatId=? AND b.archived=0
+      AND coalesce(json_extract(p.config,'$.paused'),0)=0 AND (? IS NULL OR b.id=?)
+      ORDER BY m.rowid`,id,target,target)
   }
   editGroup({id,replyMode}) {
     if (this.db.get('SELECT kind FROM chats WHERE id=?',id)?.kind !== 'group' ||
@@ -255,6 +291,7 @@ export class BotProfiles {
       case 'botFiles': this.row(p.id); return botFiles(this.workspace.root,p.id)
       case 'botSaveFiles': this.row(p.id); value = saveBotFiles(this.workspace.root,p.id,p); break
       case 'botConfigure': value = this.configure(p); break
+      case 'botSetUnread': this.setUnread(p.id,p.unread); break
       case 'botCreateGroup': value = this.group(p); break
       case 'botSetGroupReply': this.editGroup(p); break
       case 'botRunPatrol': case 'botRunTidy': this.maintenance.run(p.id,method === 'botRunPatrol' ? 'patrol' : 'tidy'); break

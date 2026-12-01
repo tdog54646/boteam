@@ -40,6 +40,28 @@ test('Home is unique, uses its Bot folder and reads the latest operator-edited i
   await assert.rejects(w.handle('send',{chatId,recipients:[id],text:'held'}),/暂停/)
 })
 
+test('removing a bot detaches its live routes and preserves its workspace and group history',async t=>{
+  const {workspace:w,create,calls} = await fixture(t)
+  const a = await create('A'), b = await create('B')
+  const room = await w.handle('botCreateGroup',{name:'Room',members:[a,b]})
+  const {homePath,revision} = await w.handle('botFiles',{id:a})
+  await w.handle('botSaveFiles',{id:a,revision,memory:'A saved preference.'})
+  await w.handle('send',{chatId:room,recipients:[],text:'before removal'})
+  await Promise.all([...w.lanes.values()])
+  w.db.run("INSERT INTO channels(id,enabled,botId,credentials,generation) VALUES('telegram',0,?,'','v1')",a)
+  await w.handle('removeBot',{id:a})
+  const group = w.snapshot().chats.find(chat=>chat.id === room)
+  assert.deepEqual(group.members,[b])
+  assert.deepEqual(group.replyMode,{kind:'mentions'})
+  assert.equal(w.db.get("SELECT botId FROM channels WHERE id='telegram'").botId,'')
+  assert.equal(await readFile(join(homePath,'MEMORY.md'),'utf8'),'A saved preference.')
+  await w.handle('send',{chatId:room,recipients:[],text:'note'})
+  await w.handle('send',{chatId:room,recipients:[b],text:'after removal'})
+  await Promise.all([...w.lanes.values()])
+  assert.deepEqual(calls.map(call=>call.id),[a,b])
+  assert.ok(w.snapshot().messages.some(message=>message.chatId===room && message.text==='before removal'))
+})
+
 test('Bot-owned files refuse links to other files',async t=>{
   const {workspace:w,create,root} = await fixture(t)
   const id = await create('Cedar')
@@ -134,6 +156,33 @@ test('legacy project groups persist reply settings without changing folders, per
   try {
     assert.deepEqual(again.snapshot().chats.find(c=>c.id===group).replyMode,{kind:'mentions'})
   } finally { await again.close() }
+})
+
+test('automatic group turns skip paused and previously archived members without substituting another named bot',async t=>{
+  const {workspace:w,create,calls} = await fixture(t)
+  const a = await create('A'), b = await create('B')
+  const chatId = await w.handle('botCreateGroup',{name:'Room',members:[a,b],replyMode:{kind:'all'}})
+  const send = async (text,recipients=[])=>{
+    await w.handle('send',{chatId,text,recipients})
+    await Promise.all(w.lanes.values())
+  }
+  await w.handle('botConfigure',{id:a,paused:true})
+  await send('broadcast')
+  assert.deepEqual(calls.map(c=>c.id),[b])
+  await assert.rejects(send('explicit A',[a]),/暂停/)
+  await w.handle('botSetGroupReply',{id:chatId,replyMode:{kind:'bot',botId:a}})
+  await send('paused default')
+  assert.equal(calls.length,1)
+  await w.handle('botConfigure',{id:a,paused:false})
+  await send('resumed default')
+  assert.deepEqual(calls.map(c=>c.id),[b,a])
+  // Prior versions kept removed bots in group memberships.
+  w.db.run('UPDATE bots SET archived=1 WHERE id=?',a)
+  await send('missing default')
+  assert.equal(calls.length,2)
+  await w.handle('botSetGroupReply',{id:chatId,replyMode:{kind:'all'}})
+  await send('remaining member')
+  assert.deepEqual(calls.map(c=>c.id),[b,a,b])
 })
 
 test('changing the agent resets its native thread and scoped permissions but preserves Home history',async t=>{

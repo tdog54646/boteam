@@ -12,6 +12,7 @@ import { localAgentAdapters } from './adapters/local-agents.mjs'
 import { discoverySources, locate, redact } from './native.mjs'
 import { platformById } from './channels/catalog.mjs'
 import { Workspace } from './workspace.mjs'
+import { botFolder } from './bot-files.mjs'
 import { applyWorkspaceRestore, exportWorkspaceBackup, readStorageUsage, stageWorkspaceRestore } from './settings-data.mjs'
 import { configurePanelBrowser } from './panel-browser.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
@@ -67,6 +68,7 @@ else {
     })
     // Release native sessions owned by a closed, reloaded or crashed renderer.
     const resetRenderer = () => {
+      context.viewedChatId = null
       context.storageRead?.abort()
       workspace.accounts.cancelAllLogins(window)
       workspace.channels.cancelSetupsForWindow(window)
@@ -135,6 +137,8 @@ else {
     workspace = new Workspace({
       root: app.getPath('userData'),
       safeStorage,
+      isChatVisible: chatId => [...windows.values()].some(context =>
+        context.viewedChatId === chatId && !context.window.isDestroyed() && context.window.isFocused()),
       showNotification: Notification.isSupported() ? ({ type, status, name, chatId, language }) => {
         const english = language === 'en'
         const titles = {
@@ -340,6 +344,11 @@ else {
           properties:['openFile'], filters:[{name:'BoTeam Bot',extensions:['boteambot']}],
         })
         return result.canceled || !result.filePaths[0] ? null : readBotTemplate(result.filePaths[0])
+      }
+      if (method === 'copyBotPath') {
+        const bot = workspace.bot(payload.id)
+        clipboard.writeText(botFolder(workspace.root,bot.id))
+        return
       }
       if (method === 'copyProfileSummary') {
         if (typeof payload.text !== 'string' || payload.text.length > 2000) throw new Error('个人资料摘要无效。')
