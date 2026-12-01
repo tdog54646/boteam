@@ -5,9 +5,9 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { boundAccount } from './fixtures/live-group-account.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Workspace } from '../desktop/workspace.mjs'
@@ -24,31 +24,6 @@ const simulatedReviewer = {
     emit({type:'session', value:randomUUID()})
     emit({type:'text', value:'REVIEW-SHA=' + digest(await readFile(join(cwd, 'draft.txt')))})
   },
-}
-
-async function boundAccount(provider, root) {
-  const db = new DatabaseSync(join(homedir(), 'Library/Application Support/BoTeam/workspace.sqlite3'), {readOnly:true})
-  let rows
-  try { rows = db.prepare("SELECT * FROM accounts WHERE provider=? AND json_extract(info,'$.status')='ready' ORDER BY rowid").all(provider) }
-  finally { db.close() }
-  for (const row of rows) {
-    const data = JSON.parse(row.info)
-    if (provider === 'codex') {
-      // Native session files go to the disposable workbench. The binding's token is read only.
-      const found = await codex.detect({bin:data.bin, source:data.credentialSource})
-      if (found.status !== 'ready' || found.identity !== row.identity) continue
-      data.source = join(root, 'codex')
-      data.managed = false
-      delete data.model
-      await mkdir(data.source, {mode:0o700})
-    } else {
-      const found = await (provider === 'claude' ? claude : antigravity).detect(data)
-      if (found.status !== 'ready' || found.identity !== row.identity) continue
-    }
-    delete data.cwd
-    return {...data, id:row.id, identity:row.identity, provider}
-  }
-  throw new Error('未找到可核验的 BoTeam ' + provider + ' 订阅绑定。')
 }
 
 test('a writer delegates review of its uncommitted worktree and resumes its own native session', {timeout:360000}, async t => {

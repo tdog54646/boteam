@@ -7,7 +7,7 @@ import { ensureMemberWorktree, memberWorktree, resolveMemberWorktree } from './m
 const leases = new WeakMap()
 
 // A historical thread can share a checkout with another chat or use a nested project folder.
-function overlaps(a,b) {
+export function checkoutPathsOverlap(a,b) {
   return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep) || b.startsWith(a.endsWith(sep) ? a : a + sep)
 }
 
@@ -15,7 +15,7 @@ export async function leaseGroupCheckout(workspace, path, signal = workspace.lif
   signal.throwIfAborted()
   let queue = leases.get(workspace)
   if (!queue) leases.set(workspace,queue = new Set())
-  const ahead = [...queue].filter(lease => overlaps(lease.path,path))
+  const ahead = [...queue].filter(lease => checkoutPathsOverlap(lease.path,path))
   const done = Promise.withResolvers()
   const lease = {path,done:done.promise}
   queue.add(lease)
@@ -37,7 +37,7 @@ export async function leaseGroupCheckout(workspace, path, signal = workspace.lif
   return release
 }
 
-async function checkoutRoot(cwd, signal) {
+export async function checkoutRoot(cwd, signal) {
   try {
     return await realpath((await worktreeGit(cwd,['rev-parse','--show-toplevel'],signal)).replace(/\r?\n$/,''))
   } catch (error) {
@@ -63,16 +63,22 @@ async function scratchDirectory(workspace,chatId,bot,sourceCwd) {
   return cwd
 }
 
-export async function groupRunDirectory(workspace, {chatId,bot,thread,permission,signal = workspace.lifetime.signal}) {
+export async function groupRunDirectory(workspace, {chatId,bot,thread,permission,parallelWorker = false,signal = workspace.lifetime.signal}) {
   signal.throwIfAborted()
   const scope = {chatId,botId:bot.id}
   const stored = memberWorktree(workspace.db,chatId,bot.id)
   const fork = workspace.db.get('SELECT cwd FROM fork_member_context WHERE chatId=? AND botId=?',chatId,bot.id)
-  let tree, cwd
+  let tree, cwd, detachedSession
   if (stored?.gitDir) {
     tree = await resolveMemberWorktree(workspace,{...scope, expectedCwd:thread?.cwd})
   } else if (thread || fork) {
     cwd = await workspace.ensureDirectory(thread?.cwd || fork.cwd,bot)
+    if (parallelWorker) {
+      // A native thread or fork can pin multiple members to the same older Git checkout.
+      // Keep that binding intact and run parallel assignments on the member's separate branch.
+      tree = await ensureMemberWorktree(workspace,{...scope,sourceCwd:cwd,parallel:true})
+      detachedSession = Boolean(tree)
+    }
   } else {
     const sourceCwd = await workspace.ensureChatDirectory(chatId,bot)
     tree = await ensureMemberWorktree(workspace,{...scope,sourceCwd})
@@ -80,7 +86,9 @@ export async function groupRunDirectory(workspace, {chatId,bot,thread,permission
   }
   signal.throwIfAborted()
   cwd = tree?.cwd || cwd
+  const leaseRoot = tree?.root || await checkoutRoot(cwd,signal)
   const release = permission === 'read-only' || permission === 'plan' ? undefined :
-    await leaseGroupCheckout(workspace,tree?.root || await checkoutRoot(cwd,signal),signal)
-  return {cwd, ...(tree && {baseCommit:tree.baseCommit}), ...(release && {release})}
+    await leaseGroupCheckout(workspace,leaseRoot,signal)
+  return {cwd, leaseRoot, ...(tree && {baseCommit:tree.baseCommit, branch:tree.branch}),
+    ...(detachedSession && {detachedSession:true}), ...(release && {release})}
 }

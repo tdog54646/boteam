@@ -6,19 +6,22 @@ import { listGitWorktrees } from './panel-git.mjs'
 
 const pending = new WeakMap()
 const pathOutput = stdout => stdout.replace(/\r?\n$/, '')
+const tableFor = parallel => parallel ? 'parallel_member_worktrees' : 'member_worktrees'
 
 export function initMemberWorktrees(db) {
-  db.db.exec(`CREATE TABLE IF NOT EXISTS member_worktrees (
-    chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-    botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-    sourceCwd TEXT NOT NULL, sourceRoot TEXT NOT NULL, root TEXT NOT NULL UNIQUE,
-    cwd TEXT NOT NULL, branch TEXT NOT NULL, baseCommit TEXT NOT NULL,
-    gitDir TEXT, rootIdentity TEXT, PRIMARY KEY(chatId,botId)
-  )`)
+  for (const table of [tableFor(false),tableFor(true)]) {
+    db.db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
+      chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      sourceCwd TEXT NOT NULL, sourceRoot TEXT NOT NULL, root TEXT NOT NULL UNIQUE,
+      cwd TEXT NOT NULL, branch TEXT NOT NULL, baseCommit TEXT NOT NULL,
+      gitDir TEXT, rootIdentity TEXT, PRIMARY KEY(chatId,botId)
+    )`)
+  }
 }
 
-export function memberWorktree(db, chatId, botId) {
-  return db.get('SELECT * FROM member_worktrees WHERE chatId=? AND botId=?', chatId, botId)
+export function memberWorktree(db, chatId, botId, parallel = false) {
+  return db.get(`SELECT * FROM ${tableFor(parallel)} WHERE chatId=? AND botId=?`, chatId, botId)
 }
 
 function requireMember(db, chatId, botId) {
@@ -45,17 +48,17 @@ async function checkoutIdentity(row, signal) {
   return { gitDir, rootIdentity }
 }
 
-export async function resolveMemberWorktree(workspace, { chatId, botId, expectedCwd }) {
+export async function resolveMemberWorktree(workspace, { chatId, botId, expectedCwd, parallel = false }) {
   const { db, lifetime } = workspace
   requireMember(db, chatId, botId)
-  const row = memberWorktree(db, chatId, botId)
+  const row = memberWorktree(db, chatId, botId, parallel)
   if (!row?.gitDir || (expectedCwd !== undefined && row.cwd !== expectedCwd))
     throw new Error('此任务未绑定到预期的成员工作树。')
   await checkoutIdentity(row, lifetime.signal)
   return row
 }
 
-async function reserve(workspace, chatId, botId, sourceCwd) {
+async function reserve(workspace, chatId, botId, sourceCwd, parallel) {
   const { db, lifetime } = workspace
   const member = requireMember(db, chatId, botId)
   let sourceRoot
@@ -65,26 +68,36 @@ async function reserve(workspace, chatId, botId, sourceCwd) {
     if (error.cause?.stderr?.includes('not a git repository')) return null
     throw error
   }
-  const baseCommit = pathOutput(await worktreeGit(sourceRoot,['rev-parse','--verify','HEAD^{commit}'],lifetime.signal))
+  let baseCommit
+  try {
+    baseCommit = pathOutput(await worktreeGit(sourceRoot,['rev-parse','--verify','HEAD^{commit}'],lifetime.signal))
+  } catch (error) {
+    // An unborn branch has no revision to branch from. Keep these first writers on the
+    // existing directory lease, without creating an artificial commit in the user's repo.
+    const status = await worktreeGit(sourceRoot,['--no-optional-locks','status','--porcelain=v2','--branch',
+      '--untracked-files=no','--ignore-submodules=all'],lifetime.signal)
+    if (status.split('\n').includes('# branch.oid (initial)')) return null
+    throw error
+  }
   const managed = await managedWorktreeRoot(workspace.root, [sourceRoot])
   const slug = member.name.normalize('NFKC').replace(/[^\p{L}\p{N}_-]+/gu,'-').slice(0,32) || 'bot'
   const name = slug + '-' + randomUUID(), root = join(managed,name)
   // Reserve before touching Git. On restart we can find the same directory, branch and base.
-  db.run(`INSERT INTO member_worktrees(chatId,botId,sourceCwd,sourceRoot,root,cwd,branch,baseCommit)
+  db.run(`INSERT INTO ${tableFor(parallel)}(chatId,botId,sourceCwd,sourceRoot,root,cwd,branch,baseCommit)
     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(chatId,botId) DO NOTHING`,
     chatId,botId,sourceCwd,sourceRoot,root,join(root,relative(sourceRoot,sourceCwd)),'boteam/' + name,baseCommit)
-  return memberWorktree(db,chatId,botId)
+  return memberWorktree(db,chatId,botId,parallel)
 }
 
-async function prepare(workspace, {chatId,botId,sourceCwd}) {
+async function prepare(workspace, {chatId,botId,sourceCwd,parallel = false}) {
   const { db, lifetime } = workspace
   requireMember(db, chatId, botId)
   const canonical = await realpath(sourceCwd)
-  const row = memberWorktree(db,chatId,botId) || await reserve(workspace,chatId,botId,canonical)
+  const row = memberWorktree(db,chatId,botId,parallel) || await reserve(workspace,chatId,botId,canonical,parallel)
   if (!row) return null
   if (canonical !== row.sourceCwd && canonical !== row.cwd)
     throw new Error('工作树的来源目录与此成员已绑定的项目不符。')
-  if (row.gitDir) return resolveMemberWorktree(workspace,{chatId,botId})
+  if (row.gitDir) return resolveMemberWorktree(workspace,{chatId,botId,parallel})
 
   const exists = await lstat(row.root).catch(error => {
     if (error.code !== 'ENOENT') throw error
@@ -103,15 +116,15 @@ async function prepare(workspace, {chatId,botId,sourceCwd}) {
   await makeWorktreeParents(row.root,row.cwd)
   const { gitDir,rootIdentity } = await checkoutIdentity(row,lifetime.signal)
   requireMember(db,chatId,botId)
-  db.run('UPDATE member_worktrees SET gitDir=?,rootIdentity=? WHERE chatId=? AND botId=?',
+  db.run(`UPDATE ${tableFor(parallel)} SET gitDir=?,rootIdentity=? WHERE chatId=? AND botId=?`,
     gitDir,rootIdentity,chatId,botId)
-  return memberWorktree(db,chatId,botId)
+  return memberWorktree(db,chatId,botId,parallel)
 }
 
 export async function ensureMemberWorktree(workspace, scope) {
   let members = pending.get(workspace)
   if (!members) pending.set(workspace, members = new Map())
-  const key = JSON.stringify([scope.chatId,scope.botId])
+  const key = JSON.stringify([scope.chatId,scope.botId,tableFor(scope.parallel)])
   const active = members.get(key)
   if (active) {
     await active

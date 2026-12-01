@@ -82,6 +82,24 @@ test('ACP distinguishes input-size errors, subscription limits and a max_tokens 
   }
 })
 
+test('ACP keeps streamed text chunks together and starts a new text segment only after intervening tool calls', mac, async t => {
+  const { account, cwd, state } = await setup(t)
+  Object.assign(account, await adapter.detect(account))
+  const tool = id => ({sessionUpdate:'tool_call', toolCallId:id, kind:'read', title:'Read', status:'completed'})
+  const chunk = text => ({sessionUpdate:'agent_message_chunk', content:{type:'text', text}})
+  await state({batchPromptResult:true, promptUpdates:[
+    tool('read-1'), chunk('1fd9'), chunk('e4a7'), tool('read-2'), chunk('verify '), chunk('complete'),
+  ]})
+  const events = []
+  await adapter.run({account, cwd, prompt:'verify the checksum', emit:event => events.push(event)})
+  const text = events.filter(e => e.type === 'text')
+  assert.deepEqual(text.map(e => e.value), ['1fd9','e4a7','verify ','complete'])
+  assert.equal(text[0].itemId,text[1].itemId)
+  assert.notEqual(text[1].itemId,text[2].itemId)
+  assert.equal(text[2].itemId,text[3].itemId)
+  assert.deepEqual(events.filter(e => e.type === 'tool' && e.callId).map(e => e.callId), ['read-1','read-2'])
+})
+
 test('a native location refusal fails the turn once, even when ACP presents it as a successful message', mac, async t => {
   const { account, cwd, state, seen } = await setup(t)
   Object.assign(account, await adapter.detect(account))
@@ -1073,4 +1091,24 @@ test('Antigravity supplies the group review MCP on new and resumed writer sessio
   const sessions = (await seen()).trim().split('\n').map(JSON.parse)
     .filter(r => r.review === 'http' && r.name === 'boteam' && r.worker)
   assert.deepEqual(sessions.map(s => s.method), ['session/new','session/resume'])
+})
+
+test('Antigravity forwards a parallel dispatch through the originating ACP session', mac, async t => {
+  const { account, cwd, state, seen } = await setup(t)
+  Object.assign(account, await adapter.detect(account))
+  const assignments = [{botId:'worker-1', task:'write the parser'}, {botId:'worker-2', task:'write the examples'}]
+  await state({traceReview:true, reviewArguments:{assignments}, probeEarlyDispatch:true})
+  const batches = [], events = []
+  await adapter.run({account, cwd, prompt:'assign two tasks', emit:e => events.push(e),
+    reviewDelegation:{members:assignments.map(({botId}) => ({id:botId, name:botId, modes:['task']})),
+      request() { assert.fail('batch split into single tasks') },
+      requestBatch(input, callId) {
+        batches.push({input, callId})
+        return {delegationId:'batch-acp', status:'queued', count:2}
+      }},
+  })
+  assert.deepEqual(batches.map(b => b.input), [assignments])
+  assert.match(batches[0].callId, /^[a-f0-9]{64}$/)
+  assert.match(events.find(e => e.type === 'text').value, /batch-acp/)
+  assert.ok((await seen()).trim().split('\n').map(JSON.parse).some(e => e.dispatchBeforePromptDenied))
 })

@@ -4,6 +4,7 @@ import { localPath, panelFiles, panelRead, panelSave, resolveWorkspaceFilePath }
 import { panelChanges, panelDiff } from './panel-git.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
 import { chatProjectCwd, draftProjectCwd } from './projects.mjs'
+import { resolveMemberWorktree } from './member-worktrees.mjs'
 
 const sessionUuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 
@@ -113,8 +114,18 @@ export class WorkspacePanel {
     return draft && !chatId ? draftProjectCwd(this.workspace.db, draft) : chatProjectCwd(this.workspace.db, chatId)
   }
 
-  async directory({ chatId, botId, draft }) {
+  async directory({ chatId, botId, draft, fileTaskId }) {
     const app = this.workspace
+    if (fileTaskId !== undefined) {
+      if (!chatId || !botId || typeof fileTaskId !== 'string' || !sessionUuid.test(fileTaskId))
+        throw new Error('请选择当前群成员的委派任务。')
+      const child = app.db.get(`SELECT c.cwd FROM group_review_children c
+        JOIN group_reviews r ON r.id=c.delegationId JOIN tasks t ON t.id=c.taskId
+        WHERE c.taskId=? AND c.detachedSession=1 AND t.chatId=? AND t.botId=? AND r.chatId=t.chatId`,fileTaskId,chatId,botId)
+      if (!child?.cwd) throw new Error('找不到该群成员的委派任务工作树。')
+      const tree = await resolveMemberWorktree(app, {chatId, botId, parallel:true, expectedCwd:child.cwd})
+      return tree.cwd
+    }
     const managed = join(app.root, 'workspaces')
     let cwd
     if (chatId) {
@@ -139,7 +150,7 @@ export class WorkspacePanel {
 
   async handle(method, p, terminals = this.terminals) {
     const scopeId = p.chatId || p.draft?.id
-    const scope = JSON.stringify([scopeId || '', p.botId || ''])
+    const scope = JSON.stringify([scopeId || '', p.botId || '', p.fileTaskId || ''])
     if (['panelTerminalRead', 'panelTerminalInput', 'panelTerminalInterrupt', 'panelTerminalResize', 'panelTerminalClose'].includes(method))
       return terminals.handle(method, scope, p)
     const initialCwd = this.projectCwd(p)
@@ -160,7 +171,7 @@ export class WorkspacePanel {
     const generation = terminals.generation
     const root = await this.directory(p)
     if (this.workspace.closed) throw new Error('工作台已关闭。')
-    const { extraRoots, allowedFiles } = this.chatPreviewScopes(p.chatId)
+    const { extraRoots, allowedFiles } = this.chatPreviewScopes(p.fileTaskId ? null : p.chatId)
     switch (method) {
       case 'panelFiles': return panelFiles(root, p, false)
       case 'panelSearch': return panelFiles(root, { query: p.query }, true)

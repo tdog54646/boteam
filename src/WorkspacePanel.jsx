@@ -137,8 +137,8 @@ function Launcher({ call, open }) {
 function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agents, openTab, patchTab, draftScope }) {
   const tr = useLanguage();
   const call = useCallback((method, payload) => invoke(method, {
-    ...payload, chatId, botId: tab.botId, expectedProjectCwd: initialProjectCwd,
-  }), [invoke, chatId, tab.botId, initialProjectCwd]);
+    ...payload, chatId, botId: tab.botId, fileTaskId: tab.fileTaskId, expectedProjectCwd: initialProjectCwd,
+  }), [invoke, chatId, tab.botId, tab.fileTaskId, initialProjectCwd]);
   const setTitle = useCallback((title) => patchTab(tab.id, { title }), [tab.id, patchTab]);
   const onNavigate = useCallback((location) => patchTab(tab.id, { location }), [tab.id, patchTab]);
   function onDraft(draft) {
@@ -153,7 +153,7 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
     }
     if (Boolean(draft) !== Boolean(tab.dirty)) patchTab(tab.id, { dirty: Boolean(draft), draft: undefined });
   }
-  const open = (details) => openTab({ botId: tab.botId, ...details }, tab.type === "home" ? tab.id : null);
+  const open = (details) => openTab({ botId: tab.botId, fileTaskId: tab.fileTaskId, ...details }, tab.type === "home" ? tab.id : null);
   let view;
   switch (tab.type) {
     case "agents": view = <SubagentsPanel agents={agents} agentKey={tab.agentKey} chatId={chatId} invoke={invoke} activeTab={active}
@@ -177,8 +177,11 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
     {bots.length > 1 && ["home", "files", "changes"].includes(tab.type) &&
       <label className="wp-scope">
         <Folder size={13} />
-        <select aria-label={tr("成员工作目录", "Member working directories")} value={tab.botId || bots[0].id}
+        <select aria-label={tr("成员工作目录", "Member working directories")} value={tab.fileTaskId ? "task:" + tab.fileTaskId : tab.botId || bots[0].id}
           onChange={(event) => openTab({ type: tab.type, botId: event.target.value }, tab.id)}>
+          {tab.fileTaskId && <option value={"task:" + tab.fileTaskId}>
+            {bots.find(bot => bot.id === tab.botId)?.name} {tr("的并行工作树", "parallel worktree")}
+          </option>}
           {bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name} {tr("的工作目录", " working directory")}</option>)}
         </select><ChevronDown size={12} />
       </label>}
@@ -215,7 +218,8 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
     }
     const current = tabs.find((tab) => tab.id === selected);
     const existing = tabs.find((tab) => tab.type === details.type &&
-      (tab.botId || botId) === (details.botId || botId) && tab.path === details.path && (tab.location || tab.url) === details.url &&
+      (tab.botId || botId) === (details.botId || botId) && tab.fileTaskId === details.fileTaskId &&
+      tab.path === details.path && (tab.location || tab.url) === details.url &&
       tab.attachmentId === details.attachmentId);
     if (existing) {
       if (details.type === "agents") patchTab(existing.id, { agentKey: details.agentKey });

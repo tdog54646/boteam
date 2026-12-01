@@ -576,10 +576,8 @@ export async function run({
   let pendingWarning = null, promptHasText = false
   const emitText = async (text, phase) => {
     if (text.trim()) promptHasText = true
-    if (emittedText && turnHasTool) {
-      segmentSeq++
-      turnHasTool = false
-    }
+    if (emittedText && turnHasTool) segmentSeq++
+    turnHasTool = false
     emittedText = true
     await emit({ type: 'text', value: text, itemId: 'agy-seg-' + segmentSeq, ...(phase && { phase }) })
   }
@@ -726,13 +724,10 @@ export async function run({
     const args = { cwd, mcpServers: [] }
     if (reviewDelegation) {
       if (!capabilities?.mcpCapabilities?.http)
-        throw new Error('当前 Antigravity CLI 不支持本群评审工具，请更新 agy 后重试。')
+        throw new Error('当前 Antigravity CLI 不支持群任务派发工具，请更新 agy 后重试。')
       reviewBridge = await openReviewBridge({
-        members: reviewDelegation.members,
-        request(input, callId) {
-          if (!authorized) throw new Error('原生会话尚未开始本次任务。')
-          return reviewDelegation.request(input, callId)
-        },
+        ...reviewDelegation,
+        verifyCaller: () => authorized,
       }, signal)
       args.mcpServers.push(reviewBridge.acpConfig)
     }

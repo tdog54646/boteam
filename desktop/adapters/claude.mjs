@@ -586,7 +586,7 @@ async function nativeSession(
     ...(operation === 'run' && resolvedCwd ? ['--add-dir', resolvedCwd] : []),
   ]
   if (operation === 'run' && reviewDelegation)
-    args.push('--append-system-prompt', 'When an independent code review would help or the user asks for one, use ' + claudeReviewTool + ' to ask a reviewer in this group. After it is queued, end this turn and wait for BoTeam to resume you with their findings.')
+    args.push('--append-system-prompt', 'Use ' + claudeReviewTool + ' when the user assigns work to group members or an independent review would help. Select members by ID. Use task to delegate work to their workspace, or review to have one member inspect your current worktree. If the tool offers assignments, use a single call with that array to assign parallel tasks to different members. After the queued receipt, end this turn. BoTeam resumes this conversation when all results are ready.')
   if (operation !== 'actions' && !extensionIds.length && !slashCommand) args.push('--disable-slash-commands')
   if (operation !== 'run') args.push('--no-session-persistence')
   else args.push(threadId ? '--resume' : '--session-id', id)
@@ -724,7 +724,7 @@ async function nativeSession(
     }
     if (reviewDelegation) {
       reviewBridge = await openReviewBridge(reviewDelegation, signal)
-      const failure = '当前 Claude CLI 未能连接本群评审工具，请检查 CLI 版本。'
+      const failure = '当前 Claude CLI 未能连接群任务派发工具，请检查 CLI 版本。'
       await control({ subtype: 'mcp_set_servers', servers: { boteam: reviewBridge.config } }, failure)
       const status = await control({ subtype: 'mcp_status' }, failure)
       if (!status?.mcpServers?.some(server => server.name === 'boteam' && server.status === 'connected' &&
@@ -828,8 +828,8 @@ async function nativeSession(
         let ok = false
         if (req.subtype === 'can_use_tool') {
           if (reviewBridge && req.tool_name === claudeReviewTool) {
-            // The single host-owned tool rechecks current membership and queues
-            // a read-only review. All other native approvals retain their policy.
+            // The host enforces group membership, supported modes and dispatch permissions.
+            // A provider subagent cannot act as the root group member.
             ok = !req.agent_id && !message.parent_tool_use_id
           } else if (
             permission === 'plan' &&

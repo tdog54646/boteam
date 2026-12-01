@@ -1,61 +1,174 @@
 import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { memberWorktree, resolveMemberWorktree } from './member-worktrees.mjs'
+import { checkoutPathsOverlap, checkoutRoot, groupRunDirectory } from './group-working-directory.mjs'
+import { redact } from './native.mjs'
+
+function delegationItems(assignments,members,batch) {
+  if (!Array.isArray(assignments) ||
+      assignments.length < (batch ? 2 : 1) || assignments.length > members.length)
+    throw new Error('请选择本群其他可用成员，每位接收一项任务。')
+  const targets = new Set()
+  return assignments.map(item => {
+    const peer = members.find(member => member.id === item?.botId)
+    const mode = batch ? 'task' : item?.mode ?? (peer?.modes.includes('review') ? 'review' : 'task')
+    if (!peer?.modes.includes(mode) || targets.has(peer.id) || typeof item.task !== 'string' ||
+        !item.task.trim() || item.task.length>8000 || (batch && Object.keys(item).some(key => !['botId','task'].includes(key))))
+      throw new Error('请选择不同的本群可用成员，并填写每位成员的任务。')
+    targets.add(peer.id)
+    return {peer,mode,task:redact(item.task.trim())}
+  })
+}
 
 export class GroupReviews {
   constructor(workspace) {
+    this.heldCheckouts = new Map()
     this.ws = workspace
     this.db = workspace.db
-    this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_reviews(
-      id TEXT PRIMARY KEY, chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-      parentTaskId TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
-      callId TEXT NOT NULL, reviewTaskId TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
-      resumeTaskId TEXT UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
-      writerThreadId TEXT NOT NULL, cwd TEXT NOT NULL, canonicalCwd TEXT NOT NULL, directoryIdentity TEXT NOT NULL, baseCommit TEXT, stopped INTEGER NOT NULL DEFAULT 0
-    )`)
+    this.db.transaction(() => {
+      this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_reviews(
+        id TEXT PRIMARY KEY, chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        parentTaskId TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+        callId TEXT NOT NULL, reviewTaskId TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+        resumeTaskId TEXT UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+        writerThreadId TEXT NOT NULL, cwd TEXT NOT NULL, canonicalCwd TEXT NOT NULL, directoryIdentity TEXT NOT NULL, baseCommit TEXT, leaseRoot TEXT, stopped INTEGER NOT NULL DEFAULT 0,
+        mode TEXT NOT NULL DEFAULT 'review' CHECK(mode IN ('review','task'))
+      )`)
+      // Entries written by the first release always represent read-only reviews.
+      const columns = new Set(this.db.all('PRAGMA table_info(group_reviews)').map(column => column.name))
+      if (!columns.has('leaseRoot')) this.db.db.exec('ALTER TABLE group_reviews ADD COLUMN leaseRoot TEXT')
+      if (!columns.has('mode'))
+        this.db.db.exec("ALTER TABLE group_reviews ADD COLUMN mode TEXT NOT NULL DEFAULT 'review' CHECK(mode IN ('review','task'))")
+      this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_review_children(
+        delegationId TEXT NOT NULL REFERENCES group_reviews(id) ON DELETE CASCADE,
+        taskId TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL, cwd TEXT, branch TEXT, detachedSession INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(delegationId,position)
+      );
+      CREATE INDEX IF NOT EXISTS messages_by_task ON messages(taskId) WHERE taskId IS NOT NULL;
+      INSERT OR IGNORE INTO group_review_children(delegationId,taskId,position)
+        SELECT id,reviewTaskId,0 FROM group_reviews`)
+    })
   }
 
-  tool({id,chatId,bot,account,cwd,baseCommit,signal}) {
-    if (!['claude','antigravity'].includes(account.provider)) return
-    const members = this.db.all(`SELECT b.id,b.name FROM members m JOIN bots b ON b.id=m.botId
-      JOIN accounts a ON a.id=b.accountId WHERE m.chatId=? AND b.archived=0 AND a.provider='codex'
-      AND json_extract(a.info,'$.status')='ready' ORDER BY m.rowid`,chatId)
+  verifiedParent(id,cwd) {
+    const parent = this.db.get(`SELECT t.status,t.verifiedKey,n.threadId,n.cwd FROM tasks t
+      JOIN threads n ON n.botId=t.botId AND n.chatId=t.chatId AND n.accountId=t.accountId
+      WHERE t.id=?`,id)
+    if (!parent?.verifiedKey || parent.status !== 'running' || parent.cwd !== cwd)
+      throw new Error('群委派需要已核验的运行身份和原会话。')
+    return parent
+  }
+
+  previousDelegation(parentId,callId,items) {
+    const row = this.db.get('SELECT id,callId,stopped,mode FROM group_reviews WHERE parentTaskId=?',parentId)
+    if (!row) return null
+    const saved = this.children(row.id)
+    if (row.callId === callId && !row.stopped && saved.length === items.length &&
+        items.every(({peer,mode,task}) => mode === row.mode &&
+          saved.some(child => child.botId === peer.id && child.assignment === task)))
+      return row.id
+    throw new Error('本轮已委派任务，请结束本轮等待结果。')
+  }
+
+  async workerDirectories(chatId, peers, writerCwd, signal) {
+    const prepared = await Promise.allSettled(peers.map(async peer => {
+      const bot = this.ws.composer.member(chatId,peer.id)
+      const thread = this.db.get('SELECT cwd FROM threads WHERE chatId=? AND botId=?',chatId,bot.id)
+      // Resolve the actual checkout now without taking a write lease. The worker verifies
+      // its binding and takes its usual FIFO/checkout lease when the batch starts.
+      return groupRunDirectory(this.ws,{chatId,bot,thread,permission:'read-only',parallelWorker:true,signal})
+    }))
+    const failed = prepared.find(item => item.status === 'rejected')
+    if (failed) throw failed.reason
+    const directories = prepared.map(item => item.value)
+    const roots = [await checkoutRoot(writerCwd,signal)]
+    for (const directory of directories) {
+      if (roots.some(root => checkoutPathsOverlap(root,directory.leaseRoot)))
+        throw new Error('这些成员共用工作目录。请使用有提交的 Git 仓库或为成员选择独立目录，再并行派发。')
+      roots.push(directory.leaseRoot)
+    }
+    return directories
+  }
+
+  tool({id,chatId,bot,account,cwd,baseCommit,leaseRoot,permission,planMode,signal}) {
+    const providers = ['codex','claude','antigravity']
+    if (!providers.includes(account.provider)) return
+    const members = this.db.all(`SELECT b.id,b.name,a.provider FROM members m JOIN bots b ON b.id=m.botId
+      JOIN accounts a ON a.id=b.accountId WHERE m.chatId=? AND b.id<>? AND b.archived=0
+      AND json_extract(a.info,'$.status')='ready' ORDER BY m.rowid`,chatId,bot.id)
+      .filter(member => providers.includes(member.provider))
+      .map(member => ({...member,modes:member.provider === 'codex' ? ['task','review'] : ['task']}))
     if (!members.length) return
-    return {members, request: async ({botId,task},callId) => {
+    const submit = async (assignments, callId, batch) => {
       signal.throwIfAborted()
-      if (typeof callId !== 'string' || !callId || callId.length>512 ||
-          typeof task !== 'string' || !task.trim() || task.length>8000 ||
-          !members.some(member=>member.id===botId)) throw new Error('请选择本群的 Codex 成员，并说明评审内容。')
+      if (typeof callId !== 'string' || !callId || callId.length > 512) throw new Error('无效的委派请求。')
+      const items = delegationItems(assignments,members,batch)
+      const receipt = delegationId => ({delegationId,status:'queued',...(batch && {count:items.length})})
+      this.verifiedParent(id,cwd)
+      const previous = this.previousDelegation(id,callId,items)
+      if (previous) return receipt(previous)
+      const directories = batch ? await this.workerDirectories(chatId,items.map(item => item.peer),cwd,signal) : []
       const canonicalCwd = await realpath(cwd)
       const info = await stat(canonicalCwd,{bigint:true})
       signal.throwIfAborted()
-      const parent = this.db.get(`SELECT t.status,t.verifiedKey,n.threadId,n.cwd FROM tasks t
-        JOIN threads n ON n.botId=t.botId AND n.chatId=t.chatId AND n.accountId=t.accountId
-        WHERE t.id=?`,id)
-      if (!parent?.verifiedKey || parent.status !== 'running' || parent.cwd !== cwd)
-        throw new Error('群委派需要已核验的运行身份和原会话。')
-      const existing = this.db.get('SELECT id,callId,stopped FROM group_reviews WHERE parentTaskId=?',id)
-      if (existing) {
-        if (existing.callId === callId && !existing.stopped) return {delegationId:existing.id,status:'queued'}
-        throw new Error('本轮已委派过评审，请结束本轮等待结果。')
-      }
-      const target = this.ws.bot(botId)
-      if (this.db.account(target.accountId).provider !== 'codex') throw new Error('评审成员已变更。')
+      const parent = this.verifiedParent(id,cwd)
+      const concurrent = this.previousDelegation(id,callId,items)
+      if (concurrent) return receipt(concurrent)
       const delegationId = randomUUID()
-      this.ws.enqueueMessage({chatId,recipients:[botId],text:task},{delivery:{
-        sender:bot, permission:'read-only', after:this.ws.taskRuns.get(id),
-        bind: child => this.db.run(`INSERT INTO group_reviews
-          (id,chatId,parentTaskId,callId,reviewTaskId,writerThreadId,cwd,canonicalCwd,directoryIdentity,baseCommit) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-          delegationId,chatId,id,callId,child.id,parent.threadId,cwd,canonicalCwd,info.dev + ':' + info.ino,baseCommit || null),
-      }})
-      return {delegationId,status:'queued'}
-    }}
+      const entries = items.map(({peer,task,mode},position) => {
+        const target = this.ws.composer.member(chatId,peer.id)
+        const targetAccount = this.db.account(target.accountId)
+        if (targetAccount.provider !== peer.provider || targetAccount.status !== 'ready')
+          throw new Error('接收成员的账号已变更。')
+        const settings = this.ws.composer.read(chatId,target)
+        if (mode === 'review') {
+          settings.permission = 'read-only'
+          settings.planMode = false
+        } else if (planMode || permission === 'read-only' || permission === 'plan') {
+          settings.permission = targetAccount.provider === 'codex' ? 'read-only' : 'plan'
+          settings.planMode = settings.permission === 'plan' || settings.planMode
+        } else if (settings.permission === 'full' && permission !== 'full') {
+          settings.permission = 'default'
+        }
+        const review = mode === 'review'
+        const directory = directories[position]
+        const runningPeer = review && this.ws.activeNativeTurn(chatId,peer.id)
+        return {submission:{chatId,recipients:[peer.id],text:task},options:{delivery:{
+          sender:bot, settings, independentLane:review, after:Promise.all([this.ws.taskRuns.get(id),runningPeer]),
+          bind: child => {
+            if (position === 0) this.db.run(`INSERT INTO group_reviews
+              (id,chatId,parentTaskId,callId,reviewTaskId,writerThreadId,cwd,canonicalCwd,directoryIdentity,baseCommit,leaseRoot,mode)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,delegationId,chatId,id,callId,child.id,parent.threadId,cwd,canonicalCwd,
+              info.dev + ':' + info.ino,baseCommit || null,review ? leaseRoot || null : null,mode)
+            this.db.run(`INSERT INTO group_review_children(delegationId,taskId,position,cwd,branch,detachedSession)
+              VALUES(?,?,?,?,?,?)`,delegationId,child.id,position,directory?.cwd ?? null,directory?.branch ?? null,
+              directory?.detachedSession ? 1 : 0)
+          },
+        }}}
+      })
+      this.ws.enqueueMessages(entries)
+      return receipt(delegationId)
+    }
+    return {members, request:(item,callId) => submit([item],callId,false),
+      ...(members.length >= 2 && {requestBatch:(items,callId) => submit(items,callId,true)})}
   }
 
   relation(id) {
     return this.db.get(`SELECT r.*,p.botId AS writerId,p.accountId AS writerAccountId,p.status AS parentStatus,
-      c.botId AS reviewerId FROM group_reviews r JOIN tasks p ON p.id=r.parentTaskId
-      JOIN tasks c ON c.id=r.reviewTaskId WHERE reviewTaskId=? OR resumeTaskId=?`,id,id)
+      j.taskId AS childId,j.cwd AS workerCwd,j.branch AS workerBranch,j.detachedSession,c.botId AS reviewerId
+      FROM group_review_children j JOIN group_reviews r ON r.id=j.delegationId
+      JOIN tasks p ON p.id=r.parentTaskId JOIN tasks c ON c.id=j.taskId
+      WHERE j.taskId=? OR (j.delegationId=(SELECT id FROM group_reviews WHERE resumeTaskId=?) AND j.position=0)`,id,id)
+  }
+
+  children(delegationId) {
+    return this.db.all(`SELECT t.id,t.botId,t.status,t.error,a.text AS assignment,m.id AS replyId,m.name,m.publishSeq,
+      coalesce(j.cwd,n.cwd) AS cwd,coalesce(j.branch,w.branch) AS branch FROM group_review_children j JOIN tasks t ON t.id=j.taskId
+      JOIN messages a ON a.id=t.messageId JOIN messages m ON m.taskId=t.id
+      LEFT JOIN threads n ON n.chatId=t.chatId AND n.botId=t.botId AND n.accountId=t.accountId AND n.threadId=m.nativeThreadId
+      LEFT JOIN member_worktrees w ON w.chatId=t.chatId AND w.botId=t.botId AND w.cwd=n.cwd
+      WHERE j.delegationId=? ORDER BY j.position`,delegationId)
   }
 
   async directory(row) {
@@ -63,13 +176,50 @@ export class GroupReviews {
     const writer = ws.composer.member(row.chatId,row.writerId)
     const thread = db.get('SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?',row.chatId,writer.id)
     if (!thread || thread.threadId!==row.writerThreadId || thread.accountId!==row.writerAccountId ||
-        thread.cwd!==row.cwd || writer.accountId!==row.writerAccountId) throw new Error('发起评审的原会话或目录已变更。')
+        thread.cwd!==row.cwd || writer.accountId!==row.writerAccountId) throw new Error('发起委派的原会话或目录已变更。')
     if (memberWorktree(db,row.chatId,writer.id))
-      return (await resolveMemberWorktree(ws,{chatId:row.chatId,botId:writer.id,expectedCwd:row.cwd})).cwd
+      await resolveMemberWorktree(ws,{chatId:row.chatId,botId:writer.id,expectedCwd:row.cwd})
     const info = await stat(row.cwd,{bigint:true})
     if (await realpath(thread.cwd)!==row.canonicalCwd || !info.isDirectory() || info.dev + ':' + info.ino !== row.directoryIdentity)
-      throw new Error('发起评审的目录已变更。')
+      throw new Error('发起委派的目录已变更。')
     return thread.cwd
+  }
+
+  continuationContext(row, prompt) {
+    const children = this.children(row.id)
+    const quoteIds = []
+    if (row.mode === 'task') {
+      for (const child of children) {
+        if (children.length > 1) {
+          prompt += '\n成员 '+JSON.stringify(child.name)+' 的任务：'+JSON.stringify(child.assignment)
+          if (child.status === 'done' && child.publishSeq != null) {
+            prompt += '\n结果见群消息 #'+child.publishSeq+'。'
+            quoteIds.push(child.replyId)
+          } else prompt += '\n未取得结果：'+(child.error || '成员没有返回文字结果。')
+        }
+        if (child.status === 'done' && child.cwd) {
+          prompt += '\n接收成员的产出目录：'+JSON.stringify(child.cwd)
+          if (child.branch) prompt += '\n接收成员的 Git 分支：'+JSON.stringify(child.branch)
+        }
+      }
+      prompt += '\n请在自己的原工作目录继续处理。'
+    }
+    const original = this.db.get('SELECT m.text FROM tasks t JOIN messages m ON m.id=t.messageId WHERE t.id=?',row.parentTaskId)
+    return {prompt:prompt+'\n原任务：'+original.text,quoteIds}
+  }
+
+  finishDirectory(parentId,directory) {
+    if (!directory?.release) return
+    const row = this.db.get(`SELECT r.reviewTaskId FROM group_reviews r JOIN tasks p ON p.id=r.parentTaskId
+      WHERE r.parentTaskId=? AND r.leaseRoot IS NOT NULL AND r.stopped=0 AND p.status='done'`,parentId)
+    if (row && !this.ws.closed) this.heldCheckouts.set(row.reviewTaskId,directory.release)
+    else directory.release()
+  }
+
+  takeCheckout(id) {
+    const release = this.heldCheckouts.get(id)
+    this.heldCheckouts.delete(id)
+    return release
   }
 
   // The published reply and the terminal task state already share one transaction.
@@ -80,23 +230,30 @@ export class GroupReviews {
       WHERE r.parentTaskId=? AND r.stopped=0 AND t.status IN ('failed','interrupted')`,id)
     if (failedParent) { this.stop(id); return }
     const row = this.relation(id)
-    if (!row || row.stopped || row.reviewTaskId!==id || row.resumeTaskId || row.parentStatus!=='done') return
-    const child = db.get(`SELECT t.status,t.error,m.id AS replyId,m.publishSeq FROM tasks t
-      JOIN messages m ON m.taskId=t.id WHERE t.id=?`,id)
-    if (!child || !['done','failed','interrupted'].includes(child.status)) return
-    const origin = db.get(`SELECT runSettings FROM tasks WHERE id=?`,row.parentTaskId)
-    const successful = child.status==='done' && child.publishSeq!=null
-    const summary = successful ? '评审已完成，请结合评审意见继续处理原任务。'
-      : '评审未完成：' + (child.error || '评审没有返回文字结果。') + ' 请向用户说明情况。'
+    if (!row || row.stopped || row.childId!==id || row.resumeTaskId || row.parentStatus!=='done') return
+    const children = this.children(row.id)
+    if (!children.length || children.some(child => !['done','failed','interrupted'].includes(child.status))) return
+    const origin = db.get('SELECT runSettings FROM tasks WHERE id=?',row.parentTaskId)
+    const success = child => child.status === 'done' && child.publishSeq != null
+    const child = children[0]
+    const batch = children.length > 1
+    const label = row.mode === 'review' ? '评审' : '委派任务'
+    const summary = batch
+      ? '本轮并行委派已结束。'+children.map(c => c.name+'（'+(success(c) ? '已完成 #'+c.publishSeq : '未取得结果')+'）').join('、')+'。请汇总各项结果，继续处理原任务。'
+      : success(child) ? label+'已完成，请根据引用的结果继续处理原任务。'
+        : label+'未完成：' + (child.error || '成员没有返回文字结果。') + ' 请向用户说明情况。'
     try {
       ws.enqueueMessage({chatId:row.chatId,recipients:[row.writerId],text:summary,
-        replyToMessageId:successful ? child.replyId : null},{delivery:{
-        sender:ws.bot(row.reviewerId,true), settings:JSON.parse(origin.runSettings),
-        bind: task => db.run('UPDATE group_reviews SET resumeTaskId=? WHERE id=? AND resumeTaskId IS NULL',task.id,row.id),
+        replyToMessageId:!batch && success(child) ? child.replyId : null},{delivery:{
+        sender:batch ? null : ws.bot(row.reviewerId,true), settings:JSON.parse(origin.runSettings),
+        bind: task => {
+          const result = db.run('UPDATE group_reviews SET resumeTaskId=? WHERE id=? AND stopped=0 AND resumeTaskId IS NULL',task.id,row.id)
+          if (!result.changes) throw new Error('委派回执已处理。')
+        },
       }})
     } catch (error) {
-      db.run('UPDATE group_reviews SET stopped=1 WHERE id=?',row.id)
-      ws.event(row.parentTaskId,'无法续办评审：'+error.message)
+      db.run('UPDATE group_reviews SET stopped=1 WHERE id=? AND resumeTaskId IS NULL',row.id)
+      ws.event(row.parentTaskId,'无法续办委派：'+error.message)
     }
   }
 
@@ -106,31 +263,34 @@ export class GroupReviews {
     for (const row of db.all(`SELECT r.* FROM group_reviews r LEFT JOIN tasks t ON t.id=r.resumeTaskId
       WHERE r.stopped=0 AND (r.resumeTaskId IS NULL OR (t.status='interrupted' AND t.startedAt IS NULL))
       ORDER BY r.rowid`)) {
-      const id = row.resumeTaskId || row.reviewTaskId
-      const task = db.get(`SELECT t.*,m.text,r.id AS replyId FROM tasks t JOIN messages m ON t.messageId=m.id
-        JOIN messages r ON r.taskId=t.id WHERE t.id=?`,id)
-      if (!task) continue
       const parent = db.get('SELECT status FROM tasks WHERE id=?',row.parentTaskId)
       if (parent.status!=='done') { db.run('UPDATE group_reviews SET stopped=1 WHERE id=?',row.id); continue }
-      if (task.status==='interrupted' && !task.startedAt) {
+      const ids = row.resumeTaskId ? [row.resumeTaskId] : this.children(row.id).map(child => child.id)
+      for (const id of ids) {
+        const task = db.get(`SELECT t.*,m.text,r.id AS replyId FROM tasks t JOIN messages m ON t.messageId=m.id
+          JOIN messages r ON r.taskId=t.id WHERE t.id=? AND t.status='interrupted' AND t.startedAt IS NULL`,id)
+        if (!task) continue
         db.run("UPDATE tasks SET status='queued',error='',completedAt=NULL WHERE id=?",id)
         const settings = JSON.parse(task.runSettings)
         const bot = ws.bot(task.botId,true), account = db.account(task.accountId)
         ws.queueTask({...task,bot:{...bot,model:settings.model,effort:settings.effort},account,
-          prompt:task.text,permission:settings.permission,planMode:settings.planMode,extensionIds:[],attachments:[]})
-      } else this.advance(id)
+          prompt:task.text,permission:settings.permission,planMode:settings.planMode,extensionIds:[],attachments:[]},undefined,row.mode==='review' && id===row.reviewTaskId)
+      }
+      if (!row.resumeTaskId) this.advance(row.reviewTaskId)
     }
   }
 
   stop(id) {
     const {ws,db} = this
-    const row = db.get(`SELECT * FROM group_reviews WHERE stopped=0 AND
-      (parentTaskId=? OR reviewTaskId=? OR resumeTaskId=?)`,id,id,id)
+    const row = db.get(`SELECT * FROM group_reviews WHERE parentTaskId=? OR resumeTaskId=? OR id IN
+      (SELECT delegationId FROM group_review_children WHERE taskId=?)`,id,id,id)
     if (!row) return false
+    if (row.stopped) return true
     const current = db.get('SELECT status FROM tasks WHERE id=?',row.resumeTaskId || row.reviewTaskId)
     if (row.resumeTaskId && !['queued','running','approval'].includes(current.status)) return false
     db.run('UPDATE group_reviews SET stopped=1 WHERE id=?',row.id)
-    for (const taskId of [row.parentTaskId,row.reviewTaskId,row.resumeTaskId].filter(Boolean)) ws.interruptTask(taskId)
+    this.takeCheckout(row.reviewTaskId)?.()
+    for (const taskId of [row.parentTaskId,...this.children(row.id).map(child => child.id),row.resumeTaskId].filter(Boolean)) ws.interruptTask(taskId)
     ws.notify()
     return true
   }

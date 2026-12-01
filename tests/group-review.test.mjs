@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Workspace } from '../desktop/workspace.mjs'
 
-async function fixture(t, run) {
+async function fixture(t, run, providers = ['claude','codex']) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-review-'))
   const calls = []
   const adapter = { async run(scope) {
@@ -15,7 +15,7 @@ async function fixture(t, run) {
     calls.push({scope, session})
     await run(scope, calls)
   }}
-  const options = {root, adapters: {claude: adapter, codex: adapter}}
+  const options = {root, adapters:Object.fromEntries(providers.map(provider => [provider,adapter]))}
   let ws = new Workspace(options)
   t.after(async () => { await ws.close(); await rm(root, {recursive:true,force:true}) })
   const bots = {}
@@ -72,7 +72,11 @@ test('stopping a waiting delegation prevents late reviewer output from reviving 
   const id = await f.send(f.claude,'write then review')
   await f.ws.lanes.get(f.chatId+'/'+f.claude)
   const parent = f.ws.db.get('SELECT id FROM tasks WHERE messageId=?',id)
-  try { await f.ws.handle('cancel',{taskId:parent.id}) } finally { gate.resolve() }
+  const child = f.ws.db.get('SELECT reviewTaskId FROM group_reviews WHERE parentTaskId=?',parent.id)
+  try {
+    await f.ws.handle('cancel',{taskId:parent.id})
+    await f.ws.handle('cancel',{taskId:child.reviewTaskId})
+  } finally { gate.resolve() }
   await f.drain()
   assert.equal(f.calls.filter(c=>c.scope.account.provider==='claude').length,1)
 })
@@ -109,4 +113,231 @@ test('if the writer fails after dispatch the queued review never starts', async 
   await f.drain()
   assert.equal(f.calls.length,1)
   assert.equal(f.ws.snapshot().groupReviews[0].stopped,1)
+})
+
+test('an intervening writer message leaves the in-flight checkout stable and the reply attached to its original task', async t => {
+  const reviewing = Promise.withResolvers(), release = Promise.withResolvers()
+  t.after(() => release.resolve())
+  const f = await fixture(t, async s => {
+    if (s.account.provider === 'codex') {
+      reviewing.resolve()
+      await release.promise
+      s.emit({type:'text',value:'finding for first change'})
+    } else if (!s.threadId) {
+      await s.reviewDelegation.request({botId:f.codex,task:'inspect first change'},'first')
+    } else s.emit({type:'text',value:'ok'})
+  })
+  await f.send(f.claude,'first change')
+  await reviewing.promise
+  await f.send(f.claude,'separate question')
+  assert.equal(f.calls.length,2)
+  release.resolve()
+  await f.drain()
+  assert.equal(f.calls.length,4)
+  assert.ok(f.calls[2].scope.prompt.endsWith('separate question'))
+  assert.match(f.calls[3].scope.prompt,/finding for first change/)
+  assert.ok(f.calls[3].scope.prompt.endsWith('原任务：first change'))
+})
+
+test('a failed review returns the failure and keeps partial private reviewer output out of the continuation', async t => {
+  const f = await fixture(t, async s => {
+    if (s.reviewDelegation) await s.reviewDelegation.request({botId:f.codex,task:'review'},'failure')
+    else if (s.account.provider === 'codex') {
+      s.emit({type:'text',value:'unpublished reviewer scratch'})
+      throw new Error('reviewer unavailable')
+    } else s.emit({type:'text',value:'reported failure'})
+  })
+  await f.send(f.claude,'review this change')
+  await f.drain()
+  assert.equal(f.calls.length,3)
+  assert.match(f.calls[2].scope.prompt,/评审未完成.*reviewer unavailable/)
+  assert.doesNotMatch(f.calls[2].scope.prompt,/unpublished reviewer scratch/)
+})
+
+test('in a shared legacy checkout a pending Codex write cannot replace the patch it was asked to review', async t => {
+  const directory = await mkdtemp(join(tmpdir(),'boteam-legacy-shared-'))
+  t.after(()=>rm(directory,{recursive:true,force:true}))
+  const written = Promise.withResolvers(), submit = Promise.withResolvers()
+  let reviewed
+  const f = await fixture(t, async s => {
+    if (s.account.provider==='claude' && s.reviewDelegation) {
+      await writeFile(join(s.cwd,'patch'),'writer A')
+      written.resolve()
+      await submit.promise
+      await s.reviewDelegation.request({botId:f.codex,task:'review my patch'},'legacy')
+    } else if (s.account.provider==='codex' && s.permission==='read-only') {
+      reviewed = await readFile(join(s.cwd,'patch'),'utf8')
+      s.emit({type:'text',value:'read '+reviewed})
+    } else if(s.account.provider==='codex') {
+      await writeFile(join(s.cwd,'patch'),'writer B')
+      s.emit({type:'text',value:'changed'})
+    }
+  })
+  for (const botId of [f.claude,f.codex]) {
+    f.ws.associateThread(f.chatId,botId,f.ws.bot(botId).accountId,crypto.randomUUID(),directory)
+  }
+  await f.send(f.claude,'write')
+  await written.promise
+  await f.send(f.codex,'unrelated write')
+  submit.resolve()
+  await f.drain()
+  assert.equal(reviewed,'writer A')
+  assert.equal(await readFile(join(directory,'patch'),'utf8'),'writer B')
+})
+
+test('every provider can delegate ordinary work to every other group member in that member’s own native thread', async t => {
+  const providers = ['codex','antigravity','claude']
+  let selected
+  const f = await fixture(t, async s => {
+    if (s.prompt.endsWith('dispatch a task')) {
+      const peers = s.reviewDelegation?.members
+      assert.ok(peers?.some(peer=>peer.id===selected && peer.modes.includes('task')))
+      assert.ok(!peers.some(peer=>peer.id===s.bot.id))
+      const receipt = await s.reviewDelegation.request({botId:selected,task:'process these inputs',mode:'task'},'call')
+      assert.equal(receipt.status,'queued')
+    }
+    s.emit({type:'text',value:s.bot.id+' result'})
+  }, providers)
+  for (const provider of providers) await f.send(f[provider],'establish group thread')
+  await f.drain()
+  const initial = new Map(f.calls.map(({scope,session})=>[scope.bot.id,{session,cwd:scope.cwd}]))
+  for (const sender of providers) for (const target of providers.filter(p=>p!==sender)) {
+    selected=f[target]
+    const before=f.calls.length
+    await f.send(f[sender],'dispatch a task')
+    await f.drain()
+    const runs=f.calls.slice(before)
+    assert.deepEqual(runs.map(({scope})=>scope.bot.id),[f[sender],selected,f[sender]],sender+' → '+target)
+    assert.equal(runs[1].scope.threadId,initial.get(selected).session)
+    assert.equal(runs[1].scope.cwd,initial.get(selected).cwd)
+    assert.equal(runs[2].scope.threadId,initial.get(f[sender]).session)
+    assert.ok(runs[2].scope.prompt.includes(selected+' result'))
+    assert.ok(runs[2].scope.prompt.includes(initial.get(selected).cwd))
+    assert.match(runs[2].scope.prompt,/原任务：dispatch a task/)
+  }
+})
+
+test('read-only and plan initiators keep a delegated worker within a non-writing mode', async t => {
+  const f = await fixture(t,async s => {
+    if (s.prompt.endsWith('handoff from read only'))
+      await s.reviewDelegation.request({botId:f.antigravity,mode:'task',task:'analyse inputs'},'restricted')
+    s.emit({type:'text',value:'ok'})
+  },['codex','antigravity'])
+  f.ws.db.run('INSERT INTO composer_settings(chatId,botId,permission) VALUES(?,?,?)',f.chatId,f.codex,'read-only')
+  f.ws.db.run('INSERT INTO composer_settings(chatId,botId,permission) VALUES(?,?,?)',f.chatId,f.antigravity,'workspace-auto')
+  await f.send(f.codex,'handoff from read only')
+  await f.drain()
+  assert.equal(f.calls[1]?.scope.permission,'plan')
+  assert.equal(f.calls[1]?.scope.planMode,true)
+  assert.equal(f.calls[2]?.scope.permission,'read-only')
+})
+
+test('mutual sends in concurrent turns complete once on each original conversation', {timeout:5000},async t => {
+  const both = Promise.withResolvers()
+  let senders = 0
+  const f = await fixture(t, async s => {
+    if (s.reviewDelegation && s.prompt.endsWith('mutual handoff')) {
+      if (++senders===2) both.resolve()
+      await both.promise
+      const peer=s.reviewDelegation.members[0]
+      await s.reviewDelegation.request({botId:peer.id,task:'produce a result',mode:'task'},s.bot.id)
+    }
+    s.emit({type:'text',value:'ok'})
+  },['claude','codex'])
+  await Promise.all([f.send(f.claude,'mutual handoff'),f.send(f.codex,'mutual handoff')])
+  await f.drain()
+  assert.equal(f.calls.length,6)
+  assert.equal(f.ws.db.get("SELECT count(*) AS n FROM tasks WHERE status='done'").n,6)
+})
+
+test('same-provider peers can take tasks, and self, archived or foreign member IDs cannot be used', async t => {
+  let peer, foreign, archived
+  const f = await fixture(t, async s => {
+    if (s.prompt.endsWith('dispatch between accounts')) {
+      assert.deepEqual(s.reviewDelegation.members.map(m=>m.id),[peer])
+      for (const botId of [s.bot.id,foreign,archived]) {
+        await assert.rejects(s.reviewDelegation.request({botId,task:'invalid',mode:'task'},botId),/本群/)
+      }
+      await s.reviewDelegation.request({botId:peer,task:'process data',mode:'task'},'valid')
+    }
+    s.emit({type:'text',value:s.bot.name+' done'})
+  },['codex'])
+  const create = name=>f.ws.handle('createBot',{accountId:'codex',name})
+  peer=await create('peer')
+  foreign=await create('another chat')
+  archived=await create('inactive')
+  for (const botId of [peer,archived]) f.ws.db.run('INSERT INTO members VALUES(?,?)',f.chatId,botId)
+  f.ws.db.run('UPDATE bots SET archived=1 WHERE id=?',archived)
+  await f.send(f.codex,'dispatch between accounts')
+  await f.drain()
+  assert.deepEqual(f.calls.map(c=>c.scope.bot.id),[f.codex,peer,f.codex])
+  assert.notEqual(f.calls[0].session,f.calls[1].session)
+})
+
+test('a review waits for an already running recipient turn without blocking mutual handoffs', async t => {
+  const running=Promise.withResolvers(), finish=Promise.withResolvers()
+  t.after(()=>finish.resolve())
+  const f=await fixture(t,async s=>{
+    if (s.prompt.endsWith('normal recipient turn')) { running.resolve(); await finish.promise }
+    if (s.prompt.endsWith('dispatch review now'))
+      await s.reviewDelegation.request({botId:f.codex,task:'check this',mode:'review'},'review')
+    s.emit({type:'text',value:'done'})
+  })
+  await f.send(f.codex,'normal recipient turn')
+  await running.promise
+  await f.send(f.claude,'dispatch review now')
+  await f.ws.lanes.get(f.chatId+'/'+f.claude)
+  // A settled parent and a busy Codex still leave the review queued.
+  await new Promise(resolve=>setImmediate(resolve))
+  const state=f.ws.db.get('SELECT t.status FROM group_reviews r JOIN tasks t ON t.id=r.reviewTaskId')
+  finish.resolve()
+  await f.drain()
+  assert.equal(state.status,'queued')
+  assert.equal(f.calls.length,4)
+})
+
+test('pre-upgrade pending reviews migrate and deliver a single review receipt', async t => {
+  const f = await fixture(t, async s => {
+    if (s.prompt.endsWith('start old review'))
+      await s.reviewDelegation.request({botId:f.codex,task:'legacy reviewer'},'legacy-call')
+    s.emit({type:'text',value:s.account.provider==='codex' ? 'legacy finding' : 'ok'})
+  })
+  const advance = f.ws.reviews.advance.bind(f.ws.reviews)
+  f.ws.reviews.advance = id => {
+    if (f.ws.reviews.relation(id)?.reviewTaskId!==id) advance(id)
+  }
+  await f.send(f.claude,'start old review')
+  await f.drain()
+  f.ws.db.db.exec('ALTER TABLE group_reviews DROP COLUMN mode')
+  f.ws.db.db.exec('ALTER TABLE group_reviews DROP COLUMN leaseRoot')
+  await f.restart()
+  await f.drain()
+  assert.equal(f.calls.at(-1).scope.threadId,f.calls[0].session)
+  assert.match(f.calls.at(-1).scope.prompt,/legacy finding/)
+  assert.equal(f.ws.snapshot().groupReviews[0].mode,'review')
+  await f.restart()
+  await f.drain()
+  assert.equal(f.calls.length,3)
+})
+
+test('committed ordinary work survives a restart between child completion and receipt dispatch', async t => {
+  const f = await fixture(t, async s => {
+    if (s.prompt.endsWith('delegate durable task'))
+      await s.reviewDelegation.request({botId:f.antigravity,mode:'task',task:'complete persisted job'},'durable')
+    s.emit({type:'text',value:s.account.provider==='antigravity' ? 'saved worker result' : 'ok'})
+  },['codex','antigravity'])
+  const advance = f.ws.reviews.advance.bind(f.ws.reviews)
+  f.ws.reviews.advance = id => {
+    if (f.ws.reviews.relation(id)?.reviewTaskId!==id) advance(id)
+  }
+  await f.send(f.codex,'delegate durable task')
+  await f.drain()
+  await f.restart()
+  await f.drain()
+  assert.equal(f.calls.at(-1).scope.threadId,f.calls[0].session)
+  assert.match(f.calls.at(-1).scope.prompt,/saved worker result/)
+  assert.match(f.calls.at(-1).scope.prompt,/接收成员的产出目录/)
+  await f.restart()
+  await f.drain()
+  assert.deepEqual(f.calls.map(c=>c.scope.account.provider),['codex','antigravity','codex'])
 })

@@ -9,43 +9,95 @@ function toolReply(text, failed = false) {
   return { content: [{ type: 'text', text }], ...(failed && { isError: true }) }
 }
 
+function validTask(task) {
+  return typeof task === 'string' && task.trim().length > 0 && task.length <= 8000
+}
+
 // A verified native process connects to this per-turn MCP server. The
 // bearer travels over its native control pipe, outside the model prompt.
-export async function openReviewBridge({ members, request }, signal) {
-  const reviewerIds = members.map(member => member.id)
+export async function openReviewBridge({ members, request, requestBatch, verifyCaller }, signal) {
+  // A v1 catalog without modes offered read-only reviews to its Codex members.
+  const catalog = members.map(({ id, name, provider, modes = ['review'] }) => ({
+    id, name, provider, modes,
+    defaultMode: modes.includes('review') && (provider === 'codex' || !modes.includes('task')) ? 'review' : 'task',
+  }))
+  const addresses = new Map(catalog.map(member => [member.id,member]))
+  const modes = ['task','review'].filter(mode => catalog.some(member => member.modes.includes(mode)))
+  const taskMembers = catalog.filter(member => member.modes.includes('task')).map(member => member.id)
+  const batchEnabled = typeof requestBatch === 'function' && taskMembers.length >= 2
+  const requestLimit = 64 * 1024 * (batchEnabled ? taskMembers.length : 1)
+  const taskSchema = { type: 'string', minLength: 1, maxLength: 8000, description: 'What the member should do and what to report back. Include relevant context, files or tests.' }
   const tool = {
     name: reviewToolName,
-    description: 'Ask a Codex member of this group to review your current worktree, including uncommitted files. After the queued receipt, end this turn. BoTeam resumes your conversation with the review.',
+    description: 'Assign work to members of this group. For one member, supply botId and task. Use mode task for work in their own conversation and worktree, or review for a read-only inspection of your current worktree, including uncommitted files. ' +
+      (batchEnabled ? 'For parallel tasks, make a single call with only assignments. Each named member works in their own worktree. After all members finish, BoTeam resumes this conversation with their results together. ' : '') +
+      'After the queued receipt, end this turn and wait for BoTeam to resume your conversation.',
     inputSchema: {
-      type: 'object', additionalProperties: false, required: ['botId', 'task'],
+      type: 'object', additionalProperties: false, ...(!batchEnabled && { required: ['botId', 'task'] }),
       properties: {
-        botId: { type: 'string', enum: reviewerIds, description: 'Available reviewers: ' + JSON.stringify(members.map(({ id, name }) => ({ id, name }))) },
-        task: { type: 'string', minLength: 1, maxLength: 8000, description: 'What the reviewer should inspect, including any relevant files or tests.' },
+        botId: { type: 'string', enum: [...addresses.keys()], description: 'Available members and modes: ' + JSON.stringify(catalog) },
+        mode: { type: 'string', enum: modes, description: 'Select a mode supported by the recipient. When omitted, the listed defaultMode applies.' },
+        task: taskSchema,
+        ...(batchEnabled && { assignments: {
+          type: 'array', minItems: 2, maxItems: taskMembers.length,
+          description: 'Independent tasks for two or more distinct members. Provide only this field for a parallel dispatch.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['botId', 'task'],
+            properties: { botId: { type: 'string', enum: taskMembers }, task: taskSchema },
+          },
+        } }),
       },
     },
   }
   let pending
-  async function delegate(params) {
-    const args = params?.arguments
-    if (params?.name !== reviewToolName || !args || typeof args !== 'object' ||
-        Object.keys(args).some(key => key !== 'botId' && key !== 'task') || !reviewerIds.includes(args.botId) ||
-        typeof args.task !== 'string' || !args.task.trim() || args.task.length > 8000)
-      return toolReply('请选择本群的评审成员，并提供 1 到 8000 字的评审要求。', true)
-    if (signal?.aborted) return toolReply('此任务已取消。', true)
-    const input = { botId: args.botId, task: args.task.trim() }
-    // The native transport can reconnect with fresh JSON-RPC ids. Within this
-    // originating task a retry of the same review has one stable invocation key.
-    const key = createHash('sha256').update(JSON.stringify(input)).digest('hex')
+  function queue(input, identity, submit) {
+    // Native transports can reconnect with fresh JSON-RPC ids. One originating
+    // turn can queue one single or batch request, including concurrent retries.
+    const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex')
     if (!pending) {
-      const result = Promise.resolve().then(() => request(input, key)).then(receipt =>
-        toolReply(JSON.stringify(receipt) + '\n请结束本轮，BoTeam 将在原会话送达评审结果。'),
+      const result = Promise.resolve().then(() => submit(input, key)).then(receipt =>
+        toolReply(JSON.stringify(receipt) + '\n请结束本轮，BoTeam 将在原会话送达任务结果。'),
       ).catch(error => {
         pending = null
-        return toolReply(redact(error.message || '无法派发评审。').slice(0, 600), true)
+        return toolReply(redact(error.message || '无法派发任务。').slice(0, 600), true)
       })
       pending = { key, result }
     }
-    return pending.key === key ? pending.result : toolReply('本轮已有评审任务，请等待评审结果。', true)
+    return pending.key === key ? pending.result : toolReply('本轮已派发任务，请等待结果。', true)
+  }
+  async function delegate(params) {
+    if (verifyCaller) {
+      let verified = false
+      try { verified = verifyCaller(params?._meta) === true } catch { /* Unrecognized native metadata. */ }
+      if (!verified) return toolReply('此调用不属于当前成员的原生会话。', true)
+    }
+    const args = params?.arguments
+    if (params?.name !== reviewToolName || !args || typeof args !== 'object' || Array.isArray(args))
+      return toolReply('请提供群任务派发参数。', true)
+    if (signal?.aborted) return toolReply('此任务已取消。', true)
+    if (Object.hasOwn(args, 'assignments')) {
+      if (!batchEnabled || Object.keys(args).length !== 1 || !Array.isArray(args.assignments) ||
+          args.assignments.length < 2 || args.assignments.length > taskMembers.length)
+        return toolReply('并行派发时请仅提供 assignments，并选择两名或更多可接任务的群成员。', true)
+      const assignments = [], seen = new Set()
+      for (const item of args.assignments) {
+        if (!item || typeof item !== 'object' || Object.keys(item).some(key => !['botId','task'].includes(key)) ||
+            !addresses.get(item.botId)?.modes.includes('task') || seen.has(item.botId) || !validTask(item.task))
+          return toolReply('每项任务须指定不同的群成员，并提供 1 到 8000 字的任务说明。', true)
+        seen.add(item.botId)
+        assignments.push({ botId: item.botId, task: item.task.trim() })
+      }
+      const canonical = assignments.slice().sort((a,b) => a.botId < b.botId ? -1 : 1)
+      return queue(assignments, {assignments: canonical}, requestBatch)
+    }
+    const member = addresses.get(args?.botId)
+    if (Object.keys(args).some(key => !['botId','task','mode'].includes(key)) || !member || !validTask(args.task))
+      return toolReply('请选择本群成员，并提供 1 到 8000 字的任务说明。', true)
+    const mode = args.mode === undefined ? member.defaultMode : args.mode
+    if (!member.modes.includes(mode)) return toolReply('该成员不支持所选派发方式。', true)
+    const input = { botId: args.botId, task: args.task.trim() }
+    if (args.mode !== undefined || members.find(m => m.id === args.botId)?.modes) input.mode = mode
+    return queue(input, {...input,mode}, request)
   }
 
   const authorization = 'Bearer ' + randomUUID()
@@ -61,7 +113,7 @@ export async function openReviewBridge({ members, request }, signal) {
       const chunks = []
       for await (const chunk of req) {
         length += chunk.length
-        if (length > 64 * 1024) return status(413)
+        if (length > requestLimit) return status(413)
         chunks.push(chunk)
       }
       const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))

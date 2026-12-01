@@ -30,7 +30,12 @@ const program = `#!/usr/bin/env node
 const fs = require('node:fs'), readline = require('node:readline');
 const out = (o) => process.stdout.write(JSON.stringify(o)+'\\n');
 const notify = (method,params) => out({method,params});
-let account, threadId, turnId = 'turn-1';
+let account, threadId, delegationServer, turnId = 'turn-1';
+async function delegate(meta) {
+ const response=await fetch(delegationServer.url,{method:'POST',headers:{'Content-Type':'application/json',...delegationServer.http_headers},
+   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'delegate_to_member',arguments:{botId:'worker',task:'inspect fixtures',mode:'task'},_meta:meta}})});
+ return (await response.json()).result;
+}
 const optFile = require('node:path').join(__dirname, 'scenario.json');
 const scenario = fs.existsSync(optFile) ? JSON.parse(fs.readFileSync(optFile, 'utf8')) : {};
 if(process.argv.includes('generate-json-schema')) {
@@ -40,7 +45,7 @@ if(process.argv.includes('generate-json-schema')) {
  process.exit(0);
 }
 if(process.env.OPENAI_API_KEY || process.env.OPENAI_BASE_URL || process.env.CODEX_ACCESS_TOKEN) process.exit(1);
-readline.createInterface({input:process.stdin}).on('line', line => {
+readline.createInterface({input:process.stdin}).on('line', async line => {
  const {method,id,params:p,result:r} = JSON.parse(line);
  const reply = result => out({id,result});
  if (method === 'initialize') return reply({});
@@ -101,6 +106,11 @@ readline.createInterface({input:process.stdin}).on('line', line => {
  if(method==='app/installed')return reply({apps:[{id:'app1',runtimeName:'Notes',enabled:true,callable:true},{id:'unusable',enabled:true,callable:false}]});
  if(method==='thread/settings/update') return reply({});
  if(method==='thread/start'||method==='thread/resume'){
+   delegationServer=p.config?.['mcp_servers.boteam'];
+   if(scenario.delegate && !delegationServer) return out({id,error:{code:-32602,message:'missing delegation server'}});
+   if(scenario.delegate && (delegationServer.tools?.delegate_to_member?.approval_mode!=='approve' ||
+       delegationServer.default_tools_approval_mode || Object.keys(delegationServer.tools).length!==1))
+      return out({id,error:{code:-32602,message:'delegation tool needs an exact scoped approval'}});
    if(scenario.composer && (p.approvalPolicy!=='never'||p.sandbox!=='read-only')) process.exit(4);
    if(p.modelProvider!=='openai'||!p.approvalPolicy||!['workspace-write','read-only'].includes(p.sandbox))process.exit(3);
    fs.appendFileSync(__dirname+'/requests',JSON.stringify({method,model:p.model,effort:p.config?.model_reasoning_effort})+'\\n');
@@ -144,6 +154,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
      return reply({thread:{...read(child),forkedFromId:scenario.wrongForkParent?'other':parent.id},model:p.model,modelProvider:p.modelProvider,reasoningEffort:p.config?.model_reasoning_effort,approvalPolicy:'never',sandbox:{type:'readOnly'}});
    }catch{return out({id,error:{code:-32600,message:'no rollout found'}})}
  }
+ if(method==='mcpServerStatus/list' && scenario.delegate)
+   return reply({data:scenario.missingDelegate ? [] : [{name:'boteam',tools:{delegate_to_member:{name:'delegate_to_member'}}}]});
  if(method==='mcpServerStatus/list')return reply({data:[{name:'notes',tools:{search:{description:'secret data'}},toolsError:null,runtimeStatus:'connected',httpOrigin:'sensitive url',authStatus:'oAuth'}],nextCursor:null});
  if(method==='thread/compact/start') {
    reply({});
@@ -179,6 +191,16 @@ readline.createInterface({input:process.stdin}).on('line', line => {
      out({id:'external-refresh',method:'account/chatgptAuthTokens/refresh',params:{}});return reply({turn:{id:turnId}});
    }
    reply({turn:{id:turnId}});
+   if(scenario.delegate){
+     const invalid = await delegate({threadId:'another-thread',turnId});
+     const stale = await delegate({threadId,'x-codex-turn-metadata':{turn_id:'previous-turn'}});
+     const missing = await delegate({threadId});
+     const accepted = await delegate({threadId,'x-codex-turn-metadata':{turn_id:turnId}});
+     if(!invalid?.isError || !stale?.isError || !missing?.isError || accepted?.isError || !accepted?.content?.[0]?.text.includes('queued')) {
+       notify('turn/completed',{threadId,turn:{id:turnId,status:'failed',items:[]}});return;
+     }
+     notify('turn/completed',{threadId,turn:{id:turnId,status:'completed',items:[]}});return;
+   }
    if(scenario.eventTitle){
      notify('thread/name/updated',{threadId:'other',threadName:'foreign'});
      notify('thread/name/updated',{threadId,threadName:scenario.eventTitle});
@@ -970,4 +992,24 @@ test('Codex consumes only the bound thread title event and falls back to scoped 
     await run({ ...task, titleRequest: () => !events.some(e => e.type === 'title') && '修复任务重试' })
     assert.deepEqual(events.filter(e => e.type === 'title').map(e => e.value), ['修复任务重试'])
   }
+})
+
+test('Codex exposes a scoped member tool in a new or resumed thread and rejects foreign tool callers', async t => {
+  const f = await fixture(t)
+  const account = await prepare({ candidate:{...f,...await detect(f)},profile:f.profile })
+  await f.scenario({delegate:true})
+  const sessions = [], dispatches = []
+  const scope = {account, cwd:f.base, prompt:'Ask the worker', permission:'read-only',
+    emit(event) { if(event.type==='session') sessions.push(event.value) },
+    reviewDelegation:{members:[{id:'worker',name:'Worker',modes:['task']}],request:async (input) => {
+      dispatches.push(input)
+      return {status:'queued'}
+    }}}
+  await run(scope)
+  await run({...scope,threadId:sessions[0]})
+  assert.deepEqual(sessions,[sessions[0],sessions[0]])
+  assert.deepEqual(dispatches,Array.from({length:2},()=>({botId:'worker',task:'inspect fixtures',mode:'task'})))
+  await f.scenario({delegate:true,missingDelegate:true})
+  await assert.rejects(run({...scope,threadId:sessions[0]}), /委派工具/)
+  assert.equal(dispatches.length,2)
 })

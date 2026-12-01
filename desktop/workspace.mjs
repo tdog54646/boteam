@@ -17,7 +17,7 @@ import { AttachmentStore } from './attachments.mjs'
 import { protectedNativePaths } from './codex-permissions.mjs'
 import { commandName } from './adapters/native-slash.mjs'
 import { GroupReviews } from './group-reviews.mjs'
-import { initMemberWorktrees, memberWorktree } from './member-worktrees.mjs'
+import { initMemberWorktrees, memberWorktree, resolveMemberWorktree } from './member-worktrees.mjs'
 import { groupRunDirectory, leaseGroupCheckout } from './group-working-directory.mjs'
 import { groupPrompt } from './group-context.mjs'
 import { forkConversation, directForkPrompt } from './chat-fork.mjs'
@@ -109,6 +109,7 @@ export class Workspace {
     this.lanes = new Map()
     this.running = new Map()
     this.taskRuns = new Map()
+    this.nativeTurns = new Map()
     initMemberWorktrees(this.db)
     this.subagentReads = new Map()
     this.closed = false
@@ -121,9 +122,10 @@ export class Workspace {
     const permissionModes = Object.fromEntries(Object.entries(this.adapters)
       .map(([name, adapter]) => [name, adapter.permissionModes || ['default']]))
     const state = this.db.snapshot()
-    state.groupReviews = this.db.all(`SELECT r.chatId,r.parentTaskId,r.reviewTaskId,r.resumeTaskId,r.stopped,
-      p.botId AS writerId,t.botId AS reviewerId FROM group_reviews r
-      JOIN tasks p ON p.id=r.parentTaskId JOIN tasks t ON t.id=r.reviewTaskId`)
+    state.groupReviews = this.db.all(`SELECT r.chatId,r.parentTaskId,c.taskId AS reviewTaskId,c.detachedSession,r.resumeTaskId,r.stopped,r.mode,
+      p.botId AS writerId,t.botId AS reviewerId,t.status AS childStatus FROM group_reviews r
+      JOIN group_review_children c ON c.delegationId=r.id
+      JOIN tasks p ON p.id=r.parentTaskId JOIN tasks t ON t.id=c.taskId ORDER BY r.rowid,c.position`)
     state.notifications = notificationSettings(this.db)
     state.desktopNotificationsSupported = Boolean(this.showNotification)
     labelLegacySubagents(this.db, state.tasks, state.messages)
@@ -769,139 +771,177 @@ export class Workspace {
   send(submission, goalObjective, slash, first, origin) {
     return this.enqueueMessage(submission, {goalObjective, slash, first, origin})
   }
-  enqueueMessage({ chatId, recipients, text = '', attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
+  enqueueMessage(submission, options) {
+    return this.enqueueMessages([{submission,options}])[0]
+  }
+  enqueueMessages(entries) {
+    // A delegated batch must be fully durable before any worker can enter its CLI.
+    const prepared = this.db.transaction(() => entries.map(({submission,options}) => this.prepareMessage(submission,options)))
+    for (const {tasks,delivery} of prepared)
+      for (const task of tasks) this.queueTask(task,delivery?.after,delivery?.independentLane)
+    this.notify()
+    return prepared.map(entry => entry.messageId)
+  }
+  prepareMessage({ chatId, recipients, text = '', attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
     {goalObjective, slash, first, origin, delivery}) {
     const messageId = first ? first.draft.id : randomUUID()
     const now = stamp()
-    const tasks = this.db.transaction(() => {
-      if (first) {
-        this.insertChat(chatId, first.draft)
-        first.apply()
+    if (first) {
+      this.insertChat(chatId, first.draft)
+      first.apply()
+    }
+    if (this.db.get('SELECT archived FROM chat_organization WHERE chatId=?', chatId)?.archived)
+      throw new Error('请先恢复已归档的聊天，再发送消息。')
+    if (!Array.isArray(attachmentIds)) throw new Error('附件列表无效。')
+    const bots = this.members(recipients)
+    if (!nativeActions || typeof nativeActions !== 'object' || Array.isArray(nativeActions) ||
+        Object.keys(nativeActions).some(id => !bots.some(bot => bot.id === id)))
+      throw new Error('请将所选扩展发给对应的成员。')
+    const extensionIdsByBot = new Map()
+    for (const bot of bots) {
+      if (!this.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?', chatId, bot.id))
+        throw new Error('接收人必须属于当前会话。')
+      if (this.accounts.updating?.has(bot.accountId))
+        throw new Error('账号正在更新，请在更新完成后重试。')
+      if (this.threadEdits.has(chatId + '/' + bot.id)) throw new Error('原生会话正在更新，请稍后发送。')
+      const selection = nativeActions[bot.id]
+      if (selection !== undefined) {
+        const ids = selection?.extensionIds
+        if (!Array.isArray(ids) || ids.length > 32 ||
+            ids.some(id => typeof id !== 'string' || !id || id.length > 8192 || id.includes('\0')))
+          throw new Error('原生扩展选择无效。')
+        if (ids.length && !this.adapters[this.db.account(bot.accountId).provider].composerActions)
+          throw new Error('此成员的原生工具未提供所选扩展。')
+        if (new Set(ids).size !== ids.length) throw new Error('原生扩展选择重复。')
+        extensionIdsByBot.set(bot.id, ids.slice())
       }
-      if (this.db.get('SELECT archived FROM chat_organization WHERE chatId=?', chatId)?.archived)
-        throw new Error('请先恢复已归档的聊天，再发送消息。')
-      if (!Array.isArray(attachmentIds)) throw new Error('附件列表无效。')
-      const bots = this.members(recipients)
-      if (!nativeActions || typeof nativeActions !== 'object' || Array.isArray(nativeActions) ||
-          Object.keys(nativeActions).some(id => !bots.some(bot => bot.id === id)))
-        throw new Error('请将所选扩展发给对应的成员。')
-      const extensionIdsByBot = new Map()
-      for (const bot of bots) {
-        if (!this.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?', chatId, bot.id))
-          throw new Error('接收人必须属于当前会话。')
-        if (this.accounts.updating?.has(bot.accountId))
-          throw new Error('账号正在更新，请在更新完成后重试。')
-        if (this.threadEdits.has(chatId + '/' + bot.id)) throw new Error('原生会话正在更新，请稍后发送。')
-        const selection = nativeActions[bot.id]
-        if (selection !== undefined) {
-          const ids = selection?.extensionIds
-          if (!Array.isArray(ids) || ids.length > 32 ||
-              ids.some(id => typeof id !== 'string' || !id || id.length > 8192 || id.includes('\0')))
-            throw new Error('原生扩展选择无效。')
-          if (ids.length && !this.adapters[this.db.account(bot.accountId).provider].composerActions)
-            throw new Error('此成员的原生工具未提供所选扩展。')
-          if (new Set(ids).size !== ids.length) throw new Error('原生扩展选择重复。')
-          extensionIdsByBot.set(bot.id, ids.slice())
-        }
-      }
-      const hasContent = attachmentIds.length || bots.every(bot => extensionIdsByBot.get(bot.id)?.length)
-      const message = hasContent && text === '' ? '' : required(text, 200_000)
-      if (expectedProjectCwd !== undefined && expectedProjectCwd !== chatProjectCwd(this.db,chatId))
-        throw new Error('聊天工作目录已在其他窗口更改，请确认后重新发送。')
-      const chat = this.db.get('SELECT kind FROM chats WHERE id=?', chatId)
-      const ordinaryGroup = chat.kind === 'group' && !slash && !goalObjective
-      if (replyToMessageId !== null && (!ordinaryGroup || typeof replyToMessageId !== 'string' ||
-          !this.db.get('SELECT 1 FROM messages WHERE chatId=? AND id=? AND publishSeq IS NOT NULL', chatId, replyToMessageId)))
-        throw new Error('只能引用本群已发布的文字消息，请重新选择。')
+    }
+    const hasContent = attachmentIds.length || bots.every(bot => extensionIdsByBot.get(bot.id)?.length)
+    const message = hasContent && text === '' ? '' : required(text, 200_000)
+    if (expectedProjectCwd !== undefined && expectedProjectCwd !== chatProjectCwd(this.db,chatId))
+      throw new Error('聊天工作目录已在其他窗口更改，请确认后重新发送。')
+    const chat = this.db.get('SELECT kind FROM chats WHERE id=?', chatId)
+    const ordinaryGroup = chat.kind === 'group' && !slash && !goalObjective
+    if (replyToMessageId !== null && (!ordinaryGroup || typeof replyToMessageId !== 'string' ||
+        !this.db.get('SELECT 1 FROM messages WHERE chatId=? AND id=? AND publishSeq IS NOT NULL', chatId, replyToMessageId)))
+      throw new Error('只能引用本群已发布的文字消息，请重新选择。')
+    this.db.run(
+      'INSERT INTO messages(id,chatId,author,botId,name,text,createdAt,recipients,replyToMessageId) VALUES(?,?,?,?,?,?,?,?,?)',
+      messageId,
+      chatId,
+      delivery ? (delivery.sender ? 'bot' : 'system') : 'user',
+      delivery?.sender?.id || null,
+      delivery ? (delivery.sender?.name || 'BoTeam') : origin?.senderName || '我',
+      message,
+      now,
+      JSON.stringify(bots.map((b) => b.id)),
+      replyToMessageId,
+    )
+    origin?.onEnqueued(messageId)
+    let groupCutoff = null
+    if (ordinaryGroup) {
+      groupCutoff = message ? this.db.publishGroupMessage(chatId, messageId) : this.db.groupBoundary(chatId)
+    }
+    const attached = attachmentIds.length ? this.attachments.claim({
+      chatId, draftScope: first?.scope, homeBotId: chat.kind === 'direct' ? bots[0].id : null, messageId, ids: attachmentIds,
+    }) : null
+    if (first?.scope.startsWith('draft:'))
+      this.db.run('UPDATE attachments SET scope=? WHERE scope=? AND messageId IS NULL', chatId, first.scope)
+    const titleDescription = !delivery && !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
+    const prompt = [slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
+    this.db.run('UPDATE chats SET updatedAt=? WHERE id=?', now, chatId)
+    const tasks = bots.map((bot) => {
+      const account = this.db.account(bot.accountId),
+        id = randomUUID(),
+        replyId = randomUUID()
       this.db.run(
-        'INSERT INTO messages(id,chatId,author,botId,name,text,createdAt,recipients,replyToMessageId) VALUES(?,?,?,?,?,?,?,?,?)',
-        messageId,
+        'INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)',
+        replyId,
         chatId,
-        delivery ? 'bot' : 'user',
-        delivery?.sender.id || null,
-        delivery?.sender.name || origin?.senderName || '我',
-        message,
+        bot.id,
+        'bot',
+        bot.name,
+        '',
         now,
-        JSON.stringify(bots.map((b) => b.id)),
-        replyToMessageId,
+        '[]',
+        id,
       )
-      origin?.onEnqueued(messageId)
-      let groupCutoff = null
-      if (ordinaryGroup) {
-        groupCutoff = message ? this.db.publishGroupMessage(chatId, messageId) : this.db.groupBoundary(chatId)
+      const extensionIds = extensionIdsByBot.get(bot.id) || []
+      const labels = nativeActions[bot.id]?.labels
+      // Labels are for the transcript. Only catalog-validated IDs reach the native process.
+      const extensionLabels = extensionIds.map((_, index) =>
+        (Array.isArray(labels) && typeof labels[index] === 'string' &&
+         redact(labels[index]).trim().slice(0, 160)) || '原生扩展')
+      const settings = { ...(delivery?.settings || this.composer.read(chatId, bot)),
+        ...(delivery?.permission && {permission:delivery.permission, planMode:false}),
+        ...(origin?.permission != null && { permission: origin.permission,
+          ...(this.adapters[account.provider]?.permissionModes?.includes('plan') && { planMode: origin.permission === 'plan' }) }),
+        ...(slash && { slashCommand: slash.name }),
+        ...(extensionIds.length && { extensionIds, extensionLabels }), ...(goalObjective && { goalObjective, planMode: false }) }
+      this.db.run(
+        `INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt,runSettings,groupCutoff,inherited)
+        VALUES(?,?,?,?,?,'queued',?,?,?,?,0)`,
+        id,
+        chatId,
+        bot.id,
+        account.id,
+        messageId,
+        account.bin || account.provider,
+        now,
+        JSON.stringify(settings),
+        groupCutoff,
+      )
+      delivery?.bind({id,replyId,messageId})
+      return {
+        titleDescription: bot.id === bots[0].id ? titleDescription : null,
+        id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort },
+        account, prompt, replyId, messageId, groupCutoff,
+        publishReview: chat.kind === 'group' && account.provider === 'codex' && slash?.action === 'review',
+        permission: settings.permission, planMode: settings.planMode,
+        extensionIds, goalObjective, slashCommand: slash?.action === 'extension' ? undefined : slash?.name,
+        attachments: attached?.attachments || [], origin,
       }
-      const attached = attachmentIds.length ? this.attachments.claim({
-        chatId, draftScope: first?.scope, homeBotId: chat.kind === 'direct' ? bots[0].id : null, messageId, ids: attachmentIds,
-      }) : null
-      if (first?.scope.startsWith('draft:'))
-        this.db.run('UPDATE attachments SET scope=? WHERE scope=? AND messageId IS NULL', chatId, first.scope)
-      const titleDescription = !delivery && !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
-      const prompt = [slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
-      this.db.run('UPDATE chats SET updatedAt=? WHERE id=?', now, chatId)
-      return bots.map((bot) => {
-        const account = this.db.account(bot.accountId),
-          id = randomUUID(),
-          replyId = randomUUID()
-        this.db.run(
-          'INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)',
-          replyId,
-          chatId,
-          bot.id,
-          'bot',
-          bot.name,
-          '',
-          now,
-          '[]',
-          id,
-        )
-        const extensionIds = extensionIdsByBot.get(bot.id) || []
-        const labels = nativeActions[bot.id]?.labels
-        // Labels are for the transcript. Only catalog-validated IDs reach the native process.
-        const extensionLabels = extensionIds.map((_, index) =>
-          (Array.isArray(labels) && typeof labels[index] === 'string' &&
-           redact(labels[index]).trim().slice(0, 160)) || '原生扩展')
-        const settings = { ...(delivery?.settings || this.composer.read(chatId, bot)),
-          ...(delivery?.permission && {permission:delivery.permission, planMode:false}),
-          ...(origin?.permission != null && { permission: origin.permission,
-            ...(this.adapters[account.provider]?.permissionModes?.includes('plan') && { planMode: origin.permission === 'plan' }) }),
-          ...(slash && { slashCommand: slash.name }),
-          ...(extensionIds.length && { extensionIds, extensionLabels }), ...(goalObjective && { goalObjective, planMode: false }) }
-        this.db.run(
-          `INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt,runSettings,groupCutoff,inherited)
-          VALUES(?,?,?,?,?,'queued',?,?,?,?,0)`,
-          id,
-          chatId,
-          bot.id,
-          account.id,
-          messageId,
-          account.bin || account.provider,
-          now,
-          JSON.stringify(settings),
-          groupCutoff,
-        )
-        delivery?.bind({id,replyId,messageId})
-        return {
-          titleDescription: bot.id === bots[0].id ? titleDescription : null,
-          id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort },
-          account, prompt, replyId, messageId, groupCutoff,
-          publishReview: chat.kind === 'group' && account.provider === 'codex' && slash?.action === 'review',
-          permission: settings.permission, planMode: settings.planMode,
-          extensionIds, goalObjective, slashCommand: slash?.action === 'extension' ? undefined : slash?.name,
-          attachments: attached?.attachments || [], origin,
-        }
+    })
+    return {messageId,tasks,delivery}
+  }
+  activeNativeTurn(chatId, botId) {
+    for (const [id,state] of this.running) {
+      if (state.nativeActive && state.chatId === chatId && state.botId === botId)
+        return this.taskRuns.get(id)
+    }
+  }
+  claimNativeTurn(chatId, botId, signal) {
+    signal.throwIfAborted()
+    const key = chatId + '/' + botId
+    const previous = this.nativeTurns.get(key) || Promise.resolve()
+    const finished = Promise.withResolvers()
+    // Even a cancelled waiter must leave later turns behind its predecessor.
+    const tail = previous.then(() => finished.promise)
+    this.nativeTurns.set(key,tail)
+    tail.then(() => {
+      if (this.nativeTurns.get(key) === tail) this.nativeTurns.delete(key)
+    })
+    return new Promise((resolve,reject) => {
+      const abort = () => {
+        finished.resolve()
+        reject(signal.reason)
+      }
+      signal.addEventListener('abort',abort,{once:true})
+      previous.then(() => {
+        signal.removeEventListener('abort',abort)
+        resolve(finished.resolve)
       })
     })
-    for (const task of tasks) this.queueTask(task,delivery?.after)
-    this.notify()
-    return messageId
   }
-  queueTask(task, after) {
-    const key = task.chatId + '/' + task.bot.id
+  queueTask(task, after, independentLane = false) {
+    // A review can inherit a checkout that an earlier review is waiting for.
+    // Let each preflight acquire its checkout before joining the recipient's native FIFO.
+    const key = task.chatId + '/' + (independentLane ? 'review:' + task.id : task.bot.id)
     const next = Promise.all([this.lanes.get(key),after]).then(async () => {
       if (this.closed) return
       // A second writer turn must not mutate the same checkout during its pending review.
-      const pending = this.db.get(`SELECT r.reviewTaskId FROM group_reviews r JOIN tasks p ON p.id=r.parentTaskId
-        WHERE p.chatId=? AND p.botId=? AND r.stopped=0 AND r.resumeTaskId IS NULL
+      const pending = !independentLane && this.db.get(`SELECT r.reviewTaskId FROM group_reviews r JOIN tasks p ON p.id=r.parentTaskId
+        WHERE p.chatId=? AND p.botId=? AND r.mode='review' AND r.stopped=0 AND r.resumeTaskId IS NULL
         AND r.parentTaskId<>? AND p.status='done' LIMIT 1`, task.chatId,task.bot.id,task.id)
       if (pending) await this.taskRuns.get(pending.reviewTaskId)
       return this.execute(task)
@@ -919,12 +959,12 @@ export class Workspace {
     if (this.closed || this.db.get('SELECT status FROM tasks WHERE id=?', id)?.status !== 'queued')
       return
     const controller = new AbortController()
-    const state = { controller, accountId: account.id, approval: null, verified: false }
+    const state = { controller, chatId, botId:bot.id, accountId: account.id, approval: null, verified: false }
     this.running.set(id, state)
     const started = performance.now()
-    this.db.run("UPDATE tasks SET status='running',startedAt=? WHERE id=?", stamp(), id)
+    this.db.run("UPDATE tasks SET status='running' WHERE id=?", id)
     this.notify()
-    let groupDirectory
+    let groupDirectory, releaseNativeTurn
     let rawText = '',
       flushTimer,
       sawToolSinceLastSegment = false
@@ -970,33 +1010,50 @@ export class Workspace {
         throw new Error(account.reason || '此账号需要重新授权或无法隔离。')
       }
       const relation = this.reviews.relation(id)
-      const isolatedReview = relation?.reviewTaskId === id
-      if (relation && (relation.stopped || relation.parentStatus!=='done')) throw new Error('发起评审的任务已停止。')
-      const thread = !isolatedReview && this.db.get('SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
-      if (thread && thread.accountId !== account.id) throw new Error('原生会话与绑定账号不符。')
-      let cwd, baseCommit
+      const delegatedTask = relation?.childId === id
+      const isolatedReview = delegatedTask && relation.mode === 'review'
+      const parallelWorker = delegatedTask && Boolean(relation.workerCwd)
+      const separateSession = isolatedReview || (parallelWorker && Boolean(relation.detachedSession))
+      const continuation = relation?.resumeTaskId === id
+      if (relation && (relation.stopped || relation.parentStatus!=='done')) throw new Error('发起委派的任务已停止。')
+      const boundThread = this.db.get('SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
+      const thread = !separateSession && boundThread
+      if (!isolatedReview && boundThread && boundThread.accountId !== account.id) throw new Error('原生会话与绑定账号不符。')
+      let cwd, baseCommit, quoteIds
       if (relation) {
         const recipient = this.composer.member(chatId,bot.id)
         if (recipient.accountId !== account.id) throw new Error('委派成员的账号已变更。')
+      }
+      if (isolatedReview || continuation) {
+        const held = this.reviews.takeCheckout(id)
+        if (held) groupDirectory = {release:held}
         cwd = await this.reviews.directory(relation)
         const tree = memberWorktree(this.db,chatId,relation.writerId)
-        groupDirectory = {release:await leaseGroupCheckout(this,tree?.root || relation.canonicalCwd,controller.signal)}
-        // A queued lease can outlive a directory. Verify it again before starting the CLI.
-        await this.reviews.directory(relation)
+        groupDirectory ??= {release:await leaseGroupCheckout(this,tree?.root || relation.leaseRoot || relation.canonicalCwd,controller.signal)}
         if (isolatedReview) {
           if (account.provider!=='codex' || permission!=='read-only') throw new Error('请使用只读 Codex 评审。')
           const base = relation.baseCommit ? '基准提交 '+relation.baseCommit+'。' : ''
           prompt = '请在当前写入者的工作目录做只读评审，包括已提交、暂存、未暂存和未跟踪的相关文件。'+base+'\n'+prompt
         } else {
           if (thread?.threadId!==relation.writerThreadId) throw new Error('无法恢复原会话。')
-          const original = this.db.get('SELECT m.text FROM tasks t JOIN messages m ON m.id=t.messageId WHERE t.id=?',relation.parentTaskId)
-          prompt += '\n原任务：'+original.text
+          const context = this.reviews.continuationContext(relation,prompt)
+          prompt = context.prompt
+          quoteIds = context.quoteIds
         }
       } else if (this.db.get('SELECT kind FROM chats WHERE id=?',chatId).kind==='group') {
-        groupDirectory = await groupRunDirectory(this,{chatId,bot,thread,permission,signal:controller.signal})
+        groupDirectory = await groupRunDirectory(this,{chatId,bot,thread:boundThread,parallelWorker,permission,signal:controller.signal})
+        if (parallelWorker && (groupDirectory.cwd !== relation.workerCwd ||
+            (groupDirectory.branch ?? null) !== relation.workerBranch ||
+            Boolean(groupDirectory.detachedSession) !== Boolean(relation.detachedSession)))
+          throw new Error('接单成员的工作树已变更，请重新委派。')
         cwd = groupDirectory.cwd
         baseCommit = groupDirectory.baseCommit
       } else cwd = await this.ensureChatDirectory(chatId,bot)
+      if (groupDirectory) releaseNativeTurn = await this.claimNativeTurn(chatId,bot.id,controller.signal)
+      // Either queue can outlive a directory. Verify it again before starting the CLI.
+      if (isolatedReview || continuation) await this.reviews.directory(relation)
+      if (parallelWorker && relation.workerBranch)
+        await resolveMemberWorktree(this,{chatId,botId:bot.id,expectedCwd:cwd,parallel:Boolean(relation.detachedSession)})
       controller.signal.throwIfAborted()
       if (origin?.validatePermission) {
         origin.checkAccess()
@@ -1012,11 +1069,15 @@ export class Workspace {
       if (groupCutoff != null) {
         prompt = groupPrompt(this.db, {
           chatId, bot: { ...bot, model: bot.model || account.model }, threadId: nativeThreadId,
-          cutoff: groupCutoff, messageId, prompt,
+          cutoff: groupCutoff, messageId, prompt, quoteIds,
         })
       }
       const reviewDelegation = !relation && !origin && groupCutoff!=null && !slashCommand && !goalObjective
-        ? this.reviews.tool({id,chatId,bot,account,cwd,baseCommit,signal:controller.signal}) : undefined
+        ? this.reviews.tool({id,chatId,bot,account,cwd,baseCommit,permission,planMode,
+          leaseRoot:!baseCommit && groupDirectory?.release ? groupDirectory.leaseRoot : null,signal:controller.signal}) : undefined
+      state.nativeActive = true
+      // Recovery can safely replay an interrupted preflight until this point.
+      this.db.run('UPDATE tasks SET startedAt=? WHERE id=?',stamp(),id)
       await this.adapters[account.provider].run({
         reviewDelegation,
         account,
@@ -1054,7 +1115,7 @@ export class Workspace {
             if (!state.verified) throw new Error('原生工具尚未核验运行身份，已停止执行。')
             switch (event.type) {
               case 'session':
-                if (!isolatedReview) this.associateThread(chatId, bot.id, account.id, val, cwd)
+                if (!separateSession) this.associateThread(chatId, bot.id, account.id, val, cwd)
                 nativeThreadId = val
                 break
               case 'title':
@@ -1131,7 +1192,7 @@ export class Workspace {
           if (seed && nativeThreadId)
             this.db.run('UPDATE fork_member_context SET seedMessageId=NULL WHERE chatId=? AND botId=?', chatId, bot.id)
           if (publish) this.db.publishGroupMessage(chatId, replyId)
-          if (groupCutoff != null && nativeThreadId && !isolatedReview) {
+          if (groupCutoff != null && nativeThreadId && !separateSession) {
             this.db.run(`INSERT INTO group_delivery(chatId,botId,threadId,throughSeq) VALUES(?,?,?,?)
               ON CONFLICT(chatId,botId,threadId) DO UPDATE SET throughSeq=max(throughSeq,excluded.throughSeq)`,
               chatId, bot.id, nativeThreadId, groupCutoff)
@@ -1155,7 +1216,10 @@ export class Workspace {
     } finally {
       flushText()
       state.approval?.resolve(false)
-      groupDirectory?.release?.()
+      releaseNativeTurn?.()
+      this.reviews.finishDirectory(id,groupDirectory)
+      // A preflight error can occur before the child claims its inherited lease.
+      this.reviews.takeCheckout(id)?.()
       this.running.delete(id)
       if (!this.closed) {
         this.reviews.advance(id)
@@ -1385,6 +1449,8 @@ export class Workspace {
   close() {
     if (this.closed) return this.closing
     this.closed = true
+    for (const release of this.reviews.heldCheckouts.values()) release()
+    this.reviews.heldCheckouts.clear()
     this.schedules.close()
     this.channels.close()
     this.panel.terminals.close()

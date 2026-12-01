@@ -108,6 +108,32 @@ test('required quote is complete or the member fails for its known model limit',
   assert.ok(build({ bot: { id: 'b', name: '评审员', model: '' } }).includes(quote))
 })
 
+test('oversized automatic batch results share the remaining window, preserving short results and each long result’s attributed beginning and end', t => {
+  const {db,message,build} = setup(t)
+  const reports = ['甲开头🙂' + '氏'.repeat(3000) + '甲结尾🌱',
+    '乙开头🧩' + '林'.repeat(12000) + '乙结尾🐾','短报告']
+  const ids = reports.map((text,i) => {
+    const id = 'result-'+i
+    message(id,i+1,text,{bot:i===0 ? 'a' : 'b'})
+    return id
+  })
+  message('now',4,'批次结果已到齐')
+  db.run("UPDATE messages SET author='system',name='BoTeam' WHERE id='now'")
+  const prompt = '原任务与工作目录 ' + '项目'.repeat(180)
+  db.run("INSERT INTO context_usage VALUES('room','b',0,1300,'model-b','')")
+  const small = build({quoteIds:ids,prompt})
+  assert.ok(Buffer.byteLength(small) <= 1300*3)
+  assert.ok(small.endsWith(prompt))
+  for (const part of ['摘录 #1 · 研究员','摘录 #2 · 评审员','甲开头🙂','甲结尾🌱','乙开头🧩','乙结尾🐾','短报告']) {
+    assert.ok(small.includes(part),part)
+  }
+  assert.doesNotMatch(small,/�/)
+  assert.ok(Math.abs(small.split('氏').length-small.split('林').length) < 10)
+  db.run('UPDATE context_usage SET "limit"=22000')
+  const large = build({quoteIds:ids,prompt})
+  for (const text of reports) assert.equal(large.split(text).length,2)
+})
+
 test('an oversized newest reply still leaves room for preceding complete messages', t => {
   const { db, message, build } = setup(t)
   db.run("INSERT INTO context_usage VALUES('room','b',0,12000,'model-b','')")

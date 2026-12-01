@@ -815,6 +815,20 @@ function NativeQuestions({ request, busy, submit }) {
   );
 }
 
+function delegationProgress(rows, botName, tr) {
+  if (!rows?.length) return "";
+  const pending = rows.filter(row => !["done", "failed", "interrupted"].includes(row.childStatus));
+  if (!pending.length) return tr("正在汇总结果", "Collecting results");
+  const names = pending.map(row => botName(row.reviewerId));
+  if (rows.length === 1) {
+    return rows[0].mode === "review"
+      ? tr(`等待 ${names[0]} 评审`, `Waiting for review from ${names[0]}`)
+      : tr(`等待 ${names[0]} 完成任务`, `Waiting for ${names[0]} to finish`);
+  }
+  const progress = `${rows.length - pending.length}/${rows.length}`;
+  return tr(`已结束 ${progress} 项 · 等待 ${names.join("、")}`, `${progress} finished · Waiting for ${names.join(", ")}`);
+}
+
 function AssistantTurnBody({
   message,
   task,
@@ -830,8 +844,9 @@ function AssistantTurnBody({
   onError,
   openWorkspace,
   recipientNames,
-  waitingFor,
+  delegationStatus,
   fileBotId,
+  fileTaskId,
 }) {
   const tr = useLanguage();
   const [stepsOpen, setStepsOpen] = useState(true);
@@ -872,9 +887,10 @@ function AssistantTurnBody({
         endLine: ref.endLine ?? null,
         allowWorkspaceAbsolute: true,
         botId: fileBotId || botId,
+        fileTaskId,
       });
     },
-    [openWorkspace, botId, fileBotId],
+    [openWorkspace, botId, fileBotId, fileTaskId],
   );
 
   const handleOpenUrl = useCallback(
@@ -927,15 +943,15 @@ function AssistantTurnBody({
     <div className="codex-turn">
       {group && (
         <div className="message-author">
-          <ProviderIcon provider={account?.provider} size="small" />
+          {message?.author !== "system" && <ProviderIcon provider={account?.provider} size="small" />}
           <strong>{message?.name || bot?.name || "Bot"}{recipientNames?.length ? " → " + recipientNames.join("、") : ""}</strong>
           {message?.createdAt && <time dateTime={message.createdAt}>{localTime(message.createdAt, tr)}</time>}
         </div>
       )}
 
-      {waitingFor && !isRunning && (
+      {delegationStatus && !isRunning && (
         <div className="turn-live-bar">
-          <span>{tr("等待" + waitingFor + "评审", "Waiting for review from " + waitingFor)}</span>
+          <span>{delegationStatus}</span>
           <button type="button" className="text-btn task-stop" disabled={busy}
             onClick={() => act("cancel", { taskId: task.id })}>{tr("停止委派", "Stop delegation")}</button>
         </div>
@@ -1087,7 +1103,7 @@ function AssistantTurnBody({
             <button
               type="button"
               className="text-btn erc-more-btn"
-              onClick={() => openWorkspace?.({ type: "changes", botId: fileBotId || botId })}
+              onClick={() => openWorkspace?.({ type: "changes", botId: fileBotId || botId, fileTaskId })}
             >
               {tr("查看全部", "View all")} {totalChangedFiles} {tr("个变更文件", " changed files")}
             </button>
@@ -1167,7 +1183,7 @@ function AssistantTurnBody({
               {copied ? <Check size={13.5} /> : <Copy size={13.5} />}
             </button>
           )}
-          {!isRunning && <TurnActions task={task} onFork={onFork} />}
+          {!isRunning && message?.author !== "system" && <TurnActions task={task} onFork={onFork} />}
           {canQuote && (
             <button
               type="button"
@@ -1232,6 +1248,7 @@ export function Conversation({
   const members = chat.members
     .map((id) => bots.find((b) => b.id === id))
     .filter((b) => b && !b.archived);
+  const botName = id => bots.find(bot => bot.id === id)?.name || tr("已归档 Bot", "Archived bot");
   const group = chat.kind === "group";
   const quoteControl = useRef(null);
   const publicMessages = useMemo(
@@ -1322,7 +1339,7 @@ export function Conversation({
                 const bot = bots.find((b) => b.id === m.botId);
                 const task = m.taskId && jobs.find((t) => t.id === m.taskId);
                 const account = accounts.find((a) => a.id === (task?.accountId || bot?.accountId));
-                const waiting = task && state.groupReviews?.find(r => r.parentTaskId === task.id && !r.stopped && !r.resumeTaskId);
+                const waiting = task && state.groupReviews?.filter(r => r.parentTaskId === task.id && !r.stopped && !r.resumeTaskId);
                 const review = task && state.groupReviews?.find(r => r.reviewTaskId === task.id);
                 const user = m.author === "user";
                 // Older agy versions reported the standalone regional warning as a completed reply.
@@ -1408,9 +1425,10 @@ export function Conversation({
                       <>
                         <AssistantTurnBody
                           message={legacyLocationFailure ? { ...m, text: "", segments: [] } : m}
-                          fileBotId={review?.writerId}
-                          waitingFor={waiting && bots.find(b => b.id === waiting.reviewerId)?.name}
-                          recipientNames={m.recipients?.map(id => bots.find(b => b.id === id)?.name || id)}
+                          fileBotId={review?.mode === "review" ? review.writerId : undefined}
+                          fileTaskId={review?.detachedSession ? task.id : undefined}
+                          delegationStatus={delegationProgress(waiting, botName, tr)}
+                          recipientNames={m.recipients?.map(botName)}
                           task={legacyLocationFailure ? { ...task, status: "failed", error: antigravityLocationMessage } : task}
                           bot={bot}
                           account={account}

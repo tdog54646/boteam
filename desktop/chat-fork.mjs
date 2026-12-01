@@ -62,7 +62,7 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
   const cutoff = historicalCutoff(db, sourceId, throughMessageId)
   const members = db.all('SELECT b.* FROM members m JOIN bots b ON b.id=m.botId WHERE m.chatId=? ORDER BY m.rowid', sourceId)
   const keys = members.map(bot => sourceId + '/' + bot.id)
-  if (keys.some(key => threadEdits.has(key) || lanes.has(key)))
+  if (keys.some(key => threadEdits.has(key)) || [...lanes.keys()].some(key => key.startsWith(sourceId + '/')))
     throw new Error('此会话正在处理任务，请稍后创建分支。')
   if (members.some(bot => workspace.accounts.updating.has(bot.accountId))) throw new Error('账号正在更新，请稍后创建分支。')
 

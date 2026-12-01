@@ -29,12 +29,12 @@ export function chatText(db, chat, format) {
   const recipientNames = new Map(chat.kind === 'group' ? db.all(
     `SELECT DISTINCT b.id,b.name FROM messages m JOIN json_each(m.recipients) r JOIN bots b ON b.id=r.value
      WHERE m.chatId=?`, chat.id).map(b => [b.id, b.name]) : [])
-  const role = m => m.author === 'user' ? '用户' : 'Bot · ' + m.name.replaceAll(/\s+/g, ' ')
+  const role = m => m.author === 'user' ? '用户' : (m.author === 'bot' ? 'Bot · ' : '') + m.name.replaceAll(/\s+/g, ' ')
   for (const m of messages) {
     const attachments = files.get(m.id)
     if (!m.text && !attachments) continue
     parts.push('## ' + role(m))
-    if (chat.kind === 'group' && m.author === 'user') {
+    if (chat.kind === 'group') {
       const names = JSON.parse(m.recipients).map(id => '@' + (recipientNames.get(id) || '已移除成员'))
       if (names.length) parts.push('发送给 ' + names.join('、'))
     }

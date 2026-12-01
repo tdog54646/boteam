@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Workspace } from '../desktop/workspace.mjs'
+import { ensureMemberWorktree } from '../desktop/member-worktrees.mjs'
 
 async function fixture(t) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'boteam-panel-')))
@@ -56,6 +57,46 @@ test('a draft can use its project workspace before the first message creates the
   const { chatId } = await workspace.handle('sendDraft', { draft, recipients: [botId], text: '读取笔记' })
   const loaded = await workspace.handle('panelRead', { chatId, botId, path: 'notes.md' })
   assert.equal(loaded.content, '草稿内容')
+})
+
+test('a delegated file panel resolves the task worktree and verifies its chat, member and checkout', async t => {
+  const { workspace, botId, cwd } = await fixture(t)
+  const owner = await workspace.handle('createBot', {name:'Lead', cwd, accountId:'account'})
+  const group = {kind:'group', name:'Task files', members:[owner,botId]}
+  const chatId = await workspace.handle('createChat', group)
+  const otherChat = await workspace.handle('createChat', group)
+  const call = (method, params) => workspace.handle(method, {chatId, botId, ...params})
+  await assert.rejects(call('panelFiles', {fileTaskId:'unknown'}), /任务/)
+  const git = (...args) => execFileSync('git',args,{cwd})
+  git('init','-q')
+  git('-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','base')
+  const tree = await ensureMemberWorktree(workspace, {chatId, botId, sourceCwd:cwd, parallel:true})
+  const fileTaskId = workspace.db.transaction(() => {
+    const task = member => workspace.prepareMessage({chatId,recipients:[member],text:'test'},{}).tasks[0].id
+    const parent = task(owner), child = task(botId)
+    workspace.db.run(`INSERT INTO group_reviews
+      (id,chatId,parentTaskId,callId,reviewTaskId,writerThreadId,cwd,canonicalCwd,directoryIdentity,mode)
+      VALUES('batch',?,?,'call',?,'writer',?,?,'unused','task')`,chatId,parent,child,cwd,cwd)
+    workspace.db.run('INSERT INTO group_review_children(delegationId,taskId,position,cwd,detachedSession) VALUES(?,?,0,?,1)',
+      'batch',child,tree.cwd)
+    return child
+  })
+  const file = {path:'output.md',allowWorkspaceAbsolute:true}
+  await writeFile(join(cwd,file.path),'main checkout')
+  await writeFile(join(tree.cwd,file.path),'parallel work')
+  assert.equal((await call('panelRead', file)).content,'main checkout')
+  assert.equal((await call('panelRead', {...file,fileTaskId})).content,'parallel work')
+  assert.equal((await call('panelChanges', {fileTaskId})).branch,tree.branch)
+  assert.equal((await call('panelFiles', {fileTaskId, cwd})).root,tree.cwd)
+  for (const invalid of [{botId:owner}, {chatId:otherChat}, {chatId:null}, {botId:null}])
+    await assert.rejects(call('panelRead', {...file,fileTaskId,...invalid}), /任务|成员/)
+  const terminal = await call('panelTerminalStart', {fileTaskId})
+  await assert.rejects(call('panelTerminalRead', {id:terminal.id,offset:0}), /关闭/)
+  await call('panelTerminalClose', {fileTaskId,id:terminal.id})
+  await writeFile(join(cwd,'legacy-only.md'),'other checkout')
+  await assert.rejects(call('panelRead', {path:'legacy-only.md',allowWorkspaceAbsolute:true,fileTaskId}))
+  workspace.db.run('UPDATE group_review_children SET cwd=? WHERE taskId=?',cwd,fileTaskId)
+  await assert.rejects(call('panelRead', {...file,fileTaskId}), /工作树/)
 })
 
 test('Git changes include staged, unstaged and new text and use literal subdirectory paths', async t => {

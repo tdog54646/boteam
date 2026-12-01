@@ -45,6 +45,13 @@ if (args.includes('/usage')) {
   const sessions = new Map()
   const send = (frame) => console.log(JSON.stringify({ jsonrpc: '2.0', ...frame }))
   let promptId, promptCalls = 0
+  async function callReviewTool(server) {
+    const headers = Object.fromEntries(server.headers.map(({name, value}) => [name, value]))
+    const args = state.reviewArguments || {botId:'reviewer', task:'Read pending file'}
+    const response = await fetch(server.url, {method:'POST', headers:{...headers, 'Content-Type':'application/json'},
+      body:JSON.stringify({jsonrpc:'2.0', id:4, method:'tools/call', params:{name:'delegate_to_member', arguments:args}})})
+    return (await response.json()).result
+  }
   const supportedModes = state.modes || ['default', 'plan', 'accept-edits']
   function config(s, listedModes = supportedModes) {
     return [
@@ -83,7 +90,7 @@ if (args.includes('/usage')) {
       setTimeout(() => fs.writeFileSync(path.join(home, 'saved'), 'persisted'), 650)
     }
   })
-  input.on('line', (line) => {
+  input.on('line', async (line) => {
     const { id, method, params, result } = JSON.parse(line)
     const session = sessions.get(params?.sessionId)
     let reply = {}
@@ -162,6 +169,10 @@ if (args.includes('/usage')) {
         const [server] = params.mcpServers || []
         save({ method, review: server?.type || null, name: server?.name, worker: args.includes('--process-per-session') })
         current.review = server
+        if (server && state.probeEarlyDispatch) {
+          const result = await callReviewTool(server)
+          save({dispatchBeforePromptDenied: result.isError === true})
+        }
       }
       if (state.commands) setTimeout(() => send({
         method: 'session/update', params: { sessionId,
@@ -206,14 +217,10 @@ if (args.includes('/usage')) {
       promptCalls++
       if (state.traceReview) {
         if (session.review) {
-          const { url, headers } = session.review
-          fetch(url, {method:'POST', headers:{...Object.fromEntries(headers.map(h => [h.name,h.value])), 'Content-Type':'application/json'},
-            body:JSON.stringify({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'delegate_to_member',arguments:{botId:'reviewer',task:'Read pending file'}}})
-          }).then(r => r.json()).then(r => {
-            send({method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text', text:r.result.content[0].text}}}})
-            send({id,result:{stopReason:'end_turn'}})
-          })
-        } else send({id,result:{stopReason:'end_turn'}})
+          const result = await callReviewTool(session.review)
+          send({method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text', text:result.content[0].text}}}})
+        }
+        send({id,result:{stopReason:'end_turn'}})
         return
       }
       if (promptCalls > 1 && state.recoveryReply) {
