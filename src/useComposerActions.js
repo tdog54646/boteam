@@ -11,7 +11,9 @@ export function useComposerActions({ state, chat, draft, bot, projectCwd, draftS
   const effort = settings?.effort ?? bot?.effort;
   const projectId = draft?.projectId ?? chat?.projectId;
   const configuredDefault = state.projectPermissionDefaults?.find(item => item.projectId === projectId && item.provider === account?.provider)?.permission
-    ?? state.botPermissionDefaults?.find(item => item.botId === botId)?.permission;
+    ?? state.botPermissionDefaults?.find(item => item.botId === botId)?.permission
+    ?? (chatId ? state.chatAgentPermissions?.find(item => item.chatId === chatId && item.botId === botId)?.permission
+      : state.agentPermissionDefaults?.[account?.provider]);
   const inheritedPermission = configuredDefault ?? "default";
   const permission = settings?.permission ?? inheritedPermission;
   const planMode = Boolean(settings?.planMode || permission === "plan");

@@ -1,19 +1,39 @@
 import React, { useState } from "react";
-import { BotMessageSquare, ChevronDown, WalletCards, Plus, UsersRound } from "lucide-react";
-import { Button, accountLabel, ProviderIcon } from "./ui";
+import { BotMessageSquare } from "lucide-react";
+import { Button, Notice, ProviderIcon } from "./ui";
 import { useLanguage } from "./preferences";
 import { Composer } from "./Composer";
 
-export function Home({ state, invoke, open, draft, members, setSelection, firstProject,
-  onSent, onNewDraft, sourceControl, onDraftFiles }) {
+function AgentPicker({ installed, launch, manage, preparing }) {
+  const t = useLanguage();
+  const { agents, loading, error, retry } = installed;
+  const [opening, setOpening] = useState(null);
+  async function open(provider) {
+    setOpening(provider);
+    try { await launch(provider); } finally { setOpening(null); }
+  }
+  return <>
+    <p className="home-description" role="status">{loading ? t("正在检测本机智能体…", "Finding local agents…")
+      : agents.length ? t("使用智能体当前的本机登录开始对话。", "Start with the agent’s current local sign-in.")
+      : !error && t("暂未检测到已启用的智能体。可以在设置中安装或启用。", "No enabled agents found. Install or enable one in Settings.")}</p>
+    <div className="home-agent-list">{agents.map(agent =>
+      <Button key={agent.id} disabled={Boolean(opening) || preparing} busy={agent.id === opening} onClick={() => open(agent.id)}>
+        <ProviderIcon provider={agent.id} size="small"/>{agent.label}
+      </Button>)}</div>
+    <Notice>{error}</Notice>
+    {error && <Button onClick={retry}>{t("重新检测", "Scan again")}</Button>}
+    <button className="text-btn subtle" type="button" onClick={manage}>{t("管理智能体", "Manage agents")}</button>
+  </>;
+}
+
+export function Home({ state, invoke, draft, members, firstProject, installed, onBusyChange, preparing,
+  onSent, onNewDraft, sourceControl, onDraftFiles, launchProvider, manageAgents }) {
   const t = useLanguage();
   const project = state.projects.find(p => p.id === firstProject?.projectId);
-  const bots = state.bots.filter((b) => !b.archived);
-  const [busy, setBusy] = useState(false);
   const bot = members[0];
   const group = draft?.kind === "group";
   const account = state.accounts.find((a) => a.id === bot?.accountId);
-  let heading = state.accounts.length ? t("创建你的第一个 Bot", "Create your first bot") : t("连接你的 AI 账号", "Connect your AI account");
+  let heading = t("选择智能体", "Choose an agent");
   if (group) heading = draft.name || t("新群聊", "New group chat");
   else if (draft) {
     if (!bot) heading = t("此 Bot 已归档", "This bot is archived");
@@ -41,61 +61,14 @@ export function Home({ state, invoke, open, draft, members, setSelection, firstP
             onNewDraft={onNewDraft}
             sourceControl={sourceControl}
             onDraftFiles={onDraftFiles}
-            onBusyChange={setBusy}
+            onBusyChange={onBusyChange}
           />
         ) : (
-          <>
-            <p className="home-description">
-              {state.accounts.length
-                ? t("选择订阅账号并为 Bot 命名，即可开始聊天。", "Choose a CLI account and name your bot to start chatting.")
-                : t("导入本机已登录的订阅账号，创建可以私聊和加入群聊的 Bot。", "Import a local CLI account to create a bot for direct or group chats.")}
-            </p>
-            <Button
-              variant="primary"
-              icon={Plus}
-              onClick={() =>
-                open({ type: state.accounts.length ? "bot" : "import" })
-              }
-            >
-              {state.accounts.length ? t("创建 Bot", "Create bot") : t("导入本机账号", "Import local account")}
-            </Button>
-          </>
+          <AgentPicker installed={installed} preparing={preparing} launch={launchProvider} manage={manageAgents}/>
         )}
         {group && <div className="empty-member-strip">{members.map(member =>
           <span key={member.id}><ProviderIcon size="small"
             provider={state.accounts.find(a => a.id === member.accountId)?.provider} />{member.name}</span>)}</div>}
-        {bot && !group && (
-          <div className="home-context">
-            {setSelection ? <label className="bot-picker" title={t("选择接收 Bot", "Select recipient bot")}>
-              <ProviderIcon provider={account?.provider} size="small" />
-              <span>{bot.name}</span>
-              <ChevronDown size={12} />
-              <select
-                aria-label={t("选择接收 Bot", "Select recipient bot")}
-                value={bot.id}
-                disabled={busy}
-                onChange={(e) => setSelection(e.target.value)}
-              >
-                {bots.map((b) => (
-                  <option value={b.id} key={b.id}>
-                    {b.name} ·{" "}
-                    {accountLabel(
-                      state.accounts.find((a) => a.id === b.accountId),
-                    )}
-                  </option>
-                ))}
-              </select>
-            </label> : <span className="home-account"><ProviderIcon provider={account?.provider} size="small" />{bot.name}</span>}
-            <span className="home-account">
-              <WalletCards size={14} />
-              {accountLabel(account)}
-            </span>
-            <button onClick={() => open({ type: "chat", kind: "group", projectId: firstProject?.projectId })}>
-              <UsersRound size={14} />
-              {t("新建群聊", "New group chat")}
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

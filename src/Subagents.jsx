@@ -6,7 +6,7 @@ import { extractRichMarkdownArtifacts, normalizeToolEvent, ToolActivityCard } fr
 import { EndResourceCard } from "./FilePreviewView";
 import { MarkdownContent } from "./MarkdownContent";
 import SubagentGlyph from "./SubagentGlyph";
-import { errorText, IconButton, Spinner } from "./ui";
+import { errorText, IconButton, providers, Spinner } from "./ui";
 import "./conversation.css";
 import "./subagents.css";
 
@@ -28,7 +28,7 @@ export const finishedAgentStates = new Set(["completed", "interrupted", "errored
 const active = new Set(["pendingInit", "running"]);
 const awaiting = new Set(["dispatched", "unconfirmed"]);
 const afterParent = { done: "unconfirmed", interrupted: "interrupted", failed: "errored" };
-const providerNames = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity CLI" };
+const providerNames = { ...providers, antigravity: "Antigravity CLI" };
 
 export function listSubagents(chatId, tasks, bots, accounts) {
   const agents = new Map();

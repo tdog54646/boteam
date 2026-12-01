@@ -1,3 +1,4 @@
+import { availableBots } from "./agentAvailability";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, ListFilter, Pause, Pencil, Play, Plus, Search, Trash2,
@@ -166,10 +167,12 @@ function ScheduleScreen({ page = "schedules", state, invoke, select, open, refre
   }
   if (!job) return <div className="page-scroll schedules-scroll"><TemplateGallery select={select}/></div>;
   const bot = state.bots.find(item => item.id === job.botId);
+  const unavailable = !availableBots(state, { requireChat:true }).some(item => item.id === job.botId);
   return <div className="page-scroll schedules-scroll"><article className="schedule-detail schedule-content">
     <button type="button" className="text-btn schedule-back" onClick={back}><ArrowLeft size={15}/>{t("任务模板", "Task templates")}</button>
     <h2>{job.name}</h2>
     <Notice>{error}</Notice>
+    {unavailable && <p className="info-line">{t("请编辑任务，选择已启用且支持聊天的智能体。", "Edit this task to choose an enabled chat agent.")}</p>}
     <p className="schedule-prompt">{job.prompt}</p>
     <dl>
       <dt>{t("执行 Bot", "Bot")}</dt><dd>{bot?.name || t("已移除的 Bot", "Removed bot")}</dd>
@@ -178,8 +181,8 @@ function ScheduleScreen({ page = "schedules", state, invoke, select, open, refre
       <dt>{t("下次运行", "Next run")}</dt><dd>{job.enabled && job.nextRunAt ? dateLabel(job.nextRunAt, t) : t("已停用", "Inactive")}</dd>
     </dl>
     <div className="schedule-controls">
-      <Button icon={Play} variant="primary" busy={busy} disabled={active(job)} onClick={() => act("run", { id: job.id })}>{t("立即运行", "Run now")}</Button>
-      <Button icon={job.enabled ? Pause : CalendarClock} disabled={busy}
+      <Button icon={Play} variant="primary" busy={busy} disabled={active(job) || unavailable} onClick={() => act("run", { id: job.id })}>{t("立即运行", "Run now")}</Button>
+      <Button icon={job.enabled ? Pause : CalendarClock} disabled={busy || (!job.enabled && unavailable)}
         onClick={() => act("toggle", { id: job.id, enabled: !job.enabled, revision: job.revision })}>{job.enabled ? t("暂停", "Pause") : t("启用", "Enable")}</Button>
       <Button icon={Pencil} disabled={busy} onClick={() => { setError(""); setEditing(job); }}>{t("编辑", "Edit")}</Button>
       <IconButton icon={Trash2} label={t("删除任务", "Delete task")} disabled={busy} onClick={() => { setError(""); setDeleting(true); }}/>
@@ -209,7 +212,7 @@ function ScheduleForm({ initial, state, busy, error, onSave, onClose, onAddBot }
   const t = useLanguage();
   const [name, setName] = useState(initial?.name || "");
   const [prompt, setPrompt] = useState(initial?.prompt || "");
-  const bots = state.bots.filter(bot => !bot.archived);
+  const bots = availableBots(state, { requireChat:true });
   const [chosenBot, setBotId] = useState(initial?.botId || bots[0]?.id || "");
   const botId = chosenBot || bots[0]?.id || "";
   const [projectId, setProjectId] = useState(initial?.projectId || "");
@@ -238,10 +241,10 @@ function ScheduleForm({ initial, state, busy, error, onSave, onClose, onAddBot }
         placeholder={t("例如，每日项目简报", "e.g. Daily project briefing")}/></Field>
       <Field label={t("任务指令", "Instructions")}><textarea rows={4} required maxLength={200000} value={prompt} onChange={e => setPrompt(e.target.value)}
         placeholder={t("告诉 Bot 需要完成什么工作…", "Describe what the bot should do…")}/></Field>
-      {!bots.length && <div className="schedule-bot-needed"><p>{t("添加一个 Bot 来运行此任务。", "Add a bot to run this task.")}</p><Button icon={Plus} onClick={onAddBot}>{t("添加 Bot", "Add bot")}</Button></div>}
+      {!bots.length && <div className="schedule-bot-needed"><p>{t("添加已启用且支持聊天的 Bot 来运行此任务。", "Add an enabled chat bot to run this task.")}</p><Button icon={Plus} onClick={onAddBot}>{t("添加 Bot", "Add bot")}</Button></div>}
       <div className="schedule-fields">
         <Field label={t("执行 Bot", "Bot")}><Select value={botId} onChange={e => setBotId(e.target.value)}>
-          {!hasBot && <option value={botId} disabled>{t("请选择 Bot", "Choose a bot")}</option>}
+          {!hasBot && <option value={botId} disabled>{botId ? t("当前 Bot 不可用，请重新选择", "Current bot unavailable. Choose another.") : t("请选择 Bot", "Choose a bot")}</option>}
           {bots.map(b => <option key={b.id} value={b.id}>{b.name} · {providerName(state.accounts.find(a => a.id === b.accountId)?.provider)}</option>)}
         </Select></Field>
         <Field label={t("工作项目", "Project")}><Select value={projectId} onChange={e => setProjectId(e.target.value)}>

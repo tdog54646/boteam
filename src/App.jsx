@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   CircleAlert,
   PanelLeftOpen,
-  UserRound,
   UsersRound,
   X,
 } from "lucide-react";
-import { AccountDialog, AccountList, LocalAccountSettings, Discovery, LoginDialog } from "./Accounts";
+import { LoginDialog } from "./Accounts";
 import { BotForm, BotList, ChatDialog } from "./Bots";
+import { AgentTerminal } from "./AgentInstallation";
+import { agentsById } from "../desktop/agent-catalog.mjs";
+import { openAgentMode } from "../desktop/agent-settings.mjs";
 import { Conversation } from "./Conversation";
 import { ChatToolbar } from "./ChatToolbar";
 import { ChatActionMenu } from "./ChatActionMenu";
@@ -15,7 +17,6 @@ import { ChatActionDialog, useChatActions } from "./ChatActions";
 import "./chat-management.css";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { listSubagents } from "./Subagents";
-import { Onboarding } from "./Onboarding";
 import { Sidebar, ChatSearch } from "./Sidebar";
 import { ProjectActionDialog, ProjectDialog } from "./ProjectDialog";
 import { Home } from "./Home";
@@ -28,9 +29,14 @@ import { SettingsNavigation, settingsPages } from "./SettingsNavigation";
 import { ProfilePage } from "./ProfilePage";
 import { AppSettings } from "./AppSettings";
 import { CodingSettings } from "./CodingSettings";
+import { BotSettings } from "./BotSettings";
+import { useInstalledAgents } from "./useInstalledAgents";
+import { conversationActors } from "./conversationActors";
+import { AgentSettings } from "./AgentSettings";
 import { DataSettings } from "./DataSettings";
 import { IntegrationSettings } from "./IntegrationSettings";
-import { usePreferences } from "./preferences";
+import { useAccountTokenUsage } from "./accountTokenUsage";
+import { useLanguage, usePreferences } from "./preferences";
 import { shortcutFromEvent } from "./shortcuts";
 import { hasComposerDraft, pruneComposerDrafts } from "./composerDrafts";
 import {
@@ -54,7 +60,6 @@ const empty = {
   projects: [],
   messages: [],
   tasks: [],
-  onboarded: false,
 };
 const invoke = (method, payload = {}) => window.boteam.invoke(method, payload);
 const initialChat = window.boteam?.initialChatId;
@@ -62,9 +67,13 @@ const navigationStorage = initialChat ? sessionStorage : localStorage;
 const builtInPages = new Set(["home", "schedules", "channels", "profile", ...settingsPages, ...scheduleCreatePages]);
 const schedulePrefix = "schedule:";
 const channelChatPrefix = "channel-chat:";
-const normalizePage = id => id === "channel-chats" ? "channels" : id;
+const previousPages = new Map([["channel-chats", "channels"], ["accounts", "local-accounts"], ["usage", "local-accounts"]]);
+const normalizePage = id => previousPages.get(id) || id;
 const chatIdForPage = page => page.startsWith(channelChatPrefix) ? page.slice(channelChatPrefix.length) : page;
-const defaultBotKey = "boteam:quick-bot";
+const homeKey = "home:agent";
+const lastAgentKey = "boteam:last-session-agent";
+const botSettingsPrefix = "bot-settings:";
+const isSettingsPage = page => settingsPages.includes(page) || page.startsWith(botSettingsPrefix);
 const draftStorageKey = "boteam:chat-drafts";
 function invokeWithDraft(draft, method, payload = {}) {
   if (draft && method === "attachmentPreview")
@@ -78,16 +87,18 @@ function readDrafts() {
     const raw = localStorage.getItem(draftStorageKey) ?? sessionStorage.getItem(draftStorageKey);
     const saved = JSON.parse(raw);
     return Object.fromEntries(Object.entries(saved || {}).filter(([key, draft]) =>
-      draft && typeof draft.id === "string" && ["direct", "group"].includes(draft.kind) &&
-      Array.isArray(draft.members) && draft.members.length && draft.members.every(id => typeof id === "string") &&
-      (key === "draft:" + draft.id || (draft.legacyHome && key === "home:" + draft.members[0]))));
+      draft && typeof draft.id === "string" && (draft.kind === "agent"
+        ? Object.hasOwn(agentsById, draft.provider) && (key === homeKey || key === "draft:" + draft.id)
+        : ["direct", "group"].includes(draft.kind) && Array.isArray(draft.members) && draft.members.length &&
+          (key === "draft:" + draft.id || (draft.legacyHome && key === "home:" + draft.members[0])))));
   } catch { return {}; }
 }
 export default function App() {
   const { t, shortcuts } = usePreferences();
-  const lastSettingsPage = useRef("bots");
+  const lastSettingsPage = useRef("local-accounts");
   const settingsSearch = useRef(null);
   const [state, setState] = useState(empty);
+  const accountTokenUsage = useAccountTokenUsage(state.tasks);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
@@ -103,8 +114,14 @@ export default function App() {
     readStoredPaneWidth(PANEL_WIDTH_KEY, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH),
   );
   const shellRef = useRef(null);
-  const [homeSelection, setHomeSelection] = useState(() => localStorage.getItem(defaultBotKey) || "");
-  const homeBot = state.bots.find(b => !b.archived && b.id === homeSelection) || state.bots.find(b => !b.archived);
+  const [pickerProjectId, setPickerProjectId] = useState(null);
+  const installed = useInstalledAgents(invoke, state.agentSettings, ready && !isSettingsPage(page));
+  const [lastAgent, setLastAgent] = useState(() => localStorage.getItem(lastAgentKey));
+  const defaultProvider = installed.agents.find(agent => agent.id === state.agentSettings?.defaultAgent)?.id
+    || installed.agents.find(agent => agent.id === lastAgent)?.id;
+  const launchSequence = useRef(0);
+  const [preparing, setPreparing] = useState(false);
+  const [composerBusy, setComposerBusy] = useState(false);
   const [panel, setPanel] = useState(null);
   const panelSequence = useRef(0);
   const sourceControl = useRef(null);
@@ -122,7 +139,6 @@ export default function App() {
       sessionStorage.removeItem(draftStorageKey);
     } catch {}
   }, []);
-  const homeKey = homeBot && "home:" + homeBot.id;
   const draftKey = page === "home" ? homeKey : page;
   const draft = drafts[draftKey];
   const currentDraftId = useRef(null);
@@ -134,25 +150,12 @@ export default function App() {
   const [position, setPosition] = useState(0);
   const historyPosition = useRef(0);
   const latest = useRef(empty);
-  const [busy, setBusy] = useState(false);
   const revision = useRef(0);
   const hasLaunched = useRef(false);
-  function chooseHomeBot(id) {
-    localStorage.setItem(defaultBotKey, id);
-    setHomeSelection(id);
-    if (draft && !draft.legacyHome && draft.kind === "direct") {
-      updateDraft(draftKey, { ...draft, members: [id] });
-    }
-  }
-  useEffect(() => {
-    if (page === "home" && homeKey && state.onboarded && !draftPages.current[homeKey])
-      updateDraft(homeKey, { id: crypto.randomUUID(), kind: "direct", members: [homeBot.id], legacyHome: true });
-  }, [page, homeKey, homeBot?.id, state.onboarded, draft, updateDraft]);
   useEffect(() => {
     function syncSelection(event) {
       if (event.storageArea !== localStorage) return;
-      if (event.key === defaultBotKey || event.key === null)
-        setHomeSelection(localStorage.getItem(defaultBotKey) || "");
+      if (event.key === lastAgentKey || event.key === null) setLastAgent(localStorage.getItem(lastAgentKey));
       if (event.key === draftStorageKey || event.key === null) {
         const next = readDrafts();
         draftPages.current = next;
@@ -175,34 +178,18 @@ export default function App() {
       if (!hasLaunched.current) {
         hasLaunched.current = true;
         const lastPage = navigationStorage.getItem("boteam:page");
-        if (lastPage === "channel-chats") navigationStorage.setItem("boteam:page", "channels");
+        if (previousPages.has(lastPage)) navigationStorage.setItem("boteam:page", normalizePage(lastPage));
         // A reload can interrupt navigation after the first message has committed.
         const savedIds = new Set(snapshot.chats.map(chat => chat.id));
-        const activeBots = snapshot.bots.filter(bot => !bot.archived);
-        const defaultBot = activeBots.find(bot => bot.id === localStorage.getItem(defaultBotKey)) || activeBots[0];
         for (const [key, candidate] of Object.entries(draftPages.current)) {
           if (!savedIds.has(candidate.id)) continue;
           updateDraft(key, null);
-          if (currentPage.current === key || (currentPage.current === "home" && key === "home:" + defaultBot?.id)) {
+          if (currentPage.current === key || (currentPage.current === "home" && key === homeKey)) {
             trail.current = [candidate.id];
             currentPage.current = candidate.id;
             setPage(candidate.id);
             navigationStorage.setItem("boteam:page", candidate.id);
           }
-        }
-        if (
-          !initialChat && snapshot.onboarded &&
-          ["accounts", "bots"].includes(lastPage) &&
-          snapshot.bots.some((bot) => !bot.archived)
-        ) {
-          const lastChat = navigationStorage.getItem("boteam:last-chat");
-          const activeBots = new Set(snapshot.bots.filter((bot) => !bot.archived).map((bot) => bot.id));
-          const usable = snapshot.chats.filter((chat) => !chat.archived && chat.members.some((id) => activeBots.has(id)));
-          const target = usable.find((chat) => chat.id === lastChat)?.id || usable[0]?.id || "home";
-          trail.current = [target];
-          currentPage.current = target;
-          setPage(target);
-          navigationStorage.setItem("boteam:page", target);
         }
         const opened = snapshot.chats.find(chat => chat.id === chatIdForPage(currentPage.current));
         if (initialChat && opened?.unread) {
@@ -211,12 +198,13 @@ export default function App() {
       }
       const savedChatIds = new Set(snapshot.chats.map(c => c.id));
       const draftKeys = new Set(Object.keys(draftPages.current));
-      pruneComposerDrafts(savedChatIds, draftKeys);
+      pruneComposerDrafts(savedChatIds, new Set([...draftKeys, ...Object.values(draftPages.current).map(d => "draft:" + d.id)]));
       const channelChatIds = new Set((snapshot.channels || []).flatMap(channel => (channel.chats || []).map(chat => chat.id)));
       const channelPages = snapshot.chats.filter(chat => !chat.archived && channelChatIds.has(chat.id))
         .map(chat => channelChatPrefix + chat.id);
       const schedulePages = (snapshot.schedules || []).map(job => schedulePrefix + job.id);
-      const accessible = new Set([...builtInPages, ...draftKeys, ...savedChatIds, ...channelPages, ...schedulePages]);
+      const accessible = new Set([...builtInPages, ...draftKeys, ...savedChatIds, ...channelPages, ...schedulePages,
+        ...snapshot.bots.filter(bot => !bot.archived).map(bot => botSettingsPrefix + bot.id)]);
       setDialog(current => (current?.type === "project" || current?.type === "projectAction") && current.id &&
         !snapshot.projects?.some(project => project.id === current.id) ? null : current);
       const retired = new Set(before.chats.filter(c => !accessible.has(c.id)).map(c => c.id));
@@ -259,6 +247,7 @@ export default function App() {
     );
   }, [refresh]);
   const visit = useCallback(id => {
+    setPickerProjectId(null);
     currentPage.current = id;
     setPage(id);
     navigationStorage.setItem("boteam:page", id);
@@ -312,68 +301,100 @@ export default function App() {
       visit(chatId);
     }
   }
-  const startDraft = useCallback(spec => {
+  const startDraft = useCallback(async spec => {
+    if (spec.kind === "direct" && spec.members?.length === 1) {
+      try {
+        const id = await invoke("botSideChat", { id: spec.members[0] });
+        await refresh();
+        select(id);
+      } catch (err) { setError(errorText(err)); }
+      return;
+    }
     const id = crypto.randomUUID();
     const key = "draft:" + id;
     updateDraft(key, { ...spec, id });
     setError("");
     select(key);
-  }, [select, updateDraft]);
-  const startDirect = useCallback(
-    (botId, projectId) => startDraft({ kind: "direct", members: [botId], ...(projectId && { projectId }) }),
-    [startDraft],
-  );
-  const defaultBotId = homeBot?.id;
+  }, [select, updateDraft, refresh]);
+  async function openBotHome(id) {
+    try { await finishChat(await invoke("botHome", { id })); }
+    catch (err) { setError(errorText(err)); }
+  }
+  // An unsent ordinary draft can change its agent while keeping its text, files and project.
+  const launchProvider = useCallback(async (provider, projectId, { key, replaceDraft } = {}) => {
+    const seq = ++launchSequence.current;
+    const origin = currentPage.current;
+    const current = () => seq === launchSequence.current && origin === currentPage.current;
+    function remember() {
+      setLastAgent(provider);
+      localStorage.setItem(lastAgentKey, provider);
+    }
+    setPreparing(true);
+    setError("");
+    try {
+      if (openAgentMode(provider, latest.current.agentSettings) === "terminal") {
+        const id = await invoke("createLocalAgentTerminal", { provider, projectId });
+        await refresh();
+        if (current()) { remember(); select(id); }
+        return;
+      }
+      let accountId = latest.current.accounts.find(account =>
+        account.provider === provider && account.identity === "native:" + provider && account.status === "ready")?.id;
+      if (!accountId) {
+        accountId = await invoke("agentLaunchAccount", { provider });
+        await refresh();
+      }
+      if (!current()) return;
+      remember();
+      const id = replaceDraft?.id || crypto.randomUUID();
+      const target = key || "draft:" + id;
+      updateDraft(target, { ...replaceDraft, id, kind: "agent", provider, accountId, members: [], projectId });
+      if (!(target === homeKey && origin === "home") && target !== origin)
+        select(target === homeKey ? "home" : target);
+    } catch (err) { if (current()) setError(errorText(err)); }
+    finally { if (seq === launchSequence.current) setPreparing(false); }
+  }, [refresh, select, updateDraft]);
+  const selectAgent = provider => {
+    if (chat?.kind === "agent" && chat.provider === provider) return;
+    return launchProvider(provider, draft?.projectId || chat?.projectId || pickerProjectId,
+      draft?.kind === "agent" ? { key: draftKey, replaceDraft: draft } : page === "home" ? { key: homeKey } : {});
+  };
+  const autoPrepared = useRef(null);
+  useEffect(() => {
+    if (page !== "home" || draft) { autoPrepared.current = null; return; }
+    if (!defaultProvider || preparing || !ready) return;
+    if (openAgentMode(defaultProvider, state.agentSettings) === "terminal" || autoPrepared.current === defaultProvider) return;
+    autoPrepared.current = defaultProvider;
+    void launchProvider(defaultProvider, pickerProjectId, { key: homeKey });
+  }, [page, draft, defaultProvider, preparing, ready, state.agentSettings, pickerProjectId, launchProvider]);
   const newChat = useCallback(projectId => {
-    if (!defaultBotId) {
+    const remembered = draftPages.current[homeKey]?.provider;
+    const provider = installed.agents.some(agent => agent.id === remembered) ? remembered : defaultProvider;
+    if (!provider) {
       select("home");
+      setPickerProjectId(projectId || null);
       return;
     }
     const targetProject = projectId || null;
-    const currentHomeKey = "home:" + defaultBotId;
-    const homeCandidate = draftPages.current[currentHomeKey];
-    if (homeCandidate && hasComposerDraft(currentHomeKey) && (homeCandidate.projectId || null) === targetProject) {
-      setError("");
-      select("home");
-      return;
+    const existing = Object.entries(draftPages.current).find(([key, d]) =>
+      d.kind === "agent" && d.provider === provider && (d.projectId || null) === targetProject &&
+      (key === homeKey || key.startsWith("draft:")));
+    if (existing && openAgentMode(provider, latest.current.agentSettings) === "chat") {
+      select(existing[0] === homeKey ? "home" : existing[0]);
+    } else {
+      void launchProvider(provider, projectId);
     }
-    const existing = Object.entries(draftPages.current)
-      .reverse()
-      .find(([k, d]) => k.startsWith("draft:") && d.kind === "direct" && !d.legacyHome && (d.projectId || null) === targetProject);
-    if (existing) {
-      const [existingKey, existingDraft] = existing;
-      if (existingDraft.members[0] !== defaultBotId) {
-        updateDraft(existingKey, { ...existingDraft, members: [defaultBotId] });
-      }
-      setError("");
-      select(existingKey);
-      return;
-    }
-    startDirect(defaultBotId, projectId);
-  }, [defaultBotId, startDirect, select, updateDraft]);
-  async function finishWizard(botId) {
-    setBusy(true);
-    try {
-      await invoke("finishOnboarding");
-      await refresh();
-      if (botId) startDirect(botId);
-      else select("home");
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  }, [defaultProvider, installed.agents, launchProvider, select]);
   useEffect(() => {
     function key(e) {
-      if (e.defaultPrevented || e.repeat || !ready || !state.onboarded || dialog ||
+      if (e.defaultPrevented || e.repeat || !ready || dialog ||
           document.querySelector('[aria-modal="true"], dialog[open]')) return;
       const binding = shortcutFromEvent(e);
       if (!binding) return;
       if (binding === shortcuts.toggleSidebar && page !== "profile") setCollapsed(value => !value);
       else if (binding === shortcuts.newChat) newChat();
       else if (binding === shortcuts.searchChats) setDialog({ type: "search" });
-      else if (binding === "Mod+F" && settingsPages.includes(page) && (/Mac/i.test(navigator.platform) ? e.metaKey : e.ctrlKey)) {
+      else if (binding === "Mod+F" && isSettingsPage(page) && (/Mac/i.test(navigator.platform) ? e.metaKey : e.ctrlKey)) {
         setCollapsed(false);
         settingsSearch.current?.focus();
         settingsSearch.current?.select();
@@ -383,16 +404,23 @@ export default function App() {
     }
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [ready, state.onboarded, dialog, newChat, shortcuts, page]);
+  }, [ready, dialog, newChat, shortcuts, page]);
   const language = t("zh-CN", "en");
   useEffect(() => {
     if (ready && state.desktopNotificationsSupported)
       invoke("syncNotificationLanguage", { language }).catch(e => setError(errorText(e)));
   }, [ready, language, state.desktopNotificationsSupported]);
-  const wizard = ready && !state.onboarded;
   const chat = state.chats.find((c) => c.id === chatIdForPage(page));
-  const agents = useMemo(() => listSubagents(chat?.id, state.tasks, state.bots, state.accounts),
-    [chat?.id, state.tasks, state.bots, state.accounts]);
+  useEffect(() => {
+    if (!ready) return;
+    const viewed = () => invoke("setViewedChat", { chatId: chat?.id || null }).catch(() => {});
+    viewed();
+    window.addEventListener("focus", viewed);
+    return () => window.removeEventListener("focus", viewed);
+  }, [ready, chat?.id]);
+  const panelMembers = useMemo(() => conversationActors(chat || draft, state), [chat, draft, state.bots, state.accounts]);
+  const agents = useMemo(() => listSubagents(chat?.id, state.tasks, panelMembers, state.accounts),
+    [chat?.id, state.tasks, panelMembers, state.accounts]);
   const nativeAgents = agents.filter(agent => agent.id.startsWith("agy:"));
   const watchNativeAgents = nativeAgents.some(agent => ["pendingInit", "dispatched", "running", "unconfirmed"].includes(agent.status));
   useEffect(() => {
@@ -407,9 +435,7 @@ export default function App() {
     return () => { disposed = true; clearTimeout(timer); };
   }, [chat?.id, nativeAgents.length, watchNativeAgents]);
   useEffect(() => { document.title = chat ? chat.name + " · BoTeam" : "BoTeam"; }, [chat?.name]);
-  const panelMembers = (chat?.members || draft?.members || [])
-    .map(id => state.bots.find(b => b.id === id)).filter(b => b && !b.archived);
-  const workPage = ready && !wizard && Boolean(chat || draft || page === "home");
+  const workPage = ready && Boolean(chat || draft || page === "home");
   const panelKey = chat?.id || draft?.id || "home";
   const panelVisible = Boolean(workPage && panel?.key === panelKey && panel.visible);
   const initialProjectId = chat ? chat.projectId : draft?.projectId;
@@ -419,7 +445,7 @@ export default function App() {
   const invokeDraft = useCallback((method, payload) => invokeWithDraft(draft, method, payload), [draft]);
   // Keep the terminal transport stable when a draft's UUID becomes the saved chat ID.
   const invokePanel = useCallback((method, payload = {}) => {
-    const pending = draftPages.current["draft:" + payload.chatId] || draftPages.current["home:" + payload.botId];
+    const pending = Object.values(draftPages.current).find(d => d.id === payload.chatId);
     return invokeWithDraft(pending?.id === payload.chatId ? pending : null, method, payload);
   }, []);
   async function selectInitialProject(projectId) {
@@ -450,7 +476,7 @@ export default function App() {
     } catch (e) { setError(errorText(e)); }
     finally { setProjectBusy(false); }
   }
-  const firstProject = (chat ? chat.canSelectInitialProject : draft) && {
+  const firstProject = !chat?.homeBotId && !chat?.sideBotId && !chat?.botGroup && (chat ? chat.canSelectInitialProject : draft) && {
     projectId: initialProjectId, onSelect: selectInitialProject, onCreate: createInitialProject, disabled: projectBusy,
   };
   function showPanel(request) {
@@ -468,22 +494,22 @@ export default function App() {
   const draftTitle = draft && !draft.legacyHome && (draft.name || (draft.kind === "group" ? t("新群聊", "New group chat") : panelMembers[0]?.name));
   const channelPage = page === "channels";
   const schedulePage = page === "schedules" || page.startsWith(schedulePrefix);
-  const profilePage = !wizard && page === "profile";
-  const section = profilePage || (!wizard && (settingsPages.includes(page) || chat?.archived)) ? "settings"
-    : !wizard && (channelPage || page.startsWith(channelChatPrefix)) ? "channels" : !wizard && schedulePage ? "schedules" : "home";
+  const profilePage = page === "profile";
+  const section = profilePage || (isSettingsPage(page) || chat?.archived) ? "settings"
+    : (channelPage || page.startsWith(channelChatPrefix)) ? "channels" : schedulePage ? "schedules" : "home";
   const settingsPage = chat?.archived ? "archived" : page;
   useEffect(() => {
-    if (settingsPages.includes(settingsPage)) lastSettingsPage.current = settingsPage;
+    if (isSettingsPage(settingsPage)) lastSettingsPage.current = settingsPage;
   }, [settingsPage]);
   const hasSecondary = !collapsed && !profilePage;
   const history = { back: position > 0, forward: position + 1 < trail.current.length, move };
-  const pageTitle = wizard ? t("初始设置", "Initial setup") : chat?.name || draftTitle || ({
-    bots: t("Bot 管理", "Bots"), accounts: t("账号管理", "CLI accounts"), archived: t("已归档会话", "Archived chats"),
+  const pageTitle = chat?.name || draftTitle || ({
+    bots: t("Bot 管理", "Bots"), archived: t("已归档会话", "Archived chats"),
     schedules: t("定时任务", "Schedules"), channels: t("频道", "Channels"),
   }[page]) || t("新对话", "New chat");
   const shellClasses = [
     "shell",
-    settingsPages.includes(page) && !wizard ? "settings-shell" : "",
+    isSettingsPage(page) ? "settings-shell" : "",
     profilePage ? "profile-shell" : "",
     !hasSecondary ? "sidebar-closed no-secondary-sidebar" : "",
     sidebarWidth != null ? "has-custom-rail" : "",
@@ -500,7 +526,7 @@ export default function App() {
     const vw = typeof window !== "undefined" ? window.innerWidth : 1260;
     const panelRect =
       workPage && panelVisible && !panel?.expanded && vw >= 900
-        ? shellRef.current?.querySelector(".workspace-panel")?.getBoundingClientRect()
+        ? shellRef.current?.querySelector(".workspace-panel:not([hidden])")?.getBoundingClientRect()
         : null;
     const reservedRight = panelRect ? Math.min(panelRect.width, Math.floor(vw * 0.48)) : 0;
     const navWidth = shellRef.current?.querySelector(".workspace-navigation")?.offsetWidth || 0;
@@ -520,7 +546,8 @@ export default function App() {
   };
   return (
     <div ref={shellRef} className={shellClasses} style={shellStyle}>
-      <WorkspaceNavigation section={section} select={select} settingsPage={section === "settings" && !profilePage ? settingsPage : lastSettingsPage.current} disabled={wizard || !ready}/>
+      <WorkspaceNavigation section={section} select={select} settingsPage={section === "settings" && !profilePage ? settingsPage : lastSettingsPage.current}
+        disabled={!ready} accounts={state.accounts} quotas={state.quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}/>
       {hasSecondary && (
         <>
           {section === "home" ? <Sidebar
@@ -529,15 +556,20 @@ export default function App() {
             refresh={refresh}
             onNewChat={newChat}
             dialogOpen={Boolean(dialog)}
-            homeBot={homeBot}
-            onSelectBot={chooseHomeBot}
+            installed={installed}
+            selectedProvider={draft?.provider || chat?.provider || defaultProvider}
+            onSelectAgent={selectAgent}
+            preparing={preparing || composerBusy}
+            openBotHome={openBotHome}
+            openBotSideChat={id => startDraft({kind:"direct",members:[id]})}
+            legacyDrafts={Object.entries(drafts).filter(([key, d]) => d.kind !== "agent" && hasComposerDraft(key))}
             onChatMenu={actions.showMenu}
             onChatAction={actions.act}
             menuChatId={actions.menu?.variant === "context" ? actions.menu.chatId : null}
             page={page}
             select={select}
             open={setDialog}
-            disabled={wizard || !ready}
+            disabled={!ready}
             collapse={() => setCollapsed(true)}
             history={history}
           /> : <aside className={"sidebar " + (section === "settings" ? "context-sidebar" : section === "channels" ? "project-sidebar channel-sidebar" : "project-sidebar schedule-sidebar")} aria-label={t("侧栏", "Sidebar")}>
@@ -545,7 +577,7 @@ export default function App() {
             {section === "channels" && <ChannelNavigation state={state} activeChatId={chat?.id} onOverview={() => select("channels")}
               onOpenChat={openChannelChat} onChatMenu={actions.showMenu}/>}
             {section === "schedules" && <ScheduleNavigation state={state} page={page} select={select}/>}
-            {section === "settings" && <SettingsNavigation page={settingsPage} select={select} searchRef={settingsSearch}/>}
+            {section === "settings" && <SettingsNavigation bots={state.bots} page={settingsPage} select={select} searchRef={settingsSearch}/>}
           </aside>}
           <PaneResizer
             side="left"
@@ -574,10 +606,10 @@ export default function App() {
               onClick={() => setCollapsed(false)}
             />
           )}
-          {!hasSecondary && <div className="window-history"><HistoryButtons history={history} disabled={wizard || !ready}/></div>}
-          {section !== "schedules" && !profilePage && !settingsPages.includes(page) && <div className="window-title">{pageTitle}</div>}
+          {!hasSecondary && <div className="window-history"><HistoryButtons history={history} disabled={!ready}/></div>}
+          {section !== "schedules" && !profilePage && !isSettingsPage(page) && <div className="window-title">{pageTitle}</div>}
           <div className="header-actions">
-            {!wizard && (chat || draft)?.kind === "group" && (
+            {(chat || draft)?.kind === "group" && (
               <button
                 className="header-action"
                 onClick={() => setDialog({ type: chat ? "group" : "draftGroup", id: (chat || draft).id })}
@@ -625,14 +657,6 @@ export default function App() {
               <Spinner size={22} />
             )}
           </div>
-        ) : wizard ? (
-          <Onboarding
-            state={state}
-            invoke={invoke}
-            refresh={refresh}
-            finishWizard={finishWizard}
-            busy={busy}
-          />
         ) : profilePage ? (
           <ProfilePage state={state} invoke={invoke}/>
         ) : channelPage ? (
@@ -641,8 +665,9 @@ export default function App() {
           <SchedulesPage state={state} page={page} invoke={invoke} select={select} refresh={refresh} open={setDialog}/>
         ) : ["general", "appearance", "notifications", "shortcuts"].includes(page) ? (
           <AppSettings key={page} page={page} state={state} invoke={invoke} refresh={refresh}/>
-        ) : ["usage", "integrations-channels", "extensions", "mcp"].includes(page) ? (
-          <IntegrationSettings key={page} page={page} state={state} invoke={invoke} refresh={refresh} open={setDialog} select={select}/>
+        ) : ["integrations-channels", "extensions", "mcp"].includes(page) ? (
+          <IntegrationSettings key={page} page={page} state={state}
+            invoke={invoke} refresh={refresh} open={setDialog} select={select}/>
         ) : ["storage", "backup"].includes(page) ? (
           <DataSettings key={page} page={page} state={state} invoke={invoke} refresh={refresh}/>
         ) : ["permissions", "directories", "worktrees"].includes(page) ? (
@@ -650,21 +675,21 @@ export default function App() {
         ) : page === "archived" ? (
           <ArchivedChats state={state} select={select} action={actions.act}/>
         ) : page === "local-accounts" ? (
-          <LocalAccountSettings open={setDialog}/>
-        ) : page === "accounts" ? (
-          <div className="page-scroll">
-            <AccountList
-              accounts={state.accounts}
-              bots={state.bots}
-              open={setDialog}
-            />
-          </div>
+          <AgentSettings state={state} invoke={invoke} refresh={refresh} onLaunch={launchProvider}/>
+        ) : page.startsWith(botSettingsPrefix) ? (
+          <BotSettings key={page} bot={state.bots.find(b => b.id === page.slice(botSettingsPrefix.length))}
+            state={state} invoke={invoke} refresh={refresh} select={select} onBack={() => select("bots")}
+            onEdit={() => setDialog({type:"bot",id:page.slice(botSettingsPrefix.length)})}
+            onOpenChat={() => openBotHome(page.slice(botSettingsPrefix.length))}/>
         ) : page === "bots" ? (
           <div className="page-scroll">
-            <BotList {...state} open={setDialog} startDirect={startDirect} />
+            <BotList {...state} open={setDialog} startDirect={openBotHome} openSettings={id => select(botSettingsPrefix + id)} />
           </div>
+        ) : chat?.openMode === "terminal" && !chat.archived ? (
+          <AgentTerminal key={chat.id} chatId={chat.id} botId={chat.members[0]} invoke={invoke}/>
         ) : chat ? (
           <Conversation
+            openBotSettings={id => select(botSettingsPrefix + id)}
             onError={setError}
             onForkTurn={(messageId, inNewWorktree = false) =>
               actions.act(inNewWorktree ? "forkWorktree" : "fork", chat, { throughMessageId: messageId })}
@@ -687,10 +712,13 @@ export default function App() {
             draft={draft}
             members={panelMembers}
             firstProject={firstProject}
-            setSelection={page === "home" ? chooseHomeBot : undefined}
+            installed={installed}
+            onBusyChange={setComposerBusy}
+            preparing={preparing}
             state={state}
             invoke={invokeDraft}
-            open={setDialog}
+            launchProvider={selectAgent}
+            manageAgents={() => select("local-accounts")}
             onSent={finishDraft}
             onNewDraft={startDraft}
             sourceControl={sourceControl}
@@ -757,17 +785,7 @@ export default function App() {
         <ProjectActionDialog key={dialog.id + dialog.action} project={dialogProject} action={dialog.action}
           expectedChatIds={dialog.expectedChatIds} invoke={invoke} onDone={finishDialog} onClose={close} />
       )}
-      {dialog?.type === "import" && (
-        <Modal
-          title={t("导入本机账号", "Import local accounts")}
-          subtitle={t("选择原生工具配置，导入已识别的订阅账号。", "Choose a local CLI configuration to import a subscription account.")}
-          onClose={close}
-          wide
-        >
-          <Discovery invoke={invoke} onFinish={finishDialog} onSkip={close} />
-        </Modal>
-      )}
-      {dialog?.type === "login" && (
+      {dialog?.type === "login" && dialogAccount && (
         <LoginDialog
           account={dialogAccount}
           invoke={invoke}
@@ -775,52 +793,36 @@ export default function App() {
           onClose={close}
         />
       )}
-      {dialog?.type === "account" && dialogAccount && (
-        <AccountDialog
-          account={dialogAccount}
-          bots={state.bots}
-          invoke={invoke}
-          onDone={finishDialog}
-          onClose={close}
-          onLogin={() => setDialog({ type: "login", id: dialogAccount.id })}
-        />
-      )}
       {dialog?.type === "bot" && (
         <Modal title={dialogBot ? t("编辑 Bot", "Edit bot") : t("创建 Bot", "Create bot")} onClose={close}>
-          {state.accounts.length ? (
-            <BotForm
-              initial={dialogBot}
-              accounts={state.accounts}
-              invoke={invoke}
-              onDone={finishDialog}
-              onCancel={close}
-              onRemove={
-                dialogBot
-                  ? () => setDialog({ type: "removeBot", id: dialogBot.id })
-                  : undefined
-              }
-            />
-          ) : (
-            <>
-              <div className="plain-note">
-                <UserRound size={18} />
-                {t("先连接一个订阅账号，再为 Bot 选择身份。", "Connect a CLI account to create a bot.")}
-              </div>
-              <div className="form-actions">
-                <Button onClick={close}>{t("取消", "Cancel")}</Button>
-                <Button
-                  variant="primary"
-                  onClick={() => setDialog({ type: "import", returnTo: dialog })}
-                >
-                  {t("导入账号", "Import account")}
-                </Button>
-              </div>
-            </>
-          )}
+          <BotForm key={dialog.id || "create"}
+            agentSettings={state.agentSettings}
+            manageAgents={() => select("local-accounts")}
+            reauthorize={id => setDialog({ type: "login", id, returnTo: dialog })}
+            initial={dialogBot}
+            accounts={state.accounts}
+            invoke={invoke}
+            onDone={async id => {
+              await finishDialog();
+              if (dialogBot || dialog.returnTo) return;
+              if (section === "settings") select(botSettingsPrefix + id);
+              else await openBotHome(id);
+            }}
+            onCancel={close}
+            onRemove={
+              dialogBot
+                ? () => setDialog({ type: "removeBot", id: dialogBot.id })
+                : undefined
+            }
+          />
         </Modal>
       )}
       {dialog?.type === "removeBot" && dialogBot && (
-        <RemoveBot bot={dialogBot} onClose={close} onDone={finishDialog} />
+        <RemoveBot bot={dialogBot} onClose={close} onDone={async () => {
+          await finishDialog();
+          if (page === botSettingsPrefix + dialogBot.id) select("bots");
+          else if ((chat?.homeBotId || chat?.sideBotId) === dialogBot.id) select("home");
+        }} />
       )}
       {(dialog?.type === "chat" || dialog?.type === "group" || dialog?.type === "draftGroup") && (
         <ChatDialog
@@ -852,7 +854,7 @@ function RemoveBot({ bot, onClose, onDone }) {
   return (
     <Modal
       title={t(`移除 ${bot.name}？`, `Remove ${bot.name}?`)}
-      subtitle={t("Bot 将被归档并停止接收新任务，已有聊天记录会保留。", "The bot will be archived and stop receiving tasks. Existing chats will be kept.")}
+      subtitle={t("Bot 将退出群组并解除频道绑定。聊天记录、工作区文件和记忆会保留。", "The bot will leave its groups and disconnect from its channels. Chat history, workspace files and memory will be kept.")}
       onClose={onClose}
     >
       <Notice>{error}</Notice>

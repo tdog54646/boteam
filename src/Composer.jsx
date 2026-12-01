@@ -126,6 +126,7 @@ export function Composer({
   );
   useEffect(() => {
     onBusyChange?.(busy || workingFiles);
+    return () => onBusyChange?.(false);
   }, [busy, workingFiles, onBusyChange]);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -238,7 +239,7 @@ export function Composer({
     activeTasks.length > 0 && !text.trim() && !files.length && !hasCommand;
   const canSend = Boolean(
     (text.trim() || files.length || hasCommand) &&
-      (recipients.length || slash.match) &&
+      (recipients.length || (chat?.replyMode && members.length) || slash.match) &&
       !ambiguous &&
       !editingMention &&
       !checkingDraftPermission &&
@@ -514,7 +515,10 @@ export function Composer({
           if (action === "fork") {
             await onOpenChat(await invoke("forkChat", { chatId: chat.id, botId }));
           } else {
-            onNewDraft({ kind: "direct", members: [botId], projectId: chat?.projectId || firstProject?.projectId });
+            const session = chat || draft;
+            onNewDraft(session.kind === "agent"
+              ? { kind: "agent", provider: session.provider, accountId: session.accountId, members: [], projectId: session.projectId }
+              : { kind: "direct", members: [botId], projectId: session.projectId });
           }
           suppressDraftSave.current = true;
           setComposerDraft(scope, { ...getComposerDraft(scope), text: "" });
@@ -609,7 +613,7 @@ export function Composer({
   }
   function firstMessage(payload) {
     const forMembers = values => Object.fromEntries(
-      Object.entries(values).filter(([botId]) => draft.members.includes(botId)),
+      Object.entries(values).filter(([botId]) => members.some(member => member.id === botId)),
     );
     return invoke("sendDraft", {
       draft, settings: forMembers(settingsByBot), pausedGoals: forMembers(pausedGoals),

@@ -24,6 +24,7 @@ import { antigravityLocationMessage, isAntigravityLocationWarning } from "../des
 import { linkedChatId } from "../desktop/chat-transfer.mjs";
 import { classifyPreviewFile, fileBasename, parseFileReference } from "../desktop/file-preview-rules.mjs";
 import { AttachmentPreview } from "./AttachmentPreview";
+import { conversationActors } from "./conversationActors";
 import { Composer } from "./Composer";
 import { EndResourceCard } from "./FilePreviewView";
 import { MarkdownContent } from "./MarkdownContent";
@@ -1214,11 +1215,14 @@ export function Conversation({
   sourceControl,
   onDraftFiles,
   restoreChat,
+  openBotSettings,
   onError,
   firstProject,
 }) {
   const tr = useLanguage();
-  const { accounts, bots, messages, tasks } = state;
+  const { accounts, messages, tasks } = state;
+  const members = conversationActors(chat, state);
+  const bots = chat.kind === "agent" ? members : state.bots;
   const channel = state.channels?.find(c => c.configured && c.chats?.some(entry => entry.id === chat.id));
   const configureChannel = channel ? () => open({ type: "channelSetup", id: channel.id }) : undefined;
   function chatLink(url, children, key) {
@@ -1237,7 +1241,7 @@ export function Conversation({
     );
   }
   function linkChatText(text) {
-    if (typeof text !== "string" || !text.toLowerCase().includes("boteam://chat/")) return text;
+    if (typeof text !== "string" || !text.toLowerCase().includes("boteam://")) return text;
     return text
       .split(/(boteam:\/\/chat\/[a-f\d-]{36})/gi)
       .map((part, index) => (linkedChatId(part) ? chatLink(part, part, index) : part));
@@ -1245,11 +1249,9 @@ export function Conversation({
 
   const log = useMemo(() => messages.filter((m) => m.chatId === chat.id), [messages, chat.id]);
   const jobs = useMemo(() => tasks.filter((t) => t.chatId === chat.id), [tasks, chat.id]);
-  const members = chat.members
-    .map((id) => bots.find((b) => b.id === id))
-    .filter((b) => b && !b.archived);
   const botName = id => bots.find(bot => bot.id === id)?.name || tr("已归档 Bot", "Archived bot");
   const group = chat.kind === "group";
+  const pausedBot = !group && members.find(member => member.paused);
   const quoteControl = useRef(null);
   const publicMessages = useMemo(
     () => new Map(group ? log.filter((m) => m.publishSeq > 0).map((m) => [m.id, m]) : []),
@@ -1510,6 +1512,11 @@ export function Conversation({
         <div className="archived-composer">
           <span>{tr("此聊天已归档", "This chat is archived")}</span>
           <Button onClick={restoreChat}>{tr("恢复聊天", "Restore chat")}</Button>
+        </div>
+      ) : pausedBot ? (
+        <div className="archived-composer">
+          <span>{tr("此 Bot 已暂停", "This bot is paused")}</span>
+          <Button onClick={() => openBotSettings(pausedBot.id)}>{tr("Bot 设置", "Bot settings")}</Button>
         </div>
       ) : (
         <Composer

@@ -1,20 +1,17 @@
 import React, { useRef, useState } from "react";
 import {
-  Archive, ArrowUpRight, Bell, Blocks, Bot, Cable, DatabaseBackup, FolderTree, Gauge, GitBranch,
-  HardDrive, MessagesSquare, Search, Settings, ShieldCheck, Sun, WalletCards, ScanLine, X,
+  Archive, ArrowUpRight, Bell, Blocks, Bot, Cable, DatabaseBackup, FolderTree, GitBranch,
+  HardDrive, MessagesSquare, Search, Settings, ShieldCheck, Sun, X,
 } from "lucide-react";
 import { ShortcutSymbol } from "./ui";
 import { usePreferences } from "./preferences";
 import { ProfileAvatar } from "./ProfileAvatar";
+import { BotAvatar } from "./BotAvatar";
 
 const groups = [
-  { title: ["Bot 管理", "Bots"], items: [
-    ["bots", Bot, "我的 Bot", "My bots", "我的 Bot 名称 绑定订阅账号 创建 编辑 移除 默认模型 思考强度 推理强度 私聊 工作目录 name model reasoning effort bot directory"],
-  ] },
-  { title: ["账号管理", "Accounts"], items: [
-    ["accounts", WalletCards, "订阅账号", "Subscription accounts", "订阅账号 添加 搜索 账号维护 备注 状态 绑定 Bot 重新授权 移除 CLI 登录 sign in subscription reauthorize"],
-    ["local-accounts", ScanLine, "本机配置", "Local configurations", "检测 导入本机账号 订阅账号来源 授权 原生 CLI 登录 Codex Claude Code Antigravity import local accounts scan profiles"],
-    ["usage", Gauge, "使用情况", "Usage", "套餐 订阅额度 剩余额度 模型限额 重置时间 多账号 quota limits subscription plan reset"],
+  { title: ["AI 能力", "AI capabilities"], items: [
+    ["local-accounts", Bot, "代理", "Agents", "智能体 打开方式 聊天 终端 权限 请求批准 替我批准 完全访问 已安装 默认 本机配置 检测 更新 原生 CLI 登录 chat terminal agent permissions local configurations scan profiles"],
+    ["bots", Bot, "我的 Bot", "My bots", "我的 Bot 名称 本机智能体 创建 编辑 移除 默认模型 思考强度 推理强度 私聊 工作目录 name model reasoning effort bot directory"],
   ] },
   { title: ["应用", "App"], items: [
     ["general", Settings, "常规", "General", "界面语言 简体中文 英文 英语 English language"],
@@ -40,7 +37,7 @@ const groups = [
 ];
 export const settingsPages = groups.flatMap(group => group.items.map(([id]) => id));
 
-export function SettingsNavigation({ page, select, searchRef }) {
+export function SettingsNavigation({ page, select, searchRef, bots = [] }) {
   const { t, profile } = usePreferences();
   const [query, setQuery] = useState("");
   const results = useRef(null);
@@ -48,7 +45,9 @@ export function SettingsNavigation({ page, select, searchRef }) {
   const profileGroup = { title: ["个人资料", "Profile"], items: [
     ["profile", ProfileAvatar, profile.displayName, profile.displayName, `${profile.username} 头像 用户名 Token 活动 统计 avatar username activity stats`],
   ] };
-  const filtered = [profileGroup, ...groups].map(({title, items}) => ({
+  const botGroup = { title: ["Bots", "Bots"], items: bots.filter(bot => !bot.archived).map(bot =>
+    ["bot-settings:" + bot.id, Bot, bot.name, bot.name, "设置 灵魂 记忆 权限 巡视 settings soul memory permissions schedule", bot]) };
+  const filtered = [profileGroup, ...groups, botGroup].map(({title, items}) => ({
     title,
     items: items.filter(([, , zh, en, keywords]) => {
       const label = [...title, zh, en, keywords].join(" ").toLocaleLowerCase();
@@ -100,9 +99,9 @@ export function SettingsNavigation({ page, select, searchRef }) {
     <div ref={results} className="settings-categories" onKeyDown={navigateResult}>
       {filtered.map(({title, items}) => <div key={title[1]} role="group" aria-label={t(...title)} className="settings-category">
         <p aria-hidden="true">{t(...title)}</p>
-        {items.map(([id, Icon, zh, en]) => <button key={id} type="button" className="rail-row"
+        {items.map(([id, Icon, zh, en, , bot]) => <button key={id} type="button" className="rail-row"
           aria-current={page === id ? "page" : undefined} onClick={() => openResult(id)}>
-          <Icon size={16} aria-hidden="true"/><span>{t(zh, en)}</span>
+          {bot ? <BotAvatar bot={bot} size={18}/> : <Icon size={16} aria-hidden="true"/>}<span>{t(zh, en)}</span>
           {id === "profile" && <ArrowUpRight className="profile-link-arrow" size={14} aria-hidden="true"/>}
         </button>)}
       </div>)}

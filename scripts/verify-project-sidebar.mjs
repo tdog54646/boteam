@@ -2,13 +2,16 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { _electron as electron, expect } from '@playwright/test'
 import { Workspace } from '../desktop/workspace.mjs'
+import { agentCatalog } from '../desktop/agent-catalog.mjs'
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-project-sidebar-')))
 const profile = join(root, 'profile')
+const home = join(root,'home'), bin = join(home,'.local','bin')
+const providers = ['grok','opencode']
 const core = join(root, 'core')
 const docs = join(root, 'docs')
 const reports = join(root, 'reports')
@@ -27,6 +30,8 @@ async function launch() {
   app = await electron.launch({
     ...(executable && { executablePath: resolve(executable) }),
     args: [...(executable ? [] : ['.']), '--user-data-dir=' + profile],
+    env: {HOME:home,USERPROFILE:home,PATH:[bin,'/usr/bin','/bin'].join(delimiter),
+      ...Object.fromEntries(['LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','TMPDIR','SystemRoot'].filter(k => process.env[k]).map(k => [k,process.env[k]]))},
   })
   assert.equal(await realpath(await app.evaluate(({ app }) => app.getPath('userData'))), profile)
   const page = await app.firstWindow()
@@ -44,12 +49,30 @@ async function launch() {
   return page
 }
 async function seed() {
-  await Promise.all([mkdir(core), mkdir(docs), mkdir(reports), mkdir(handoff)])
+  await Promise.all([mkdir(core), mkdir(docs), mkdir(reports), mkdir(handoff),mkdir(bin,{recursive:true})])
+  const fixture = `#!${process.execPath}
+const readline = require('node:readline'), {randomUUID} = require('node:crypto');
+const interactive = !process.argv.slice(2).some(a=>['stdio','acp'].includes(a));
+if (interactive) console.log('Fixture TUI pid=' + process.pid);
+readline.createInterface({input:process.stdin}).on('line',line => {
+  if (interactive) return console.log('fixture echo: ' + line);
+  const m = JSON.parse(line),reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));
+  if (m.method==='initialize') reply({protocolVersion:1,agentCapabilities:{loadSession:true}});
+  if (m.method==='session/new'||m.method==='session/load') reply({sessionId:m.params.sessionId || randomUUID()});
+  if (m.method==='session/prompt') {
+    console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:m.params.sessionId,
+      update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'项目验收回复'}}}}));
+    reply({stopReason:'end_turn'});
+  }
+});`
+  for (const provider of providers) await writeFile(join(bin,provider),fixture,{mode:0o700})
   await writeFile(join(docs, 'keep.md'), 'fixture on disk')
   const workspace = new Workspace({ root: profile, adapters: {} })
   try {
+    for (const agent of agentCatalog) if (!providers.includes(agent.id)) await workspace.handle('setAgentSettings',{provider:agent.id,enabled:false})
+    await workspace.handle('setAgentSettings',{defaultAgent:'grok',permission:'ask'})
     workspace.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
-      'fixture', 'claude', 'fixture', JSON.stringify({ status: 'blocked' }))
+      'fixture', 'opencode', 'native:opencode', JSON.stringify({ status:'ready',managed:false,source:home,bin:join(bin,'opencode') }))
     const bot = await workspace.handle('createBot', { accountId: 'fixture', name: botName, cwd: core })
     await workspace.handle('createBot', { accountId: 'fixture', name: reviewerName, cwd: docs })
     await workspace.handle('createChat', { kind: 'direct', members: [bot] })
@@ -84,7 +107,7 @@ try {
   const detail = () => dialog(projectName + ' 项目详情')
   const editor = () => dialog('编辑项目')
   const creation = dialog('新建对话')
-  const groupCreation = dialog('新建群聊')
+  const groupCreation = dialog('新建 Bot 群组')
   const finder = process.platform === 'darwin' ? '在 Finder 中显示' : '在文件管理器中显示'
   const modifier = process.platform === 'darwin' ? 'Meta' : 'Control'
   async function openProjectCreation() {
@@ -112,16 +135,17 @@ try {
     await expect(groupCreation).toHaveCount(0)
     await expect(page.getByRole('heading', { name: `你想让我们在 ${projectName} 中构建什么？`, exact: true })).toBeVisible()
     await expect(projectChip).toHaveAccessibleDescription(projectName)
-    await expect(button('新建群聊')).toBeVisible()
+    await expect(button('新建群聊')).toHaveCount(0)
   }
   async function openGroupCreationModal() {
-    await button('新建群聊').click()
+    await button('添加 Bot 或群组').click()
+    await item(menu('添加 Bot 或群组'),'新建群组').click()
     await expect(groupCreation).toBeVisible()
     await expect(groupCreation.getByRole('heading', { name: '选择群成员', exact: true })).toBeVisible()
     await expect(groupCreation.getByRole('button', { name: '私聊', exact: true })).toHaveCount(0)
     await expect(groupCreation.getByRole('button', { name: '群聊', exact: true })).toHaveCount(0)
     await expect(groupCreation.getByRole('combobox', { name: '项目', exact: true })).toHaveCount(0)
-    await expect(groupCreation.getByRole('textbox', { name: '群聊名称' })).toHaveCount(0)
+    await expect(groupCreation.getByRole('textbox', { name: '群聊名称' })).toBeVisible()
     await expect(groupCreation.getByRole('combobox', { name: '工作目录' })).toHaveCount(0)
   }
   async function cancelProjectCreation() {
@@ -270,23 +294,19 @@ try {
   const [primaryBot, reviewer] = (await snapshot(page)).bots
   assert.equal(primaryBot.name, botName)
   assert.equal(reviewer.name, reviewerName)
-  const botSelector = button('选择默认 Bot')
-  const botMenu = menu('选择默认 Bot')
+  const agentSelector = button('选择会话智能体')
+  const agentMenu = menu('选择会话智能体')
+  const currentAgent = name => agentMenu.getByRole('menuitemradio',{name,exact:true})
   const originalChat = projectRow().locator(`[data-chat-id="${original.id}"] .thread-row`)
   await originalChat.click()
   await expect(page.locator('.window-title')).toHaveText(botName)
-  await botSelector.click()
-  const currentBot = name => botMenu.getByRole('menuitemradio', { name, exact: true })
-  await expect(currentBot(botName)).toHaveAttribute('aria-checked', 'true')
-  await expect(currentBot(reviewerName)).toHaveAttribute('aria-checked', 'false')
-  await currentBot(reviewerName).click()
-  await expect(botMenu).toHaveCount(0)
-  await expect(botSelector).toContainText(reviewerName)
-  await expect(originalChat).toHaveAttribute('aria-current', 'page')
-  await botSelector.click()
-  await expect(currentBot(reviewerName)).toHaveAttribute('aria-checked', 'true')
+  await agentSelector.click()
+  await expect(currentAgent('Grok')).toHaveAttribute('aria-checked','true')
+  await expect(currentAgent('OpenCode')).toHaveAttribute('aria-checked','false')
+  await expect(currentAgent(botName)).toHaveCount(0)
   await page.keyboard.press('Escape')
-  assert.equal((await snapshot(page)).chats.length, 1)
+  await expect(originalChat).toHaveAttribute('aria-current','page')
+  assert.equal((await snapshot(page)).chats.length,1)
 
   const beforeHomeDraft = await snapshot(page)
   await button('切换工作台').click()
@@ -294,6 +314,11 @@ try {
   const homeRequest = '请总结本周的发布记录。'
   await expect(draft).toBeVisible()
   await draft.fill(homeRequest)
+  await agentSelector.click()
+  await currentAgent('OpenCode').click()
+  await expect(agentSelector).toContainText('OpenCode')
+  await expect(draft).toHaveValue(homeRequest)
+  assert.equal((await snapshot(page)).bots.length,2)
   await button('添加文件或内容').click()
   await dialog('添加文件或内容').getByRole('menuitem', { name: /^添加文本/ }).click()
   await dialog('添加文本').getByRole('textbox', { name: '文本内容' }).fill('发布检查清单')
@@ -329,7 +354,7 @@ try {
   assert.deepEqual(homeMessage.attachments.map(file => file.name), ['添加的文本.txt'])
   const homeChat = await sentChat(beforeHomeDraft, homeRequest)
   assert.equal(homeChat.id, homeMessage.chatId)
-  assert.deepEqual(homeChat.members, [reviewer.id])
+  assert.deepEqual([homeChat.kind,homeChat.provider,homeChat.members],['agent','opencode',[]])
   await checkBinding(homeChat.id, reportsProject.id, [reports])
   await assertFirstProjectLocked(homeChat.id, reportsProject.id)
 
@@ -342,7 +367,7 @@ try {
   for (const [index, activate] of newChatActions.entries()) {
     await originalChat.click()
     await expect(originalChat).toHaveAttribute('aria-current', 'page')
-    await expect(botSelector).toContainText(reviewerName)
+    await expect(agentSelector).toContainText('Grok')
     if (index === 0) {
       await draft.fill('原会话未发草稿')
     } else {
@@ -368,8 +393,8 @@ try {
     await button('发送消息').evaluate(control => { control.click(); control.click() })
     await expect(page.locator('.window-title')).toContainText('整理本地草稿')
     const chat = await sentChat(before, '请整理本地草稿。')
-    assert.equal(chat.kind, 'direct')
-    assert.deepEqual(chat.members, [reviewer.id])
+    assert.equal(chat.kind,'agent')
+    assert.deepEqual(chat.members,[])
     assert.equal(chat.projectId, null)
     await expect(recently().locator(`[data-chat-id="${chat.id}"] .thread-row`)).toHaveAttribute('aria-current', 'page')
     globalChats.push(chat.id)
@@ -383,7 +408,7 @@ try {
 
   const beforeDirectDraft = await snapshot(page)
   await openProjectCreation()
-  // Project new-chat reuses the Home draft view directly with the current default Bot (reviewerName) and projectName selected.
+  // Opening an ordinary project draft leaves the persistent Bot records alone.
   await assertProjectDraftView()
   await assertDraftOnly(beforeDirectDraft)
   await draft.fill(firstPrompt)
@@ -405,7 +430,8 @@ try {
   const created = await sentChat(beforeDirectDraft, firstPrompt)
   assert.ok(created?.name.includes('发布脚本'))
   await assertFirstProjectLocked(created.id, project.id)
-  assert.deepEqual(created.members, [reviewer.id])
+  assert.equal(created.kind,'agent')
+  assert.deepEqual(created.members,[])
   await checkBinding(created.id, project.id, [core])
   await page.getByRole('button', { name: '更多聊天操作' }).click()
   await page.getByRole('menuitem', { name: '重命名', exact: true }).click()
@@ -423,37 +449,36 @@ try {
   const beforeGroupDraft = await snapshot(page)
   await openProjectCreation()
   await assertProjectDraftView()
-  await openGroupCreationModal()
-  for (const name of [botName, reviewerName]) {
-    const member = groupCreation.getByRole('button', { name: new RegExp(name) })
-    if (await member.getAttribute('aria-pressed') !== 'true') await member.click()
-  }
-  await groupCreation.getByRole('button', { name: '创建群聊' }).click()
-  await expect(groupCreation).toHaveCount(0)
-  await expect(projectChip).toHaveAccessibleDescription(projectName)
-  await assertDraftOnly(beforeGroupDraft)
-  const groupRequest = '@' + botName + ' 帮我整理部署记录。'
-  await draft.fill(groupRequest)
+  // Project choice and the first send belong to ordinary agents; explicit Bot groups
+  // use their own directories and live in the Bots section.
   await chooseFirstProject(reportsName, '周报')
-  await expect(projectChip).toHaveAccessibleDescription(reportsName)
   await clearFirstProject(reportsName)
-  await expect(projectChip).toHaveAccessibleDescription('不在项目中工作')
   await createFirstProject(handoffName)
   const handoffProject = (await snapshot(page)).projects.find(p => p.name === handoffName)
-  assert.deepEqual(handoffProject.folders, [handoff])
+  assert.deepEqual(handoffProject.folders,[handoff])
   await expect(projectChip).toHaveAccessibleDescription(handoffName)
-  await chooseFirstProject(projectName, '发布')
-  await expect(draft).toHaveValue(groupRequest)
   await assertDraftOnly(beforeGroupDraft)
+  await openGroupCreationModal()
+  const groupName = '部署协作组'
+  await groupCreation.getByRole('textbox',{name:'群聊名称'}).fill(groupName)
+  for (const name of [botName,reviewerName]) await groupCreation.getByText(name,{exact:true}).click()
+  await groupCreation.getByRole('button',{name:'创建群聊'}).click()
+  await expect(groupCreation).toHaveCount(0)
+  await expect(region('Bots').getByRole('button',{name:groupName,exact:true})).toBeVisible()
+  await expect(projectChip).toHaveCount(0)
+  const groupRequest = '@' + botName + ' 帮我整理部署记录。'
+  await draft.fill(groupRequest)
   await button('发送消息').click()
-  await expect(page.locator('.window-title')).toContainText('整理部署记录')
-  const projectChats = (await snapshot(page)).chats.filter(c => c.projectId === project.id)
-  const group = await sentChat(beforeGroupDraft, groupRequest)
-  assert.equal(group.kind, 'group')
-  assert.deepEqual([...group.members].sort(), [primaryBot.id, reviewer.id].sort())
-  await assertFirstProjectLocked(group.id, project.id)
-  await checkBinding(group.id, project.id, [core])
-  assert.ok(projectChats.some(c => c.kind === 'direct' && c.name === '我的发布计划'))
+  await expect(page.getByText('项目验收回复',{exact:true})).toBeVisible()
+  const groups = (await snapshot(page)).chats
+  const group = groups.find(c => c.name===groupName)
+  assert.equal(group.kind,'group')
+  assert.equal(group.projectId,null)
+  assert.deepEqual([...group.members].sort(),[primaryBot.id,reviewer.id].sort())
+  assert.deepEqual((await foldersOf(group.id)).map(r=>r.directory).sort(),[primaryBot.homePath,reviewer.homePath].sort())
+  assert.equal((await snapshot(page)).bots.length,2)
+  const projectChats = groups.filter(c => c.projectId === project.id)
+  assert.ok(projectChats.some(c => c.kind === 'agent' && c.name === '我的发布计划'))
 
   await button('搜索对话').click()
   const search = page.getByRole('dialog', { name: '搜索对话' })
@@ -488,6 +513,8 @@ try {
   await archive.getByRole('button', { name: '归档', exact: true }).click()
   await expect.poll(async () => (await snapshot(page)).chats.filter(c => c.archived).map(c => c.id).sort())
     .toEqual(projectChats.map(c => c.id).sort())
+  // An archived conversation can stay open with its Settings sidebar.
+  await button('首页').click()
   await expect(projectRow()).toBeVisible()
   await expect(region('已归档')).toHaveCount(0)
   await button('设置').click()
@@ -509,12 +536,33 @@ try {
   assert.deepEqual(after.projects.map(p => p.id).sort(), [reportsProject.id, handoffProject.id].sort())
   assert.ok(after.chats.filter(c => c.id !== homeChat.id).every(c => c.projectId == null))
   assert.equal(after.chats.find(c => c.id === homeChat.id).projectId, reportsProject.id)
-  assert.equal(after.chats.length, projectChats.length + globalChats.length + 1)
-  assert.deepEqual(after.chats.filter(c => !c.archived).map(c => c.id).sort(), [...globalChats, homeChat.id].sort())
+  assert.equal(after.chats.length, projectChats.length + globalChats.length + 2)
+  assert.deepEqual(after.chats.filter(c => !c.archived).map(c => c.id).sort(), [...globalChats, homeChat.id, group.id].sort())
   assert.ok(after.chats.some(c => c.id === created.id && c.name === '我的发布计划'))
   assert.equal(await readFile(join(docs, 'keep.md'), 'utf8'), 'fixture on disk')
+  await page.evaluate(() => window.boteam.invoke('setAgentSettings',{provider:'grok',openMode:'terminal'}))
+  await button('选择会话智能体').click()
+  await menu('选择会话智能体').getByRole('menuitemradio',{name:'Grok',exact:true}).click()
+  await expect(page.locator('.agent-cli-session')).toBeVisible()
+  const tui = (await snapshot(page)).chats.find(c=>c.openMode==='terminal')
+  assert.deepEqual([tui.kind,tui.provider,tui.members],['agent','grok',[]])
+  const command = (method,p={}) => page.evaluate(([m,args])=>window.boteam.invoke(m,args),[method,{chatId:tui.id,...p}])
+  const terminal = await command('panelAgentStart',{botId:tui.actorId})
+  await command('panelTerminalInput',{id:terminal.id,input:'retained handle\r'})
+  await expect.poll(async ()=>(await command('panelTerminalRead',{id:terminal.id})).output).toContain('fixture echo: retained handle')
+  await button('新建对话').click()
+  await page.locator(`[data-chat-id="${tui.id}"] .thread-row`).click()
+  assert.equal((await command('panelAgentStart')).id,terminal.id)
+  await app.close()
+  page = await launch()
+  await expect(page.locator('.agent-cli-session')).toBeVisible()
+  const restarted = await command('panelAgentStart')
+  assert.notEqual(restarted.id,terminal.id)
+  await assert.rejects(command('panelTerminalRead',{id:terminal.id}))
+  await expect.poll(async ()=>(await command('panelTerminalRead',{id:restarted.id})).output).toContain('Fixture TUI pid=')
+  assert.equal((await snapshot(page)).bots.length,2)
   assert.deepEqual(rendererErrors, [])
-  console.log('项目侧栏验收通过。已验证详情卡、项目菜单、主目录、置顶与分区、归档和移除、侧栏切换 Bot、全局新建、首页和私群聊天首轮的项目选择与创建、草稿、工作目录、发送锁定、命名与重启。')
+  console.log('项目侧栏验收通过。已验证详情卡、项目菜单、主目录、置顶与分区、归档和移除、侧栏切换智能体、全局新建、普通聊天首发和独立 Bot 群组工作目录、项目选择与创建、草稿、工作目录、发送锁定、命名，以及原生终端重连和重启。')
 } finally {
   try { await app?.close() } finally {
     database?.close()

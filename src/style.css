@@ -886,6 +886,7 @@ body.is-resizing-pane webview {
   letter-spacing: -0.045em;
   margin-bottom: 24px;
 }
+.home-agent-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 12px; }
 .home-description {
   font-size: 14px;
   line-height: 20px;
