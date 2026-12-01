@@ -27,7 +27,7 @@ function AgentPicker({ installed, launch, manage, preparing }) {
 }
 
 export function Home({ state, invoke, draft, members, firstProject, installed, onBusyChange, preparing,
-  onSent, onNewDraft, sourceControl, onDraftFiles, launchProvider, manageAgents }) {
+  onSent, onNewDraft, sourceControl, onDraftFiles, launchProvider, manageAgents, openBotSettings }) {
   const t = useLanguage();
   const project = state.projects.find(p => p.id === firstProject?.projectId);
   const bot = members[0];
@@ -37,6 +37,7 @@ export function Home({ state, invoke, draft, members, firstProject, installed, o
   if (group) heading = draft.name || t("新群聊", "New group chat");
   else if (draft) {
     if (!bot) heading = t("此 Bot 已归档", "This bot is archived");
+    else if (draft.sideBotId) heading = bot.name;
     else if (project) heading = t(`你想让我们在 ${project.name} 中构建什么？`, `What should we build in ${project.name}?`);
     else heading = t("有什么需要帮忙？", "What can we help you with?");
   }
@@ -49,7 +50,12 @@ export function Home({ state, invoke, draft, members, firstProject, installed, o
             : <BotMessageSquare className="home-mark" size={47} strokeWidth={1.35} aria-hidden="true"/>}
           <h1>{heading}</h1>
         </div>
-        {draft ? (
+        {draft?.sideBotId && bot?.paused ? (
+          <div className="archived-composer">
+            <span>{t("此 Bot 已暂停", "This bot is paused")}</span>
+            <Button onClick={() => openBotSettings(bot.id)}>{t("Bot 设置", "Bot settings")}</Button>
+          </div>
+        ) : draft ? (
           <Composer
             key={draft.legacyHome ? "home:" + draft.members[0] : draft.id}
             state={state}

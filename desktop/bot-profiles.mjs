@@ -184,15 +184,12 @@ export class BotProfiles {
       return chatId
     })
   }
-  sideChat(id) {
+  insertSideChat(chatId,id) {
     this.workspace.chatBot(id)
     botFiles(this.workspace.root,id)
-    return this.db.transaction(() => {
-      const chatId = randomUUID()
-      this.workspace.insertChat(chatId,{kind:'direct',members:[id]})
-      this.db.run('INSERT INTO bot_side_chats(chatId,botId) VALUES(?,?)',chatId,id)
-      return chatId
-    })
+    this.workspace.insertChat(chatId,{kind:'direct',members:[id],projectId:null})
+    this.db.run('INSERT INTO bot_side_chats(chatId,botId) VALUES(?,?)',chatId,id)
+    return chatId
   }
   ownedDirectory(chatId,botId) {
     return this.db.get('SELECT 1 FROM bot_profiles WHERE botId=? AND homeChatId=?',botId,chatId) ||
@@ -287,7 +284,7 @@ export class BotProfiles {
     let value
     switch (method) {
       case 'botHome': value = this.openHome(p.id); break
-      case 'botSideChat': value = this.sideChat(p.id); break
+      case 'botSideChat': value = this.db.transaction(()=>this.insertSideChat(randomUUID(),p.id)); break
       case 'botFiles': this.row(p.id); return botFiles(this.workspace.root,p.id)
       case 'botSaveFiles': this.row(p.id); value = saveBotFiles(this.workspace.root,p.id,p); break
       case 'botConfigure': value = this.configure(p); break

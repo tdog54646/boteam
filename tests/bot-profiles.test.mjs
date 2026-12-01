@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -304,6 +305,42 @@ test('owner side chats and group members use the right Bot memory, folder and na
   await w.close()
   const reopened = new Workspace({root,adapters:w.adapters})
   try { assert.equal(reopened.snapshot().chats.find(c=>c.id===side).sideBotId,a) } finally { await reopened.close() }
+})
+
+test('a Bot side draft previews its workspace and commits its owner only with the first message',async t=>{
+  const {workspace:w,create,calls} = await fixture(t)
+  const id = await create('Cedar'), other = await create('Birch')
+  const externalFolder = await realpath(await mkdtemp(join(tmpdir(),'boteam-project-')))
+  t.after(()=>rm(externalFolder,{recursive:true,force:true}))
+  await w.handle('editBot',{id,cwd:externalFolder})
+  const files = await w.handle('botFiles',{id})
+  await w.handle('botSaveFiles',{id,revision:files.revision,memory:'Cedar-only memory'})
+  const home = await w.handle('botHome',{id})
+  const draft = {id:randomUUID(),kind:'direct',sideBotId:id,members:[id]}
+  const payload = {draft,recipients:[id],text:'first message',settings:{[id]:{permission:'full'}}}
+  const send = changes => w.handle('sendDraft',{...payload,...changes})
+  assert.equal(w.nativeContext({draft,botId:id}).cwd,files.homePath)
+  assert.equal(await w.panel.directory({draft,botId:id}),await realpath(files.homePath))
+  await assert.rejects(send({draft:{...draft,sideBotId:other}}),/草稿/)
+  await assert.rejects(send({draft:{...draft,kind:'group',members:[id,other]}}),/草稿/)
+  await assert.rejects(send({draft:{...draft,projectId:'other-project'}}),/草稿/)
+  await assert.rejects(send({text:''}),/内容/)
+  assert.deepEqual(w.snapshot().chats.map(chat=>chat.id),[home])
+  assert.equal(w.db.get('SELECT count(*) n FROM bot_side_chats').n,0)
+  const [first,retried] = await Promise.all([send(),send()])
+  assert.equal(first.chatId,draft.id)
+  assert.deepEqual(first,retried)
+  await Promise.all(w.lanes.values())
+  const side = w.snapshot().chats.find(chat=>chat.id===draft.id)
+  assert.equal(side.sideBotId,id)
+  assert.deepEqual(side.members,[id])
+  await w.handle('createProject',{folders:[externalFolder]})
+  assert.equal(w.snapshot().chats.find(chat=>chat.id===draft.id).projectId,null)
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].cwd,files.homePath)
+  assert.equal(calls[0].permission,'full')
+  assert.match(calls[0].prompt,/Cedar-only memory/)
+  assert.equal(await w.handle('botHome',{id}),home)
 })
 
 test('a backup restored to another data root preserves Bot homes, side chats, group routing and files',async t=>{

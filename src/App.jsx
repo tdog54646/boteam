@@ -305,27 +305,30 @@ export default function App() {
       visit(chatId);
     }
   }
-  const startDraft = useCallback(async spec => {
+  const startDraft = useCallback(spec => {
     if (spec.kind === "direct" && spec.members?.length === 1) {
-      try {
-        const id = await invoke("botSideChat", { id: spec.members[0] });
-        await refresh();
-        select(id);
-      } catch (err) { setError(errorText(err)); }
-      return;
+      const [botId] = spec.members;
+      const existing = Object.entries(draftPages.current).find(([, d]) =>
+        d.sideBotId === botId && !latest.current.chats.some(chat => chat.id === d.id));
+      if (existing) {
+        select(existing[0]);
+        return;
+      }
+      spec = { kind: "direct", members: [botId], sideBotId: botId };
     }
     const id = crypto.randomUUID();
     const key = "draft:" + id;
     updateDraft(key, { ...spec, id });
     setError("");
     select(key);
-  }, [select, updateDraft, refresh]);
+  }, [select, updateDraft]);
   async function openBotHome(id, tab = "home") {
     const request = ++botNavigation.current;
     const selected = latest.current.chats.find(c => c.id === chatIdForPage(currentPage.current));
-    const editInPlace = tab === "settings" && !selected?.archived && (selected?.homeBotId === id || selected?.sideBotId === id);
+    const currentSession = selected || draftPages.current[currentPage.current];
+    const editInPlace = tab === "settings" && !selected?.archived && (currentSession?.homeBotId === id || currentSession?.sideBotId === id);
     try {
-      const chatId = editInPlace ? selected.id : await invoke("botHome", { id });
+      const chatId = editInPlace ? currentSession.id : await invoke("botHome", { id });
       if (!editInPlace) await refresh();
       if (request !== botNavigation.current) return;
       if (!editInPlace) select(chatId);
@@ -455,7 +458,7 @@ export default function App() {
   useEffect(() => { document.title = chat ? chat.name + " · BoTeam" : "BoTeam"; }, [chat?.name]);
   const workPage = ready && Boolean(chat || draft || page === "home");
   const panelKey = chat?.id || draft?.id || "home";
-  const chatBotId = chat?.homeBotId || chat?.sideBotId;
+  const chatBotId = chat?.homeBotId || chat?.sideBotId || draft?.sideBotId;
   const chatBot = state.bots.find(bot => bot.id === chatBotId && !bot.archived && !chat?.archived);
   const inspectorBot = workPage && panel?.kind === "bot" && (panel.key === panelKey || panel.botId === chatBot?.id)
     ? state.bots.find(bot => bot.id === panel.botId && !bot.archived) : null;
@@ -499,7 +502,7 @@ export default function App() {
     } catch (e) { setError(errorText(e)); }
     finally { setProjectBusy(false); }
   }
-  const firstProject = !chat?.homeBotId && !chat?.sideBotId && !chat?.botGroup && (chat ? chat.canSelectInitialProject : draft) && {
+  const firstProject = !chatBotId && !chat?.botGroup && (chat ? chat.canSelectInitialProject : draft) && {
     projectId: initialProjectId, onSelect: selectInitialProject, onCreate: createInitialProject, disabled: projectBusy,
   };
   function showPanel(request, key = panelKey) {
@@ -599,7 +602,8 @@ export default function App() {
             openBotHome={openBotHome}
             onBotSettings={id => openBotHome(id, "settings")}
             openBotSideChat={id => startDraft({kind:"direct",members:[id]})}
-            legacyDrafts={Object.entries(drafts).filter(([key, d]) => d.kind !== "agent" && hasComposerDraft(key))}
+            draftingBotId={draft?.sideBotId}
+            legacyDrafts={Object.entries(drafts).filter(([key, d]) => d.kind !== "agent" && !d.sideBotId && hasComposerDraft(key))}
             onChatMenu={actions.showMenu}
             onChatAction={actions.act}
             menuChatId={actions.menu?.variant === "context" ? actions.menu.chatId : null}
@@ -754,6 +758,7 @@ export default function App() {
             invoke={invokeDraft}
             launchProvider={selectAgent}
             manageAgents={() => select("local-accounts")}
+            openBotSettings={id => openBotHome(id, "settings")}
             onSent={finishDraft}
             onNewDraft={startDraft}
             sourceControl={sourceControl}

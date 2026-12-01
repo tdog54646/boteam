@@ -65,8 +65,13 @@ function required(value, max = 120) {
   return redact(value.trim())
 }
 const draftIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
-function requireDraftId(draft) {
+function validateDraft(draft) {
   if (typeof draft?.id !== 'string' || !draftIdPattern.test(draft.id)) throw new Error('无效的会话草稿。')
+  if (draft.sideBotId !== undefined && (
+    typeof draft.sideBotId !== 'string' || !draft.sideBotId || draft.kind !== 'direct' ||
+    !Array.isArray(draft.members) || draft.members.length !== 1 || draft.members[0] !== draft.sideBotId ||
+    draft.projectId != null || draft.folder != null || draft.legacyHome || draft.terminal
+  )) throw new Error('Bot 聊天草稿必须使用该 Bot 的工作区和成员。')
 }
 function slashName(name) {
   if (typeof name !== 'string' || name.length > 200 || !commandName.test(name))
@@ -188,7 +193,7 @@ export class Workspace {
   }
   scopeActor({chatId, draft, botId}, allowArchived = false) {
     if (chatId && draft) throw new Error('请选择草稿或已有会话。')
-    if (draft) requireDraftId(draft)
+    if (draft) validateDraft(draft)
     const provider = chatId ? this.db.get('SELECT provider FROM agent_sessions WHERE chatId=?',chatId)?.provider
       : draft?.kind === 'agent' ? draft.provider
       : !draft && typeof botId === 'string' && botId.startsWith('agent:') ? botId.slice(6) : null
@@ -210,10 +215,11 @@ export class Workspace {
   }
   chatDirectory(chatId, bot, draft) {
     if (draft) {
-      requireDraftId(draft)
+      validateDraft(draft)
       if (chatId || (bot.ordinary ? draft.kind !== 'agent' || draft.provider !== bot.provider
         : !Array.isArray(draft.members) || !draft.members.includes(bot.id)))
         throw new Error('该 Bot 不属于当前草稿。')
+      if (draft.sideBotId) return botFiles(this.root,bot.id).homePath
     }
     const thread = chatId && this.db.get('SELECT cwd FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
     const fork = chatId && this.db.get(`SELECT cwd FROM ${forkContextTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
@@ -869,7 +875,7 @@ export class Workspace {
   }
   async sendDraft(p) {
     const { draft, settings = {}, pausedGoals = {} } = p
-    requireDraftId(draft)
+    validateDraft(draft)
     if (p.chatId != null) throw new Error('请选择草稿或已有会话。')
     const chatId = draft.id
     // The first user message shares the draft UUID. Retrying after a lost IPC
@@ -956,7 +962,8 @@ export class Workspace {
     const messageId = first ? first.draft.id : randomUUID()
     const now = stamp()
     if (first) {
-      this.insertChat(chatId, first.draft)
+      if (first.draft.sideBotId) this.botProfiles.insertSideChat(chatId, first.draft.sideBotId)
+      else this.insertChat(chatId, first.draft)
       first.apply()
     }
     if (this.db.get('SELECT archived FROM chat_organization WHERE chatId=?', chatId)?.archived)

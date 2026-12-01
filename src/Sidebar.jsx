@@ -24,7 +24,7 @@ function preferences() {
 
 
 export function Sidebar({ state, page, select, open, disabled, collapse, history, onChatMenu, onChatAction,
-  menuChatId, invoke, refresh, onNewChat, installed, selectedProvider, onSelectAgent, preparing, openBotHome, openBotSideChat, onBotSettings, legacyDrafts, dialogOpen }) {
+  menuChatId, invoke, refresh, onNewChat, installed, selectedProvider, onSelectAgent, preparing, openBotHome, openBotSideChat, onBotSettings, draftingBotId, legacyDrafts, dialogOpen }) {
   const { t, shortcuts } = usePreferences();
   const filters = [["all", t("全部", "All")], ["unread", t("未读", "Unread")], ["running", t("进行中", "Running")]];
   const [prefs, setPrefs] = useState(preferences);
@@ -46,7 +46,7 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
   const visible = disabled ? [] : chats.filter(c => !c.archived);
   const botGroups = visible.filter(chat => chat.kind === "group");
   const currentChat = chats.find(chat => chat.id === page);
-  const currentBot = bots.find(bot => bot.id === (currentChat?.homeBotId || currentChat?.sideBotId) || page === "bot-settings:" + bot.id);
+  const currentBot = bots.find(bot => bot.id === (currentChat?.homeBotId || currentChat?.sideBotId || draftingBotId) || page === "bot-settings:" + bot.id);
   const active = visible.filter(chat => chat.kind !== "group" && !chat.homeBotId && !chat.sideBotId);
   const matches = c => filter === "all" || (filter === "unread" ? c.unread : runningIds.has(c.id));
   const pinned = active.filter(c => c.pinned && matches(c));
@@ -191,7 +191,7 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
         <ChatRows {...rowProps} chats={botGroups} bots={bots}/>
         {bots.map(bot => {
           const sideChats = visible.filter(chat => chat.sideBotId === bot.id);
-          const current = page === bot.homeChatId || sideChats.some(chat => chat.id === page);
+          const current = currentBot?.id === bot.id;
           const tree = disclosure("bot:" + bot.id, current);
           const home = chats.find(chat => chat.id === bot.homeChatId);
           return <div className="sidebar-bot" key={bot.id} data-bot-id={bot.id}>
@@ -203,7 +203,8 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
             {tree.expanded && <div className="project-chats">
               <button className="rail-row thread-row" onClick={() => openBotHome(bot.id)}><House/><span>{t("主聊天", "Home chat")}</span></button>
               <ChatRows {...rowProps} chats={sideChats}/>
-              <button className="rail-row thread-row" disabled={bot.paused} onClick={() => openBotSideChat(bot.id)}>
+              <button className="rail-row thread-row" disabled={bot.paused} aria-current={draftingBotId === bot.id ? "page" : undefined}
+                onClick={() => openBotSideChat(bot.id)}>
                 <SquarePen/><span>{t("新建 Bot 聊天", "New bot chat")}</span></button>
               <button className="rail-row thread-row" onClick={() => onBotSettings(bot.id)}><Settings/><span>{t("设置", "Settings")}</span></button>
             </div>}
