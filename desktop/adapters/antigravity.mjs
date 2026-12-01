@@ -17,6 +17,7 @@ import {
   uuid,
 } from './antigravity-profile.mjs'
 import { authenticatePersonal, withAcp } from './antigravity-acp.mjs'
+import { geminiQuotaWindows, isGeminiModel } from '../antigravity-quota.mjs'
 import { antigravityLocationError, couldBeAntigravityLocationWarning, isAntigravityLocationWarning } from './antigravity-errors.mjs'
 import { cliPreferences, externalSource, hasCliLogin, installCliLogin, withCliLogin } from './antigravity-import.mjs'
 import { commandUpdates, sessionSkills, sessionSlashCommands } from './antigravity-actions.mjs'
@@ -435,9 +436,15 @@ export async function options({ account, signal }) {
   )
 }
 
-async function readQuota(profile, picker, model, signal) {
-  const name = picker.items.find((item) => item.id === model)?.label
-  if (!name) return
+async function readQuota(profile, picker, model, signal, modelFamily) {
+  const selected = picker.items.find(item => item.id === model)
+  // A single native /usage report covers every model. The sidebar prefers the
+  // account and CLI defaults, then the first available Gemini entry in the picker.
+  const nativeDefault = picker.items.find(item => item.id === picker.current)
+  const candidates = modelFamily === 'gemini'
+    ? [...new Set([selected, nativeDefault, ...picker.items])].filter(Boolean)
+    : selected ? [selected] : []
+  if (!candidates.length) return
   const [cmd, ...args] = invocation(profile, [
     '--log-file',
     '/dev/null',
@@ -464,7 +471,14 @@ async function readQuota(profile, picker, model, signal) {
     return
   const groups = result.command.data?.groups
   if (!Array.isArray(groups)) return
-  const normalized = name.toLowerCase().replace(/\s+\((?:low|medium|high|xhigh|max)\)$/, '')
+  for (const candidate of candidates) {
+    const reading = quotaForModel(candidate, groups)
+    if (reading && (!modelFamily || geminiQuotaWindows(reading).some(w => w.resetsAt == null || w.resetsAt > Date.now()))) return reading
+  }
+}
+
+function quotaForModel({ id: model, label }, groups) {
+  const normalized = label.trim().toLowerCase().replace(/\s+\((?:low|medium|high|xhigh|max)\)$/, '')
   const direct = groups.find((group) => typeof group?.name === 'string' && group.name.toLowerCase() === normalized)
   const matches = groups.filter((group) => {
     const list = /^Models within this group:\s*(.+)$/i.exec(group?.description || '')
@@ -482,16 +496,22 @@ async function readQuota(profile, picker, model, signal) {
     .sort((a, b) => a.minutes - b.minutes)
   if (windows.length) {
     const shared = matches.includes(group) && /Models within this group:[^\n]+,/i.test(group.description)
-    return { windows: shared ? windows.map(w => ({ ...w, group: group.name })) : windows, model, scope: 'model' }
+    // Some ACP IDs are opaque. Retain family evidence from the native label /
+    // quota group when the ID alone would classify this model differently.
+    const gemini = isGeminiModel(model, label, group.name)
+    const modelFamily = gemini !== isGeminiModel(model) ? (gemini ? 'gemini' : 'other') : null
+    return { model, scope: 'model', windows: windows.map(w => ({
+      ...w, ...(shared && { group: group.name }), ...(modelFamily && { modelFamily }),
+    })) }
   }
 }
 
-export async function quota({ account, model, signal }) {
+export async function quota({ account, model, modelFamily, signal }) {
   const { profile, found } = await verify(account, signal, { allowCache: true })
   return withAcp(profile, signal, null, (request, capabilities) =>
     withFreshSession(request, capabilities, profile, found.plan, async (_id, configs) => {
       const picker = select(configs, 'model')
-      return readQuota(profile, picker, model || account.model || picker.current, signal)
+      return readQuota(profile, picker, model || account.model || picker.current, signal, modelFamily)
     }),
   )
 }

@@ -1,0 +1,37 @@
+.quota-metric-row[tabindex] { cursor: help; border-radius: 4px; }
+.quota-metric-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.quota-metric-row > strong { text-align: end; }
+
+.composer-popover:has(.quota-metric-row) { anchor-name: --quota-reset-panel; anchor-scope: --quota-reset-panel; }
+.quota-reset-tip {
+  position: fixed;
+  inset: auto;
+  position-area: span-all inline-end;
+  align-self: anchor-center;
+  pointer-events: none;
+  position-try-fallbacks: flip-inline, --quota-reset-above, --quota-reset-below;
+  width: max-content;
+  max-width: calc(100vw - 12px);
+  margin: 0;
+  padding: 0 5px;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  color: var(--canvas);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: start;
+  white-space: normal;
+  cursor: default;
+}
+.quota-reset-tip > span {
+  display: block;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--fg);
+  box-shadow: 0 2px 7px rgb(0 0 0 / 12%);
+  font-variant-numeric: tabular-nums;
+}
+@position-try --quota-reset-above { position-anchor: --quota-reset-panel; position-area: block-start span-all; align-self: end; justify-self: anchor-center; }
+@position-try --quota-reset-below { position-anchor: --quota-reset-panel; position-area: block-end span-all; align-self: start; justify-self: anchor-center; }

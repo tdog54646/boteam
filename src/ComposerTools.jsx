@@ -1,3 +1,5 @@
+import { Ring } from "./UsageRing";
+import { QuotaMetricRow } from "./QuotaMetricRow";
 import { useLanguage } from "./preferences";
 import React, {
   useEffect,
@@ -9,7 +11,7 @@ import React, {
 import { Plus } from "lucide-react";
 import { createPortal } from "react-dom";
 import { accountLabel, errorText, Modal, Select } from "./ui";
-import { NativeModelPicker, describeModel, modelLabelFor } from "./NativeModelPicker";
+import { NativeModelPicker, describeModel } from "./NativeModelPicker";
 import { useModelCatalog } from "./useModelCatalog";
 import { permissionModesForCatalog } from "../desktop/permission-modes.mjs";
 
@@ -77,6 +79,12 @@ export function ToolPopover({
             Math.min(anchor.left - wrap.left, wrap.width - 320),
           ),
         }),
+        ...(inspect && {
+          right: Math.max(0, Math.min(
+            wrap.right - (anchor.left + anchor.width / 2) - panel.current.offsetWidth / 2,
+            wrap.width - panel.current.offsetWidth,
+          )),
+        }),
         ...(alignToTrigger && {
           right: Math.max(
             0,
@@ -104,7 +112,7 @@ export function ToolPopover({
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [open, alignToTrigger, placement]);
+  }, [open, alignToTrigger, inspect, placement]);
   useLayoutEffect(() => {
     if (
       !open ||
@@ -206,46 +214,6 @@ export function ToolPopover({
   );
 }
 
-function Ring({ values }) {
-  return (
-    <svg
-      className={`usage-ring ${values.length > 1 ? "double" : ""}`}
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-    >
-      {values.map((value, i) => {
-        const radius = i === 0 ? 9.5 : 5.9;
-        const known = Number.isFinite(value);
-        return (
-          <g
-            key={i}
-            fill="none"
-            strokeWidth={values.length > 1 ? 2.5 : 3}
-            transform="rotate(-90 12 12)"
-          >
-            <circle
-              className={`ring-track ${known ? "" : "unknown"}`}
-              cx="12"
-              cy="12"
-              r={radius}
-            />
-            {known && value > 0 && (
-              <circle
-                className="ring-value"
-                cx="12"
-                cy="12"
-                r={radius}
-                pathLength="100"
-                strokeDasharray={`${Math.min(100, value)} 100`}
-              />
-            )}
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
 function SpeedGauge({ value }) {
   const known = Number.isFinite(value) && value >= 0;
   const pct = known && value > 0 ? Math.min(100, Math.max(8, (value / 120) * 100)) : 0;
@@ -328,33 +296,12 @@ function contextPercent(usage) {
   return (usage.used * 100) / usage.limit;
 }
 
-function ContextReading({ usage }) {
-  const tr = useLanguage();
-  const percentage = contextPercent(usage);
-  return (
-    <>
-      <div className="usage-line">
-        <span>{tr("已使用", "Used")}</span>
-        <strong>{percentage == null ? tr("占比未知", "Percentage unknown") : `${number.format(percentage)}%`}</strong>
-      </div>
-      <p>
-        {Number.isFinite(usage.used) ? number.format(usage.used) : tr("未知", "Unknown")}
-        {" / "}
-        {Number.isFinite(usage.limit) ? number.format(usage.limit) : tr("未知", "Unknown")} tokens
-      </p>
-      {usage.updatedAt && <p>{tr("更新于", "Updated")} {displayTime(usage.updatedAt, tr)}</p>}
-    </>
-  );
+function metricValue(value, unit = "") {
+  return Number.isFinite(value) ? number.format(value) + unit : "—";
 }
 
-function formatMetricDuration(durationMs) {
-  if (!Number.isFinite(durationMs) || durationMs <= 0) return "";
-  if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
-  const seconds = durationMs / 1000;
-  if (seconds < 60) return `${number.format(seconds)}s`;
-  const mins = Math.floor(seconds / 60);
-  const rem = Math.round(seconds % 60);
-  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+function MetricRow({ label, value }) {
+  return <div className="composer-metric-row"><span>{label}</span><strong>{value}</strong></div>;
 }
 
 function matchesMetricModel(modelId, metricModel) {
@@ -364,73 +311,10 @@ function matchesMetricModel(modelId, metricModel) {
   return left === right || left.startsWith(right) || right.startsWith(left);
 }
 
-function SpeedReading({ metrics }) {
-  const tr = useLanguage();
-  const speed = Number.isFinite(metrics?.tokensPerSecond) ? metrics.tokensPerSecond : null;
-  const sessionSpeed = Number.isFinite(metrics?.sessionTokensPerSecond)
-    ? metrics.sessionTokensPerSecond
-    : null;
-  const durationLabel = formatMetricDuration(metrics?.durationMs);
-  return (
-    <>
-      <div className="usage-line">
-        <span>{tr("本轮速度", "Turn speed")}</span>
-        <strong>{speed == null ? tr("等待输出读数", "Waiting for output metrics") : `${number.format(speed)} tok/s`}</strong>
-      </div>
-      <p>
-        {tr("本轮输出", "Turn output")} {number.format(metrics?.outputTokens || 0)} tokens
-        {metrics?.reasoningTokens > 0 ? tr(`（含思考 ${number.format(metrics.reasoningTokens)}）`, ` (including ${number.format(metrics.reasoningTokens)} reasoning)`) : ""}
-        {durationLabel ? tr(` · 耗时 ${durationLabel}`, ` · Took ${durationLabel}`) : ""}
-      </p>
-      {metrics?.turnCount > 1 && sessionSpeed != null && (
-        <div className="usage-line">
-          <span>{tr("会话均速（", "Chat average (")}{metrics.turnCount} {tr("轮）", " turns)")}</span>
-          <strong>{number.format(sessionSpeed)} tok/s</strong>
-        </div>
-      )}
-      {metrics?.updatedAt && <p>{tr("更新于", "Updated")} {displayTime(metrics.updatedAt, tr)}</p>}
-    </>
-  );
-}
-
-function CacheReading({ metrics }) {
-  const tr = useLanguage();
-  const hit = Number.isFinite(metrics?.cacheHitPercent) ? metrics.cacheHitPercent : null;
-  const sessionHit = Number.isFinite(metrics?.sessionCacheHitPercent)
-    ? metrics.sessionCacheHitPercent
-    : null;
-  return (
-    <>
-      <div className="usage-line">
-        <span>{tr("本轮命中率", "Turn cache hit rate")}</span>
-        <strong>{hit == null ? tr("暂无输入读数", "No input metrics yet") : `${number.format(hit)}%`}</strong>
-      </div>
-      <p>
-        {tr("命中", "Hits")} {number.format(metrics?.cachedInputTokens || 0)} / {number.format(metrics?.inputTokens || 0)} {tr("输入 tokens", " input tokens")}
-        {metrics?.cacheCreationTokens > 0
-          ? tr(` · 新建缓存 ${number.format(metrics.cacheCreationTokens)}`, ` · New cache ${number.format(metrics.cacheCreationTokens)}`)
-          : ""}
-      </p>
-      {metrics?.turnCount > 1 && sessionHit != null && (
-        <div className="usage-line">
-          <span>{tr("会话累计（", "Chat total (")}{metrics.turnCount} {tr("轮）", " turns)")}</span>
-          <strong>{number.format(sessionHit)}%</strong>
-        </div>
-      )}
-      {metrics?.updatedAt && <p>{tr("更新于", "Updated")} {displayTime(metrics.updatedAt, tr)}</p>}
-    </>
-  );
-}
-
 function remaining(window) {
   return Number.isFinite(window?.remainingPercent)
     ? window.remainingPercent
     : null;
-}
-function windowLabel(minutes, tr) {
-  if (minutes === 10080) return tr("每周", "Weekly");
-  if (minutes === 300) return tr("5 小时", "5 hours");
-  return minutes % 60 ? tr(`${minutes} 分钟`, `${minutes} min`) : tr(`${minutes / 60} 小时`, `${minutes / 60} hours`);
 }
 
 export function ComposerTools({
@@ -504,6 +388,7 @@ export function ComposerTools({
         "default",
         "auto-review",
         "full",
+        ...(permission === "native" || permission === "ask" ? [permission] : []),
         ...(permission === "read-only" ? ["read-only"] : []),
       ].filter((mode) => modes.includes(mode))
     : modes;
@@ -730,27 +615,8 @@ export function ComposerTools({
         >
           <h3>{tr("Token 输出速度", "Token output speed")}</h3>
           {groupPicker}
-          <p title={modelId}>{tr("当前模型 ·", "Current model ·")} {modelLabel}</p>
-          {metrics ? (
-            <SpeedReading metrics={metrics} />
-          ) : (
-            <p>
-              {modelId
-                ? tr("发送消息后自动统计当前模型的输出速度。", "Send a message to see this model’s output speed.")
-                : loading
-                  ? tr("正在读取原生模型…", "Loading CLI models…")
-                  : tr("当前原生模型尚未确认。", "The current CLI model is unverified.")}
-            </p>
-          )}
-          {!metrics && lastMetrics && (
-            <details className="previous-context" key={bot.id}>
-              <summary>{tr("上次原生读数", "Last CLI reading")}</summary>
-              <p title={lastMetrics.model}>
-                {modelLabelFor(catalog, lastMetrics.model) || lastMetrics.model || tr("原生工具未报告模型", "The CLI did not report a model")}
-              </p>
-              <SpeedReading metrics={lastMetrics} />
-            </details>
-          )}
+          <MetricRow label={tr("本轮速度", "Turn speed")} value={metricValue(metrics?.tokensPerSecond, " tok/s")} />
+          <MetricRow label={tr("会话均速", "Chat average")} value={metricValue(lastMetrics?.sessionTokensPerSecond, " tok/s")} />
         </ToolPopover>
         <ToolPopover
           {...shared}
@@ -763,27 +629,8 @@ export function ComposerTools({
         >
           <h3>{tr("缓存命中率", "Cache hit rate")}</h3>
           {groupPicker}
-          <p title={modelId}>{tr("当前模型 ·", "Current model ·")} {modelLabel}</p>
-          {metrics ? (
-            <CacheReading metrics={metrics} />
-          ) : (
-            <p>
-              {modelId
-                ? tr("发送消息后自动统计当前模型的缓存命中率。", "Send a message to see this model’s cache hit rate.")
-                : loading
-                  ? tr("正在读取原生模型…", "Loading CLI models…")
-                  : tr("当前原生模型尚未确认。", "The current CLI model is unverified.")}
-            </p>
-          )}
-          {!metrics && lastMetrics && (
-            <details className="previous-context" key={bot.id}>
-              <summary>{tr("上次原生读数", "Last CLI reading")}</summary>
-              <p title={lastMetrics.model}>
-                {modelLabelFor(catalog, lastMetrics.model) || lastMetrics.model || tr("原生工具未报告模型", "The CLI did not report a model")}
-              </p>
-              <CacheReading metrics={lastMetrics} />
-            </details>
-          )}
+          <MetricRow label={tr("本轮命中率", "Turn hit rate")} value={metricValue(metrics?.cacheHitPercent, "%")} />
+          <MetricRow label={tr("会话累计", "Chat total")} value={metricValue(lastMetrics?.sessionCacheHitPercent, "%")} />
         </ToolPopover>
         <ToolPopover
           {...shared}
@@ -796,19 +643,8 @@ export function ComposerTools({
         >
           <h3>{tr("上下文使用情况", "Context usage")}</h3>
           {groupPicker}
-          <p title={modelId}>{tr("当前模型 ·", "Current model ·")} {modelLabel}</p>
-          {usage ? (
-            <ContextReading usage={usage} />
-          ) : (
-            <p>{modelId ? tr("等待当前模型的原生用量。", "Waiting for usage data from the CLI.") : loading ? tr("正在读取原生模型…", "Loading CLI models…") : tr("当前原生模型尚未确认。", "The current CLI model is unverified.")}</p>
-          )}
-          {!usage && lastUsage && (
-            <details className="previous-context" key={bot.id}>
-              <summary>{tr("上次原生读数", "Last CLI reading")}</summary>
-              <p title={lastUsage.model}>{modelLabelFor(catalog, lastUsage.model) || tr("原生工具未报告模型", "The CLI did not report a model")}</p>
-              <ContextReading usage={lastUsage} />
-            </details>
-          )}
+          <MetricRow label={tr("已使用", "Used")} value={metricValue(contextPercent(usage), "%")} />
+          <p className="composer-context-count">{metricValue(usage?.used)} / {metricValue(usage?.limit)} tokens</p>
         </ToolPopover>
         <ToolPopover
           {...shared}
@@ -821,38 +657,22 @@ export function ComposerTools({
         >
           <h3>{tr("模型剩余额度", "Remaining model quota")}</h3>
           {groupPicker}
-          <p className="quota-scope">
-            {modelLabel} · {accountLabel(account)}
-          </p>
-          {quota?.scope === "account" && <p>{tr("账号共享额度", "Shared account quota")}</p>}
-          {windows.map((w, index) => {
-            const value = remaining(w);
+          {[[tr("5 小时", "5 hours"), short], [tr("每周", "Weekly"), week]].map(([label, period]) => {
+            const percent = remaining(period);
+            const formatted = metricValue(percent, "%");
+            const resetTime = displayTime(period?.resetsAt, tr);
             return (
-              <div className="quota-window" key={`${w.minutes}-${index}`}>
-                <div className="usage-line">
-                  <span>{windowLabel(w.minutes, tr)}</span>
-                  <strong>
-                    {value == null
-                      ? tr("剩余未知", "Remaining quota unknown")
-                      : tr(`剩余 ${number.format(value)}%`, `${number.format(value)}% remaining`)}
-                  </strong>
-                </div>
-                {w.shared && <p>{tr("账号共享额度", "Shared account quota")}</p>}
-                {w.group && <p>{w.group} {tr("模型组共享额度", "Shared model group quota")}</p>}
-                {w.resetsAt != null && <p>{tr("重置于", "Resets at")} {displayTime(w.resetsAt, tr)}</p>}
-              </div>
+              <QuotaMetricRow key={label} label={label}
+                value={percent == null ? "—" : tr(`剩余 ${formatted}`, `${formatted} remaining`)}
+                resetLabel={resetTime ? tr(`重置于 ${resetTime}`, `Resets at ${resetTime}`) : null}
+              />
             );
           })}
-          {!windows.length && (
-            <p>
-              {quotaRequest?.key === requestKey && quotaRequest.loading
-                ? tr("正在读取额度…", "Loading quota…")
-                : tr("剩余额度未知。原生工具尚未提供此模型的额度。", "The CLI has not provided a quota for this model.")}
-            </p>
+          {!windows.length && quotaRequest?.key === requestKey && quotaRequest.loading && (
+            <p role="status">{tr("正在读取额度…", "Loading quota…")}</p>
           )}
-          {quota?.updatedAt && <p>{tr("更新于", "Updated")} {displayTime(quota.updatedAt, tr)}</p>}
-          {quotaRequest?.key === requestKey && quotaRequest.error && (
-            <p>{quotaRequest.error}</p>
+          {!windows.length && quotaRequest?.key === requestKey && quotaRequest.error && (
+            <p role="status" title={quotaRequest.error}>{tr("额度读取失败", "Couldn’t read quota")}</p>
           )}
         </ToolPopover>
         <ToolPopover

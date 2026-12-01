@@ -1,0 +1,22 @@
+.usage-ring {
+  width: 15px;
+  height: 15px;
+}
+.usage-ring.double {
+  width: 18px;
+  height: 18px;
+}
+.ring-track {
+  stroke: var(--line-strong);
+}
+.ring-track.unknown {
+  stroke: var(--subtle);
+  stroke-dasharray: 3 3;
+  opacity: 0.7;
+}
+.ring-value {
+  stroke: var(--muted);
+}
+.quota-tool .ring-value {
+  stroke: light-dark(#498472, #83b6a5);
+}
