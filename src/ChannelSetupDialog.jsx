@@ -1,3 +1,4 @@
+import { availableBots } from "./agentAvailability";
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { RotateCw, X } from "lucide-react";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
@@ -126,7 +127,7 @@ function CredentialForm({ platform, config, invoke, action, busy, onSaved, onCan
   </>;
 }
 
-function QrSetup({ platform, config, invoke, saved = false }) {
+function QrSetup({ platform, config, invoke, saved = false, initialBotId }) {
   const t = useLanguage();
   const { id } = platform;
   const [setupId] = useState(() => crypto.randomUUID());
@@ -144,10 +145,10 @@ function QrSetup({ platform, config, invoke, saved = false }) {
     setRequesting(true); setError(""); setPin("");
     try {
       if (saved) await invoke("channelRefresh", { id });
-      else await invoke("channelBeginSetup", { id, setupId, refresh });
+      else await invoke("channelBeginSetup", { id, setupId, refresh, initialBotId });
     } catch (e) { if (current()) setError(errorText(e)); }
     finally { if (current()) setRequesting(false); }
-  }, [id, invoke, saved, setupId]);
+  }, [id, invoke, saved, setupId, initialBotId]);
   useEffect(() => {
     mounted.current = true;
     if (!saved) begin(false);
@@ -251,7 +252,9 @@ function ConfiguredChannel({ platform, config, state, invoke, action, busy, cata
   const t = useLanguage();
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [pendingBot, setPendingBot] = useState(null);
-  const bots = state.bots.filter(bot => !bot.archived);
+  const bots = availableBots(state, { requireChat:true });
+  const previousBot = state.bots.find(bot => bot.id === config.botId);
+  const unavailable = previousBot && !bots.some(bot => bot.id === previousBot.id);
   const activeBot = bots.find(bot => bot.id === (pendingBot ?? config.botId));
   const switching = pendingBot !== null && pendingBot !== config.botId;
   async function changeBot(event) {
@@ -273,10 +276,12 @@ function ConfiguredChannel({ platform, config, state, invoke, action, busy, cata
     </div>
     <section className="channel-binding-section">
       <label className="setup-field"><span>{t("接收消息的 Bot", "Bot for incoming messages")}</span>
-        <select value={activeBot?.id || ""} disabled={busy} onChange={changeBot}>
+        <select value={pendingBot ?? config.botId ?? ""} disabled={busy} onChange={changeBot}>
           <option value="">{t("未绑定 Bot", "No bot assigned")}</option>
+          {unavailable && <option value={previousBot.id} disabled>{previousBot.name} · {t("不可用", "Unavailable")}</option>}
           {bots.map(bot => <option key={bot.id} value={bot.id}>{bot.name} · {providerName(state.accounts.find(a => a.id === bot.accountId)?.provider)}</option>)}
         </select></label>
+      {unavailable && <p className="info-line">{t("请选择已启用且支持聊天的智能体接收频道消息。", "Choose an enabled chat agent to receive channel messages.")}</p>}
       {!bots.length && <button type="button" className="channel-guide-link" onClick={() => { onClose(); onManageBots(); }}>{t("添加 Bot", "Add bot")}</button>}
       <ChannelPermission config={config} state={state} bot={activeBot} catalog={catalog} action={action} busy={busy || switching} switching={switching}/>
     </section>
@@ -294,7 +299,7 @@ function ConfiguredChannel({ platform, config, state, invoke, action, busy, cata
   </div>;
 }
 
-function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onManageBots }) {
+function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onManageBots, initialBotId }) {
   const t = useLanguage();
   const catalog = useChannelPermissionOptions(config, state, invoke);
   const ref = useRef(null);
@@ -321,7 +326,8 @@ function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onM
   async function action(method, payload = {}) {
     setBusy(true); setError("");
     try {
-      const saved = await invoke(method, { id: platform.id, ...payload });
+      const saved = await invoke(method, { id: platform.id, ...payload,
+        ...(method === "channelSave" && !configured && initialBotId && {initialBotId}) });
       if (mounted.current && saved?.permissionRevision && config?.permissionRevision !== saved.permissionRevision) {
         setWaitingForRevision(config.permissionRevision);
         await refreshSnapshot?.();
@@ -359,9 +365,10 @@ function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onM
       <IconButton icon={X} label={t("关闭", "Close")} onClick={onClose}/></header>
     <div className="channel-setup-body">
       <Notice>{error || config?.detail}</Notice>
+      {!configured && initialBotId && <p className="setup-qr-hint">{t("连接到", "Connect to")} {state.bots.find(bot => bot.id === initialBotId)?.name}</p>}
       {configured && !edit ? <ConfiguredChannel {...{ platform, config, state, invoke, action, busy, catalog, onManageBots, onClose }}
         edit={() => { setError(""); setEdit(true); }}/>
-        : platform.qr ? <QrSetup {...{ platform, config, invoke }}/>
+        : platform.qr ? <QrSetup {...{ platform, config, invoke, initialBotId }}/>
         : <CredentialForm {...{ platform, config, invoke, action, busy }} onSaved={() => setEdit(false)} onCancel={edit ? () => setEdit(false) : null}/>}
     </div>
   </dialog>;

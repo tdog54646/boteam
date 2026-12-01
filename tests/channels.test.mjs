@@ -85,6 +85,20 @@ test('every listed platform routes only explicitly paired peers to its configure
   }
 })
 
+test('configuring a new connector from a Bot binds and grants it only to the selected Bot', async t => {
+  const f = await workspace(t)
+  const id = f.bots.codex
+  await f.ws.handle('botConfigure', {id,connectors:[],access:{mode:'owner',members:[]}})
+  await f.ws.handle('channelBeginSetup', {id:'wechat',setupId:'new-bot-qr',initialBotId:id})
+  await f.ws.handle('channelSave', {id:'telegram',initialBotId:id,fields:{token:'123:fake'}})
+  const stored = () => f.ws.snapshot().bots.find(bot => bot.id === id)
+  assert.deepEqual(stored().connectors.sort(), ['telegram','wechat'])
+  for (const p of ['telegram','wechat'])
+    assert.equal(f.ws.channels.snapshot().find(c => c.id === p).botId, id)
+  await assert.rejects(f.ws.handle('channelSave',{id:'telegram',initialBotId:f.bots.claude,fields:{token:'other:creds'}}))
+  assert.equal(stored().access.mode,'owner')
+})
+
 test('archived channel chats stay archived, restarting preserves grants, revocation and credential changes cut off delivery', async t => {
   const f = await workspace(t)
   const id = 'telegram', botId = f.bots.claude, token = '000:fake'
@@ -633,9 +647,9 @@ test('each channel permission reaches its bound CLI without changing manual chat
       assert.equal(seen.at(-1).provider, provider)
       assert.equal(seen.at(-1).permission, mode)
       if (modes.includes('plan')) assert.equal(seen.at(-1).planMode, mode === 'plan')
-      if (mode === 'full') assert.ok(seen.at(-1).protectedPaths?.length)
+      if (mode === 'full' && provider === 'codex') assert.ok(seen.at(-1).protectedPaths?.length)
     }
-    await assert.rejects(set(provider === 'claude' ? 'full' : 'bogus'), /不支持/)
+    await assert.rejects(set(provider === 'claude' ? 'read-only' : 'bogus'), /不支持/)
     const manual = await f.ws.handle('send', { chatId, recipients:[botId],text:'from desktop' })
     await Promise.all([...f.ws.lanes.values()])
     assert.equal(seen.at(-1).permission, provider === 'codex' ? 'read-only' : 'plan')
@@ -756,4 +770,39 @@ test('channel permission changes reject stale or unsupported native capabilities
   assert.deepEqual(runs, [])
   await recv('after-change')
   assert.deepEqual(runs,['plan'])
+})
+
+test('per-Bot channel and sender grants fence incoming requests and replies', async t => {
+  const f = await workspace(t), w = f.ws, id = 'telegram', botId = f.bots.claude
+  await w.handle('channelSave',{id,botId,fields:{token:'123:fixture'}})
+  const access = w.channels.snapshot().find(row=>row.id===id).access
+  await w.handle('channelSetAccess',{id,access:{...access,dmPolicy:'allowlist',allowFrom:['Alice','Bob']}})
+  const replies = []
+  const receive = (event,sender='Alice')=>f.contexts.get(id).receive({
+    id:event,room:'DM',sender,text:'hello',reply:async text=>replies.push(text)
+  })
+  await w.handle('botConfigure',{id:botId,connectors:[],access:{mode:'allowlist',members:[{channel:id,sender:'Alice'}]}})
+  receive('disabled')
+  await w.handle('botConfigure',{id:botId,connectors:[id]})
+  receive('disabled'); receive('forbidden','Bob')
+  assert.equal(w.snapshot().tasks.length,0)
+  const entered = Promise.withResolvers(), released = Promise.withResolvers()
+  w.adapters.claude.run = async ({emit,account,cwd})=>{
+    assert.equal(cwd,w.snapshot().bots.find(b=>b.id===botId).homePath)
+    emit({type:'identity',key:account.identity,value:'fixture'})
+    entered.resolve()
+    await released.promise
+    emit({type:'text',value:'private'})
+  }
+  receive('allowed')
+  await entered.promise
+  await w.handle('botConfigure',{id:botId,access:{mode:'owner',members:[]}})
+  released.resolve()
+  await Promise.all([...w.lanes.values()])
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(replies,[])
+  assert.equal(w.snapshot().tasks.length,1)
+  await w.handle('botConfigure',{id:botId,access:{mode:'allowlist',members:[{channel:id,sender:'Alice'}]}})
+  await w.handle('channelSave',{id,botId,fields:{token:'456:replacement'}})
+  assert.deepEqual(w.snapshot().bots.find(b=>b.id===botId).access.members,[])
 })

@@ -101,6 +101,11 @@ export class Channels {
     if (value === '' || value === null) return ''
     return this.workspace.chatBot(value).id
   }
+  grantConnector(botId, channel) {
+    const profiles = this.workspace.botProfiles
+    const {connectors} = profiles.config(profiles.row(botId))
+    if (!connectors.includes(channel)) profiles.configure({id:botId, connectors:[...connectors,channel]})
+  }
   action(method, p, owner) {
     if (method === 'channelRefresh' && p.id == null) {
       for (const [id, live] of this.sessions) if (live.status === 'error') this.start(id)
@@ -110,6 +115,13 @@ export class Channels {
     const platform = platformById(p.id)
     const id = platform.id
     const row = this.db.get('SELECT * FROM channels WHERE id=?', id)
+    let initialBotId
+    if (p.initialBotId !== undefined) {
+      if (!['channelBeginSetup','channelSave'].includes(method) || row)
+        throw new Error('频道配置已更改，请重新打开连接器。')
+      initialBotId = this.validBot(p.initialBotId)
+      if (!initialBotId) throw new Error('请选择 Bot。')
+    }
     if (method === 'channelBeginSetup') {
       if (!platform.qr || !identifier(p.setupId)) throw new Error('频道配对会话无效。')
       const previous = this.setups.get(id)
@@ -119,7 +131,7 @@ export class Channels {
       const live = this.createLive()
       Object.assign(live, { setupId: p.setupId, owner, keys: new Map() })
       this.setups.set(id, live)
-      this.run({ id, botId: row?.botId || '', generation: randomUUID() }, live)
+      this.run({ id, botId: initialBotId || row?.botId || '', generation: randomUUID() }, live)
         .catch(() => { if (!live.controller.signal.aborted) this.workspace.notify() })
     } else if (method === 'channelCancelSetup') {
       const setup = this.setups.get(id)
@@ -135,12 +147,15 @@ export class Channels {
         (p.expectedRevision !== undefined && p.expectedRevision !== this.permissions.read(id).permissionRevision))
         throw new Error('频道绑定或操作权限已更改，请检查最新设置后重试。')
       const botId = this.validBot(p.botId)
-      this.db.run('UPDATE channels SET botId=? WHERE id=?', botId, id)
+      this.db.transaction(() => {
+        this.db.run('UPDATE channels SET botId=? WHERE id=?', botId, id)
+        if (p.grantConnector === true && botId) this.grantConnector(botId,id)
+      })
       const live = this.sessions.get(id)
       if (botId && live?.detail === missingBot) live.detail = ''
     } else if (method === 'channelSave') {
       if (platform.qr && !row) throw new Error('请打开频道配置，扫码完成配对。')
-      const botId = this.validBot(p.botId === undefined ? row?.botId || '' : p.botId)
+      const botId = initialBotId || this.validBot(p.botId === undefined ? row?.botId || '' : p.botId)
       this.requireStorage()
       const previous = row ? JSON.parse(this.unseal(row.credentials)) : {}
       const credentials = {}
@@ -160,6 +175,7 @@ export class Channels {
         this.db.run(`INSERT INTO channels VALUES (?,?,1,?,?) ON CONFLICT(id) DO UPDATE SET
           botId=excluded.botId,enabled=1,credentials=excluded.credentials,generation=excluded.generation`,
           id, botId, sealed, changed ? randomUUID() : row.generation)
+        if (initialBotId) this.grantConnector(initialBotId,id)
         const { id: appId, region } = credentials
         this.db.run('INSERT OR REPLACE INTO channel_public VALUES(?,?)', id, JSON.stringify({ id: appId, region }))
         if (changed) {
@@ -232,7 +248,8 @@ export class Channels {
     const keys = [...live.keys].map(([key, value]) => [key, this.seal(value)])
     this.db.transaction(() => {
       this.db.run(`INSERT INTO channels VALUES(?,?,1,?,?) ON CONFLICT(id) DO UPDATE SET
-        enabled=1,credentials=excluded.credentials,generation=excluded.generation`, row.id, previous?.botId || '', credentials, row.generation)
+        enabled=1,credentials=excluded.credentials,generation=excluded.generation`, row.id, previous?.botId ?? this.validBot(row.botId), credentials, row.generation)
+      if (!previous && row.botId) this.grantConnector(row.botId,row.id)
       this.db.run('DELETE FROM channel_keys WHERE channel=?', row.id)
       if (!sameAccount) {
         if (previous) this.workspace.botProfiles.forgetChannelMembers(row.id)
