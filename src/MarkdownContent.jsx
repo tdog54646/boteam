@@ -7,7 +7,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { linkedChatId } from "../desktop/chat-transfer.mjs";
+import { isBotImportLink, isWorkspaceLink, workspaceLinkPattern } from "../desktop/chat-transfer.mjs";
 import { classifyPreviewFile, fileBasename, parseFileReference } from "../desktop/file-preview-rules.mjs";
 
 const remarkPlugins = [remarkGfm, remarkMath];
@@ -123,7 +123,7 @@ function CodeBlock({ language, raw }) {
 
 function markdownUrlTransform(url) {
   if (!url) return "";
-  if (linkedChatId(url)) return url;
+  if (isWorkspaceLink(url)) return url;
   if (/^(?:file:\/\/|sandbox:|https?:\/\/|mailto:)/i.test(url)) return url;
   if (/^(?:javascript|vbscript|data):/i.test(url.trim())) return "";
   if (url.startsWith("/") || url.startsWith("./") || url.startsWith("../") || /^[\w.\u4e00-\u9fff/-]+(?::\d+|#L\d+)?$/i.test(url)) {
@@ -181,9 +181,9 @@ export function MarkdownContent({
   const normalizedText = useMemo(() => normalizeMarkdownMath(text), [text]);
   function renderPlainTokens(value) {
     if (typeof value !== "string" || !value) return value;
-    if (!value.toLowerCase().includes("boteam://chat/")) return value;
-    return value.split(/(boteam:\/\/chat\/[a-f\d-]{36})/gi).map((part, index) =>
-      linkedChatId(part) ? (
+    if (!value.toLowerCase().includes("boteam://")) return value;
+    return value.split(workspaceLinkPattern).map((part, index) =>
+      isWorkspaceLink(part) ? (
         <a
           className="chat-deeplink"
           key={index}
@@ -193,7 +193,7 @@ export function MarkdownContent({
             onOpenChatLink?.(part);
           }}
         >
-          {part}
+          {isBotImportLink(part) ? tr("导入分享的 Bot", "Import shared bot") : part}
         </a>
       ) : (
         part
@@ -255,7 +255,7 @@ export function MarkdownContent({
           },
           a: ({ children, href }) => {
             if (!href) return <span>{children}</span>;
-            if (linkedChatId(href)) {
+            if (isWorkspaceLink(href)) {
               return (
                 <a
                   className="chat-deeplink"

@@ -3,7 +3,8 @@ import { BotAvatar } from "./BotAvatar";
 import { availableBots } from "./agentAvailability";
 import { useLanguage } from "./preferences";
 import React, { useState } from "react";
-import { FolderOpen, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
+import { Download, FolderOpen, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
+import { TemplatePreview } from "./BotSharing";
 import {
   accountLabel,
   Button,
@@ -27,6 +28,7 @@ import "./settings.css";
 export function BotForm({
   accounts,
   initial,
+  importedTemplate,
   agentSettings,
   manageAgents,
   reauthorize,
@@ -43,7 +45,8 @@ export function BotForm({
     agentsById[account.provider]?.chat && !account.identity?.startsWith("native:") &&
     agentSettings?.agents?.[account.provider]?.enabled !== false));
   const localProvider = selection.startsWith("system:") ? selection.slice(7) : null;
-  const [name, setName] = useState(initial?.name || "");
+  const [template, setTemplate] = useState(importedTemplate || null);
+  const [name, setName] = useState(initial?.name || importedTemplate?.name || "");
   const [cwd, setCwd] = useState(initial?.cwd || "");
   const [model, setModel] = useState(initial?.model || "");
   const [effort, setEffort] = useState(initial?.effort || "");
@@ -69,6 +72,15 @@ export function BotForm({
     setModel("");
     setEffort("");
   }
+  async function chooseTemplate() {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await invoke("botShareImport", {language:document.documentElement.lang});
+      if (next) { setTemplate(next); setName(next.name); }
+    } catch (err) { setError(errorText(err)); }
+    finally { setBusy(false); }
+  }
   async function save(e) {
     e.preventDefault();
     if (busy || !name.trim() || !selection) return;
@@ -80,7 +92,7 @@ export function BotForm({
       else if (selection !== initial?.accountId) data.accountId = selection;
       const id = initial
         ? await invoke("editBot", { id: initial.id, ...data })
-        : await invoke("createBot", { ...data, access: { mode: "owner", members: [] }, connectors: [] });
+        : await invoke("createBot", { ...data, ...(template && {template}), access: { mode: "owner", members: [] }, connectors: [] });
       await onDone(initial?.id || id);
     } catch (err) {
       setError(errorText(err));
@@ -90,6 +102,13 @@ export function BotForm({
   }
   return (
     <form onSubmit={save} className="bot-form">
+      {!initial && <div className="field bot-import">
+        <Button icon={Download} disabled={busy} onClick={chooseTemplate}>{tr("导入分享文件", "Import shared file")}</Button>
+        {template && <>
+          <small>{tr("分享的智能体", "Shared agent")} · {providerName(template.provider)}</small>
+          <TemplatePreview files={template.files} t={tr}/>
+        </>}
+      </div>}
       <Field label={tr("Bot 名称", "Bot name")}>
         <input
           data-autofocus

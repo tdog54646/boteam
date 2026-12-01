@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen,
-  Hourglass, Laptop, MessageSquare, Moon, Pencil, Plug, Shield, Smile, Users, Wrench,
+  Hourglass, Laptop, MessageSquare, Moon, Pencil, Plug, Share2, Shield, Smile, Users, Wrench,
 } from "lucide-react";
 import { platforms } from "../desktop/channels/catalog.mjs";
 import { agentsById } from "../desktop/agent-catalog.mjs";
+import { BotSharing } from "./BotSharing";
 import { BotAvatar } from "./BotAvatar";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
 import { permissionInfo } from "./ComposerActionMenu";
@@ -14,6 +15,7 @@ import { Button, errorText, Field, IconButton, Notice, providerName, Select } fr
 import "./bot-settings.css";
 
 const pageNames = {
+  sharing:["分享","Sharing"],
   main: ["设置", "Settings"], permission: ["权限", "Permissions"], host: ["电脑", "Computer"],
   lookAround: ["巡视", "Look around"], tidyUp: ["记忆维护", "Memory upkeep"], soul: ["灵魂", "Soul"],
   memory: ["记忆", "Memory"], connectors: ["连接器", "Connectors"], access: ["谁可以提问", "Who can ask"], tools: ["工具", "Tools"],
@@ -223,6 +225,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
         <button className="bot-profile-name" type="button" onClick={onEdit} title={t("编辑 Bot", "Edit bot")}>
           <BotAvatar bot={bot} size={34}/><strong>{bot.name}</strong><Pencil size={13} aria-hidden="true"/>
         </button>
+        <IconButton icon={Share2} label={t("分享 Bot", "Share bot")} onClick={() => goto("sharing")}/>
         {onOpenChat && <IconButton icon={MessageSquare} label={t("打开 Bot 专属会话", "Open bot home chat")}
           disabled={!bot.homeChatId && (!agentsById[provider]?.chat || state.agentSettings?.agents?.[provider]?.enabled === false)}
           onClick={onOpenChat}/>}
@@ -261,6 +264,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
         <Row icon={Users} label={label("access")} value={t(accessLabel[1], accessLabel[2])} open={() => goto("access")}/>
         <Row icon={Wrench} label={label("tools")} open={() => goto("tools")}/>
       </Group>
+      <Group><Row icon={Share2} label={label("sharing")} open={() => goto("sharing")}/></Group>
     </>}
     {section === "permission" && <Group title={t("Bot 默认权限", "Bot defaults")}>
       {[null, ...(state.permissionModes?.[provider] || [])].map(mode =>
@@ -298,6 +302,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       <NativeCatalog page="extensions" bot={bot} account={account} invoke={invoke}/>
       {provider === "codex" && <NativeCatalog page="mcp" bot={bot} account={account} invoke={invoke}/>}
     </>}
+    {section === "sharing" && <BotSharing bot={bot} provider={provider} invoke={invoke}/>}
   </article></div>;
 }
 

@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { shouldOfferAccountReauth } from "../desktop/auth-errors.mjs";
 import { antigravityLocationMessage, isAntigravityLocationWarning } from "../desktop/adapters/antigravity-errors.mjs";
-import { linkedChatId } from "../desktop/chat-transfer.mjs";
+import { isBotImportLink, isWorkspaceLink, workspaceLinkPattern } from "../desktop/chat-transfer.mjs";
 import { classifyPreviewFile, fileBasename, parseFileReference } from "../desktop/file-preview-rules.mjs";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { conversationActors } from "./conversationActors";
@@ -1243,8 +1243,8 @@ export function Conversation({
   function linkChatText(text) {
     if (typeof text !== "string" || !text.toLowerCase().includes("boteam://")) return text;
     return text
-      .split(/(boteam:\/\/chat\/[a-f\d-]{36})/gi)
-      .map((part, index) => (linkedChatId(part) ? chatLink(part, part, index) : part));
+      .split(workspaceLinkPattern)
+      .map((part, index) => (isWorkspaceLink(part) ? chatLink(part, isBotImportLink(part) ? tr("导入分享的 Bot", "Import shared bot") : part, index) : part));
   }
 
   const log = useMemo(() => messages.filter((m) => m.chatId === chat.id), [messages, chat.id]);

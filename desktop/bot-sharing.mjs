@@ -1,0 +1,78 @@
+import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { open, rename, unlink } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { agentsById } from './agent-catalog.mjs'
+import { botFiles } from './bot-files.mjs'
+
+const prefix = 'boteam://bot/import#'
+const maxText = 128 * 1024
+const maxPackage = 2 * 1024 * 1024
+const invalid = () => new Error('这不是有效的 BoTeam Bot 分享包。')
+const textWithin = (text, limit) => typeof text === 'string' && !text.includes('\0') && Buffer.byteLength(text) <= limit
+
+export function botTemplate(value) {
+  if (value?.format !== 'boteam.bot' || value.version !== 1 || typeof value.name !== 'string' ||
+      !value.name.trim() || value.name.length > 120 || /[\u0000-\u001f]/.test(value.name) ||
+      typeof value.provider !== 'string' || !Object.hasOwn(agentsById, value.provider) ||
+      !value.files || typeof value.files !== 'object' || Array.isArray(value.files)) throw invalid()
+  const files = {}
+  for (const key of ['soul','memory']) {
+    if (!Object.hasOwn(value.files, key)) continue
+    if (!textWithin(value.files[key], maxText)) throw invalid()
+    files[key] = value.files[key]
+  }
+  return { format:'boteam.bot', version:1, name:value.name.trim(), provider:value.provider, files }
+}
+
+export function prepareBotShare(workspace, {id, revision, includeSoul, includeMemory}) {
+  const bot = workspace.bot(id)
+  const files = botFiles(workspace.root, id)
+  if (revision !== files.revision) throw new Error('Bot 文件已更改，请重新预览分享内容。')
+  return botTemplate({ format:'boteam.bot', version:1, name:bot.name, provider:workspace.db.account(bot.accountId).provider,
+    files:{ ...(includeSoul === true && {soul:files.soul}), ...(includeMemory === true && {memory:files.memory}) } })
+}
+
+export function botShareLink(template) {
+  const encoded = deflateRawSync(JSON.stringify(botTemplate(template))).toString('base64url')
+  if (encoded.length > 7200) throw new Error('分享内容较长，请使用分享文件。')
+  return prefix + encoded
+}
+
+export function templateFromLink(url) {
+  if (typeof url !== 'string' || !url.startsWith(prefix)) return null
+  const encoded = url.slice(prefix.length)
+  if (encoded.length > 7200 || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw invalid()
+  try {
+    const json = inflateRawSync(Buffer.from(encoded, 'base64url'), {maxOutputLength:maxPackage})
+    return botTemplate(JSON.parse(json))
+  } catch { throw invalid() }
+}
+
+export async function readBotTemplate(path) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const stat = await file.stat()
+    if (!stat.isFile() || stat.size > maxPackage) throw invalid()
+    // Match the length we approved, even if another process replaces or extends the source.
+    const buffer = Buffer.alloc(stat.size)
+    let offset = 0
+    while (offset < buffer.length) {
+      const {bytesRead} = await file.read(buffer, offset, buffer.length - offset, offset)
+      if (!bytesRead) throw invalid()
+      offset += bytesRead
+    }
+    try { return botTemplate(JSON.parse(buffer.toString('utf8'))) } catch { throw invalid() }
+  } finally { await file.close() }
+}
+
+export async function writeBotTemplate(path, template) {
+  const contents = JSON.stringify(botTemplate(template), null, 2) + '\n'
+  const temporary = join(dirname(path), '.' + randomUUID() + '.boteambot')
+  const file = await open(temporary, 'wx', 0o600)
+  try {
+    try { await file.writeFile(contents); await file.sync() } finally { await file.close() }
+    await rename(temporary, path)
+  } finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
+}

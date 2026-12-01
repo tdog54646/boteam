@@ -275,6 +275,7 @@ export default function App() {
     visit(id);
   }, [visit]);
   useEffect(() => window.boteam?.onOpenChat?.(select), [select]);
+  useEffect(() => window.boteam?.onImportBot?.(template => setDialog({ type: "bot", template, key: crypto.randomUUID() })), []);
   const openChannelChat = id => select(channelChatPrefix + id);
   const actions = useChatActions({ state, page: chatIdForPage(page), currentPage, dialog, setDialog, invoke, select, refresh, setError });
   const close = () => setDialog(current => current?.returnTo || null);
@@ -795,7 +796,8 @@ export default function App() {
       )}
       {dialog?.type === "bot" && (
         <Modal title={dialogBot ? t("编辑 Bot", "Edit bot") : t("创建 Bot", "Create bot")} onClose={close}>
-          <BotForm key={dialog.id || "create"}
+          <BotForm key={dialog.id || dialog.key || "create"}
+            importedTemplate={dialog.template}
             agentSettings={state.agentSettings}
             manageAgents={() => select("local-accounts")}
             reauthorize={id => setDialog({ type: "login", id, returnTo: dialog })}

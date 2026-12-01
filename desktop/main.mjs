@@ -16,6 +16,7 @@ import { applyWorkspaceRestore, exportWorkspaceBackup, readStorageUsage, stageWo
 import { configurePanelBrowser } from './panel-browser.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
 import { chatText, linkedChatId, requireChat } from './chat-transfer.mjs'
+import { botShareLink, prepareBotShare, readBotTemplate, templateFromLink, writeBotTemplate } from './bot-sharing.mjs'
 import { chatOpenTargets, openChatDirectory } from './chat-open-targets.mjs'
 import { installAntigravityCli } from './antigravity-install.mjs'
 import { clearHtmlPreviews, registerPreviewScheme, setupPreviewProtocol, stageHtmlPreview } from './preview-protocol.mjs'
@@ -37,7 +38,7 @@ else {
     window.focus()
   }
 
-  function openWindow(initialChatId = null) {
+  function openWindow(initialChatId = null, botImport = null) {
     const window = new BrowserWindow({
       width: 1260,
       height: 840,
@@ -49,7 +50,7 @@ else {
       trafficLightPosition: { x: 14, y: 15 },
       webPreferences: {
         preload: join(dir, 'preload.cjs'),
-        additionalArguments: initialChatId ? ['--boteam-chat=' + initialChatId] : [],
+        additionalArguments: botImport ? ['--boteam-bot-import'] : initialChatId ? ['--boteam-chat=' + initialChatId] : [],
         sandbox: true,
         contextIsolation: true,
         webviewTag: true,
@@ -57,7 +58,7 @@ else {
       },
     })
     const contents = window.webContents
-    const context = { window, initialChatId, terminals: new PanelTerminals() }
+    const context = { window, initialChatId, botImport, terminals: new PanelTerminals() }
     windows.set(contents, context)
     configurePanelBrowser(contents)
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -87,6 +88,8 @@ else {
   }
 
   function openLink(url) {
+    const template = templateFromLink(url)
+    if (template) { openWindow(null, template); return }
     const id = linkedChatId(url)
     if (!id) throw new Error('这不是有效的 BoTeam 聊天链接。')
     requireChat(workspace.db, id)
@@ -314,6 +317,30 @@ else {
         return shell.openExternal(url)
       }
       if (method === 'stageHtmlPreview') return stageHtmlPreview(payload.html)
+      if (method === 'claimBotImport') {
+        const template = context.botImport
+        context.botImport = null
+        return template
+      }
+      if (method === 'botShareCopy' || method === 'botShareExport') {
+        const template = prepareBotShare(workspace, payload)
+        if (method === 'botShareCopy') { clipboard.writeText(botShareLink(template)); return true }
+        const safeName = template.name.replace(/[<>:"/\\|?*]/g, '_')
+        const result = await dialog.showSaveDialog(context.window, {
+          title: payload.language === 'en' ? 'Export bot template' : '导出 Bot 分享文件',
+          defaultPath: safeName + '.boteambot', filters:[{name:'BoTeam Bot',extensions:['boteambot']}],
+        })
+        if (result.canceled || !result.filePath) return false
+        await writeBotTemplate(result.filePath, template)
+        return true
+      }
+      if (method === 'botShareImport') {
+        const result = await dialog.showOpenDialog(context.window, {
+          title: payload.language === 'en' ? 'Choose a bot template' : '选择 Bot 分享文件',
+          properties:['openFile'], filters:[{name:'BoTeam Bot',extensions:['boteambot']}],
+        })
+        return result.canceled || !result.filePaths[0] ? null : readBotTemplate(result.filePaths[0])
+      }
       if (method === 'copyProfileSummary') {
         if (typeof payload.text !== 'string' || payload.text.length > 2000) throw new Error('个人资料摘要无效。')
         clipboard.writeText(payload.text)

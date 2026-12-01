@@ -11,7 +11,8 @@ import { WorkspacePanel } from './workspace-panel.mjs'
 import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
 import { BotProfiles } from './bot-profiles.mjs'
-import { botFiles } from './bot-files.mjs'
+import { botFiles, saveBotFiles } from './bot-files.mjs'
+import { botTemplate } from './bot-sharing.mjs'
 import { notificationSettings, setNotificationSetting, syncNotificationLanguage, notifyTask } from './notifications.mjs'
 import { Schedules } from './schedules.mjs'
 import { Accounts } from './accounts.mjs'
@@ -536,6 +537,7 @@ export class Workspace {
   }
   async saveBot(p, editing) {
     const prev = editing ? this.bot(p.id) : null
+    const template = !editing && p.template !== undefined ? botTemplate(p.template) : null
     const accountId = p.provider !== undefined ? await this.botProfiles.accountFor(p.provider) : p.accountId ?? prev?.accountId
     const account = this.db.account(accountId)
     const changed = prev && accountId !== prev.accountId
@@ -563,9 +565,10 @@ export class Workspace {
       } else {
         this.db.run('INSERT INTO bots(id,accountId,name,cwd,model,effort) VALUES(?,?,?,?,?,?)',id,account.id,name,cwd,model,effort)
         this.botProfiles.row(id)
-        if (p.provider !== undefined || p.access !== undefined || p.connectors !== undefined)
+        if (template || p.provider !== undefined || p.access !== undefined || p.connectors !== undefined)
           this.botProfiles.configure({id,access:p.access ?? {mode:'owner',members:[]},connectors:p.connectors ?? []})
-        botFiles(this.root,id)
+        const files = botFiles(this.root,id)
+        if (template) saveBotFiles(this.root, id, {revision:files.revision, ...template.files})
       }
     })
     this.notify()
