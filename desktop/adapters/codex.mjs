@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { isSystemAccount, nativeLoginMessage, authExpiredError } from '../auth-errors.mjs'
 import { nativeEnv, redact } from '../native.mjs'
 import { CodexRpc, nativeError } from './codex-rpc.mjs'
 import { openReviewBridge, reviewToolName } from './group-review-tool.mjs'
@@ -281,6 +282,9 @@ async function modelCatalog(rpc, hints) {
     if (cursor && seenCursors.has(cursor)) throw new Error('Codex 模型列表分页异常。')
     seenCursors.add(cursor)
   } while (cursor)
+  // A custom provider can configure a model not present in the hosted OpenAI catalog.
+  if (hints.systemDefault && hints.model && !models.some(m => m.id === hints.model))
+    models.unshift({id:hints.model,label:hints.model,efforts:hints.effort ? [{id:hints.effort,label:hints.effort}] : [],defaultEffort:hints.effort})
   if (models.some((m) => m.id === hints.model)) defaultModel = hints.model
   return { models, defaultModel }
 }
@@ -648,7 +652,48 @@ async function boundSession(rpc, cwd, auth) {
   return info
 }
 
+async function withSystemAccount(account, signal, cwd, permission, work) {
+  const rpc = new CodexRpc({source:account.source,bin:account.bin,signal,systemDefault:true,
+    readNativePolicy:permission === 'native' || permission === 'auto-review'})
+  try {
+    await rpc.initialize()
+    const {config} = await rpc.request('config/read',{cwd,includeLayers:false})
+    const authentication = await rpc.request('account/read',{refreshToken:false})
+    if (authentication.requiresOpenaiAuth === true && !authentication.account)
+      throw authExpiredError(nativeLoginMessage('codex'))
+    const hints = {systemDefault:true,provider:config.model_provider || 'openai',
+      model:config.model,effort:config.model_reasoning_effort}
+    applyNativePolicy(hints,config,permission)
+    const email = authentication.account?.email
+    return await work(rpc,hints,{identity:account.identity,email:typeof email === 'string' && email || 'Codex · 本机 CLI'},account.source)
+  } finally { await rpc.close() }
+}
+
+export async function inspectNative({bin,source,signal}) {
+  try {
+    await withSystemAccount({bin,source},signal,os.tmpdir(),'native',() => {})
+    return 'signed-in'
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (error.authExpired) return 'signed-out'
+    return 'unknown'
+  }
+}
+
+function applyNativePolicy(hints,config,permission) {
+  if (permission === 'native') hints.nativePolicy = {
+    sandbox:config.sandbox_mode || 'read-only',
+    approvalPolicy:config.approval_policy || 'on-request',
+    approvalsReviewer:config.approvals_reviewer || 'user',
+  }
+  const sandbox = config.sandbox_workspace_write
+  if (sandbox && (permission === 'auto-review' || hints.nativePolicy?.sandbox === 'workspace-write'))
+    hints.workspaceSandbox = Object.fromEntries(['writable_roots','network_access','exclude_tmpdir_env_var','exclude_slash_tmp']
+      .filter(key => sandbox[key] != null).map(key => ['sandbox_workspace_write.' + key,sandbox[key]]))
+}
+
 async function withBoundAccount(account, signal, work) {
+  if (isSystemAccount(account)) return withSystemAccount(account,signal,os.tmpdir(),'native',work)
   const { auth, hints } = await boundCredential(account)
   return temporary(async (scratch) => {
     const rpc = new CodexRpc({ source: scratch, bin: account.bin, signal })
@@ -694,21 +739,14 @@ async function withTaskSession(scope, work) {
     permission = 'default',
   } = scope
   if (!permissionModes.includes(permission)) throw new Error('所选 Codex 权限模式无效。')
+  if (isSystemAccount(account)) return withSystemAccount(account,signal,cwd,permission,work)
   const { auth, hints } = await boundCredential(account)
   if (permission === 'native' || permission === 'auto-review') {
     const original = new CodexRpc({bin:account.bin, source:account.credentialSource, signal, readNativePolicy:true})
     try {
       await original.initialize()
       const {config} = await original.request('config/read', {cwd,includeLayers:false})
-      if (permission === 'native') hints.nativePolicy = {
-        sandbox:config.sandbox_mode || 'read-only',
-        approvalPolicy:config.approval_policy || 'on-request',
-        approvalsReviewer:config.approvals_reviewer || 'user',
-      }
-      const sandbox = config.sandbox_workspace_write
-      if (sandbox && (permission === 'auto-review' || hints.nativePolicy?.sandbox === 'workspace-write'))
-        hints.workspaceSandbox = Object.fromEntries(['writable_roots','network_access','exclude_tmpdir_env_var','exclude_slash_tmp']
-          .filter(key => sandbox[key] != null).map(key => ['sandbox_workspace_write.' + key,sandbox[key]]))
+      applyNativePolicy(hints,config,permission)
     } finally { await original.close() }
   }
   const full = permission === 'full' || hints.nativePolicy?.sandbox === 'danger-full-access'
@@ -757,7 +795,7 @@ async function openThread(rpc, hints, scope, { ephemeral = false, fork, delegati
     }
   }
   const options = {
-    modelProvider: 'openai',
+    modelProvider: hints.provider || 'openai',
     cwd,
     sandbox: full ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write',
     approvalPolicy: full || permission === 'read-only' ? 'never' : 'on-request',
@@ -778,7 +816,7 @@ async function openThread(rpc, hints, scope, { ephemeral = false, fork, delegati
   if (
     !opened.thread?.id ||
     (threadId && opened.thread.id !== threadId) ||
-    opened.modelProvider !== 'openai' ||
+    opened.modelProvider !== (hints.provider || 'openai') ||
     !isDeepStrictEqual(opened.approvalPolicy,options.approvalPolicy) ||
     opened.sandbox?.type !==
       (full ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite') ||
@@ -835,6 +873,14 @@ export async function forkChat(scope, { destinationChatId, destinationCwd = scop
     throw new Error('请选择已有原生历史的成员，并使用新的聊天创建分支。')
   const sourceScope = { ...scope, permission: 'read-only' }
   const targetScope = { ...sourceScope, chatId: destinationChatId, threadId: null, cwd: destinationCwd }
+  if (isSystemAccount(scope.account)) {
+    // The native server owns both histories in its usual CODEX_HOME.
+    const opened = await withTaskSession(targetScope, (rpc,hints) =>
+      openThread(rpc,hints,targetScope,{fork:{parentId:scope.threadId}}))
+    const threadId = opened.thread.id
+    return {threadId, discard:() => withTaskSession(targetScope,
+      rpc => rpc.request('thread/archive',{threadId}))}
+  }
   const home = contextHome(scope.account.source, destinationChatId, scope.bot.id)
   await plainDir(scope.account.source)
   await plainDir(path.dirname(home), true)

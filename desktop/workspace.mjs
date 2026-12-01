@@ -12,7 +12,7 @@ import { Channels } from './channels.mjs'
 import { notificationSettings, setNotificationSetting, syncNotificationLanguage, notifyTask } from './notifications.mjs'
 import { Schedules } from './schedules.mjs'
 import { Accounts } from './accounts.mjs'
-import { authExpiredError, isAuthExpiredError } from './auth-errors.mjs'
+import { authExpiredError, isAuthExpiredError, isSystemAccount, nativeLoginMessage } from './auth-errors.mjs'
 import { redact } from './native.mjs'
 import { ComposerSettings, validateSelection } from './composer.mjs'
 import { AttachmentStore } from './attachments.mjs'
@@ -250,6 +250,8 @@ export class Workspace {
     }
   }
   async nativeScope(p) {
+    const binding = this.db.account(this.bot(p.botId).accountId)
+    if (isSystemAccount(binding)) await this.accounts.current(binding)
     const scope = this.nativeContext(p)
     await this.ensureDirectory(scope.cwd, scope.bot)
     if (p.draft && p.settings && (Object.hasOwn(p.settings, 'model') || Object.hasOwn(p.settings, 'effort')) &&
@@ -265,6 +267,8 @@ export class Workspace {
       this.db.all('SELECT id FROM accounts').map(row => this.db.account(row.id))) }
   }
   async composerActions(p) {
+    const binding = this.db.account(this.bot(p.botId).accountId)
+    if (isSystemAccount(binding)) await this.accounts.current(binding)
     const scope = this.nativeContext(p)
     const adapter = this.adapters[scope.account.provider]
     if (!adapter.composerActions) {
@@ -465,7 +469,8 @@ export class Workspace {
     }
   }
   async botOptions(accountId, refresh = false) {
-    const account = this.db.account(accountId)
+    let account = this.db.account(accountId)
+    if (isSystemAccount(account)) account = await this.accounts.current(account)
     if (account.status !== 'ready')
       return { models: [], reason: account.reason || '请先核实此账号的原生登录。' }
     const adapter = this.accounts.adapter(account.provider)
@@ -552,7 +557,7 @@ export class Workspace {
         return this.channels.action(method, p, context.window)
       case 'detectAgents':
         return this.accountOperation(Promise.all(agentCatalog.map(async ({id:provider}) => {
-          const { bin, tmuxBin } = await this.accounts.locate(provider)
+          const { bin, tmuxBin } = await this.accounts.locateSystem(provider)
           return { provider, bin:bin || null, ...(provider === 'claude-agent-teams' && {teamPanes:Boolean(tmuxBin)}) }
         })))
       case 'setAgentSettings': {
@@ -574,6 +579,8 @@ export class Workspace {
         this.notify()
         return id
       }
+      case 'agentLaunchAccount':
+        return this.accountOperation(this.agentLaunchAccount(p.provider))
       case 'agentLaunchBot':
         return this.accountOperation(this.agentLaunchBot(p.provider))
       case 'snapshot':
@@ -738,24 +745,16 @@ export class Workspace {
       this.db.run('INSERT OR IGNORE INTO chat_agent_permissions VALUES(?,?,?)', chatId, bot.id, permission)
     }
   }
-  async agentLaunchBot(provider) {
+  async agentLaunchAccount(provider) {
     if (!Object.hasOwn(agentsById, provider)) throw new Error('请选择已注册的智能体。')
-    const info = agentsById[provider]
     if (readAgentSettings(this.db).agents[provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
-    const findAccount = () => this.db.get(`SELECT a.id AS accountId,b.id AS botId FROM accounts a
-      LEFT JOIN bots b ON b.accountId=a.id AND b.archived=0
-      WHERE a.provider=? AND json_extract(a.info,'$.status')='ready' ORDER BY b.id IS NULL,b.rowid LIMIT 1`,provider)
-    let account = findAccount()
-    if (!account && !info.managedLogin) {
-      const rows = await this.accounts.detect({provider})
-      const ready = rows.find(row => row.status === 'ready')
-      if (!ready) throw new Error('请先安装该智能体的本机 CLI。')
-      await this.accounts.import({candidateIds:[ready.candidateId]})
-    }
+    return this.accounts.systemDefault(provider)
+  }
+  async agentLaunchBot(provider) {
+    const accountId = await this.agentLaunchAccount(provider)
     return this.accounts.serialize(async () => {
-      account = findAccount()
-      if (!account) throw new Error('请先在账号管理中绑定该智能体的账号。')
-      return account.botId || this.saveBot({accountId:account.accountId, name:info.label}, false)
+      const bot = this.db.get('SELECT id FROM bots WHERE accountId=? AND archived=0 ORDER BY rowid LIMIT 1',accountId)
+      return bot?.id || this.saveBot({accountId, name:agentsById[provider].label}, false)
     })
   }
   createChat(p) {
@@ -804,7 +803,7 @@ export class Workspace {
     const bots = this.members(draft.members)
     if (!['direct', 'group'].includes(draft.kind) || (draft.kind === 'direct' && bots.length !== 1))
       throw new Error('请选择有效的会话成员。')
-    const bindings = bots.map(bot => catalogKey(this.db.account(bot.accountId)))
+    const bindings = await Promise.all(bots.map(async bot => catalogKey(await this.accounts.current(this.db.account(bot.accountId)))))
     for (const values of [settings, pausedGoals]) {
       if (!values || typeof values !== 'object' || Array.isArray(values) ||
           Object.keys(values).some(id => !bots.some(bot => bot.id === id)))
@@ -1092,6 +1091,7 @@ export class Workspace {
       if (!this.closed) this.notify()
     }
     try {
+      if (isSystemAccount(account)) account = await this.accounts.current(account)
       if (account.status !== 'ready') {
         if (account.status === 'login' || account.loginState === 'signed-out') {
           throw authExpiredError(account.reason || '此账号登录已失效，请重新授权。')
@@ -1292,8 +1292,9 @@ export class Workspace {
       }
     } catch (e) {
       if (!this.closed && !controller.signal.aborted) {
-        const message = redact(e.message || '原生工具执行失败。').slice(0, 1200)
         const authExpired = isAuthExpiredError(e) ? 1 : 0
+        const message = authExpired && isSystemAccount(account) ? nativeLoginMessage(account.provider) :
+          redact(e.message || '原生工具执行失败。').slice(0, 1200)
         this.db.run(
           "UPDATE tasks SET status='failed',approval=NULL,error=?,authExpired=?,completedAt=? WHERE id=?",
           message,

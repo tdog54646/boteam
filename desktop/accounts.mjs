@@ -4,6 +4,7 @@ import { join, dirname, basename, isAbsolute, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { redact } from './native.mjs'
 import { agentsById } from './agent-catalog.mjs'
+import { isSystemAccount, nativeLoginMessage } from './auth-errors.mjs'
 
 const validStates = new Set(['ready', 'blocked', 'login', 'missing'])
 const allowed = [
@@ -64,6 +65,46 @@ export class Accounts {
   adapter(provider) {
     if (!Object.hasOwn(this.adapters, provider)) throw new Error('无法识别此原生工具。')
     return this.adapters[provider]
+  }
+  locateSystem(provider) {
+    return this.locate(provider, undefined, {systemDefault:true})
+  }
+  async current(account) {
+    if (!isSystemAccount(account)) return account
+    const id = await this.systemDefault(account.provider, account)
+    return this.db.account(id)
+  }
+  async systemDefault(provider, existing) {
+    const agent = agentsById[provider]
+    const adapter = this.adapter(provider)
+    const signal = this.workspace.lifetime.signal
+    const paths = await this.locateSystem(provider)
+    if (!paths.bin) throw new Error('请先安装 ' + agent.label + ' 的本机 CLI。')
+    // A system default points to the host's current CLI, even when the CLI changes
+    // login. Keep it distinct from immutable, user-selected subscription identities.
+    if (existing?.status === 'ready' && existing.bin === paths.bin && existing.source === paths.source)
+      return existing.id
+    const state = await adapter.inspectNative?.({ ...paths, signal })
+    signal.throwIfAborted()
+    if (state === 'signed-out') throw new Error(nativeLoginMessage(provider))
+    return this.serialize(() => {
+      signal.throwIfAborted()
+      const identity = 'native:' + provider
+      const known = this.db.get('SELECT id,info FROM accounts WHERE provider=? AND identity=?', provider, identity)
+      if (existing && known?.id !== existing.id) throw new Error('账号绑定已经变更。')
+      const info = { ...JSON.parse(known?.info || '{}'), source:paths.source, bin:paths.bin,
+        managed:false, status:'ready', loginState:'native' }
+      delete info.reason
+      const record = JSON.stringify(info)
+      if (known?.info === record) return known.id
+      const id = known?.id || randomUUID()
+      if (known) {
+        this.db.run('UPDATE accounts SET info=? WHERE id=?',record,id)
+        this.workspace.invalidateCatalogs(id)
+      } else this.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',id,provider,identity,record)
+      this.workspace.notify()
+      return id
+    })
   }
   async probe(provider, source, managed = false, signal = this.workspace.lifetime.signal) {
     const adapter = this.adapter(provider)
@@ -340,6 +381,7 @@ export class Accounts {
     const current = candidate ? this.candidateAccount(candidate) : accountId ? this.db.account(accountId) : null
     const key = current?.provider || candidate?.provider || provider
     const adapter = this.adapter(key)
+    if (isSystemAccount(current)) throw new Error(nativeLoginMessage(key))
     if (typeof adapter.login !== 'function')
       throw new Error('此智能体通过本机 CLI 登录，请打开其终端并使用原生登录命令。')
     const previous = this.logins.get(key)
@@ -403,7 +445,7 @@ export class Accounts {
         source = null // The native grant can be resumed after closing the window or restarting BoTeam.
         throw new Error(message + ' 已保留本次 Google 授权，可继续完成原生设置。')
       }
-      if (timedOut) throw new Error(message + ' 请在账号管理中重新授权。')
+      if (timedOut) throw new Error(message + ' 请重新开始授权。')
       if (requestId && abort.signal.aborted) throw new Error(message)
       throw error
     } finally {

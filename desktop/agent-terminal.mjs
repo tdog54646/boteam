@@ -1,3 +1,4 @@
+import { isSystemAccount } from './auth-errors.mjs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { delimiter, dirname } from 'node:path'
@@ -13,12 +14,12 @@ export async function agentTerminalCommand(workspace, chatId, botId) {
   const account = row.botId && workspace.db.account(workspace.bot(row.botId).accountId)
   const agent = agentsById[row.localProvider || account?.provider]
   if (!agent || readAgentSettings(workspace.db).agents[agent.id]?.enabled === false) throw new Error('此智能体已停用。')
-  if (account && account.status !== 'ready') throw new Error(account.reason || '请先完成本机账号绑定。')
-  const { bin, tmuxBin } = await workspace.accounts.locate(agent.id)
+  if (account && !isSystemAccount(account) && account.status !== 'ready') throw new Error(account.reason || '请先完成本机账号绑定。')
+  const { bin, tmuxBin } = await workspace.accounts.locate(agent.id,undefined,{systemDefault:!account || isSystemAccount(account)})
   if (!bin) throw new Error(agent.label + ' 的 CLI 未安装。')
   const teamPanes = agent.id === 'claude-agent-teams' && Boolean(tmuxBin)
   const { args, env } = terminalLaunch(agent.id,row.permission,{teamPanes})
-  if (account && agent.managedLogin) {
+  if (account && agent.managedLogin && !isSystemAccount(account)) {
     if (workspace.accounts.updating.has(account.id)) throw new Error('账号正在更新。')
     return workspace.adapters[account.provider].terminal({account:{...account,bin},args,signal:workspace.lifetime.signal})
   }

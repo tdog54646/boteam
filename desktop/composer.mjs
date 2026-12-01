@@ -1,3 +1,4 @@
+import { isSystemAccount } from './auth-errors.mjs'
 import { redact } from './native.mjs'
 import { permissionCapability } from './permission-modes.mjs'
 
@@ -339,7 +340,8 @@ export class ComposerSettings {
   }
   async refresh({ chatId, botId, draftModel }) {
     const bot = chatId ? this.member(chatId, botId) : this.workspace.bot(botId)
-    const account = this.db.account(bot.accountId)
+    let account = this.db.account(bot.accountId)
+    if (isSystemAccount(account)) account = await this.workspace.accounts.current(account)
     const adapter = this.workspace.adapters[account.provider]
     if (account.status !== 'ready' || !adapter.quota) return null
     let model = (chatId ? this.read(chatId, bot).model : bot.model) || account.model || ''
@@ -351,7 +353,8 @@ export class ComposerSettings {
     return this.readQuota(account, model)
   }
   async accountQuota({ accountId, model = '', force = true, modelFamily }) {
-    const account = this.db.account(accountId)
+    let account = this.db.account(accountId)
+    if (isSystemAccount(account)) account = await this.workspace.accounts.current(account)
     if (account.status !== 'ready') throw new Error(account.reason || '请先重新授权订阅账号。')
     if (!this.workspace.adapters[account.provider].quota) return null
     if (modelFamily !== undefined && (modelFamily !== 'gemini' || account.provider !== 'antigravity' || model))

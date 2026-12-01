@@ -142,6 +142,11 @@ export const agentCatalog = entries.map(([id, label, command, homepage]) => ({
 
 export const agentsById = Object.assign(Object.create(null), Object.fromEntries(agentCatalog.map(entry => [entry.id, entry])))
 
+export function agentUpdater(provider) {
+  const agent = agentsById[provider]
+  return agent?.update ? agent : agent && agentCatalog.find(candidate => candidate.command === agent.command && candidate.update)
+}
+
 export function terminalLaunch(id, permission = 'native', {teamPanes = false} = {}) {
   const agent = agentsById[id]
   if (!agent) throw new Error('无法识别此原生工具。')

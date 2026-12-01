@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { devNull } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { invocation } from './antigravity-profile.mjs'
@@ -40,11 +41,12 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
   const skipPermissions = options.skipPermissions === true
   const acpArgs = [
     'acp',
-    '--include-default-customizations=false',
+    ...(profile.systemDefault ? [] : ['--include-default-customizations=false']),
+    ...(options.requestReview ? ['--settings', JSON.stringify({toolPermission:'request-review'})] : []),
     ...(options.processPerSession ? ['--process-per-session'] : []),
     '--disable-telemetry',
     '--log-file',
-    '/dev/null',
+    devNull,
     ...(realCwd && realCwd !== profile.home ? ['--add-dir', realCwd] : []),
     ...(skipPermissions ? ['--dangerously-skip-permissions'] : []),
   ]
@@ -55,7 +57,7 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
     cwd: profile.home,
     env: profile.env,
     stdio: ['pipe', 'pipe', 'ignore'],
-    detached: true,
+    detached: process.platform !== 'win32',
   })
   const pending = new Map()
   let seq = 0,
@@ -65,7 +67,10 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
     finished = false
   const kill = (sig) => {
     try {
-      if (child.pid && !finished) process.kill(-child.pid, sig)
+      if (child.pid && !finished) {
+        if (process.platform === 'win32') child.kill(sig)
+        else process.kill(-child.pid, sig)
+      }
     } catch {}
   }
   const fail = (error) => {
@@ -169,7 +174,7 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
     if (
       init?.protocolVersion !== 1 ||
       init.agentInfo?.name !== 'Antigravity ACP Server' ||
-      !init.authMethods?.some((m) => m.id === 'oauth-personal')
+      (!profile.systemDefault && !init.authMethods?.some((m) => m.id === 'oauth-personal'))
     )
       throw new Error('当前 Antigravity CLI 缺少官方 ACP 订阅支持。')
     const value = await work(request, init.agentCapabilities, drainEvents)

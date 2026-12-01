@@ -18,7 +18,8 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
-import { nativeEnv, redact } from '../native.mjs'
+import { isSystemAccount } from '../auth-errors.mjs'
+import { localAgentEnv, nativeEnv, redact } from '../native.mjs'
 
 import {
   contextUsage,
@@ -83,12 +84,16 @@ async function readSettings(source) {
   return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''))
 }
 
-function getStatus(bin, source, signal, managed) {
+function systemEnvironment(bin, source) {
+  return localAgentEnv(bin, path.resolve(source) === defaultSource ? {} : { CLAUDE_CONFIG_DIR:source })
+}
+
+function getStatus(bin, source, signal, managed, systemDefault = false) {
   return new Promise((resolve) => {
-    const args = [...defaults, 'auth', 'status', '--json']
+    const args = [...(systemDefault ? [] : defaults), 'auth', 'status', '--json']
     // Even "auth status" can run profile migrations. A read-only macOS probe
     // keeps discovery from touching another application's files.
-    const readOnly = process.platform === 'darwin' && !managed
+    const readOnly = process.platform === 'darwin' && !managed && !systemDefault
     const command = readOnly ? '/usr/bin/sandbox-exec' : bin
     const argv = readOnly
       ? ['-p', '(version 1)(allow default)(deny file-write*)', bin, ...args]
@@ -98,7 +103,7 @@ function getStatus(bin, source, signal, managed) {
       argv,
       {
         cwd: os.tmpdir(),
-        env: environment(source),
+        env: systemDefault ? systemEnvironment(bin, source) : environment(source),
         timeout: 12_000,
         maxBuffer: 128 * 1024,
         signal,
@@ -114,6 +119,18 @@ function getStatus(bin, source, signal, managed) {
       },
     )
   })
+}
+
+export async function inspectNative({ bin, source = defaultSource, signal }) {
+  const info = await getStatus(bin, source, signal, false, true)
+  signal?.throwIfAborted()
+  if (info?.loggedIn !== false) return info?.loggedIn ? 'signed-in' : 'unknown'
+  // Enterprise providers and credential helpers may authenticate only when a model runs.
+  const settings = await readSettings(source).catch(() => ({}))
+  const providerEnv = /^(ANTHROPIC_(?:AUTH_TOKEN|API_KEY|BASE_URL)|CLAUDE_CODE_(?:USE_.+|OAUTH_TOKEN))$/
+  if (settings.apiKeyHelper || [...Object.keys(settings.env || {}), ...Object.keys(process.env)]
+    .some(key => providerEnv.test(key))) return 'unknown'
+  return 'signed-out'
 }
 
 export async function detect({ source = defaultSource, bin, signal, managed = false }) {
@@ -539,11 +556,12 @@ async function nativeSession(
   operation,
 ) {
   if (!permissionModes.includes(permission)) throw new Error('所选 Claude 权限模式无效。')
-  if (account.managed !== true) throw new Error('请先将 Claude 订阅授权至 BoTeam 独立目录。')
+  const systemDefault = isSystemAccount(account)
+  if (!systemDefault && account.managed !== true) throw new Error('请先将 Claude 订阅授权至 BoTeam 独立目录。')
   if (threadId && !uuid.test(threadId)) throw new Error('Claude 原生会话标识无效。')
   if (!Array.isArray(extensionIds) || extensionIds.length > 1) throw new Error('Claude 每条消息可使用一个原生技能。')
   if (slashCommand && extensionIds.length) throw new Error('请选择一个 Claude 命令或技能。')
-  const verified = await detect({ ...account, signal })
+  const verified = systemDefault ? account : await detect({ ...account, signal })
   if (verified.status !== 'ready') throw new Error(verified.reason)
   if (verified.identity !== account.identity)
     throw new Error('当前 Claude 身份与 Bot 绑定的账号不匹配。')
@@ -577,7 +595,7 @@ async function nativeSession(
     return !/^(?:\.env(?:\..+)?|.*(?:credential|secret|token|private[_-]?key).*)$/i.test(base)
   }
   const args = [
-    ...(permission === 'native' ? ['--setting-sources', 'user'] : defaults),
+    ...(systemDefault ? [] : permission === 'native' ? ['--setting-sources', 'user'] : defaults),
     '-p',
     '--verbose',
     '--input-format',
@@ -589,7 +607,7 @@ async function nativeSession(
       : permission === 'native' ? [] : ['--permission-mode', permissions[permission]]),
     '--permission-prompt-tool',
     'stdio',
-    '--strict-mcp-config',
+    ...(systemDefault ? [] : ['--strict-mcp-config']),
     ...(operation === 'run' && resolvedCwd ? ['--add-dir', resolvedCwd] : []),
   ]
   if (operation === 'run' && reviewDelegation)
@@ -607,7 +625,7 @@ async function nativeSession(
   const child = spawn(account.bin, args, {
     cwd,
     // Older CLIs ignore this option. Their persisted child transcript is the fallback.
-    env: { ...environment(account.source), ...(operation === 'run' && { CLAUDE_CODE_FORWARD_SUBAGENT_TEXT: '1' }) },
+    env: { ...(systemDefault ? systemEnvironment(account.bin, account.source) : environment(account.source)), ...(operation === 'run' && { CLAUDE_CODE_FORWARD_SUBAGENT_TEXT: '1' }) },
     stdio: ['pipe', 'pipe', 'ignore'],
     detached: group,
   })
@@ -659,7 +677,7 @@ async function nativeSession(
         : 'Claude 原生协议初始化失败。',
     )
     const info = init?.account
-    if (
+    if (!systemDefault && (
       !info ||
       info.apiProvider !== 'firstParty' ||
       (info.tokenSource && info.tokenSource !== 'claude.ai') ||
@@ -667,7 +685,7 @@ async function nativeSession(
       emailOf(info.email) !== verified.email ||
       paidPlan(info.subscriptionType) !== verified.plan ||
       (verified.organization && verified.organization !== info.organization)
-    )
+    ))
       throw new Error('运行中的 Claude 进程无法核验绑定的订阅账号身份。')
     if (operation === 'actions') {
       return { plan: true, goal: false, autoReview: false, extensions: commandCatalog(init),
@@ -709,7 +727,7 @@ async function nativeSession(
     if (choice && (bot?.model || verified.model || threadId)) {
       await control({ subtype: 'set_model', model: choice.id }, 'Claude Code 未能启用所选模型。')
     }
-    await emit({ type: 'identity', value: verified.email, key: verified.identity })
+    await emit({ type: 'identity', value: systemDefault ? (emailOf(info?.email) || 'Claude · 本机 CLI') : verified.email, key: verified.identity })
     if (slashCommand) await emit({ type: 'tool', kind: 'meta', value: 'Claude 原生命令 · /' + slashCommand })
     if (command) {
       prompt = [command.label, prompt].filter(Boolean).join(' ')

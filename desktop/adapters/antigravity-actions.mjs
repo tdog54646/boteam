@@ -38,7 +38,7 @@ const commandName = /^[a-z0-9][a-z0-9_-]{0,99}(?::[a-z0-9][a-z0-9_-]{0,99})?$/i
 export function sessionSlashCommands(commands, planMode) {
   return nativeSlashCatalog(commands, name => {
     if (['login', 'logout', 'auth', 'account', 'accounts'].includes(name))
-      return { action: 'unavailable', reason: '请在账号管理中更改此 Bot 的原生登录。' }
+      return { action: 'unavailable', reason: '系统默认登录由本机 agy 管理。旧版绑定账号可在「我的 Bot」中重新授权。' }
     if (['new', 'clear', 'resume', 'fork', 'quit', 'exit'].includes(name))
       return { action: 'unavailable', reason: '此命令会更换或关闭当前绑定的原生会话。' }
     if (name === 'plan' && planMode) return { action: 'plan' }

@@ -25,9 +25,12 @@ const tables = db => db.prepare("SELECT name FROM sqlite_schema WHERE type='tabl
 const corrupt = () => new Error('备份文件损坏或格式不兼容。')
 const optionalStat = path => lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; return null })
 
-function safeAccount(info) {
+function safeAccount(info, provider, identity) {
   const { email, plan, organization } = JSON.parse(info)
-  return JSON.stringify({ email, plan, organization, status: 'login', reason: '请重新导入或授权此订阅账号。' })
+  const reason = identity === 'native:' + provider
+    ? '请在本机安装并登录该智能体后重试。'
+    : '请在「我的 Bot」中为原先绑定的账号重新授权。'
+  return JSON.stringify({ email, plan, organization, status: 'login', reason })
 }
 
 async function diskSize(path, signal) {
@@ -126,7 +129,7 @@ export async function exportWorkspaceBackup(root, destination, signal) {
     let processed = 0
     for (const name of tables(source).filter(name => supportedTables.has(name))) {
       for (const row of source.prepare('SELECT * FROM ' + sqlName(name) + ' ORDER BY rowid').iterate()) {
-        if (name === 'accounts') row.info = safeAccount(row.info)
+        if (name === 'accounts') row.info = safeAccount(row.info, row.provider, row.identity)
         if (name === 'settings' && !allowedSetting(row.key)) continue
         put.run(name, JSON.stringify(row))
         if (++processed % 128 === 0) {
@@ -226,7 +229,7 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
     for (const key of ['id','botId','chatId','accountId','attachmentId','messageId','projectId','sourceChatId']) {
       if (row[key] != null && (!safeIdentifier(row[key]))) throw corrupt()
     }
-    if (name === 'accounts') row.info = localBindings.get(row.provider,row.identity)?.info || safeAccount(row.info)
+    if (name === 'accounts') row.info = localBindings.get(row.provider,row.identity)?.info || safeAccount(row.info, row.provider, row.identity)
     if (name === 'settings' && !allowedSetting(row.key)) throw corrupt()
     if (name === 'threads') {
       const known = knownThread.get(row.threadId,row.accountId,row.botId,row.chatId)

@@ -203,13 +203,13 @@ async function executable(path) {
   } catch { return false }
 }
 
-export async function locate(provider, source, { userData = defaultUserData } = {}) {
+export async function locate(provider, source, { userData = defaultUserData, systemDefault = false } = {}) {
   const agent = agentsById[provider]
   if (!agent) throw new Error('无法识别此原生工具。')
   const config = providers[provider] || { config: () => base, extras: [], apps: [] }
   if (!agent.managedLogin && source && source !== base)
     throw new Error('此智能体使用本机 CLI 的原生配置，请检测当前用户的安装。')
-  if (provider === 'codex') {
+  if (provider === 'codex' && !systemDefault) {
     const bin = await desktopCodexExecutable()
     if (bin) return { bin, source: source || config.config(), appInstalled: true }
   }
@@ -228,6 +228,10 @@ export async function locate(provider, source, { userData = defaultUserData } = 
       bin = file
       break
     } catch {}
+  }
+  if (!bin && systemDefault && provider === 'codex') {
+    const embedded = await desktopCodexExecutable()
+    if (embedded) return {bin:embedded,source:source || config.config(),appInstalled:true}
   }
   if (bin && agent.requiredCommands.length) {
     for (const cmd of agent.requiredCommands) {

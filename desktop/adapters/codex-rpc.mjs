@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { nativeEnv } from '../native.mjs'
+import { tmpdir } from 'node:os'
+import { localAgentEnv, nativeEnv } from '../native.mjs'
 import { codexFullInvocation } from '../codex-permissions.mjs'
 import { inputWindowError } from './usage.mjs'
 
@@ -51,7 +52,7 @@ export class CodexRpc {
   #closed = false
   #exited
 
-  constructor({ bin, source, signal, managed = false, permissionMode, protectedPaths, readNativePolicy = false }) {
+  constructor({ bin, source, signal, managed = false, permissionMode, protectedPaths, readNativePolicy = false, systemDefault = false }) {
     if (signal?.aborted) throw new Error('Codex 任务已停止。')
     const args = [
       'app-server',
@@ -63,7 +64,7 @@ export class CodexRpc {
         '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
         '-c', 'sandbox_workspace_write.writable_roots=[]',
       ]),
-      '-c',
+      ...(systemDefault ? [] : ['-c',
       'forced_login_method="chatgpt"',
       '-c',
       'model_provider="openai"',
@@ -72,7 +73,7 @@ export class CodexRpc {
       '-c',
       'chatgpt_base_url="https://chatgpt.com/backend-api/"',
       '-c',
-      'cli_auth_credentials_store=' + (managed ? '"file"' : '"ephemeral"'),
+      'cli_auth_credentials_store=' + (managed ? '"file"' : '"ephemeral"')]),
     ]
     this.#signal = signal
     const [command, commandArgs] =
@@ -80,10 +81,10 @@ export class CodexRpc {
         ? codexFullInvocation(bin, args, source, protectedPaths)
         : [bin, args]
     this.#child = spawn(command, commandArgs, {
-      cwd: source,
+      cwd: systemDefault ? tmpdir() : source,
       // This mode isolates user keychains. Use the system's public CA bundle
       // for native TLS verification inside the same account boundary.
-      env: nativeEnv({
+      env: systemDefault ? localAgentEnv(bin,{CODEX_HOME:source}) : nativeEnv({
         CODEX_HOME: source,
         ...(permissionMode === 'full' && { CODEX_CA_CERTIFICATE: '/etc/ssl/cert.pem' }),
       }),

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { agentsById } from "../desktop/agent-catalog.mjs";
 import { permissionInfo } from "./ComposerActionMenu";
 import { useLanguage } from "./preferences";
 import { Button, Notice, Select, errorText, providerName } from "./ui";
@@ -42,7 +43,7 @@ function ProjectSelect({ projects, project, onChange }) {
 
 function DefaultPermissions({ state, invoke, refresh, select, project, setProjectId }) {
   const t = useLanguage();
-  const bots = state.bots.filter(bot => !bot.archived);
+  const bots = state.bots.filter(bot => !bot.archived && agentsById[state.accounts.find(a => a.id === bot.accountId)?.provider]?.chat);
   const projectModes = state.projectPermissionDefaults || [];
   return <>
     <section>
@@ -52,7 +53,7 @@ function DefaultPermissions({ state, invoke, refresh, select, project, setProjec
           const provider = state.accounts.find(account => account.id === bot.accountId)?.provider;
           const value = state.botPermissionDefaults?.find(item => item.botId === bot.id)?.permission ?? null;
           return <PermissionRow key={bot.id} title={bot.name} provider={provider} modes={state.permissionModes?.[provider] || ["default"]}
-            value={value} target={{ botId: bot.id }} inheritLabel={t("跟随原生工具", "Use CLI default")} invoke={invoke} refresh={refresh}/>;
+            value={value} target={{ botId: bot.id }} inheritLabel={t("跟随智能体默认权限", "Use agent default")} invoke={invoke} refresh={refresh}/>;
         })}
         {!bots.length && <div className="settings-row"><span className="row-copy">{t("暂无 Bot", "No bots yet")}</span>
           <Button onClick={() => select("bots")}>{t("管理 Bot", "Manage bots")}</Button></div>}
@@ -62,7 +63,7 @@ function DefaultPermissions({ state, invoke, refresh, select, project, setProjec
       <div className="settings-section-heading"><h2>{t("项目默认权限", "Project defaults")}</h2>
         {project && <ProjectSelect projects={state.projects} project={project} onChange={setProjectId}/>}</div>
       {project ? <div className="settings-group">
-        {Object.entries(state.permissionModes || {}).map(([provider, modes]) =>
+        {Object.entries(state.permissionModes || {}).filter(([provider]) => agentsById[provider]?.chat).map(([provider, modes]) =>
           <PermissionRow key={project.id + provider} title={providerName(provider)} provider={provider} modes={modes}
             value={projectModes.find(item => item.projectId === project.id && item.provider === provider)?.permission ?? null}
             target={{ projectId: project.id, provider }} inheritLabel={t("沿用 Bot 默认权限", "Use bot default")} invoke={invoke} refresh={refresh}/>)}
@@ -137,7 +138,7 @@ export function CodingSettings({ page, state, invoke, open, select, refresh }) {
   const [projectId, setProjectId] = useState("");
   const project = state.projects.find(item => item.id === projectId) || state.projects[0];
   const copy = {
-    permissions: [t("工具审批与文件访问", "Tool & file permissions"), t("会话单独设置的权限优先，其次使用项目默认权限，再使用 Bot 默认权限。", "Chat overrides take precedence, followed by the project default and the bot default.")],
+    permissions: [t("工具审批与文件访问", "Tool & file permissions"), t("会话单独设置的权限优先，其次使用项目、Bot 和智能体的默认权限。", "Chat overrides take precedence, followed by project, bot and agent defaults.")],
     directories: [t("工作目录", "Working directories"), t("查看项目新会话的默认目录和已有会话实际使用的目录。", "See the default directory for new project chats and the directories used by existing chats.")],
     worktrees: [t("Git 工作树", "Git worktrees"), t("查看项目仓库的工作树。可在聊天菜单中创建工作树分支。", "Inspect the project’s Git worktrees. Create a worktree fork from a chat menu.")],
   };

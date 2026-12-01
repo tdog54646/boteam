@@ -1,3 +1,5 @@
+import { agentsById } from './agent-catalog.mjs'
+
 // Unified account authentication expiration detection across Codex, Claude Code, and Antigravity CLI.
 
 const AUTH_EXPIRED_PATTERNS = [
@@ -35,8 +37,18 @@ export function isAuthExpiredError(error) {
   return AUTH_EXPIRED_PATTERNS.some(pattern => pattern.test(message))
 }
 
+export function isSystemAccount(account) {
+  return Boolean(account && !account.managed && account.identity === 'native:' + account.provider)
+}
+
+export function nativeLoginMessage(provider) {
+  const commands = { claude: 'claude auth login', codex: 'codex login', antigravity: 'agy' }
+  const command = commands[provider] || agentsById[provider]?.command || provider
+  return '请在本机终端运行 ' + command + '，完成原生 CLI 登录后重试。'
+}
+
 export function shouldOfferAccountReauth(task, account) {
-  if (!task || task.status !== 'failed' || !account) return false
+  if (!task || task.status !== 'failed' || !account || isSystemAccount(account)) return false
   if (account.status === 'login' || account.loginState === 'signed-out') return true
   if (task.authExpired === true) return true
   return isAuthExpiredError(task.error)

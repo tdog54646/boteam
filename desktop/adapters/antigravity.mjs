@@ -23,8 +23,8 @@ import { cliPreferences, externalSource, hasCliLogin, installCliLogin, withCliLo
 import { commandUpdates, sessionSkills, sessionSlashCommands } from './antigravity-actions.mjs'
 import { slashPrompt } from './native-slash.mjs'
 import { openReviewBridge } from './group-review-tool.mjs'
-import { authExpiredError } from '../auth-errors.mjs'
-import { nativeEnv, redact } from '../native.mjs'
+import { authExpiredError, isSystemAccount } from '../auth-errors.mjs'
+import { localAgentEnv, nativeEnv, redact } from '../native.mjs'
 import { agentActivity, commandActivity, fileActivity, toolCallActivity, webActivity } from './chat-activity.mjs'
 import { dispatchAgentName } from '../subagent-names.mjs'
 import { existingAntigravityChildren, waitForAntigravityChildren } from './antigravity-subagents.mjs'
@@ -294,7 +294,29 @@ async function profileVerificationFingerprint(profile) {
   return parts.join('|')
 }
 
+function systemProfile(bin) {
+  return {bin, home:os.homedir(), env:localAgentEnv(bin,{AGY_CLI_DISABLE_AUTO_UPDATE:'true'}), systemDefault:true}
+}
+
+export async function inspectNative({bin,signal}) {
+  const profile = systemProfile(bin)
+  try {
+    // Listing sessions challenges the current login without writing an empty conversation.
+    return await withAcp(profile,signal,null,async (request,capabilities) => {
+      if (!capabilities?.sessionCapabilities?.list) return 'unknown'
+      await request('session/list',{cwd:os.tmpdir()},3500)
+      return 'signed-in'
+    })
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (error.code === 'AGY_AUTH_REQUIRED') return 'signed-out'
+    return 'unknown'
+  }
+}
+
 async function verify(account, signal, { allowCache = false, requireApprovalConfig = false } = {}) {
+  if (isSystemAccount(account)) return {profile:systemProfile(account.bin),
+    found:{identity:account.identity,email:'Antigravity · 本机 CLI',plan:null}}
   if (!account?.managed) throw authExpiredError('请先授权隔离的 Antigravity 账号身份。')
   const profile = await subscriptionProfile(account.bin, account.source, requireApprovalConfig)
   const fingerprint = await profileVerificationFingerprint(profile)
@@ -370,7 +392,7 @@ function verifiedSession(reply, plan, id) {
   const sid = reply?.sessionId || id
   if (!uuid.test(sid) || (id && id !== sid))
     throw new Error('Antigravity 返回了不匹配的原生会话标识。')
-  if (paidTier(reply?._meta?.antigravity?.tier?.name) !== plan)
+  if (plan !== null && paidTier(reply?._meta?.antigravity?.tier?.name) !== plan)
     throw new Error('运行中的 Antigravity ACP 无法核验绑定的付费订阅。')
   return sid
 }
@@ -543,7 +565,8 @@ export async function run({
     throw new Error('Antigravity 每条消息支持一个原生技能。')
   if (slashCommand && extensionIds.length) throw new Error('请选择一个 Antigravity 命令或技能。')
   const { profile, found } = await verify(account, signal, {requireApprovalConfig:planMode || !['native','full'].includes(permission)})
-  if (permission !== 'native' && permission !== 'full') await ensureActionableSettings(profile)
+  const requestReview = permission !== 'native' && permission !== 'full'
+  if (!profile.systemDefault && requestReview) await ensureActionableSettings(profile)
   const resolvedCwd = cwd ? await realpath(cwd).catch(() => path.resolve(cwd)) : profile.home
   const resolveRealTarget = async (targetPath) => {
     const raw = path.isAbsolute(targetPath)
@@ -567,7 +590,7 @@ export async function run({
     if (typeof targetPath !== 'string' || !targetPath.trim()) return true
     const abs = await resolveRealTarget(targetPath)
     const inCwd = abs === resolvedCwd || abs.startsWith(resolvedCwd + path.sep)
-    const inProfile = abs === profile.home || abs.startsWith(profile.home + path.sep)
+    const inProfile = !profile.systemDefault && (abs === profile.home || abs.startsWith(profile.home + path.sep))
     if (!inCwd && !inProfile) return false
     if (guardSensitive) {
       const root = inCwd ? resolvedCwd : profile.home
@@ -961,7 +984,8 @@ export async function run({
       if (title) await emit({ type: 'title', value: title })
     }
   },
-  { cwd: resolvedCwd, skipPermissions: !planMode && ['workspace-auto','full'].includes(permission), fullAccess: !planMode && permission === 'full', processPerSession: Boolean(reviewDelegation) },
+  { cwd: resolvedCwd, requestReview:profile.systemDefault && (requestReview || planMode),
+    skipPermissions: !planMode && (permission === 'full' || (!profile.systemDefault && permission === 'workspace-auto')), fullAccess: !planMode && permission === 'full', processPerSession: Boolean(reviewDelegation) },
   ).finally(() => {
     authorized = false
     reviewBridge?.close()

@@ -66,6 +66,7 @@ export async function privateProfile(bin, source) {
 }
 
 export function invocation(profile, args, options = {}) {
+  if (profile.systemDefault) return [profile.bin, ...args]
   const { workspaceWriteRoot } = options
   const userHome = homedir()
   const writeGuard =
