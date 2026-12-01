@@ -7,7 +7,30 @@ import { promisify } from 'node:util'
 import { nativeEnv } from './native.mjs'
 
 const exec = promisify(execFile)
-async function git(cwd, args, signal) {
+const registryOperations = new Map()
+
+// Git enumerates the other worktrees while adding a branch. Overlapping registrations
+// can expose a partially initialized .git/worktrees entry even for distinct branches.
+export async function withWorktreeRegistry(cwd, signal, operation) {
+  const commonDir = (await runGit(cwd,['rev-parse','--path-format=absolute','--git-common-dir'],signal))
+    .replace(/\r?\n$/, '')
+  const previous = registryOperations.get(commonDir) || Promise.resolve()
+  const next = previous.catch(() => {}).then(() => {
+    signal?.throwIfAborted()
+    return operation()
+  })
+  registryOperations.set(commonDir,next)
+  try { return await next } finally {
+    if (registryOperations.get(commonDir) === next) registryOperations.delete(commonDir)
+  }
+}
+
+function git(cwd, args, signal) {
+  if (args[0] === 'worktree') return withWorktreeRegistry(cwd,signal,() => runGit(cwd,args,signal))
+  return runGit(cwd,args,signal)
+}
+
+async function runGit(cwd, args, signal) {
   try {
     const { stdout } = await exec('git', ['--no-pager','-c','core.hooksPath=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'),
       '-c','core.fsmonitor=false','-c','color.ui=false', ...args], {
@@ -77,6 +100,16 @@ async function copyWorkingTree(repo, target, patch, signal) {
     throw new Error('源工作树正在切换版本或更新暂存区，请重试。')
 }
 
+export { git as worktreeGit, makeParents as makeWorktreeParents }
+
+export async function managedWorktreeRoot(workspaceRoot, repositories) {
+  const managed = join(await realpath(workspaceRoot),'worktrees')
+  if ([...repositories].some(root => inside(root,managed))) throw new Error('Git 源仓库包含 BoTeam 工作树存放目录，请使用独立的项目目录。')
+  await mkdir(managed,{recursive:true,mode:0o700})
+  if (await realpath(managed) !== managed) throw new Error('工作树存放目录不能是符号链接。')
+  return managed
+}
+
 export async function createChatWorktrees(workspace, sourceId, members) {
   const signal = workspace.lifetime.signal
   const repos = new Map(), scopes = []
@@ -92,10 +125,7 @@ export async function createChatWorktrees(workspace, sourceId, members) {
     if (!repos.has(root)) repos.set(root, null)
     scopes.push({botId:bot.id, root, subdirectory:relative(root,cwd)})
   }
-  const managed = join(await realpath(workspace.root),'worktrees')
-  if ([...repos.keys()].some(root => inside(root,managed))) throw new Error('Git 源仓库包含 BoTeam 工作树存放目录，请使用独立的项目目录。')
-  await mkdir(managed,{recursive:true,mode:0o700})
-  if (await realpath(managed) !== managed) throw new Error('工作树存放目录不能是符号链接。')
+  const managed = await managedWorktreeRoot(workspace.root, repos.keys())
   const container = await mkdtemp(join(managed,'chat-'))
   const created = await lstat(container)
   async function discard() {

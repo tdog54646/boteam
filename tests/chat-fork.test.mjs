@@ -309,6 +309,12 @@ test('new-worktree forks preserve the index, tracked edits, untracked files and 
   const parent = await f.ws.handle('createChat',{kind:'group',members,name:'group'})
   const projectId = await f.ws.handle('createProject',{folders:[repo]})
   await f.ws.handle('moveChatToProject',{chatId:parent,projectId})
+  // Existing native conversations stay pinned to the shared source checkout.
+  // Starting fresh writable members now gives each member a private worktree.
+  for (const [account,cwd] of [['codex',repo],['claude',docs]]) {
+    const bot = f.bots[account]
+    f.ws.associateThread(parent,bot,account,parent + '/' + bot,cwd)
+  }
   await f.send(parent,members,'previous marker')
   let newDirectory
   f.codex.forkChat = async (source,{destinationChatId,destinationCwd}) => {

@@ -1,0 +1,123 @@
+import { randomUUID } from 'node:crypto'
+import { lstat, realpath, stat } from 'node:fs/promises'
+import { join, relative } from 'node:path'
+import { makeWorktreeParents, managedWorktreeRoot, worktreeGit } from './chat-worktrees.mjs'
+import { listGitWorktrees } from './panel-git.mjs'
+
+const pending = new WeakMap()
+const pathOutput = stdout => stdout.replace(/\r?\n$/, '')
+
+export function initMemberWorktrees(db) {
+  db.db.exec(`CREATE TABLE IF NOT EXISTS member_worktrees (
+    chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    sourceCwd TEXT NOT NULL, sourceRoot TEXT NOT NULL, root TEXT NOT NULL UNIQUE,
+    cwd TEXT NOT NULL, branch TEXT NOT NULL, baseCommit TEXT NOT NULL,
+    gitDir TEXT, rootIdentity TEXT, PRIMARY KEY(chatId,botId)
+  )`)
+}
+
+export function memberWorktree(db, chatId, botId) {
+  return db.get('SELECT * FROM member_worktrees WHERE chatId=? AND botId=?', chatId, botId)
+}
+
+function requireMember(db, chatId, botId) {
+  const member = db.get(`SELECT b.name FROM bots b JOIN members m ON m.botId=b.id
+    JOIN chats c ON c.id=m.chatId WHERE c.kind='group' AND c.id=? AND b.id=? AND b.archived=0`, chatId, botId)
+  if (!member) throw new Error('工作树只供当前群的成员使用。')
+  return member
+}
+
+async function checkoutIdentity(row, signal) {
+  // Both the registered path and Git's administrative directory must match. A directory
+  // replaced with a link, another checkout, or a worktree of another branch is not this task.
+  const [info, cwd, gitDir, registered] = await Promise.all([
+    lstat(row.root, { bigint:true }), realpath(row.cwd),
+    worktreeGit(row.root, ['rev-parse','--absolute-git-dir'], signal).then(pathOutput),
+    listGitWorktrees(row.sourceRoot, signal),
+  ])
+  if (!info.isDirectory() || cwd !== row.cwd || !(await stat(cwd)).isDirectory() ||
+      !registered.some(tree => tree.path === row.root && tree.branch === row.branch && !tree.prunable))
+    throw new Error('成员工作树已移动或切换分支，请恢复原工作树。')
+  const rootIdentity = info.dev + ':' + info.ino
+  if (row.gitDir && (gitDir !== row.gitDir || rootIdentity !== row.rootIdentity))
+    throw new Error('成员工作树已替换，请恢复原工作树。')
+  return { gitDir, rootIdentity }
+}
+
+export async function resolveMemberWorktree(workspace, { chatId, botId, expectedCwd }) {
+  const { db, lifetime } = workspace
+  requireMember(db, chatId, botId)
+  const row = memberWorktree(db, chatId, botId)
+  if (!row?.gitDir || (expectedCwd !== undefined && row.cwd !== expectedCwd))
+    throw new Error('此任务未绑定到预期的成员工作树。')
+  await checkoutIdentity(row, lifetime.signal)
+  return row
+}
+
+async function reserve(workspace, chatId, botId, sourceCwd) {
+  const { db, lifetime } = workspace
+  const member = requireMember(db, chatId, botId)
+  let sourceRoot
+  try {
+    sourceRoot = await realpath(pathOutput(await worktreeGit(sourceCwd,['rev-parse','--show-toplevel'],lifetime.signal)))
+  } catch (error) {
+    if (error.cause?.stderr?.includes('not a git repository')) return null
+    throw error
+  }
+  const baseCommit = pathOutput(await worktreeGit(sourceRoot,['rev-parse','--verify','HEAD^{commit}'],lifetime.signal))
+  const managed = await managedWorktreeRoot(workspace.root, [sourceRoot])
+  const slug = member.name.normalize('NFKC').replace(/[^\p{L}\p{N}_-]+/gu,'-').slice(0,32) || 'bot'
+  const name = slug + '-' + randomUUID(), root = join(managed,name)
+  // Reserve before touching Git. On restart we can find the same directory, branch and base.
+  db.run(`INSERT INTO member_worktrees(chatId,botId,sourceCwd,sourceRoot,root,cwd,branch,baseCommit)
+    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(chatId,botId) DO NOTHING`,
+    chatId,botId,sourceCwd,sourceRoot,root,join(root,relative(sourceRoot,sourceCwd)),'boteam/' + name,baseCommit)
+  return memberWorktree(db,chatId,botId)
+}
+
+async function prepare(workspace, {chatId,botId,sourceCwd}) {
+  const { db, lifetime } = workspace
+  requireMember(db, chatId, botId)
+  const canonical = await realpath(sourceCwd)
+  const row = memberWorktree(db,chatId,botId) || await reserve(workspace,chatId,botId,canonical)
+  if (!row) return null
+  if (canonical !== row.sourceCwd && canonical !== row.cwd)
+    throw new Error('工作树的来源目录与此成员已绑定的项目不符。')
+  if (row.gitDir) return resolveMemberWorktree(workspace,{chatId,botId})
+
+  const exists = await lstat(row.root).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  })
+  if (exists) {
+    // Recover only a finished Git checkout from an interrupted allocation.
+    if (!exists.isDirectory() || await realpath(row.root) !== row.root ||
+        !(await listGitWorktrees(row.sourceRoot,lifetime.signal)).some(tree =>
+          tree.path === row.root && tree.branch === row.branch && tree.commit === row.baseCommit && !tree.locked) ||
+        await worktreeGit(row.root,['status','--porcelain','--untracked-files=all'],lifetime.signal))
+      throw new Error('成员工作树创建曾被中断，目录中已有改动，请先检查：' + row.root)
+  } else {
+    await worktreeGit(row.sourceRoot,['worktree','add','--quiet','-b',row.branch,'--',row.root,row.baseCommit],lifetime.signal)
+  }
+  await makeWorktreeParents(row.root,row.cwd)
+  const { gitDir,rootIdentity } = await checkoutIdentity(row,lifetime.signal)
+  requireMember(db,chatId,botId)
+  db.run('UPDATE member_worktrees SET gitDir=?,rootIdentity=? WHERE chatId=? AND botId=?',
+    gitDir,rootIdentity,chatId,botId)
+  return memberWorktree(db,chatId,botId)
+}
+
+export async function ensureMemberWorktree(workspace, scope) {
+  let members = pending.get(workspace)
+  if (!members) pending.set(workspace, members = new Map())
+  const key = JSON.stringify([scope.chatId,scope.botId])
+  const active = members.get(key)
+  if (active) {
+    await active
+    return prepare(workspace,scope)
+  }
+  const operation = prepare(workspace,scope)
+  members.set(key,operation)
+  try { return await operation } finally { members.delete(key) }
+}

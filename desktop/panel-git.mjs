@@ -5,6 +5,7 @@ import { basename, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { nativeEnv } from './native.mjs'
 import { localPath } from './panel-files.mjs'
+import { withWorktreeRegistry } from './chat-worktrees.mjs'
 
 const run = promisify(execFile)
 const env = () => nativeEnv({ LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1' })
@@ -26,9 +27,9 @@ async function git(cwd, args, { noIndex = false, preview = false, signal } = {})
 export async function listGitWorktrees(cwd, signal) {
   let raw
   try {
-    raw = await git(cwd, ['worktree', 'list', '--porcelain', '-z'], { signal })
+    raw = await withWorktreeRegistry(cwd, signal, () => git(cwd, ['worktree', 'list', '--porcelain', '-z'], { signal }))
   } catch (error) {
-    if (error.stderr?.includes('not a git repository')) return []
+    if ((error.stderr || error.cause?.stderr)?.includes('not a git repository')) return []
     throw error
   }
   return raw.split('\0\0').filter(Boolean).map(block => {
