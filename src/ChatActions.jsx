@@ -122,7 +122,7 @@ export function useChatActions({ state, page, currentPage, dialog, setDialog, in
   }
 
   useEffect(() => {
-    if (dialog || !state.onboarded) return;
+    if (dialog) return;
     function keydown(event) {
       if (event.defaultPrevented || event.repeat || !(event.metaKey || event.ctrlKey)) return;
       const targetId = menuChat?.id || event.target.closest?.("[data-chat-id]")?.dataset.chatId || page;

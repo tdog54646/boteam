@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from 'node:util'
 import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { redact } from '../native.mjs'
+import { nativeEnv, redact } from '../native.mjs'
 import { CodexRpc, nativeError } from './codex-rpc.mjs'
 import { openReviewBridge, reviewToolName } from './group-review-tool.mjs'
 
@@ -19,6 +20,8 @@ import { codexSubagents } from './codex-subagents.mjs'
 
 export const permissionModes = [
   'default',
+  'ask',
+  'native',
   'auto-review',
   'read-only',
   ...(process.platform === 'darwin' ? ['full'] : []),
@@ -632,6 +635,11 @@ async function boundCredential(account) {
   return { auth, hints }
 }
 
+export async function terminal({ account, args, signal }) {
+  await withBoundAccount(account, signal, async () => {})
+  return { command:account.bin, args, env:nativeEnv({CODEX_HOME:account.credentialSource}) }
+}
+
 async function boundSession(rpc, cwd, auth) {
   await rpc.initialize()
   await verifyTransport(rpc, cwd)
@@ -686,10 +694,26 @@ async function withTaskSession(scope, work) {
     permission = 'default',
   } = scope
   if (!permissionModes.includes(permission)) throw new Error('所选 Codex 权限模式无效。')
-  const full = permission === 'full'
+  const { auth, hints } = await boundCredential(account)
+  if (permission === 'native' || permission === 'auto-review') {
+    const original = new CodexRpc({bin:account.bin, source:account.credentialSource, signal, readNativePolicy:true})
+    try {
+      await original.initialize()
+      const {config} = await original.request('config/read', {cwd,includeLayers:false})
+      if (permission === 'native') hints.nativePolicy = {
+        sandbox:config.sandbox_mode || 'read-only',
+        approvalPolicy:config.approval_policy || 'on-request',
+        approvalsReviewer:config.approvals_reviewer || 'user',
+      }
+      const sandbox = config.sandbox_workspace_write
+      if (sandbox && (permission === 'auto-review' || hints.nativePolicy?.sandbox === 'workspace-write'))
+        hints.workspaceSandbox = Object.fromEntries(['writable_roots','network_access','exclude_tmpdir_env_var','exclude_slash_tmp']
+          .filter(key => sandbox[key] != null).map(key => ['sandbox_workspace_write.' + key,sandbox[key]]))
+    } finally { await original.close() }
+  }
+  const full = permission === 'full' || hints.nativePolicy?.sandbox === 'danger-full-access'
   if (full && (!Array.isArray(protectedPaths) || !protectedPaths.length))
     throw new Error('完全访问需要受保护的账号目录。')
-  const { auth, hints } = await boundCredential(account)
   const source = await sessionHome(account.source, chatId, bot?.id, threadId)
   const rpc = new CodexRpc({
     source,
@@ -715,10 +739,10 @@ async function openThread(rpc, hints, scope, { ephemeral = false, fork, delegati
     throw new Error('当前 Codex 模型不支持所选推理强度，请重新选择。')
   const preferredEffort = choice?.efforts.some((e) => e.id === hints.effort) && hints.effort
   const effort = bot?.effort || preferredEffort || choice?.defaultEffort
-  const full = permission === 'full'
-  const readOnly = permission === 'read-only'
+  const full = permission === 'full' || hints.nativePolicy?.sandbox === 'danger-full-access'
+  const readOnly = permission === 'read-only' || permission === 'ask' || hints.nativePolicy?.sandbox === 'read-only'
   const automatic = permission === 'auto-review'
-  const config = {}
+  const config = { ...hints.workspaceSandbox }
   if (effort) config.model_reasoning_effort = effort
   if (delegation) {
     // Send the short-lived endpoint and bearer through stdio for this thread only.
@@ -736,8 +760,9 @@ async function openThread(rpc, hints, scope, { ephemeral = false, fork, delegati
     modelProvider: 'openai',
     cwd,
     sandbox: full ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write',
-    approvalPolicy: full || readOnly ? 'never' : 'on-request',
-    approvalsReviewer: automatic ? 'auto_review' : 'user',
+    approvalPolicy: full || permission === 'read-only' ? 'never' : 'on-request',
+    ...(!full && {approvalsReviewer: automatic ? 'auto_review' : 'user'}),
+    ...hints.nativePolicy,
     ...(choice && { model: choice.id }),
     ...(Object.keys(config).length && { config }),
   }
@@ -754,16 +779,16 @@ async function openThread(rpc, hints, scope, { ephemeral = false, fork, delegati
     !opened.thread?.id ||
     (threadId && opened.thread.id !== threadId) ||
     opened.modelProvider !== 'openai' ||
-    opened.approvalPolicy !== options.approvalPolicy ||
+    !isDeepStrictEqual(opened.approvalPolicy,options.approvalPolicy) ||
     opened.sandbox?.type !==
       (full ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite') ||
-    (!full && opened.sandbox.networkAccess)
+    (!full && Boolean(opened.sandbox.networkAccess) !== Boolean(hints.workspaceSandbox?.['sandbox_workspace_write.network_access']))
   )
     throw new Error('Codex 未确认预期的原生会话或模型提供方。')
   if (
-    automatic
+    ['auto_review','guardian_subagent'].includes(options.approvalsReviewer)
       ? !['auto_review', 'guardian_subagent'].includes(opened.approvalsReviewer)
-      : opened.approvalsReviewer && opened.approvalsReviewer !== 'user'
+      : options.approvalsReviewer && opened.approvalsReviewer && opened.approvalsReviewer !== options.approvalsReviewer
   )
     throw new Error('Codex 未确认所选原生审批方式。')
   if ((choice && opened.model !== choice.id) || (effort && opened.reasoningEffort !== effort))
@@ -1107,7 +1132,7 @@ async function runTurns(
         await requestApproval(
           rpc,
           msg,
-          permission === 'default' || permission === 'auto-review' ? approve : () => false,
+          ['default','ask','native','auto-review'].includes(permission) ? approve : () => false,
           changedFiles,
         )
       if (modelCallStartMs !== null) modelCallStartMs += performance.now() - waitStart

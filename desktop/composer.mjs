@@ -31,11 +31,14 @@ export class ComposerSettings {
       throw new Error('该 Bot 不属于当前会话。')
     return bot
   }
-  defaultPermission(bot, projectId) {
-    return this.db.get(`SELECT coalesce(p.permission,b.permission,'default') AS mode FROM accounts a
+  defaultPermission(bot, projectId, chatId) {
+    const row = this.db.get(`SELECT a.provider,coalesce(p.permission,b.permission) AS mode FROM accounts a
       LEFT JOIN project_permission_defaults p ON p.provider=a.provider AND p.projectId=?
       LEFT JOIN bot_permission_defaults b ON b.botId=? WHERE a.id=?`,
-      projectId ?? null, bot.id, bot.accountId)?.mode ?? 'default'
+      projectId ?? null, bot.id, bot.accountId)
+    if (row?.mode) return row.mode
+    if (chatId) return this.db.get('SELECT permission FROM chat_agent_permissions WHERE chatId=? AND botId=?', chatId, bot.id)?.permission || 'default'
+    return this.workspace.agentPermission(row?.provider)
   }
   async setDefaultPermission({ botId, projectId, provider, permission, expected }) {
     const project = projectId != null
@@ -92,7 +95,7 @@ export class ComposerSettings {
     )
     const explicit = row?.permission
     const permission = explicit && explicit !== 'inherit' ? explicit
-      : this.defaultPermission(bot, this.db.get('SELECT projectId FROM chat_projects WHERE chatId=?', chatId)?.projectId)
+      : this.defaultPermission(bot, this.db.get('SELECT projectId FROM chat_projects WHERE chatId=?', chatId)?.projectId, chatId)
     return {
       model: row?.model ?? bot.model,
       effort: row?.effort ?? bot.effort,

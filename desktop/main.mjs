@@ -1,3 +1,5 @@
+import { installationCommand } from './agent-terminal.mjs'
+import { agentsById } from './agent-catalog.mjs'
 import electron, { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, safeStorage, shell } from 'electron'
 import { writeFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -5,6 +7,7 @@ import { dirname, join } from 'node:path'
 import * as codex from './adapters/codex.mjs'
 import * as claude from './adapters/claude.mjs'
 import * as antigravity from './adapters/antigravity.mjs'
+import { localAgentAdapters } from './adapters/local-agents.mjs'
 import { discoverySources, locate, redact } from './native.mjs'
 import { platformById } from './channels/catalog.mjs'
 import { Workspace } from './workspace.mjs'
@@ -149,9 +152,9 @@ else {
         alert.show()
       } : null,
       codexExecutable: (await locate('codex')).bin,
-      adapters: { codex, claude, antigravity },
+      adapters: { codex, claude, antigravity, ...localAgentAdapters },
       notify,
-      onChatDeleted(id) { for (const context of windows.values()) context.terminals.closeChat(id) },
+      closeWindowChatTerminals(id, options) { for (const context of windows.values()) context.terminals.closeChat(id, options) },
       hasWindowChatTerminal: id => Array.from(windows.values()).some(context => context.terminals.hasLiveChat(id)),
       locate: (provider, source) => locate(provider, source, { userData: app.getPath('userData') }),
       discoverySources,
@@ -286,6 +289,19 @@ else {
     }
     ipcMain.handle('workspace:invoke', localHandler(async (context, method, payload = {}) => {
       if (typeof method === 'string' && method.startsWith('data:')) return dataAction(context, method, payload)
+      if (method === 'agentOpenGuide') {
+        if (!Object.hasOwn(agentsById,payload.provider)) throw new Error('请选择有效的智能体。')
+        return shell.openExternal(agentsById[payload.provider].homepage)
+      }
+      if (method === 'manageAgentInstallation') {
+        const program = installationCommand(payload.provider,payload.action)
+        return context.terminals.start(JSON.stringify(['installation',payload.provider]),program.cwd,payload,program)
+      }
+      if (method === 'agentInstallationTerminal') {
+        if (!['panelTerminalRead','panelTerminalInput','panelTerminalResize','panelTerminalClose','panelTerminalInterrupt'].includes(payload.operation))
+          throw new Error('未知的终端操作。')
+        return context.terminals.handle(payload.operation,JSON.stringify(['installation',payload.provider]),payload)
+      }
       if (method === 'channelOpenGuide') {
         const url = payload.id === 'feishu' && payload.region === 'lark' ? 'https://open.larksuite.com/app' : platformById(payload.id).guide
         if (!url) throw new Error('该平台没有设置指南。')

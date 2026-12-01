@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { join, dirname, basename, isAbsolute, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { redact } from './native.mjs'
+import { agentsById } from './agent-catalog.mjs'
 
 const validStates = new Set(['ready', 'blocked', 'login', 'missing'])
 const allowed = [
@@ -95,6 +96,7 @@ export class Accounts {
   }
   async detect({ provider, source }) {
     const keys = provider ? [provider] : Object.keys(this.adapters)
+      .filter(key => !source || agentsById[key]?.managedLogin !== false)
     const entries = await Promise.all(keys.map(async key => {
       if (key === 'antigravity') return this.detectAntigravity(source)
       return Promise.all((source ? [source] : await this.discoverySources(key)).map(dir => this.probe(key, dir)))
@@ -338,6 +340,8 @@ export class Accounts {
     const current = candidate ? this.candidateAccount(candidate) : accountId ? this.db.account(accountId) : null
     const key = current?.provider || candidate?.provider || provider
     const adapter = this.adapter(key)
+    if (typeof adapter.login !== 'function')
+      throw new Error('此智能体通过本机 CLI 登录，请打开其终端并使用原生登录命令。')
     const previous = this.logins.get(key)
     if (previous && !previous.controller.signal.aborted) throw new Error('该工具已有正在进行的授权，请先取消该次授权。')
     const abort = new AbortController()

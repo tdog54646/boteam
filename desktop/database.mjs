@@ -98,6 +98,13 @@ export class Database {
       CREATE TABLE IF NOT EXISTS members(
         chatId TEXT NOT NULL REFERENCES chats(id),botId TEXT NOT NULL REFERENCES bots(id),PRIMARY KEY(chatId,botId)
       );
+      CREATE TABLE IF NOT EXISTS chat_agent_permissions(
+        chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,botId TEXT NOT NULL,permission TEXT NOT NULL,
+        PRIMARY KEY(chatId,botId)
+      );
+      CREATE TABLE IF NOT EXISTS agent_terminal_chats(
+        chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,permission TEXT NOT NULL,localProvider TEXT
+      );
       CREATE TABLE IF NOT EXISTS messages(
         id TEXT PRIMARY KEY,chatId TEXT NOT NULL REFERENCES chats(id),botId TEXT,author TEXT NOT NULL,
         name TEXT NOT NULL,text TEXT NOT NULL,createdAt TEXT NOT NULL,recipients TEXT NOT NULL,taskId TEXT,
@@ -183,6 +190,15 @@ export class Database {
       UPDATE tasks SET status='interrupted',approval=NULL,error='上次运行因应用关闭而中断，可继续发送消息。'
         WHERE status IN ('running','queued','approval');
     `)
+    if (!this.all('PRAGMA table_info(agent_terminal_chats)').some(column => column.name === 'localProvider'))
+      this.db.exec('ALTER TABLE agent_terminal_chats ADD COLUMN localProvider TEXT')
+    // Preserve approval prompts for workspaces created before the agent settings page.
+    this.db.exec(`INSERT OR IGNORE INTO settings(key,value) SELECT 'local-agent-settings',
+      CASE WHEN EXISTS(SELECT 1 FROM accounts) OR EXISTS(SELECT 1 FROM chats)
+        OR EXISTS(SELECT 1 FROM settings WHERE key='onboarded' AND value='yes')
+        THEN '{"permission":"ask"}' ELSE '{}' END;
+      INSERT OR IGNORE INTO chat_agent_permissions(chatId,botId,permission)
+        SELECT chatId,botId,'default' FROM members`)
     const taskColumns = this.all('PRAGMA table_info(tasks)').map(column => column.name)
     if (!taskColumns.includes('verifiedKey')) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN verifiedKey TEXT NOT NULL DEFAULT ''")

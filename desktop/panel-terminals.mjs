@@ -11,26 +11,57 @@ function dimensions({ cols = 80, rows = 24 }) {
   return { cols, rows }
 }
 
+function stopSession(session) {
+  if (session.exited || session.stopTimer) return
+  const { child } = session
+  if (!session.retained || process.platform === 'win32') return child.kill()
+  function signal(groupSignal) {
+    try { process.kill(-child.pid, groupSignal) }
+    catch { child.kill(groupSignal) }
+  }
+  signal('SIGTERM')
+  session.stopTimer = setTimeout(() => signal('SIGKILL'), 1000).unref()
+}
+
 export class PanelTerminals {
   sessions = new Map()
   generation = 0
 
-  start(scope, cwd, options) {
-    if (this.sessions.size >= 32) throw new Error('请先关闭一个终端标签。')
-    const env = nativeEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor' })
+  start(scope, cwd, options, program) {
+    let replaceId
+    if (program?.retain) {
+      for (const [id, session] of this.sessions) {
+        if (session.scope !== scope || !session.retained) continue
+        if (!session.exited || !options.restart) return { id, cwd }
+        replaceId = id
+        break
+      }
+    }
+    if (this.sessions.size >= 32 && !replaceId) {
+      for (const [id, session] of this.sessions) {
+        if (session.retained && session.exited) { replaceId = id; break }
+      }
+      if (!replaceId) throw new Error('请先关闭一个终端标签。')
+    }
+    const env = { ...(program?.env || nativeEnv()), TERM:'xterm-256color', COLORTERM:'truecolor' }
     const windows = process.platform === 'win32'
     const shell = windows ? 'powershell.exe' : isAbsolute(env.SHELL || '') ? env.SHELL : '/bin/sh'
-    const child = require('node-pty').spawn(shell, windows ? ['-NoLogo'] : ['-l'], {
+    const child = require('node-pty').spawn(program?.command || shell, program?.args || (windows ? ['-NoLogo'] : ['-l']), {
       cwd, env, name: env.TERM, ...dimensions(options),
     })
     const id = randomUUID()
-    const session = { child, scope, history: '', offset: 0, exited: false, code: null }
+    const session = { child, scope, retained:Boolean(program?.retain), history: '', offset: 0, exited: false, code: null }
+    if (replaceId) this.sessions.delete(replaceId)
     this.sessions.set(id, session)
     child.onData(data => {
       session.offset += data.length
       session.history = (session.history + data).slice(-historyLimit)
     })
-    child.onExit(({ exitCode }) => { session.exited = true; session.code = exitCode })
+    child.onExit(({ exitCode }) => {
+      clearTimeout(session.stopTimer)
+      session.exited = true
+      session.code = exitCode
+    })
     return { id, cwd }
   }
 
@@ -44,7 +75,12 @@ export class PanelTerminals {
     }
     if (method === 'panelTerminalClose') {
       this.sessions.delete(p.id)
-      if (!session.exited) session.child.kill()
+      stopSession(session)
+      return
+    }
+    if (method === 'panelTerminalStop') {
+      if (!session.retained) throw new Error('请选择智能体终端。')
+      stopSession(session)
       return
     }
     if (session.exited) throw new Error('终端会话已退出。')
@@ -59,14 +95,14 @@ export class PanelTerminals {
 
   close() {
     this.generation++
-    for (const session of this.sessions.values()) if (!session.exited) session.child.kill()
+    for (const session of this.sessions.values()) stopSession(session)
     this.sessions.clear()
   }
-  closeChat(chatId) {
+  closeChat(chatId, { retainedOnly = false } = {}) {
     for (const [id, session] of this.sessions) {
-      if (JSON.parse(session.scope)[0] !== chatId) continue
+      if ((retainedOnly && !session.retained) || JSON.parse(session.scope)[0] !== chatId) continue
       this.sessions.delete(id)
-      if (!session.exited) session.child.kill()
+      stopSession(session)
     }
   }
   hasLiveChat(chatId) {

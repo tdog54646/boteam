@@ -1,3 +1,4 @@
+import { agentTerminalCommand } from './agent-terminal.mjs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, sep } from 'node:path'
 import { localPath, panelFiles, panelRead, panelSave, resolveWorkspaceFilePath } from './panel-files.mjs'
@@ -128,7 +129,9 @@ export class WorkspacePanel {
     }
     const managed = join(app.root, 'workspaces')
     let cwd
-    if (chatId) {
+    const standalone = chatId && !botId && app.db.get('SELECT localProvider FROM agent_terminal_chats WHERE chatId=?',chatId)?.localProvider
+    if (standalone) cwd = chatProjectCwd(app.db,chatId) || join(managed,chatId)
+    else if (chatId) {
       if (!app.db.get('SELECT 1 FROM chats WHERE id=?', chatId)) throw new Error('会话已不存在。')
       botId ||= app.db.get(`SELECT m.botId FROM members m JOIN bots b ON b.id=m.botId
         WHERE m.chatId=? ORDER BY b.archived,m.rowid LIMIT 1`, chatId)?.botId
@@ -151,7 +154,7 @@ export class WorkspacePanel {
   async handle(method, p, terminals = this.terminals) {
     const scopeId = p.chatId || p.draft?.id
     const scope = JSON.stringify([scopeId || '', p.botId || '', p.fileTaskId || ''])
-    if (['panelTerminalRead', 'panelTerminalInput', 'panelTerminalInterrupt', 'panelTerminalResize', 'panelTerminalClose'].includes(method))
+    if (['panelTerminalRead', 'panelTerminalInput', 'panelTerminalInterrupt', 'panelTerminalStop', 'panelTerminalResize', 'panelTerminalClose'].includes(method))
       return terminals.handle(method, scope, p)
     const initialCwd = this.projectCwd(p)
     if (p.expectedProjectCwd !== undefined && p.expectedProjectCwd !== initialCwd)
@@ -198,13 +201,20 @@ export class WorkspacePanel {
       }
       case 'panelChanges': return panelChanges(root, this.workspace.lifetime.signal)
       case 'panelDiff': return panelDiff(root, p, this.workspace.lifetime.signal)
-      case 'panelTerminalStart':
+      case 'panelAgentStart':
+      case 'panelTerminalStart': {
+        const program = method === 'panelAgentStart'
+          ? await agentTerminalCommand(this.workspace,p.chatId,p.botId) : null
+        if (method === 'panelAgentStart' && (this.workspace.closed || p.botId && this.workspace.bot(p.botId).archived ||
+          this.workspace.db.get('SELECT 1 FROM chat_organization WHERE chatId=? AND archived=1', p.chatId)))
+          throw new Error('智能体终端已关闭。')
         if (p.chatId && !this.workspace.db.get('SELECT 1 FROM chats WHERE id=?', p.chatId))
           throw new Error('会话已不存在。')
         if (this.projectCwd(p) !== initialCwd)
           throw new Error('聊天工作目录已更改，请重新打开终端。')
         if (generation !== terminals.generation) throw new Error('终端视图已关闭。')
-        return terminals.start(scope, root, p)
+        return terminals.start(scope, root, p, program && {...program,retain:true})
+      }
       default: throw new Error('不支持的工作区操作。')
     }
   }

@@ -49,7 +49,7 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
     ...(skipPermissions ? ['--dangerously-skip-permissions'] : []),
   ]
   const [command, ...argv] = invocation(profile, acpArgs, {
-    ...(skipPermissions && realCwd ? { workspaceWriteRoot: realCwd } : {}),
+    ...(skipPermissions && !options.fullAccess && realCwd ? { workspaceWriteRoot: realCwd } : {}),
   })
   const child = spawn(command, argv, {
     cwd: profile.home,

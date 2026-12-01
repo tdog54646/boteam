@@ -1,3 +1,5 @@
+import { agentCatalog, agentsById } from './agent-catalog.mjs'
+import { chatPermission, readAgentSettings, saveAgentSettings, surfacePermission } from './agent-settings.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -16,6 +18,7 @@ import { ComposerSettings, validateSelection } from './composer.mjs'
 import { AttachmentStore } from './attachments.mjs'
 import { protectedNativePaths } from './codex-permissions.mjs'
 import { commandName } from './adapters/native-slash.mjs'
+import { closeWorkspaceAcpSessions } from './adapters/acp-session-pool.mjs'
 import { GroupReviews } from './group-reviews.mjs'
 import { initMemberWorktrees, memberWorktree, resolveMemberWorktree } from './member-worktrees.mjs'
 import { groupRunDirectory, leaseGroupCheckout } from './group-working-directory.mjs'
@@ -86,7 +89,7 @@ export class Workspace {
     }
     this.notify = options.notify || (() => {})
     this.showNotification = options.showNotification
-    this.onChatDeleted = options.onChatDeleted
+    this.closeWindowChatTerminals = options.closeWindowChatTerminals
     this.hasWindowChatTerminal = options.hasWindowChatTerminal
     this.pickDirectory = options.pickDirectory
     this.openProjectDirectory = options.openProjectDirectory
@@ -118,6 +121,9 @@ export class Workspace {
     this.reviews = new GroupReviews(this)
     this.reviews.recover()
   }
+  agentPermission(provider, settings = readAgentSettings(this.db)) {
+    return chatPermission(provider, settings, this.adapters[provider])
+  }
   snapshot() {
     const permissionModes = Object.fromEntries(Object.entries(this.adapters)
       .map(([name, adapter]) => [name, adapter.permissionModes || ['default']]))
@@ -126,6 +132,11 @@ export class Workspace {
       p.botId AS writerId,t.botId AS reviewerId,t.status AS childStatus FROM group_reviews r
       JOIN group_review_children c ON c.delegationId=r.id
       JOIN tasks p ON p.id=r.parentTaskId JOIN tasks t ON t.id=c.taskId ORDER BY r.rowid,c.position`)
+    state.agentSettings = readAgentSettings(this.db)
+    state.agentPermissionDefaults = Object.fromEntries(Object.keys(this.adapters).map(provider => [provider, this.agentPermission(provider, state.agentSettings)]))
+    state.chatAgentPermissions = this.db.all('SELECT * FROM chat_agent_permissions')
+    const terminalChats = new Set(this.db.all('SELECT chatId FROM agent_terminal_chats').map(row => row.chatId))
+    for (const chat of state.chats) if (terminalChats.has(chat.id)) chat.openMode = 'terminal'
     state.notifications = notificationSettings(this.db)
     state.desktopNotificationsSupported = Boolean(this.showNotification)
     labelLegacySubagents(this.db, state.tasks, state.messages)
@@ -140,6 +151,8 @@ export class Workspace {
   }
   busyAccount(id) {
     return (
+      (this.hasWindowChatTerminal && this.db.all(`SELECT m.chatId FROM agent_terminal_chats t JOIN members m ON t.chatId=m.chatId
+        JOIN bots b ON b.id=m.botId WHERE b.accountId=?`, id).some(row => this.hasWindowChatTerminal(row.chatId))) ||
       [...this.threadEdits.values()].some(edit => edit.accountId === id) ||
       [...this.running.values()].some((state) => state.accountId === id) ||
       Boolean(this.db.get(`SELECT 1 FROM tasks WHERE accountId=? AND status IN ${active}`, id))
@@ -148,6 +161,13 @@ export class Workspace {
   bot(id, allowArchived = false) {
     const bot = this.db.get('SELECT * FROM bots WHERE id=?', id)
     if (!bot || (bot.archived && !allowArchived)) throw new Error('此 Bot 已移除。')
+    return bot
+  }
+  chatBot(id, settings = readAgentSettings(this.db)) {
+    const bot = this.bot(id)
+    const {provider} = this.db.account(bot.accountId)
+    if (settings.agents[provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
+    if (agentsById[provider]?.chat === false) throw new Error('此智能体仅支持 CLI 终端。')
     return bot
   }
   members(ids) {
@@ -179,6 +199,8 @@ export class Workspace {
     if (typeof chatId !== 'string' || !this.db.get('SELECT 1 FROM chats WHERE id=?', chatId))
       throw new Error('会话已不存在。')
     const directories = new Map()
+    const standalone = this.db.get('SELECT localProvider FROM agent_terminal_chats WHERE chatId=?',chatId)?.localProvider
+    if (standalone) return [{botId:null,names:[agentsById[standalone]?.label || standalone],directory:chatProjectCwd(this.db,chatId) || join(this.root,'workspaces',chatId)}]
     const members = this.db.all(`SELECT b.* FROM members m JOIN bots b ON b.id=m.botId
       WHERE m.chatId=? ORDER BY m.rowid`, chatId)
     for (const bot of members) {
@@ -238,7 +260,7 @@ export class Workspace {
     return { ...scope, ...this.protections(scope.account, scope.permission) }
   }
   protections(account, permission) {
-    if (account.provider !== 'codex' || permission !== 'full') return {}
+    if (account.provider !== 'codex' || !['full','native'].includes(permission)) return {}
     return { protectedPaths: protectedNativePaths(this.root,
       this.db.all('SELECT id FROM accounts').map(row => this.db.account(row.id))) }
   }
@@ -319,7 +341,7 @@ export class Workspace {
         if (result.threadId === scope.threadId) throw new Error('原生工具未返回独立的分支线程。')
         this.db.transaction(() => {
           this.db.run('INSERT INTO chats VALUES(?,?,?,?)', id, 'direct', bot.name + ' · 分支', stamp())
-          this.addMembers(id, [bot])
+          this.addMembers(id, [bot], chatId)
           this.associateThread(id, botId, bot.accountId, result.threadId, scope.cwd)
           this.db.run('INSERT INTO chat_forks VALUES(?,?)', id, chatId)
           inheritProject(this.db, chatId, id, scope.cwd)
@@ -528,6 +550,32 @@ export class Workspace {
       case 'channelRefresh':
       case 'channelPair':
         return this.channels.action(method, p, context.window)
+      case 'detectAgents':
+        return this.accountOperation(Promise.all(agentCatalog.map(async ({id:provider}) => {
+          const { bin, tmuxBin } = await this.accounts.locate(provider)
+          return { provider, bin:bin || null, ...(provider === 'claude-agent-teams' && {teamPanes:Boolean(tmuxBin)}) }
+        })))
+      case 'setAgentSettings': {
+        const settings = saveAgentSettings(this.db, p)
+        this.notify()
+        return settings
+      }
+      case 'createLocalAgentTerminal': {
+        const agent = agentsById[p.provider]
+        const settings = readAgentSettings(this.db)
+        if (!agent || settings.agents[agent.id]?.enabled === false) throw new Error('请选择已启用的智能体。')
+        const id = randomUUID()
+        this.db.transaction(() => {
+          this.db.run('INSERT INTO chats VALUES(?,?,?,?)',id,'direct',agent.label,stamp())
+          this.db.run('INSERT INTO agent_terminal_chats(chatId,permission,localProvider) VALUES(?,?,?)',
+            id,surfacePermission(agent,settings,'terminal'),agent.id)
+          configureNewChatProject(this.db,id,p)
+        })
+        this.notify()
+        return id
+      }
+      case 'agentLaunchBot':
+        return this.accountOperation(this.agentLaunchBot(p.provider))
       case 'snapshot':
         return this.snapshot()
       case 'profileStats':
@@ -645,6 +693,7 @@ export class Workspace {
         if (this.db.get('SELECT kind FROM chats WHERE id=?', p.id)?.kind !== 'group')
           throw new Error('此会话不是群聊。')
         const members = this.members(p.members)
+        for (const bot of members) this.chatBot(bot.id)
         if ([...this.threadEdits.values()].some(edit => edit.chatId === p.id) ||
             this.db.get(`SELECT 1 FROM tasks WHERE chatId=? AND status IN ${active}`, p.id))
           throw new Error('请在任务结束后修改成员。')
@@ -679,8 +728,35 @@ export class Workspace {
     }
     this.notify()
   }
-  addMembers(chatId, bots) {
-    for (const bot of bots) this.db.run('INSERT INTO members VALUES(?,?)', chatId, bot.id)
+  addMembers(chatId, bots, sourceChatId) {
+    const settings = readAgentSettings(this.db)
+    for (const bot of bots) {
+      this.db.run('INSERT INTO members VALUES(?,?)', chatId, bot.id)
+      const permission = sourceChatId
+        ? this.db.get('SELECT permission FROM chat_agent_permissions WHERE chatId=? AND botId=?', sourceChatId, bot.id)?.permission || 'default'
+        : this.agentPermission(this.db.account(bot.accountId).provider, settings)
+      this.db.run('INSERT OR IGNORE INTO chat_agent_permissions VALUES(?,?,?)', chatId, bot.id, permission)
+    }
+  }
+  async agentLaunchBot(provider) {
+    if (!Object.hasOwn(agentsById, provider)) throw new Error('请选择已注册的智能体。')
+    const info = agentsById[provider]
+    if (readAgentSettings(this.db).agents[provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
+    const findAccount = () => this.db.get(`SELECT a.id AS accountId,b.id AS botId FROM accounts a
+      LEFT JOIN bots b ON b.accountId=a.id AND b.archived=0
+      WHERE a.provider=? AND json_extract(a.info,'$.status')='ready' ORDER BY b.id IS NULL,b.rowid LIMIT 1`,provider)
+    let account = findAccount()
+    if (!account && !info.managedLogin) {
+      const rows = await this.accounts.detect({provider})
+      const ready = rows.find(row => row.status === 'ready')
+      if (!ready) throw new Error('请先安装该智能体的本机 CLI。')
+      await this.accounts.import({candidateIds:[ready.candidateId]})
+    }
+    return this.accounts.serialize(async () => {
+      account = findAccount()
+      if (!account) throw new Error('请先在账号管理中绑定该智能体的账号。')
+      return account.botId || this.saveBot({accountId:account.accountId, name:info.label}, false)
+    })
   }
   createChat(p) {
     const id = randomUUID()
@@ -701,6 +777,16 @@ export class Workspace {
       explicitName || (p.kind === 'group' ? '新群聊' : bots[0].name),
       stamp(),
     )
+    const settings = readAgentSettings(this.db)
+    const providers = bots.map(bot => this.db.account(bot.accountId).provider)
+    if (providers.some(provider => settings.agents[provider]?.enabled === false)) throw new Error('所选智能体已在设置中停用。')
+    if (p.terminal === true) {
+      const agent = agentsById[providers[0]]
+      if (p.kind !== 'direct' || !agent) throw new Error('请选择一个智能体打开终端。')
+      this.db.run('INSERT INTO agent_terminal_chats(chatId,permission) VALUES(?,?)',id,surfacePermission(agent,settings,'terminal'))
+    } else if (providers.some(provider => agentsById[provider]?.chat === false)) {
+      throw new Error('所选智能体仅支持 CLI，请单独在终端中打开。')
+    }
     this.addMembers(id, bots)
     configureNewChatProject(this.db, id, p)
     if (!explicitName) this.db.run('INSERT INTO chat_title_requests(chatId) VALUES(?)', id)
@@ -793,7 +879,10 @@ export class Workspace {
     if (this.db.get('SELECT archived FROM chat_organization WHERE chatId=?', chatId)?.archived)
       throw new Error('请先恢复已归档的聊天，再发送消息。')
     if (!Array.isArray(attachmentIds)) throw new Error('附件列表无效。')
+    if (this.db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?',chatId)) throw new Error('请在智能体终端中输入消息。')
     const bots = this.members(recipients)
+    const agentSettings = readAgentSettings(this.db)
+    for (const bot of bots) this.chatBot(bot.id,agentSettings)
     if (!nativeActions || typeof nativeActions !== 'object' || Array.isArray(nativeActions) ||
         Object.keys(nativeActions).some(id => !bots.some(bot => bot.id === id)))
       throw new Error('请将所选扩展发给对应的成员。')
@@ -1097,6 +1186,7 @@ export class Workspace {
           this.db.get('SELECT 1 FROM chat_title_requests WHERE chatId=? AND messageId=? AND botId=?',
             chatId, messageId, bot.id) && titleDescription : undefined,
         ...this.protections(account, permission),
+        sessionLifetime: separateSession ? undefined : this.lifetime.signal,
         signal: controller.signal,
         emit: (event) => {
           if (this.closed || controller.signal.aborted) return
@@ -1454,6 +1544,7 @@ export class Workspace {
     this.schedules.close()
     this.channels.close()
     this.panel.terminals.close()
+    const idleSessions = closeWorkspaceAcpSessions(this.lifetime.signal)
     this.lifetime.abort()
     for (const { controller, approval } of this.running.values()) {
       controller.abort()
@@ -1461,6 +1552,7 @@ export class Workspace {
     }
     this.accounts.cancelAllLogins()
     const pending = [...this.pendingAccounts, ...this.lanes.values()]
+    if (idleSessions) pending.push(idleSessions)
     if (pending.length) this.closing = Promise.allSettled(pending).then(() => this.db.db.close())
     else {
       this.db.db.close()

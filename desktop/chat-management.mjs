@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { redact } from './native.mjs'
+import { closeChatAcpSessions } from './adapters/acp-session-pool.mjs'
 
 function nameOf(value) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 120 || /[\u0000-\u001f\u007f]/u.test(value.trim()))
@@ -102,6 +103,10 @@ export async function manageChat(workspace, method, p) {
       if (field === 'archived' && p.archived) requireIdleChats(workspace, [chatId])
       db.run(`INSERT INTO chat_organization(chatId,${field}) VALUES(?,?)
         ON CONFLICT(chatId) DO UPDATE SET ${field}=excluded.${field}`, chatId, Number(p[field]))
+      if (field === 'archived' && p.archived && db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?', chatId)) {
+        workspace.panel.terminals.closeChat(chatId, {retainedOnly:true})
+        workspace.closeWindowChatTerminals?.(chatId, {retainedOnly:true})
+      }
       break
     }
     case 'deleteChat': {
@@ -109,8 +114,8 @@ export async function manageChat(workspace, method, p) {
       const removed = db.transaction(() => deleteRecords(db, chatId))
       workspace.notify()
       workspace.panel.terminals.closeChat(chatId)
-      workspace.onChatDeleted?.(chatId)
-      await workspace.attachments.discardSnapshots(removed)
+      workspace.closeWindowChatTerminals?.(chatId)
+      await Promise.all([closeChatAcpSessions(workspace.lifetime.signal, chatId), workspace.attachments.discardSnapshots(removed)])
       return
     }
     default: throw new Error('未知的聊天操作。')

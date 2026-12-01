@@ -2,17 +2,20 @@ import { usePreferences } from "./preferences";
 import React, { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { RefreshCw, Square } from "lucide-react";
+import { CirclePause, RefreshCw, Square } from "lucide-react";
 import { errorText, IconButton, Notice } from "./ui";
 import "@xterm/xterm/css/xterm.css";
 
-export default function TerminalView({ call, active }) {
+export default function TerminalView({ call, active, startMethod = "panelTerminalStart", retained = false, onExit }) {
   const { t: tr, appearance, fontScale } = usePreferences();
   const host = useRef(null);
+  const exitCallback = useRef(onExit);
+  exitCallback.current = onExit;
   const emulator = useRef(null);
   const [run, setRun] = useState(0);
   const [session, setSession] = useState(null);
   const [exit, setExit] = useState(null);
+  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -49,6 +52,7 @@ export default function TerminalView({ call, active }) {
     observer.observe(element);
     setSession(null);
     setExit(null);
+    setStopping(false);
     setError("");
 
     function send(method, payload) {
@@ -68,6 +72,7 @@ export default function TerminalView({ call, active }) {
         if (result.exited) {
           ended = true;
           setExit({ code: result.code });
+          exitCallback.current?.(result.code);
         } else {
           timer = setTimeout(read, element.clientWidth ? (result.output ? 18 : 60) : 400);
         }
@@ -75,8 +80,8 @@ export default function TerminalView({ call, active }) {
         if (current) { ended = true; setError(errorText(err)); setExit({}); }
       }
     }
-    const close = (id) => call("panelTerminalClose", { id }).catch(() => {});
-    call("panelTerminalStart", { cols: term.cols, rows: term.rows }).then((started) => {
+    const close = (id) => { if (!retained) call("panelTerminalClose", { id }).catch(() => {}); };
+    call(startMethod, { cols: term.cols, rows: term.rows, restart:run > 0 }).then((started) => {
       if (!current) return close(started.id);
       sessionId = started.id;
       setSession(started);
@@ -92,7 +97,7 @@ export default function TerminalView({ call, active }) {
       emulator.current = null;
       term.dispose();
     };
-  }, [call, run]);
+  }, [call, run, startMethod, retained]);
   useEffect(() => {
     const current = emulator.current;
     if (!current) return;
@@ -112,8 +117,18 @@ export default function TerminalView({ call, active }) {
       <span className="wp-tool-title" title={session?.cwd}>{session?.cwd || tr("终端", "Terminal")}</span>
       {exit || (!session && error) ?
         <IconButton icon={RefreshCw} label={tr("重新启动终端", "Restart terminal")} onClick={() => setRun(run + 1)} /> :
-        <IconButton icon={Square} label={tr("中断当前命令", "Interrupt command")} disabled={!session}
-          onClick={() => call("panelTerminalInterrupt", { id: session.id }).catch((err) => setError(errorText(err)))} />}
+        <>
+          <IconButton icon={retained ? CirclePause : Square} label={tr("中断当前命令", "Interrupt command")} disabled={!session || stopping}
+            onClick={() => call("panelTerminalInterrupt", { id: session.id }).catch((err) => setError(errorText(err)))} />
+          {retained && <IconButton icon={Square} label={tr("停止智能体终端", "Stop agent terminal")} disabled={!session || stopping}
+            onClick={() => {
+              setStopping(true);
+              call("panelTerminalStop", { id: session.id }).catch((err) => {
+                setStopping(false);
+                setError(errorText(err));
+              });
+            }} />}
+        </>}
     </div>
     <Notice>{error}</Notice>
     <div className="wp-terminal" ref={host} onKeyDown={(event) => event.stopPropagation()} />

@@ -99,7 +99,7 @@ export class Channels {
   }
   validBot(value) {
     if (value === '' || value === null) return ''
-    return this.workspace.bot(value).id
+    return this.workspace.chatBot(value).id
   }
   action(method, p, owner) {
     if (method === 'channelRefresh' && p.id == null) {
@@ -456,6 +456,8 @@ export class Channels {
     const first = previous ? undefined : { scope: 'channel:' + chatId,
       draft: { kind: event.group ? 'group' : 'direct', members: [botId], id: chatId, name: title },
       apply: () => {
+        // Legacy unconfigured channels keep the pre-settings approval policy for incoming messages.
+        if (permission === null) this.db.run("UPDATE chat_agent_permissions SET permission='default' WHERE chatId=? AND botId=?",chatId,botId)
         this.db.run('INSERT INTO channel_chats VALUES(?,?,?,?,?,?)', ...binding, chatId)
         this.db.run('UPDATE chats SET name=? WHERE id=?', title, chatId)
         this.db.run('DELETE FROM chat_title_requests WHERE chatId=?', chatId)

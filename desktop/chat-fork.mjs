@@ -59,6 +59,8 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
   const { db, threadEdits, lanes } = workspace
   const source = typeof sourceId === 'string' && db.get('SELECT * FROM chats WHERE id=?', sourceId)
   if (!source) throw new Error('原会话不存在。')
+  if (db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?', sourceId))
+    throw new Error('请在智能体的原生终端中管理会话历史。')
   const cutoff = historicalCutoff(db, sourceId, throughMessageId)
   const members = db.all('SELECT b.* FROM members m JOIN bots b ON b.id=m.botId WHERE m.chatId=? ORDER BY m.rowid', sourceId)
   const keys = members.map(bot => sourceId + '/' + bot.id)
@@ -93,7 +95,7 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
     workspace.lifetime.signal.throwIfAborted()
     db.transaction(() => {
       db.run('INSERT INTO chats VALUES(?,?,?,?)', chatId, source.kind, source.name + ' · 分支', new Date().toISOString())
-      workspace.addMembers(chatId, members)
+      workspace.addMembers(chatId, members, sourceId)
       db.run('INSERT INTO chat_forks VALUES(?,?)', chatId, sourceId)
       inheritProject(db, sourceId, chatId, worktrees?.directories.get(members[0]?.id))
       db.run(`INSERT INTO composer_settings(chatId,botId,model,effort,permission,planMode)

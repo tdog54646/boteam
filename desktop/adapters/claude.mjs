@@ -29,7 +29,7 @@ import {
 } from './usage.mjs'
 import { nativeSlashCatalog, slashPrompt } from './native-slash.mjs'
 
-const permissions = { default: 'default', plan: 'plan', edits: 'acceptEdits' }
+const permissions = { default:'default', plan:'plan', edits:'acceptEdits', auto:'auto', full:'bypassPermissions', native:null }
 export const permissionModes = Object.keys(permissions)
 
 const defaults = ['--safe-mode', '--setting-sources', '']
@@ -508,6 +508,13 @@ export function composerActions({ account, cwd, signal }) {
   return nativeSession({ account, cwd, signal }, 'actions')
 }
 
+export async function terminal({account,args,signal}) {
+  const verified = await detect({...account,signal})
+  if (verified.status !== 'ready' || verified.identity !== account.identity)
+    throw new Error(verified.reason || 'Claude 登录身份已变化，请重新绑定。')
+  return {command:account.bin,args,env:environment(account.source)}
+}
+
 export function run(task) {
   return nativeSession(task, 'run')
 }
@@ -570,7 +577,7 @@ async function nativeSession(
     return !/^(?:\.env(?:\..+)?|.*(?:credential|secret|token|private[_-]?key).*)$/i.test(base)
   }
   const args = [
-    ...defaults,
+    ...(permission === 'native' ? ['--setting-sources', 'user'] : defaults),
     '-p',
     '--verbose',
     '--input-format',
@@ -578,8 +585,8 @@ async function nativeSession(
     '--output-format',
     'stream-json',
     '--include-partial-messages',
-    '--permission-mode',
-    permissions[permission],
+    ...(permission === 'full' ? ['--dangerously-skip-permissions']
+      : permission === 'native' ? [] : ['--permission-mode', permissions[permission]]),
     '--permission-prompt-tool',
     'stdio',
     '--strict-mcp-config',
@@ -686,7 +693,7 @@ async function nativeSession(
         bot?.model || catalog.defaultModel,
       )
     if (operation === 'quota') return await readQuota()
-    if (permission !== 'default') {
+    if (permission !== 'default' && permission !== 'native') {
       const applied = await control(
         { subtype: 'set_permission_mode', mode: permissions[permission] },
         'Claude 未确认所选权限模式。',
@@ -841,6 +848,8 @@ async function nativeSession(
             ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(req.tool_name) &&
             (await isWorkspaceEditFile(req.input?.file_path || req.input?.notebook_path))
           ) {
+            ok = true
+          } else if (permission === 'full') {
             ok = true
           } else if (detail !== null) {
             const waitStart = performance.now()

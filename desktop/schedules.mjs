@@ -155,7 +155,7 @@ export class Schedules {
       throw new Error('请输入 1 到 120 字的任务名称。')
     if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 200_000)
       throw new Error('请输入有效的任务指令。')
-    const bot = this.workspace.bot(input.botId)
+    const bot = this.workspace.chatBot(input.botId)
     const projectId = input.projectId ?? null
     draftProjectCwd(this.db, { projectId })
     const now = Date.now()

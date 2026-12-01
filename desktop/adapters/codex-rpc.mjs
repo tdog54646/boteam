@@ -51,20 +51,18 @@ export class CodexRpc {
   #closed = false
   #exited
 
-  constructor({ bin, source, signal, managed = false, permissionMode, protectedPaths }) {
+  constructor({ bin, source, signal, managed = false, permissionMode, protectedPaths, readNativePolicy = false }) {
     if (signal?.aborted) throw new Error('Codex 任务已停止。')
     const args = [
       'app-server',
       '--listen',
       'stdio://',
-      '-c',
-      'sandbox_workspace_write.network_access=false',
-      '-c',
-      'sandbox_workspace_write.exclude_tmpdir_env_var=true',
-      '-c',
-      'sandbox_workspace_write.exclude_slash_tmp=true',
-      '-c',
-      'sandbox_workspace_write.writable_roots=[]',
+      ...(readNativePolicy ? [] : [
+        '-c', 'sandbox_workspace_write.network_access=false',
+        '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+        '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+        '-c', 'sandbox_workspace_write.writable_roots=[]',
+      ]),
       '-c',
       'forced_login_method="chatgpt"',
       '-c',

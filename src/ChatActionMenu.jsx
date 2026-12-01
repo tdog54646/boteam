@@ -26,7 +26,8 @@ function menuGroups(chat, sections, projects, header, openTargets, tr) {
     { id: "copyWorkingDirectory", text: tr("复制工作目录", "Copy working directory"), icon: Folder },
   ] };
   const newWindow = { id: "openWindow", text: tr("在新窗口中打开", "Open in new window"), icon: AppWindow };
-  if (header) return [[rename, pin, { id: "fork", text: "Fork chat", icon: Split }, copy,
+  const canFork = chat.openMode !== "terminal";
+  if (header) return [[rename, pin, ...(canFork ? [{ id: "fork", text: "Fork chat", icon: Split }] : []), copy,
     { id: "open", text: tr("打开方式", "Open with"), icon: ArrowUpRight, children: [newWindow, ...(openTargets.length
       ? openTargets.map(target => ({ id: "openTarget", text: target.label, payload: { target: target.id } }))
       : [{ id: "showInFinder", text: mac ? tr("在 Finder 中显示", "Show in Finder") : tr("在文件管理器中显示", "Show in file manager"), icon: Folder }])] }, archive, remove]];
@@ -42,9 +43,9 @@ function menuGroups(chat, sections, projects, header, openTargets, tr) {
       ...projects.map(project => ({ id: "moveProject", text: project.name,
         selected: project.id === chat.projectId, payload: { projectId: project.id } })),
     ] }] : [])],
-    [{ id: "forks", text: tr("分叉", "Branch"), icon: Split, children: [
+    ...(canFork ? [[{ id: "forks", text: tr("分叉", "Branch"), icon: Split, children: [
       { id: "fork", text: tr("在同一工作树中创建聊天分支", "Branch in this worktree") }, { id: "forkWorktree", text: tr("在新工作树中创建聊天分支", "Branch in a new worktree") },
-    ] }],
+    ] }]] : []),
     [{ id: "share", text: tr("分享", "Share"), icon: Upload }, copy],
     [newWindow], [archive, remove],
   ];

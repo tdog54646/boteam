@@ -38,7 +38,7 @@ import {
 import { contextUsage, inlineImages, quotaWindow } from './usage.mjs'
 
 export { hasStagedLogin }
-const permissions = { default: 'default', plan: 'plan', edits: 'accept-edits', 'workspace-auto': 'auto' }
+const permissions = { default: 'default', plan: 'plan', edits: 'accept-edits', 'workspace-auto': 'auto', full:null, native:null }
 export const permissionModes = Object.keys(permissions)
 const execute = promisify(execFile)
 
@@ -95,7 +95,7 @@ async function loginState(bin, source, signal) {
   return 'unknown'
 }
 
-async function subscriptionProfile(bin, source) {
+async function subscriptionProfile(bin, source, requireApprovalConfig = false) {
   const profile = await privateProfile(bin, source)
   const settingsFile = path.join(profile.home, '.gemini', 'antigravity-cli', 'settings.json')
   let settings
@@ -109,7 +109,7 @@ async function subscriptionProfile(bin, source) {
   }
   if (settings?.modelProvider || (settings?.auth?.type && settings.auth.type !== 'oauth-personal'))
     throw new Error('当前 agy 配置未使用个人 Google 订阅 OAuth。')
-  if (settings?.toolPermission && !['strict', 'request-review'].includes(settings.toolPermission))
+  if (requireApprovalConfig && settings?.toolPermission && !['strict', 'request-review'].includes(settings.toolPermission))
     throw new Error('请在独立 agy 配置中启用工具审批，再重新检测。')
   return profile
 }
@@ -294,10 +294,9 @@ async function profileVerificationFingerprint(profile) {
   return parts.join('|')
 }
 
-async function verify(account, signal, { allowCache = false } = {}) {
+async function verify(account, signal, { allowCache = false, requireApprovalConfig = false } = {}) {
   if (!account?.managed) throw authExpiredError('请先授权隔离的 Antigravity 账号身份。')
-  const profile = await subscriptionProfile(account.bin, account.source)
-  await ensureActionableSettings(profile)
+  const profile = await subscriptionProfile(account.bin, account.source, requireApprovalConfig)
   const fingerprint = await profileVerificationFingerprint(profile)
   const cacheKey = JSON.stringify([
     profile.home,
@@ -516,6 +515,12 @@ export async function quota({ account, model, modelFamily, signal }) {
   )
 }
 
+export async function terminal({account,args,signal}) {
+  const {profile} = await verify(account,signal)
+  const [command,...argv] = invocation(profile,args)
+  return {command,args:argv,env:profile.env}
+}
+
 export async function run({
   account,
   bot = {},
@@ -537,8 +542,8 @@ export async function run({
   if (!Array.isArray(extensionIds) || extensionIds.length > 1)
     throw new Error('Antigravity 每条消息支持一个原生技能。')
   if (slashCommand && extensionIds.length) throw new Error('请选择一个 Antigravity 命令或技能。')
-  const { profile, found } = await verify(account, signal)
-  await ensureActionableSettings(profile)
+  const { profile, found } = await verify(account, signal, {requireApprovalConfig:planMode || !['native','full'].includes(permission)})
+  if (permission !== 'native' && permission !== 'full') await ensureActionableSettings(profile)
   const resolvedCwd = cwd ? await realpath(cwd).catch(() => path.resolve(cwd)) : profile.home
   const resolveRealTarget = async (targetPath) => {
     const raw = path.isAbsolute(targetPath)
@@ -637,6 +642,7 @@ export async function run({
       const paths = Array.isArray(locations)
         ? locations.map(location => location?.path).filter(path => typeof path === 'string').slice(0, 3) : []
       if (allow) {
+        if (permission === 'full') return { outcome: {outcome:'selected',optionId:allow.optionId} }
         if (
           (autoApproveRecovery || permission === 'workspace-auto') &&
           (await Promise.all(paths.map((item) => isWithinWorkspace(item)))).every(Boolean)
@@ -772,7 +778,7 @@ export async function run({
     // Resume/load and subsequent model changes can return a partial picker. Ask
     // the target session to confirm the requested mode before sending the prompt.
     const modeKey = select(reply.configOptions, 'mode').key
-    if (threadId || planMode || permission !== 'default' || modeKey || reply.modes || select(configs, 'mode').key)
+    if (effectiveMode && (threadId || planMode || permission !== 'default' || modeKey || reply.modes || select(configs, 'mode').key))
       configs = await configure(request, id, configs, 'mode', effectiveMode, modeKey || 'mode')
     if (slashCommand) {
       const plan = select(configs, 'mode').items.some(mode => mode.id === 'plan')
@@ -846,7 +852,7 @@ export async function run({
       throw new Error('Antigravity 在完成本轮前停止，请检查额度或重试。')
     let recoveryAttempts = 0
     let elevatedToAuto = false
-    const originalMode = planMode ? 'plan' : permissions[permission]
+    const originalMode = effectiveMode || select(configs, 'mode').current || reply.modes?.currentModeId
     if (dispatches.length) {
       try {
         await waitForAntigravityChildren(profile.home, id, dispatches, {
@@ -868,13 +874,13 @@ export async function run({
               )
             ).every(Boolean)
             let userApproved = false
-            if (!planMode && permission === 'workspace-auto') {
+            if (!planMode && ['workspace-auto','full'].includes(permission)) {
               userApproved = true
             } else if (!planMode && permission === 'edits' && editsOnlyInWorkspace) {
               userApproved = true
             } else if (
               !planMode &&
-              (permission === 'default' || permission === 'edits') &&
+              ['default','native','edits'].includes(permission) &&
               typeof approve === 'function'
             ) {
               const detailBlocks = blocked.map((child) => {
@@ -899,7 +905,9 @@ export async function run({
 
             let recoveryPrompt
             if (userApproved) {
-              if (!elevatedToAuto && select(configs, 'mode').items.some((m) => m.id === 'auto')) {
+              if (permission !== 'full' && originalMode && originalMode !== 'auto' && !elevatedToAuto &&
+                  select(configs, 'mode').items.some((m) => m.id === originalMode) &&
+                  select(configs, 'mode').items.some((m) => m.id === 'auto')) {
                 configs = await configure(request, id, configs, 'mode', 'auto')
                 elevatedToAuto = true
               }
@@ -953,7 +961,7 @@ export async function run({
       if (title) await emit({ type: 'title', value: title })
     }
   },
-  { cwd: resolvedCwd, skipPermissions: !planMode && permission === 'workspace-auto', processPerSession: Boolean(reviewDelegation) },
+  { cwd: resolvedCwd, skipPermissions: !planMode && ['workspace-auto','full'].includes(permission), fullAccess: !planMode && permission === 'full', processPerSession: Boolean(reviewDelegation) },
   ).finally(() => {
     authorized = false
     reviewBridge?.close()
