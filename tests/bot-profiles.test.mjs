@@ -89,6 +89,53 @@ test('Bot groups route to the default, all, or explicit members and survive a re
   } finally { await reopened.close() }
 })
 
+test('legacy project groups persist reply settings without changing folders, permissions, private memory or history', async t => {
+  const {workspace:w, create, calls, root} = await fixture(t)
+  const projectFolder = await realpath(await mkdtemp(join(root,'project-')))
+  const projectId = await w.handle('createProject',{name:'Project',folders:[projectFolder]})
+  const first = await create('First'), second = await create('Second')
+  const members = [first,second]
+  const group = await w.handle('createChat',{name:'Original group',kind:'group',members,projectId})
+  for (const id of members) {
+    const files = await w.handle('botFiles',{id})
+    await w.handle('botSaveFiles',{id,revision:files.revision,memory:'private-test-memory'})
+  }
+  const direct = await w.handle('botHome',{id:first})
+  await assert.rejects(w.handle('botSetGroupReply',{id:direct,replyMode:{kind:'mentions'}}))
+  const send = async (ws,recipients,text) => {
+    await ws.handle('send',{chatId:group,recipients,text})
+    await Promise.all([...ws.lanes.values()])
+  }
+  await assert.rejects(send(w,[],'unconfigured'))
+  await send(w,[first],'old group history')
+  await w.handle('setComposerSettings',{chatId:group,botId:second,permission:'full'})
+  await w.handle('editGroup',{id:group,members,replyMode:{kind:'bot',botId:second}})
+  const chat = w.snapshot().chats.find(chat => chat.id === group)
+  assert.deepEqual(chat.replyMode,{kind:'bot',botId:second})
+  assert.ok(!chat.botGroup)
+  await w.close()
+  const reopened = new Workspace({root,adapters:w.adapters})
+  try {
+    assert.deepEqual(reopened.botProfiles.groupMode(group),{kind:'bot',botId:second})
+    await send(reopened,[],'which default')
+    assert.equal(calls.at(-1).permission,'full')
+    await send(reopened,[first],'explicit first')
+    await reopened.handle('editGroup',{id:group,members,replyMode:{kind:'mentions'}})
+    await send(reopened,[],'unaddressed group note')
+    await send(reopened,[second],'explicit second')
+    assert.deepEqual(calls.map(call => call.id),[first,second,first,second])
+    for (const call of calls) {
+      assert.equal(await realpath(call.cwd),projectFolder)
+      assert.doesNotMatch(call.prompt,/private-test-memory/)
+    }
+    assert.ok(reopened.snapshot().messages.some(message=>message.chatId===group && message.text==='old group history'))
+  } finally { await reopened.close() }
+  const again = new Workspace({root,adapters:w.adapters})
+  try {
+    assert.deepEqual(again.snapshot().chats.find(c=>c.id===group).replyMode,{kind:'mentions'})
+  } finally { await again.close() }
+})
+
 test('changing the agent resets its native thread and scoped permissions but preserves Home history',async t=>{
   const {workspace:w,create} = await fixture(t)
   const id = await create('Home'), chatId = await w.handle('botHome',{id})
@@ -242,3 +289,28 @@ test('a backup restored to another data root preserves Bot homes, side chats, gr
   } finally { await restored.close() }
 })
 
+test('upgrading an old database or restoring its backup preserves existing Bot-group ownership', async t => {
+  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore} = await import('../desktop/settings-data.mjs')
+  const {workspace:w,create,root} = await fixture(t)
+  const a = await create('Former A'), b = await create('Former B')
+  const group = await w.handle('botCreateGroup',{name:'Old Bots',members:[a,b],replyMode:{kind:'all'}})
+  w.db.db.exec('ALTER TABLE bot_groups DROP COLUMN usesBotWorkspace')
+  await w.close()
+  const destination = await mkdtemp(join(tmpdir(),'boteam-legacy-group-backup-'))
+  t.after(()=>rm(destination,{recursive:true,force:true}))
+  const archive = join(destination,'old.boteam'), target = join(destination,'restored')
+  await exportWorkspaceBackup(root,archive)
+  const empty = new Workspace({root:target,adapters:w.adapters})
+  await empty.close()
+  await stageWorkspaceRestore(target,archive)
+  await applyWorkspaceRestore(target)
+  for (const dataRoot of [root,target]) {
+    const workspace = new Workspace({root:dataRoot,adapters:w.adapters})
+    try {
+      const chat = workspace.snapshot().chats.find(chat=>chat.id===group)
+      assert.equal(chat.botGroup,true)
+      assert.deepEqual(chat.replyMode,{kind:'all'})
+      assert.equal(workspace.botProfiles.ownedDirectory(group,a),(await workspace.handle('botFiles',{id:a})).homePath)
+    } finally { await workspace.close() }
+  }
+})

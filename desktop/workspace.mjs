@@ -759,9 +759,9 @@ export class Workspace {
           this.db.run('DELETE FROM members WHERE chatId=?', p.id)
           this.addMembers(p.id, members)
           const replyMode = this.botProfiles.groupMode(p.id)
-          if (replyMode) {
+          if (replyMode || p.replyMode !== undefined) {
             if (members.length > 32) throw new Error('每组最多 32 个 Bot。')
-            const kept = replyMode.kind !== 'bot' || members.some(bot => bot.id === replyMode.botId)
+            const kept = replyMode?.kind !== 'bot' || members.some(bot => bot.id === replyMode.botId)
             this.botProfiles.editGroup({id:p.id,replyMode:p.replyMode ?? (kept ? replyMode : {kind:'mentions'})})
           }
         })

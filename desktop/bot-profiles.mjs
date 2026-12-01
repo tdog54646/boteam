@@ -27,7 +27,8 @@ export class BotProfiles {
       CREATE TABLE IF NOT EXISTS bot_side_chats(
         chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS bot_groups(
-        chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,replyMode TEXT NOT NULL);
+        chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,replyMode TEXT NOT NULL,
+        usesBotWorkspace INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS bot_items(
         id TEXT PRIMARY KEY, botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
         taskId TEXT NOT NULL,chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -35,6 +36,8 @@ export class BotProfiles {
       INSERT OR IGNORE INTO bot_profiles(botId,patrolSince,tidySince)
         SELECT id,unixepoch()*1000,unixepoch()*1000 FROM bots;
       DROP TRIGGER IF EXISTS bot_new_profile;`)
+    if (!this.db.all('PRAGMA table_info(bot_groups)').some(column => column.name === 'usesBotWorkspace'))
+      this.db.db.exec('ALTER TABLE bot_groups ADD COLUMN usesBotWorkspace INTEGER NOT NULL DEFAULT 1')
     this.maintenance = new BotMaintenance(this)
   }
   row(id) {
@@ -62,7 +65,7 @@ export class BotProfiles {
     }
     const now = Date.now()
     const sideChats = new Map(this.db.all('SELECT * FROM bot_side_chats').map(row=>[row.chatId,row.botId]))
-    const homes = new Map(), groups = new Map(this.db.all('SELECT * FROM bot_groups').map(row=>[row.chatId,JSON.parse(row.replyMode)]))
+    const homes = new Map(), groups = new Map(this.db.all('SELECT * FROM bot_groups').map(row=>[row.chatId,row]))
     for (const bot of state.bots) {
       const row = byId.get(bot.id)
       if (!row) continue
@@ -74,7 +77,8 @@ export class BotProfiles {
     for (const chat of state.chats) {
       if (homes.has(chat.id)) chat.homeBotId = homes.get(chat.id)
       if (sideChats.has(chat.id)) chat.sideBotId = sideChats.get(chat.id)
-      if (groups.has(chat.id)) Object.assign(chat,{botGroup:true,replyMode:groups.get(chat.id)})
+      const group = groups.get(chat.id)
+      if (group) Object.assign(chat,{botGroup:Boolean(group.usesBotWorkspace),replyMode:JSON.parse(group.replyMode)})
     }
   }
   configure(p) {
@@ -162,7 +166,7 @@ export class BotProfiles {
   ownedDirectory(chatId,botId) {
     return this.db.get('SELECT 1 FROM bot_profiles WHERE botId=? AND homeChatId=?',botId,chatId) ||
       this.db.get('SELECT 1 FROM bot_side_chats WHERE botId=? AND chatId=?',botId,chatId) ||
-      this.db.get('SELECT 1 FROM bot_groups WHERE chatId=?',chatId) ||
+      this.db.get('SELECT 1 FROM bot_groups WHERE chatId=? AND usesBotWorkspace=1',chatId) ||
       this.db.get('SELECT 1 FROM channel_chats WHERE chatId=? AND botId=?',chatId,botId)
       ? botFolder(this.workspace.root,botId) : null
   }
@@ -171,7 +175,7 @@ export class BotProfiles {
     const files = botFiles(this.workspace.root,bot.id)
     const internal = this.db.get(`SELECT 1 FROM bot_profiles WHERE botId=? AND homeChatId=?
       UNION ALL SELECT 1 FROM bot_side_chats WHERE botId=? AND chatId=?
-      UNION ALL SELECT 1 FROM bot_groups WHERE chatId=? LIMIT 1`,bot.id,chatId,bot.id,chatId,chatId)
+      UNION ALL SELECT 1 FROM bot_groups WHERE chatId=? AND usesBotWorkspace=1 LIMIT 1`,bot.id,chatId,bot.id,chatId,chatId)
     const parts = []
     if (files.soul.trim()) parts.push('SOUL.md\n'+files.soul)
     if (internal && files.memory.trim()) {
@@ -190,7 +194,7 @@ export class BotProfiles {
     return this.db.transaction(()=>{
       const id = randomUUID()
       this.workspace.insertChat(id,{kind:'group',members:bots.map(b=>b.id),name})
-      this.db.run('INSERT INTO bot_groups VALUES(?,?)',id,JSON.stringify({kind:'bot',botId:bots[0].id}))
+      this.db.run('INSERT INTO bot_groups(chatId,replyMode) VALUES(?,?)',id,JSON.stringify({kind:'bot',botId:bots[0].id}))
       if (replyMode !== undefined) this.editGroup({id,replyMode})
       return id
     })
@@ -208,9 +212,13 @@ export class BotProfiles {
     return this.workspace.members(this.db.all('SELECT botId FROM members WHERE chatId=? ORDER BY rowid',id).map(row=>row.botId))
   }
   editGroup({id,replyMode}) {
-    if (!this.groupMode(id) || !replyMode || !['mentions','bot','all'].includes(replyMode.kind)) throw invalid()
+    if (this.db.get('SELECT kind FROM chats WHERE id=?',id)?.kind !== 'group' ||
+        !replyMode || !['mentions','bot','all'].includes(replyMode.kind)) throw invalid()
     if (replyMode.kind==='bot' && (typeof replyMode.botId!=='string' || !this.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',id,replyMode.botId))) throw invalid()
-    this.db.run('UPDATE bot_groups SET replyMode=? WHERE chatId=?',JSON.stringify(replyMode.kind === 'bot' ? {kind:'bot',botId:replyMode.botId} : {kind:replyMode.kind}),id)
+    // A project group can adopt reply settings without opting into Bot workspaces or private memory.
+    this.db.run(`INSERT INTO bot_groups(chatId,replyMode,usesBotWorkspace) VALUES(?,?,0)
+      ON CONFLICT(chatId) DO UPDATE SET replyMode=excluded.replyMode`,id,
+      JSON.stringify(replyMode.kind === 'bot' ? {kind:'bot',botId:replyMode.botId} : {kind:replyMode.kind}))
   }
   async accountFor(provider) {
     const agent = agentsById[provider]
