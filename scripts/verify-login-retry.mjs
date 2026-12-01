@@ -1,5 +1,5 @@
 // Run after npm run build. Only the native identity provider and browser are
-// fixtures. Electron, renderer, account lifecycle, IPC and SQLite are real.
+// fixtures. Test reauthorization of an existing managed Bot from its failed turn.
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
@@ -72,11 +72,35 @@ async function launchFixture() {
   await import('../desktop/main.mjs')
 }
 
+const email = 'work@example.test'
+const accountId = 'legacy-account'
+const chatTitle = '旧 Bot 授权验收'
+
+async function seedExpiredTurn(root) {
+  const { Workspace } = await import('../desktop/workspace.mjs')
+  const workspace = new Workspace({root,adapters:{}})
+  try {
+    const info = {email,managed:true,source:join(root,'profiles','profile-legacy'),status:'login',loginState:'signed-out'}
+    workspace.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
+      accountId,'codex','codex:' + email,JSON.stringify(info))
+    workspace.db.run('INSERT INTO bots(id,accountId,name,cwd) VALUES(?,?,?,?)','legacy-bot',accountId,'旧 Bot','')
+    const chatId = workspace.createChat({kind:'direct',members:['legacy-bot']})
+    workspace.db.run('UPDATE chats SET name=? WHERE id=?',chatTitle,chatId)
+    const now = new Date().toISOString()
+    workspace.db.run("INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES('request',?,'user','','旧会话',?,'[]')",chatId,now)
+    workspace.db.run('INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,error,authExpired,createdAt) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      'failed-task',chatId,'legacy-bot',accountId,'request','failed','codex','订阅授权已过期。',1,now)
+    workspace.db.run('INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)',
+      'reply',chatId,'legacy-bot','bot','旧 Bot','',now,'[]','failed-task')
+  } finally { await workspace.close() }
+}
+
 async function verify() {
   const { _electron, expect } = await import('@playwright/test')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-login-retry-')))
   let app
   try {
+    await seedExpiredTurn(root)
     app = await _electron.launch({ args: [fileURLToPath(import.meta.url), '--user-data-dir=' + root] })
     assert.equal(await realpath(await app.evaluate(({ app }) => app.getPath('userData'))), root)
     const page = await app.firstWindow()
@@ -87,24 +111,22 @@ async function verify() {
     const snapshot = () => page.evaluate(async () => (await window.boteam.invoke('snapshot')).accounts)
     const complete = (index, email) => app.evaluate((_electron, args) => globalThis.testOAuth.finish(...args), [index,email])
     const dialog = page.getByRole('dialog')
-    const add = () => page.getByRole('button', { name: '添加账号', exact: true }).click()
+    const reauthorize = () => page.locator('#message-reply').getByRole('button', { name: '重新授权', exact:true }).click()
     const start = () => dialog.getByRole('button', { name: '开始授权', exact: true }).click()
     const waitForAttempt = index => expect.poll(async () => (await states())[index]).toBe('waiting')
 
-    await page.getByRole('button', { name: '暂时跳过' }).click()
-    await page.getByRole('button', { name: '设置', exact: true }).click()
-    await page.getByRole('button', { name: '订阅账号', exact: true }).click()
-    await add()
+    await page.getByTitle(chatTitle,{exact:true}).click()
+    await reauthorize()
     await start()
     await waitForAttempt(0)
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
-    await add()
+    await reauthorize()
     await start()
     // This is the user's failing path: a second native grant must actually open.
     await waitForAttempt(1)
     await expect.poll(async () => (await states())[0]).toBe('cancelled')
     assert.equal(await complete(0, 'stale@example.test'), false)
-    assert.equal((await snapshot()).length, 0)
+    assert.deepEqual((await snapshot()).map(a=>a.id),[accountId])
 
     // Closing a third-party browser tab produces no OAuth callback in BoTeam.
     await app.evaluate(() => globalThis.testOAuth.closeTab(1))
@@ -112,23 +134,21 @@ async function verify() {
     await waitForAttempt(2)
     await expect.poll(async () => (await states())[1]).toBe('cancelled')
     await dialog.press('Escape')
-    await add()
+    await reauthorize()
     await start()
     await waitForAttempt(3)
     await dialog.getByRole('button', { name: '取消授权', exact: true }).click()
     await expect(dialog).toHaveCount(0)
-    await add()
+    await reauthorize()
     await start()
     await waitForAttempt(4)
-    const email = 'work@example.test'
     assert.equal(await complete(4, email), true)
     await expect(dialog).toHaveCount(0)
     const accounts = await snapshot()
     assert.equal(accounts.length, 1)
     assert.equal(accounts[0].email, email)
 
-    await page.getByRole('button', { name: '管理账号 ' + email }).click()
-    await dialog.getByRole('button', { name: '重新授权', exact: true }).click()
+    await reauthorize()
     await start()
     await waitForAttempt(5)
     await dialog.getByRole('button', { name: '重新开始授权', exact: true }).click()
@@ -139,13 +159,11 @@ async function verify() {
     assert.deepEqual((await snapshot()).map(a => [a.id, a.email]), [[accounts[0].id, email]])
 
     // Navigation destroys the old renderer without running React's cleanup.
-    await add()
+    await reauthorize()
     await start()
     await waitForAttempt(7)
     await page.reload()
-    await page.getByRole('button', { name: '设置', exact: true }).click()
-    await page.getByRole('button', { name: '订阅账号', exact: true }).click()
-    await add()
+    await reauthorize()
     await start()
     await waitForAttempt(8)
     assert.equal(await complete(7, 'stale@example.test'), false)
@@ -154,7 +172,7 @@ async function verify() {
     assert.deepEqual((await snapshot()).map(a => [a.id, a.email]), [[accounts[0].id, email]])
     assert.deepEqual(await states(), ['cancelled', 'cancelled', 'cancelled', 'cancelled', 'completed', 'cancelled', 'completed', 'cancelled', 'cancelled'])
     assert.deepEqual(errors, [])
-    console.log('Electron passed: closing with X, Escape or Cancel, restarting after a closed browser tab or renderer reload, rejecting old grants, adding an account and reauthorizing the original binding.')
+    console.log('Electron passed: closing with X, Escape or Cancel, restarting after a closed browser tab or renderer reload, rejecting old grants, preserving the original managed Bot and its binding during reauthorization.')
   } finally {
     await app?.close()
     await rm(root, { recursive: true, force: true })
