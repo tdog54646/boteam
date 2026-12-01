@@ -3,6 +3,7 @@ import React, { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Archive, ArchiveRestore, Check, ChevronRight, Pin, PinOff } from "lucide-react";
 import { IconButton } from "./ui";
+import { BotAvatar } from "./BotAvatar";
 import { ChatRowTitle } from "./ChatRowTitle";
 
 export function shortDate(when, language = "zh-CN") {
@@ -13,7 +14,7 @@ export function shortDate(when, language = "zh-CN") {
     : date.toLocaleDateString(language, { month: "numeric", day: "numeric" });
 }
 
-export function ChatRows({ chats, selected, runningIds, select, onChatMenu, onChatAction, menuChatId }) {
+export function ChatRows({ chats, bots, selected, runningIds, select, onChatMenu, onChatAction, menuChatId }) {
   const tr = useLanguage();
   return chats.map(chat => {
     function context(event, keyboard) {
@@ -30,6 +31,8 @@ export function ChatRows({ chats, selected, runningIds, select, onChatMenu, onCh
       }}>
       <button className="rail-row thread-row" aria-current={selected === chat.id ? "page" : undefined}
         title={chat.name} onClick={() => select(chat.id)}>
+        {bots && <span className="bot-group-faces" aria-hidden="true">{chat.members.slice(0, 2).map(id =>
+          <BotAvatar key={id} bot={bots.find(b => b.id === id) || {id}} size={16}/>)}</span>}
         <ChatRowTitle>{chat.name}</ChatRowTitle>
         {chat.unread && <i className="chat-unread-dot" aria-label={tr("未读", "Unread")} role="img" />}
         {runningIds.has(chat.id) && <i className="running-dot" role="img" aria-label={tr("正在运行", "Running")} />}
