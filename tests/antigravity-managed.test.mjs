@@ -221,6 +221,30 @@ test('fresh ACP catalogs reflect changed models and preserve the initial native 
   assert.equal(catalog.models[1].defaultEffort, catalog.defaultEffort)
 })
 
+test('sidebar reads a real Gemini quota when the native default is another family', mac, async t => {
+  const { account, state } = await setup(t)
+  Object.assign(account, await adapter.detect(account), { model: 'claude' })
+  const claude = { value: 'claude', name: 'Claude Opus' }
+  const gemini = { value: 'opaque-7', name: 'Gemini Flash' }
+  const native = { initialSession: { model:'claude', effort:'low' }, quotaGroups:[
+    { name:'Claude Opus', buckets:[{ window:'weekly', remaining_fraction:0.12 }] },
+    { name:'Gemini Pro', buckets:[{ window:'weekly', remaining_fraction:0.05, reset_time:'2020-01-01T00:00:00Z' }] },
+    { name:'Gemini Models', description:'Models within this group: Gemini Flash', buckets:[{ window:'5h', remaining_fraction:0.4 }] },
+  ] }
+  await state({ ...native, modelOptions: [
+    claude, { value:'gemini-unreported', name:'Gemini Unreported' }, { value:'gemini-pro', name:'Gemini Pro' }, gemini,
+  ] })
+  const reading = await adapter.quota({ account, modelFamily:'gemini' })
+  assert.deepEqual(reading, { model:'opaque-7', scope:'model', windows:[
+    { minutes:300, remainingPercent:40, modelFamily:'gemini' },
+  ] })
+  assert.deepEqual(await adapter.quota({ account, model:'claude' }), {
+    model:'claude', scope:'model', windows:[{ minutes:10080, remainingPercent:12 }],
+  })
+  await state({ ...native, modelOptions:[claude] })
+  assert.equal(await adapter.quota({ account, modelFamily:'gemini' }), undefined)
+})
+
 test(
   'stale binding, unpaid native identity, tier mismatch and unsupported effort never send a prompt',
   mac,
@@ -854,7 +878,8 @@ test('ACP detects a child subagent stuck in CORTEX_STEP_STATUS_WAITING and wakes
   }
 })
 
-test('ACP prompts user approval for CORTEX_STEP_STATUS_WAITING=9 subagents under default permission and elevates then restores mode when approved', mac, async t => {
+for (const [permission, restored] of [['default','default'], ['native','accept-edits']])
+test(`ACP restores the prior ${restored} mode after approving a blocked child in ${permission}`, mac, async t => {
   const { account, cwd, state, seen } = await setup(t)
   Object.assign(account, await adapter.detect(account))
   const directory = join(account.source, '.gemini', 'antigravity-cli')
@@ -891,7 +916,7 @@ test('ACP prompts user approval for CORTEX_STEP_STATUS_WAITING=9 subagents under
     account,
     cwd,
     threadId: sid,
-    permission: 'default',
+    permission,
     bot: { model: 'gemini-flash', effort: 'low' },
     prompt: '派发多agent生成该题目最优雅解',
     approve: async (req) => {
@@ -941,8 +966,7 @@ test('ACP prompts user approval for CORTEX_STEP_STATUS_WAITING=9 subagents under
     const modeCalls = recordedCalls
       .filter(c => c.method === 'session/set_config_option' && c.params?.configId === 'mode')
       .map(c => c.params.value)
-    // Initial default -> elevated to auto for approved recovery -> restored back to default
-    assert.deepEqual(modeCalls.slice(-2), ['auto', 'default'])
+    assert.deepEqual(modeCalls.slice(-2), ['auto', restored])
 
     const recoveryCall = recordedCalls.find(c => c.recovery)
     assert.ok(recoveryCall)
@@ -1073,6 +1097,49 @@ test('permission modes enforce distinct behavior, upgrade legacy strict settings
 })
 
 
+test('Antigravity discovery, quota, composer, and delegated permission keep the native configuration', mac, async t => {
+  const { account, cwd, state, seen } = await setup(t)
+  const dir = join(account.source, '.gemini', 'antigravity-cli')
+  await mkdir(dir, { recursive: true })
+  const file = join(dir, 'settings.json')
+  const contents = JSON.stringify({ auth: { type:'oauth-personal' }, toolPermission:'strict' }, null, 2)
+  await writeFile(file, contents)
+  await state({ initialSession:{model:'gemini-pro', effort:'high', mode:'accept-edits'},
+    recordModeChanges:true, recordAcpArgs:true, commands:[] })
+  Object.assign(account, await adapter.detect(account))
+  assert.equal(account.status, 'ready')
+  const scope = { account, cwd, permission:'native' }
+  for (const read of [adapter.options, adapter.composerActions, adapter.quota]) {
+    await read(scope)
+    assert.equal(await readFile(file, 'utf8'), contents, read.name)
+  }
+  let approvals = 0
+  await adapter.run({ ...scope, prompt:'preserve native mode', emit() {}, approve() { approvals++; return false } })
+  assert.equal(approvals, 1)
+  const records = (await seen()).trim().split('\n').map(JSON.parse)
+  assert.equal(records.some(r => r.method === 'session/set_config_option' && r.params.configId === 'mode'), false)
+  const turn = records.find(r => r.method === 'session/prompt')
+  assert.equal(turn.mode, 'accept-edits')
+  assert.equal(turn.acpArgs.includes('--dangerously-skip-permissions'), false)
+  assert.equal(await readFile(file, 'utf8'), contents)
+})
+
+test('Antigravity full passes the native permission flag and resolves approvals without changing profile settings', mac, async t => {
+  const { account, cwd, state, seen } = await setup(t)
+  const dir = join(account.source, '.gemini', 'antigravity-cli')
+  await mkdir(dir, {recursive:true})
+  const file = join(dir, 'settings.json')
+  const contents = JSON.stringify({ auth:{type:'oauth-personal'}, toolPermission:'strict' })
+  await writeFile(file, contents)
+  Object.assign(account, await adapter.detect(account))
+  await state({recordAcpArgs:true})
+  await adapter.run({account,cwd,permission:'full',prompt:'full access',emit() {},approve:assert.fail})
+  const records = (await seen()).trim().split('\n').map(JSON.parse)
+  assert.ok(records.find(r => r.method === 'session/prompt').acpArgs.includes('--dangerously-skip-permissions'))
+  assert.deepEqual(records.find(r => r.outcome).outcome, {outcome:'selected', optionId:'one'})
+  assert.equal(await readFile(file, 'utf8'), contents)
+})
+
 test('Antigravity supplies the group review MCP on new and resumed writer sessions', mac, async t => {
   const { account, cwd, state, seen } = await setup(t)
   Object.assign(account, await adapter.detect(account))
@@ -1111,4 +1178,35 @@ test('Antigravity forwards a parallel dispatch through the originating ACP sessi
   assert.match(batches[0].callId, /^[a-f0-9]{64}$/)
   assert.match(events.find(e => e.type === 'text').value, /batch-acp/)
   assert.ok((await seen()).trim().split('\n').map(JSON.parse).some(e => e.dispatchBeforePromptDenied))
+})
+
+test('Antigravity system default checks its current login without a new session and accepts a free account', async t => {
+  const {account,cwd,state,seen} = await setup(t)
+  Object.assign(account,{provider:'antigravity',managed:false,identity:'native:antigravity'})
+  const previous = process.env.HOME
+  process.env.HOME = account.source
+  t.after(() => { if (previous == null) delete process.env.HOME; else process.env.HOME = previous })
+  await state({listTitle:'Test',listAuthRequired:true})
+  assert.equal(await adapter.inspectNative(account),'signed-out')
+  await state({listTitle:'Test',traceSessions:true,plan:'Free',batchPromptResult:true,promptUpdates:[
+    {sessionUpdate:'agent_message_chunk',content:{type:'text',text:'native reply'}}]})
+  assert.equal(await adapter.inspectNative(account),'signed-in')
+  await assert.rejects(seen(),{code:'ENOENT'})
+  const events = []
+  await adapter.run({account,cwd,prompt:'hello',emit:event => events.push(event)})
+  assert.ok(events.some(e => e.type === 'identity' && e.key === account.identity))
+  assert.ok(events.some(e => e.type === 'text' && e.value === 'native reply'))
+})
+
+test('Antigravity rail attestation distinguishes free quota from a paid plan on the signed-in CLI', mac, async t => {
+  const {account,state} = await setup(t)
+  const previous = process.env.HOME
+  process.env.HOME = account.source
+  t.after(() => { if (previous == null) delete process.env.HOME; else process.env.HOME = previous })
+  const system = {...account, provider:'antigravity',managed:false,identity:'native:antigravity'}
+  await state({plan:'Free'})
+  await assert.rejects(adapter.subscription({account:system}),/付费/)
+  await state({plan:'Google AI Ultra'})
+  const result = await adapter.subscription({account:system})
+  assert.deepEqual(result, {key:'google:member@example.com',email:'member@example.com',plan:'ultra'})
 })

@@ -18,7 +18,7 @@ if (args.includes('/usage')) {
       command: {
         name: 'usage',
         data: {
-          groups: [
+          groups: state.quotaGroups || [
             { name: 'Gemini Pro', buckets: [{ window: 'weekly', remaining_fraction: 0.8 }] },
             {
               name: 'Gemini pool',
@@ -210,6 +210,7 @@ if (args.includes('/usage')) {
       reply = { configOptions: config(session, params.configId === 'mode' ? supportedModes : session.listedModes) }
     }
     if (method === 'session/list') {
+      if (state.listAuthRequired) return send({id,error:{code:-32000,message:'Authentication required'}})
       reply = { sessions: [{ sessionId: 'foreign', title: 'foreign' },
         ...Array.from(sessions.keys(), sessionId => ({ sessionId, title: state.listTitle }))] }
     }

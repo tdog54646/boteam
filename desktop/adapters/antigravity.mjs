@@ -97,6 +97,10 @@ async function loginState(bin, source, signal) {
 
 async function subscriptionProfile(bin, source, requireApprovalConfig = false) {
   const profile = await privateProfile(bin, source)
+  return checkSubscriptionSettings(profile, requireApprovalConfig)
+}
+
+async function checkSubscriptionSettings(profile, requireApprovalConfig = false) {
   const settingsFile = path.join(profile.home, '.gemini', 'antigravity-cli', 'settings.json')
   let settings
   try {
@@ -312,6 +316,19 @@ export async function inspectNative({bin,signal}) {
     if (error.code === 'AGY_AUTH_REQUIRED') return 'signed-out'
     return 'unknown'
   }
+}
+
+export async function subscription({account,signal}) {
+  let found
+  if (isSystemAccount(account)) {
+    const profile = await checkSubscriptionSettings(systemProfile(account.bin))
+    if (await loginState(account.bin, cliSource, signal) !== 'signed-in') return null
+    found = await statusline(profile, signal)
+  } else {
+    if (!account.managed) return null
+    found = (await verify(account, signal)).found
+  }
+  return {key:found.identity, email:found.email, plan:found.plan}
 }
 
 async function verify(account, signal, { allowCache = false, requireApprovalConfig = false } = {}) {

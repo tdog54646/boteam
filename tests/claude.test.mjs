@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, stat, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { composerActions, detect, options, prepare, run } from '../desktop/adapters/claude.mjs'
+import { composerActions, detect, inspectNative, options, prepare, quota, run, subscription } from '../desktop/adapters/claude.mjs'
 import { Workspace } from '../desktop/workspace.mjs'
 
 const session = 'ad455e90-d911-41a1-a9f2-7c276497c548'
@@ -57,7 +57,7 @@ if (args.includes('auth')) {
 }
 const write = m => console.log(JSON.stringify(m))
 const session = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id')+1]
-let model, reviewServer, afterClose = []
+let model, appliedPermission, reviewServer, afterClose = []
 for await (const line of createInterface({input:process.stdin})) {
   const m = JSON.parse(line)
   if (m.type === 'control_request') {
@@ -77,12 +77,13 @@ for await (const line of createInterface({input:process.stdin})) {
       continue
     }
     if (m.request.subtype === 'set_model') model = m.request.model
+    if (m.request.subtype === 'set_permission_mode') appliedPermission = m.request.mode
     const data = m.request.subtype === 'set_permission_mode' ? {mode:m.request.mode} : m.request.subtype === 'get_usage' ? {rate_limits_available:true,rate_limits:{five_hour:{utilization:10},seven_day:{utilization:49},seven_day_sonnet:{utilization:77}}} : m.request.subtype === 'get_context_usage' ? {totalTokens:901,maxTokens:100000,rawMaxTokens:120000,model:'claude-a'} : m.request.subtype === 'get_settings'
       ? {applied:{model:existsSync(process.env.CLAUDE_CONFIG_DIR + '/mismatch') ? 'different' : model || 'claude-a',effort:args.includes('--effort') ? args[args.indexOf('--effort')+1] : undefined}}
       : {account:${JSON.stringify(account)},models:${JSON.stringify(models)},commands:existsSync(process.env.CLAUDE_CONFIG_DIR + '/commands-removed') ? [] : [{name:'dataviz',description:'Draw a chart',argumentHint:'[table]'},{name:'clear',aliases:['new']},{name:'usage',aliases:['cost']},{name:'context'},{name:'goal'}]}
     write({ type:'control_response',response:{subtype:'success',request_id:m.request_id,response:data}})
   } else if (m.type === 'user') {
-    appendFileSync(process.env.CLAUDE_CONFIG_DIR + '/submitted', JSON.stringify({args,model,text:m.message.content,override:!!process.env.ANTHROPIC_API_KEY})+'\\n')
+    appendFileSync(process.env.CLAUDE_CONFIG_DIR + '/submitted', JSON.stringify({args,model,appliedPermission,text:m.message.content,override:!!process.env.ANTHROPIC_API_KEY})+'\\n')
     write({type:'system',subtype:'init',session_id:session})
     if (m.message.content === 'exercise review bridge') {
       let marker = 'missing'
@@ -219,6 +220,21 @@ test('rejects an API key or unverifiable OAuth identity', async (t) => {
   ]) {
     const f = await fixture(t, status)
     assert.equal((await detect(f)).status, 'blocked')
+  }
+})
+
+test('only the active first-party paid Claude login is rail-eligible', async t => {
+  for (const patch of [{}, {loggedIn:false}, {authMethod:'api_key'}, {apiProvider:'bedrock'}, {subscriptionType:'free'}]) {
+    const f = await fixture(t,{...oauth,...patch})
+    const account = {...f, provider:'claude', identity:'native:claude', managed:false}
+    const evidence = await subscription({account})
+    if (Object.keys(patch).length) assert.equal(evidence,null)
+    else {
+      assert.deepEqual(evidence, {email, plan:'max', key:JSON.stringify([email,'org-a'])})
+      assert.deepEqual(await subscription({account:{...account,managed:true,identity:evidence.key}}),evidence)
+      await writeFile(path.join(f.source,'settings.json'),JSON.stringify({apiKeyHelper:'custom helper'}))
+      assert.equal(await subscription({account}),null)
+    }
   }
 })
 
@@ -832,6 +848,39 @@ test('Claude edits mode auto-approves workspace file edits while guarding secret
 })
 
 
+test('Claude full, auto and native settings reach the CLI and preserve the profile permission', async t => {
+  const f = await fixture(t)
+  const file = path.join(f.source, 'settings.json')
+  const contents = JSON.stringify({ permissions: { defaultMode: 'acceptEdits', deny: ['Bash(secret)'] } }, null, 2)
+  await writeFile(file, contents)
+  const account = { ...f, ...(await detect(f)) }
+  const scope = { account, cwd: f.source, permission: 'native' }
+  for (const read of [options, quota, composerActions]) {
+    await read(scope)
+    assert.equal(await readFile(file, 'utf8'), contents, read.name)
+  }
+  for (const [permission, expectedMode, approvals] of [
+    ['full', 'bypassPermissions', 0], ['auto', 'auto', 1], ['native', undefined, 1],
+  ]) {
+    let asked = 0
+    const events = []
+    await run({ ...scope, permission, prompt: permission, emit: event => events.push(event),
+      approve() { asked++; return false } })
+    const { args, appliedPermission } = JSON.parse((await readFile(path.join(f.source, 'submitted'), 'utf8')).trim().split('\n').at(-1))
+    assert.equal(appliedPermission, expectedMode)
+    assert.equal(asked, approvals)
+    assert.ok(events.some(event => event.type === 'text' && event.value === (approvals ? 'deny' : 'allow')))
+    assert.equal(args.includes('--dangerously-skip-permissions'), permission === 'full')
+    assert.equal(args.includes('--permission-mode'), permission === 'auto')
+    if (permission === 'auto') assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto')
+    if (permission === 'native') {
+      assert.equal(args.includes('--safe-mode'), false)
+      assert.equal(args[args.indexOf('--setting-sources') + 1], 'user')
+    }
+    assert.equal(await readFile(file, 'utf8'), contents)
+  }
+})
+
 test('Claude exposes review only for its verified task and addresses members by stable id', async t => {
   const f = await fixture(t)
   const account = { ...f, ...await detect(f) }
@@ -857,4 +906,20 @@ test('Claude exposes review only for its verified task and addresses members by 
   assert.match(actual.first.content[0].text, /review-1/)
   assert.deepEqual(actual.again, actual.first)
   await assert.rejects(fetch(actual.url))
+})
+
+test('Claude system default runs the configured API provider through stream-json without subscription attestation', async t => {
+  const f = await fixture(t,{loggedIn:true,authMethod:'api_key'},{apiProvider:'custom',apiKeySource:'environment'})
+  const old = process.env.ANTHROPIC_API_KEY
+  process.env.ANTHROPIC_API_KEY = 'local-fixture'
+  t.after(() => { if (old == null) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = old })
+  const account = {...f,provider:'claude',managed:false,status:'ready',identity:'native:claude'}
+  assert.equal(await inspectNative(account),'signed-in')
+  const events = []
+  await run({account,cwd:f.source,prompt:'hello',emit:event => events.push(event),approve:() => false})
+  const submission = JSON.parse(await readFile(path.join(f.source,'submitted'),'utf8'))
+  assert.equal(submission.override,true)
+  assert.ok(!submission.args.includes('--safe-mode'))
+  assert.ok(events.some(e => e.type === 'identity' && e.key === 'native:claude'))
+  assert.ok(events.some(e => e.type === 'text'))
 })

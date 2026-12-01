@@ -2,27 +2,43 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
+import { syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
 import * as codex from '../desktop/adapters/codex.mjs'
 import { detect, login, options, prepare, run } from '../desktop/adapters/codex.mjs'
 import { locate } from '../desktop/native.mjs'
 import { nativeError } from '../desktop/adapters/codex-rpc.mjs'
 
-test('Codex discovery uses the installed desktop client ahead of an older standalone CLI', async (t) => {
+test('system Codex switches from the signed bundle to the newly installed CLI while managed discovery keeps the bundle', async (t) => {
   const desktop = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
   if (process.platform !== 'darwin' || !(await fs.stat(desktop).catch(() => null))?.isFile()) {
     return t.skip('Requires the installed macOS desktop client')
   }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'boteam-cli-path-'))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))
-  await fs.writeFile(path.join(dir, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  const standalone = path.join(dir, 'codex')
   const previous = process.env.PATH
   process.env.PATH = dir + path.delimiter + previous
-  t.after(() => { process.env.PATH = previous })
-  const result = await locate('codex', dir)
-  assert.equal(result.bin, desktop)
-  assert.equal(result.source, dir)
-  assert.equal(result.appInstalled, true)
+  const access = fs.access
+  try {
+    // Hide other standalone installations on this test host without modifying them.
+    fs.access = async (file,...args) => {
+      if (file === desktop || file === standalone) return access(file,...args)
+      throw Object.assign(new Error('not installed'),{code:'ENOENT'})
+    }
+    syncBuiltinESMExports()
+    assert.equal((await locate('codex',dir,{systemDefault:true})).bin,desktop)
+    await fs.writeFile(standalone,'#!/bin/sh\nexit 0\n',{mode:0o700})
+    assert.equal((await locate('codex',dir,{systemDefault:true})).bin,standalone)
+    const result = await locate('codex', dir)
+    assert.equal(result.bin, desktop)
+    assert.equal(result.source, dir)
+    assert.equal(result.appInstalled, true)
+  } finally {
+    fs.access = access
+    syncBuiltinESMExports()
+    process.env.PATH = previous
+  }
 })
 
 // Speaks the native JSON-lines protocol and rejects credentials or API overrides on disk/env.
@@ -44,13 +60,16 @@ if(process.argv.includes('generate-json-schema')) {
  fs.writeFileSync(require('node:path').join(dir,'ClientRequest.json'),JSON.stringify({oneOf:names.map(name=>({properties:{method:{enum:[name]}}}))}));
  process.exit(0);
 }
-if(process.env.OPENAI_API_KEY || process.env.OPENAI_BASE_URL || process.env.CODEX_ACCESS_TOKEN) process.exit(1);
+if(scenario.system) {
+ if(scenario.writerAt && process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE) process.exit(8);
+ if(process.argv.some(a=>a.startsWith('forced_login_method=')||a.startsWith('model_provider=')||a.startsWith('cli_auth_credentials_store=')) || process.env.OPENAI_API_KEY!=='fixture-only') process.exit(8);
+} else if(process.env.OPENAI_API_KEY || process.env.OPENAI_BASE_URL || process.env.CODEX_ACCESS_TOKEN) process.exit(1);
 readline.createInterface({input:process.stdin}).on('line', async line => {
  const {method,id,params:p,result:r} = JSON.parse(line);
  const reply = result => out({id,result});
  if (method === 'initialize') return reply({});
  if (method === 'initialized') return;
- if (method === 'config/read') return reply({config:{model_provider:'openai',cli_auth_credentials_store:process.argv.includes('cli_auth_credentials_store="file"')?'file':'ephemeral',forced_login_method:'chatgpt',chatgpt_base_url:'https://chatgpt.com/backend-api/',openai_base_url:scenario.external ? 'https://example.test' : 'https://chatgpt.com/backend-api/codex'}});
+ if (method === 'config/read') return reply({config:{...scenario.nativePolicy,model_provider:scenario.system && !scenario.firstParty?'custom':'openai',cli_auth_credentials_store:process.argv.includes('cli_auth_credentials_store="file"')?'file':'ephemeral',forced_login_method:'chatgpt',chatgpt_base_url:'https://chatgpt.com/backend-api/',openai_base_url:scenario.external ? 'https://example.test' : 'https://chatgpt.com/backend-api/codex'}});
  if (method === 'account/login/start') {
    if(p.type==='chatgpt') {
      reply({type:p.type,loginId:'login',authUrl:scenario.externalLogin ? 'https://example.test/oauth' : 'https://auth.openai.com/oauth/authorize'});
@@ -64,8 +83,8 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
  if(method==='model/list') return reply(p.cursor
    ? {data:[{model:'second',displayName:'Second',supportedReasoningEfforts:[{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]}
    : {data:[{model:'fixture',isDefault:true,displayName:'Fixture',supportedReasoningEfforts:[{reasoningEffort:'low'}],defaultReasoningEffort:'low'}],nextCursor:'page2'});
- if(method==='account/rateLimits/read') return scenario.noQuota ? out({id,error:{code:-1,message:'rate endpoint unavailable'}}) : reply({rateLimits:{primary:{usedPercent:15,windowDurationMins:300,resetsAt:1893456000}}});
- if(method==='account/read') return reply({account,requiresOpenaiAuth:true});
+ if(method==='account/rateLimits/read') return scenario.noQuota ? out({id,error:{code:-1,message:'rate endpoint unavailable'}}) : reply({accountId:scenario.workspace,rateLimits:{planType:scenario.quotaPlan,primary:{usedPercent:15,windowDurationMins:300,resetsAt:1893456000}}});
+ if(method==='account/read') return reply({account:account||scenario.nativeAccount,requiresOpenaiAuth:!scenario.system||!!scenario.signedOut});
  if(scenario.audit) fs.appendFileSync(__dirname+'/audit',JSON.stringify({method,p})+'\\n');
  const goalFile = require('node:path').join(process.env.CODEX_HOME,'fixture-goal.json');
  const goal = () => fs.existsSync(goalFile) ? JSON.parse(fs.readFileSync(goalFile)) : null;
@@ -105,6 +124,16 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
  if(method==='plugin/installed')return reply({marketplaces:[{plugins:[{id:'drawing@native',name:'drawing',enabled:true,installed:true},{id:'missing',name:'missing',enabled:true,installed:false}]}]});
  if(method==='app/installed')return reply({apps:[{id:'app1',runtimeName:'Notes',enabled:true,callable:true},{id:'unusable',enabled:true,callable:false}]});
  if(method==='thread/settings/update') return reply({});
+ if (scenario.writerAt && scenario.writerAt === method)
+   return out({id,error:{code:-32600,message:'thread '+p.threadId+' already has an active writer'}});
+ if (method==='thread/fork' && scenario.writerAt) {
+   if (scenario.noFork) return out({id,error:{code:-32601,message:'Unknown method'}});
+   if (!p.deferGoalContinuation || !p.excludeTurns) throw new Error('unexpected side effects');
+   threadId='writable-child';
+   return reply({thread:{id:threadId,cwd:p.cwd,forkedFromId:p.threadId},model:p.model,
+     reasoningEffort:p.config?.model_reasoning_effort,modelProvider:p.modelProvider,
+     approvalPolicy:p.approvalPolicy,approvalsReviewer:p.approvalsReviewer,sandbox:{type:'workspaceWrite',networkAccess:false}});
+ }
  if(method==='thread/start'||method==='thread/resume'){
    delegationServer=p.config?.['mcp_servers.boteam'];
    if(scenario.delegate && !delegationServer) return out({id,error:{code:-32602,message:'missing delegation server'}});
@@ -112,11 +141,11 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
        delegationServer.default_tools_approval_mode || Object.keys(delegationServer.tools).length!==1))
       return out({id,error:{code:-32602,message:'delegation tool needs an exact scoped approval'}});
    if(scenario.composer && (p.approvalPolicy!=='never'||p.sandbox!=='read-only')) process.exit(4);
-   if(p.modelProvider!=='openai'||!p.approvalPolicy||!['workspace-write','read-only'].includes(p.sandbox))process.exit(3);
+   if(p.modelProvider!==(scenario.system?'custom':'openai')||!p.approvalPolicy||!['workspace-write','read-only'].includes(p.sandbox))process.exit(3);
    fs.appendFileSync(__dirname+'/requests',JSON.stringify({method,model:p.model,effort:p.config?.model_reasoning_effort})+'\\n');
    threadId=p.threadId||require('node:crypto').randomUUID();
    if(scenario.staleGoal && method==='thread/resume' && goal()) notify('thread/goal/updated',{threadId,goal:goal()});
-   return reply({thread:{id:threadId},approvalsReviewer:scenario.wrongReviewer?'user':p.approvalsReviewer,collaborationMode:scenario.priorPlan?{mode:'plan'}:null,model:scenario.wrongModel?'different':p.model,reasoningEffort:p.config?.model_reasoning_effort,modelProvider:'openai',approvalPolicy:p.approvalPolicy,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}});
+   return reply({thread:{id:threadId},approvalsReviewer:scenario.wrongReviewer?'user':p.approvalsReviewer,collaborationMode:scenario.priorPlan?{mode:'plan'}:null,model:scenario.wrongModel?'different':p.model,reasoningEffort:p.config?.model_reasoning_effort,modelProvider:p.modelProvider,approvalPolicy:p.approvalPolicy,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}});
  }
  if(method==='thread/read' && scenario.metadataTitle) return reply({thread:{id:p.threadId,name:scenario.metadataTitle}});
  if(scenario.subagents && (method==='thread/read'||method==='thread/turns/list')) {
@@ -690,6 +719,19 @@ async function composerFixture(t) {
   return { f, task, events, audit }
 }
 
+test('Codex agent presets set the ask sandbox and delegate native approval to the bound profile', async t => {
+  const {f,task,audit} = await composerFixture(t)
+  for (const [permission, expected] of [
+    ['ask', {sandbox:'read-only', approvalPolicy:'on-request', approvalsReviewer:'user'}],
+    ['native', {sandbox:'workspace-write', approvalPolicy:'never', approvalsReviewer:'user'}],
+  ]) {
+    await f.scenario({audit:true,nativePolicy:{sandbox_mode:'workspace-write',approval_policy:'never',approvals_reviewer:'user'}})
+    await run({...task, permission})
+    const params = (await audit()).filter(entry=>entry.method==='thread/start').at(-1).p
+    for (const [field,value] of Object.entries(expected)) assert.equal(params[field],value)
+  }
+})
+
 test('native composer resolves enabled extensions, plan and auto-review for the bound task', async (t) => {
   const { f, task, events, audit } = await composerFixture(t)
   assert.equal(typeof codex.composerActions, 'function')
@@ -1012,4 +1054,43 @@ test('Codex exposes a scoped member tool in a new or resumed thread and rejects 
   await f.scenario({delegate:true,missingDelegate:true})
   await assert.rejects(run({...scope,threadId:sessions[0]}), /委派工具/)
   assert.equal(dispatches.length,2)
+})
+
+test('Codex system default uses its own provider, credentials, persistent thread and login status', async t => {
+  const f = await fixture(t)
+  const old = process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY = 'fixture-only'
+  t.after(() => { if (old == null) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = old })
+  const account = {provider:'codex', source:f.source,bin:f.bin,managed:false,status:'ready',identity:'native:codex'}
+  await f.scenario({system:true,signedOut:true})
+  assert.equal(await codex.inspectNative(account),'signed-out')
+  await f.scenario({system:true})
+  assert.equal(await codex.inspectNative(account),'signed-in')
+  const events = []
+  await run({account,cwd:f.base,bot:{},prompt:'hello',threadId:'resumed',emit:event=>events.push(event),approve:()=>false})
+  assert.ok(events.some(e => e.type === 'session' && e.value === 'resumed'))
+  assert.ok(events.some(e => e.type === 'identity' && e.key === 'native:codex'))
+  assert.ok(events.some(e => e.type === 'text'))
+  await assert.rejects(fs.access(path.join(f.base,'bootstrap-seen')), {code:'ENOENT'})
+})
+
+test('a Codex rail subscription requires an authenticated paid workspace and its live paid quota tier', async t => {
+  const f = await fixture(t)
+  const previous = process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY = 'fixture-only'
+  t.after(() => { if (previous == null) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = previous })
+  const account = {id:'system',provider:'codex',identity:'native:codex',bin:f.bin,source:f.source}
+  const paid = {system:true,firstParty:true,nativeAccount:{type:'chatgpt',email:'me@example.test',planType:'pro'},workspace:'work-1',quotaPlan:'pro'}
+  const probe = async (changes = {}) => {
+    await f.scenario({...paid,...changes})
+    return codex.subscription({account})
+  }
+  const subscription = await probe()
+  assert.equal(subscription.plan,'pro')
+  assert.equal(subscription.email,paid.nativeAccount.email)
+  assert.notEqual((await probe({workspace:'work-2'})).key,subscription.key)
+  assert.equal((await probe()).key,subscription.key)
+  for (const scenario of [{quotaPlan:'free'},{quotaPlan:undefined},{firstParty:false},{external:true},
+    {nativeAccount:{...paid.nativeAccount,planType:'free'}},{nativeAccount:{...paid.nativeAccount,type:'apiKey'}}])
+    assert.equal(await probe(scenario),null)
 })

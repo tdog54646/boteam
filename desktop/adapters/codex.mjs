@@ -662,7 +662,10 @@ async function withSystemAccount(account, signal, cwd, permission, work) {
     if (authentication.requiresOpenaiAuth === true && !authentication.account)
       throw authExpiredError(nativeLoginMessage('codex'))
     const hints = {systemDefault:true,provider:config.model_provider || 'openai',
-      model:config.model,effort:config.model_reasoning_effort}
+      model:config.model,effort:config.model_reasoning_effort,
+      subscriptionTransport:!config.model_providers?.openai &&
+        (!config.openai_base_url || config.openai_base_url === 'https://chatgpt.com/backend-api/codex') &&
+        (!config.chatgpt_base_url || config.chatgpt_base_url.replace(/\/$/,'') === 'https://chatgpt.com/backend-api')}
     applyNativePolicy(hints,config,permission)
     const email = authentication.account?.email
     return await work(rpc,hints,{identity:account.identity,email:typeof email === 'string' && email || 'Codex · 本机 CLI'},account.source)
@@ -708,6 +711,22 @@ async function withBoundAccount(account, signal, work) {
 
 export function quota({ account, model, signal }) {
   return withBoundAccount(account, signal, (rpc, hints) => readQuota(rpc, model || hints.model))
+}
+
+export function subscription({ account, signal }) {
+  return withBoundAccount(account, signal, async (rpc, hints) => {
+    if (hints.systemDefault && (hints.provider !== 'openai' || !hints.subscriptionTransport)) return null
+    const { account: login } = await rpc.request('account/read', { refreshToken: false })
+    if (login?.type !== 'chatgpt' || !paidPlans.has(login.planType) || typeof login.email !== 'string') return null
+    const limits = await rpc.request('account/rateLimits/read', {}, 8000)
+    const plan = limits?.rateLimits?.planType
+    if (!paidPlans.has(plan)) return null
+    // An email may own multiple ChatGPT workspaces. Merge aliases only when the
+    // authenticated quota response identifies the same workspace and user.
+    const email = login.email.toLowerCase()
+    const scope = limits.accountId || account.id
+    return { key: createHash('sha256').update(JSON.stringify([email, scope])).digest('hex'), email, plan }
+  })
 }
 
 export function options({ account, signal }) {

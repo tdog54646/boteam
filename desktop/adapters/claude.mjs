@@ -133,6 +133,22 @@ export async function inspectNative({ bin, source = defaultSource, signal }) {
   return 'signed-out'
 }
 
+export async function subscription({ account, signal }) {
+  if (!isSystemAccount(account)) {
+    if (!account.managed) return null
+    const found = await detect({...account, signal})
+    return found.status === 'ready' && found.identity === account.identity
+      ? {key:found.identity, email:found.email, plan:found.plan} : null
+  }
+  const settings = await readSettings(account.source)
+  if (settings.apiKeyHelper || Object.keys(settings.env || {}).some(key => authOverride.test(key))) return null
+  const info = await getStatus(account.bin, account.source, signal, false, true)
+  const email = emailOf(info?.email), plan = paidPlan(info?.subscriptionType)
+  if (info?.loggedIn !== true || info.authMethod !== 'claude.ai' || info.apiProvider !== 'firstParty' || !email || !plan) return null
+  const orgId = typeof info.orgId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(info.orgId) ? info.orgId : ''
+  return { key: JSON.stringify([email, orgId]), email, plan }
+}
+
 export async function detect({ source = defaultSource, bin, signal, managed = false }) {
   if (!bin) return { status: 'missing', reason: '未找到 Claude Code 命令行工具。' }
   try {

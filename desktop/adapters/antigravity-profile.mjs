@@ -114,7 +114,10 @@ export async function statusline(profile, signal, interactive = false) {
   try {
     // Only the native statusline's documented public fields are retained, even
     // if a future client extends its payload. Each invocation uses a fresh path.
-    const command = `/usr/bin/jq -ce 'select(.product == "antigravity" and .agent_state == "idle" and (.email | type) == "string" and (.plan_tier | type) == "string" and (.plan_tier | length) > 0) | {email,plan_tier}' > ${quote(result + '.part')} && /bin/mv -f ${quote(result + '.part')} ${quote(result)}`
+    // A system login can be active while the terminal still shows its theme picker.
+    // Its caller verifies the live authenticated /usage command before reading this public status.
+    const states = profile.systemDefault ? '(.agent_state == "idle" or .agent_state == "initializing")' : '.agent_state == "idle"'
+    const command = `/usr/bin/jq -ce 'select(.product == "antigravity" and ${states} and (.email | type) == "string" and (.plan_tier | type) == "string" and (.plan_tier | length) > 0) | {email,plan_tier}' > ${quote(result + '.part')} && /bin/mv -f ${quote(result + '.part')} ${quote(result)}`
     const settings = {
       statusLine: { type: 'command', command },
       trustedWorkspaces: [await realpath(dir)],
@@ -139,7 +142,7 @@ export async function statusline(profile, signal, interactive = false) {
       // If the PID was recycled after agy exited, leave its new owner alone.
       `  /bin/ps -ww -p "$native_pid" -o command= | /usr/bin/grep -Fq -- ${quote(dir + '/')} && kill -TERM "$native_pid" 2>/dev/null`,
       ') </dev/null >/dev/null 2>&1 &',
-      'exec ' + environmentCommand(argv),
+      'exec ' + (interactive ? environmentCommand(argv) : argv.map(quote).join(' ')),
       '',
     ].join('\n')
     await writeFile(launcher, script, { mode: 0o700 })

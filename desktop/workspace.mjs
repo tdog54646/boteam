@@ -15,6 +15,7 @@ import { botFiles } from './bot-files.mjs'
 import { notificationSettings, setNotificationSetting, syncNotificationLanguage, notifyTask } from './notifications.mjs'
 import { Schedules } from './schedules.mjs'
 import { Accounts } from './accounts.mjs'
+import { AccountSubscriptions } from './account-subscriptions.mjs'
 import { authExpiredError, isAuthExpiredError, isSystemAccount, nativeLoginMessage } from './auth-errors.mjs'
 import { redact } from './native.mjs'
 import { ComposerSettings, validateSelection } from './composer.mjs'
@@ -108,6 +109,7 @@ export class Workspace {
     this.composer = new ComposerSettings(this)
     this.attachments = new AttachmentStore(this.root, this.db)
     this.lifetime = new AbortController()
+    this.subscriptions = new AccountSubscriptions(this)
     this.pendingAccounts = new Set()
     this.modelCatalogs = new Map()
     this.actionCatalogs = new Map()
@@ -147,6 +149,7 @@ export class Workspace {
     state.desktopNotificationsSupported = Boolean(this.showNotification)
     labelLegacySubagents(this.db, state.tasks, state.messages)
     for (const account of state.accounts) account.bindingRevision = this.bindingRevisions.get(account.id) || 0
+    this.subscriptions.attach(state.accounts)
     return { ...state, permissionModes, channels: this.channels.snapshot(), schedules: this.schedules.snapshot(), nativeThreads: this.db.all('SELECT chatId,botId,threadId,cwd FROM threads') }
   }
   invalidateCatalogs(accountId) {
@@ -1652,7 +1655,7 @@ export class Workspace {
       approval?.resolve(false)
     }
     this.accounts.cancelAllLogins()
-    const pending = [...this.pendingAccounts, ...this.lanes.values()]
+    const pending = [...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
     if (idleSessions) pending.push(idleSessions)
     if (pending.length) this.closing = Promise.allSettled(pending).then(() => this.db.db.close())
     else {
