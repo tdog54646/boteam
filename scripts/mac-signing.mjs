@@ -49,7 +49,16 @@ function localIdentity() {
   const pem = readFileSync(identity)
   const certificate = new X509Certificate(pem)
   if (!certificate.checkPrivateKey(createPrivateKey(pem))) throw new Error('BoTeam 本机签名证书与私钥不匹配')
-  return { identity, fingerprint: certificate.fingerprint.replaceAll(':', '') }
+  const validFrom = certificate.validFromDate
+  const now = Date.now()
+  if (now < validFrom.getTime() || now > certificate.validToDate.getTime()) {
+    throw new Error('BoTeam 本机签名证书不在有效期内。')
+  }
+  return {
+    identity,
+    fingerprint: certificate.fingerprint.replaceAll(':', ''),
+    signingTime: validFrom.toISOString(),
+  }
 }
 
 export async function macSigning() {
@@ -63,10 +72,13 @@ export async function macSigning() {
     }
   }
   const tool = await localSigningTool()
-  const { identity, fingerprint } = localIdentity()
+  const { identity, fingerprint, signingTime } = localIdentity()
   return {
     sign(bundle) {
-      execFileSync(tool, ['sign', '--pem-file', identity, '--timestamp-url', 'none', bundle], { stdio: 'inherit' })
+      // The outer bundle seals the complete bytes of nested signed resources.
+      // Use a stable CMS signing time for this local, untimestamped identity.
+      execFileSync(tool, ['sign', '--pem-file', identity, '--timestamp-url', 'none',
+        '--signing-time', signingTime, bundle], { stdio: 'inherit' })
     },
     verifyRequirement: identifier + ` and certificate leaf = H"${fingerprint}"`,
   }

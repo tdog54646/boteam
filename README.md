@@ -4,7 +4,7 @@ BoTeam 是本地优先的 macOS 智能体工作台。可以直接打开已安装
 
 ## 打开与开始使用
 
-在 Apple Silicon Mac 上双击本项目交付的 `release/BoTeam-darwin-arm64/BoTeam.app`。从旧版升级后，macOS 可能首次询问是否允许访问「BoTeam Safe Storage」。选择「始终允许」后，后续使用同一签名身份的版本会沿用这次授权。
+在 Apple Silicon Mac 上双击本项目交付的 `release/BoTeam-darwin-arm64/BoTeam.app`。恢复已绑定的频道时，macOS 可能询问是否允许 BoTeam 访问「BoTeam Safe Storage」。选择「始终允许」可让这份签名应用在以后启动时自动读取绑定。本机自签版本升级后，即使沿用同一张证书，macOS 也可能根据新构建的代码哈希再次请求授权。
 
 1. 首次启动，在首页选择一个已安装的智能体。BoTeam 会使用该 CLI 当前的登录和配置。如果工具提示需要登录，在本机终端按提示完成后重试。
 2. 在侧栏「Bots → +」创建 Bot。每个 Bot 有独立工作区和主聊天。在设置侧栏的「Bots」下点选它，可以更改智能体、模型、权限、巡视计划、角色、记忆及频道访问设置。
@@ -82,9 +82,9 @@ npm start
 
 `npm test` 运行离线回归测试。`npm run verify:desktop` 打开临时数据目录中的真实桌面窗口，验证首次启动、代理设置和重启。`npm run package` 在 `release/` 生成可独立打开的应用。如果打包时 BoTeam 已经打开，等当前任务结束后按 ⌘Q 退出，再打开新包。仅重新双击会唤回原进程，群聊功能更新和旧消息迁移要在新版启动后才会生效。
 
-macOS 本机打包首次会下载并校验固定版本的 `rcodesign`，在 `~/Library/Application Support/BoTeam Build/identity.pem` 创建该用户专属的签名证书和私钥。后续打包会复用它。请妥善保管这个文件，迁移构建机器时通过安全方式恢复并设为权限 `600`。更换签名身份后，系统会重新请求钥匙串授权。
+macOS 本机打包首次会下载并校验固定版本的 `rcodesign`，在 `~/Library/Application Support/BoTeam Build/identity.pem` 创建该用户专属的签名证书和私钥。后续打包会复用它。本机签名使用固定的签名时间字段，使相同应用内容和签名配置重复构建时得到相同的代码哈希。从旧打包方式首次切换时，macOS 可能要求为新哈希授权一次。请妥善保管签名文件，迁移构建机器时通过安全方式恢复并设为权限 `600`。
 
-正式分发可将 `BOTEAM_MAC_SIGN_IDENTITY` 设为钥匙串中的 `Developer ID Application` 证书名称或 SHA-1 指纹后打包，后续版本使用同一开发团队。可用 `node scripts/verify-mac-keychain.mjs 旧版.app 新版.app` 在独立测试钥匙串验证两个不同构建之间的授权。
+正式分发可将 `BOTEAM_MAC_SIGN_IDENTITY` 设为钥匙串中的 `Developer ID Application` 证书名称或 SHA-1 指纹后打包，后续版本使用同一开发团队。`node scripts/verify-mac-keychain.mjs 旧版.app 新版.app` 会在独立测试钥匙串检查签名应用对测试密钥的访问。验证既有用户的登录钥匙串授权时，还需用同一签名包冷启动，核对原绑定实际恢复，并检查 macOS 是否记录了新的授权请求。
 
 已登录可用 Codex 订阅的开发者还可以运行以下验收。它会在界面为 Bot 选择原生模型和推理强度，使用订阅发送两条短消息，并在中间退出、重启应用。验收检查原生工具确认的设置、实际账号及上文回忆，最后清理临时数据。
 
