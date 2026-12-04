@@ -7,7 +7,10 @@ export async function qq(ctx, { id, secret }) {
   bot.on('ready', () => ctx.ready(id))
   bot.on('resumed', () => ctx.ready(id))
   bot.on('disconnected', () => ctx.status('connecting'))
-  bot.on('error', () => ctx.status('error', 'QQ 连接失败，请检查机器人凭据和网络。'))
+  bot.on('error', () => {
+    // The SDK also emits individual message errors on an otherwise healthy gateway.
+    if (bot.connectionState !== 'connected') ctx.status('error', 'QQ 连接失败，请检查机器人凭据和网络。')
+  })
   bot.on('message', (_context, message) => {
     if (!message.replyTarget || message.senderIsBot) return
     ctx.receive({ id: message.messageId, sender: message.senderId, name: message.senderName,
