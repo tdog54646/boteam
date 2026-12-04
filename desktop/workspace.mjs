@@ -13,7 +13,8 @@ import { WorkspacePanel } from './workspace-panel.mjs'
 import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
 import { BotProfiles } from './bot-profiles.mjs'
-import { botFiles, saveBotFiles } from './bot-files.mjs'
+import { legacyBotFolder } from './bot-home-storage.mjs'
+import { saveBotFiles } from './bot-files.mjs'
 import { botTemplate } from './bot-sharing.mjs'
 import { notificationSettings, setNotificationSetting, syncNotificationLanguage, notifyTask } from './notifications.mjs'
 import { Schedules } from './schedules.mjs'
@@ -222,7 +223,7 @@ export class Workspace {
       if (chatId || (bot.ordinary ? draft.kind !== 'agent' || draft.provider !== bot.provider
         : !Array.isArray(draft.members) || !draft.members.includes(bot.id)))
         throw new Error('该 Bot 不属于当前草稿。')
-      if (draft.sideBotId) return botFiles(this.root,bot.id).homePath
+      if (draft.sideBotId) return this.botProfiles.home(bot.id)
     }
     const thread = chatId && this.db.get('SELECT cwd FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
     const fork = chatId && this.db.get(`SELECT cwd FROM ${forkContextTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
@@ -248,7 +249,7 @@ export class Workspace {
     return [...directories.values()]
   }
   async ensureChatDirectory(chatId, bot, draft) {
-    if (!bot.ordinary && chatId && this.botProfiles.ownedDirectory(chatId,bot.id)) botFiles(this.root,bot.id)
+    if (!bot.ordinary && chatId) this.botProfiles.ownedDirectory(chatId,bot.id)
     return this.ensureDirectory(this.chatDirectory(chatId, bot, draft), bot)
   }
   async ensureDirectory(cwd, bot) {
@@ -279,7 +280,7 @@ export class Workspace {
     if (catalogProject && (chatId || draft || !catalogProject.projectId))
       throw new Error('项目目录只能用于未绑定会话的设置查询。')
     if (catalogBotHome && (chatId || draft || catalogProject || bot.ordinary)) throw new Error('请选择独立 Bot 的工作区。')
-    const cwd = catalogBotHome ? botFiles(this.root, botId).homePath
+    const cwd = catalogBotHome ? this.botProfiles.home(botId)
       : catalogProject ? draftProjectCwd(this.db, catalogProject) : this.chatDirectory(chatId, bot, draft)
     const settings = chatId ? this.composer.read(chatId, bot) : draft
       ? draftActionSettings(draftSettings === undefined ? {} : draftSettings, bot, this.adapters[account.provider], this.composer.defaultPermission(bot, draft.projectId)) : {}
@@ -579,15 +580,15 @@ export class Workspace {
         this.botProfiles.row(id)
         if (template || p.provider !== undefined || p.access !== undefined || p.connectors !== undefined)
           this.botProfiles.configure({id,access:p.access ?? {mode:'owner',members:[]},connectors:p.connectors ?? []})
-        const files = botFiles(this.root,id)
-        if (template) saveBotFiles(this.root, id, {revision:files.revision, ...template.files})
       }
+      const home = this.botProfiles.home(id)
       const appearance=p.picture!==undefined ? {png:p.picture} : p.mascot ?? template?.appearance
       if (!prev && appearance) {
         if (p.mascot && !p.picture && typeof appearance.mascot!=='string') throw new Error('请选择有效的吉祥物。')
         const picture=appearance.mascot ? {avatar:'mascot:'+appearance.mascot,color:appearance.color,outfit:appearance.outfit} : {png:appearance.png}
         this.botProfiles.pictures.set({id,...picture,revision:0,expected:initialBotAvatar({id})},()=>this.botProfiles.home(id))
       }
+      if (template) saveBotFiles(home,{revision:this.botProfiles.files(id).revision,soul:'',memory:'',...template.files})
     })
     this.notify()
     return id
@@ -1309,6 +1310,9 @@ export class Workspace {
         bot,
         chatId,
         cwd,
+        // Old Claude transcripts retain the project key derived from this Bot's original launch path.
+        legacyBotCwd: account.provider === 'claude' && thread && !bot.ordinary &&
+          thread.cwd === legacyBotFolder(this.root,bot.id) ? thread.cwd : undefined,
         threadId: thread?.threadId || null,
         prompt,
         slashCommand,

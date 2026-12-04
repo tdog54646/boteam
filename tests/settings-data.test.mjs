@@ -134,3 +134,83 @@ test('canceling a backup keeps the previous export and abandons staged recovery'
     assert.equal(db.get('SELECT count(*) AS n FROM chats').n,161)
   } finally { db.db.close() }
 })
+
+test('restoring Bot homes rolls back a failed swap, replaces managed content and preserves sibling folders', async t => {
+  const { Workspace } = await import('../desktop/workspace.mjs')
+  const temp = mkdtempSync(join(tmpdir(), 'boteam-home-restore-'))
+  t.after(() => rmSync(temp, {recursive:true, force:true}))
+  const root = join(temp, 'app'), backup = join(temp, 'bot.boteam')
+  const options = {root, adapters:{codex:{}}}
+  let workspace = new Workspace(options)
+  try {
+    workspace.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('a','codex','fixture','{}')")
+    const id = await workspace.handle('createBot', {accountId:'a', name:'Cedar'})
+    const {homePath} = await workspace.handle('botFiles', {id})
+    assert.equal(homePath, join(root, 'bots', 'Cedar'))
+    const journal = join(homePath, 'memory', 'journal', '2023-04.md')
+    const usageBefore = await readStorageUsage(root)
+    writeFileSync(journal, 'Archived note')
+    assert.equal((await readStorageUsage(root)).workspaces - usageBefore.workspaces, 'Archived note'.length)
+    const outside = join(root, 'bots', 'Personal')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'note.txt'), 'Private sibling')
+    symlinkSync(outside, join(homePath, 'unmanaged-link'))
+    await exportWorkspaceBackup(root, backup)
+    assert.equal(readFileSync(backup).includes(Buffer.from('Private sibling')), false)
+    writeFileSync(journal, 'After backup')
+    writeFileSync(join(homePath, 'later.md'), 'Later')
+    await stageWorkspaceRestore(root, backup)
+    await workspace.close()
+    rmSync(join(root, '.boteam-restore-pending/incoming/workspaces'), {recursive:true})
+    await assert.rejects(() => applyWorkspaceRestore(root), /恢复失败/)
+    assert.equal(readFileSync(journal, 'utf8'), 'After backup')
+    await stageWorkspaceRestore(root, backup)
+    await applyWorkspaceRestore(root)
+    workspace = new Workspace(options)
+    const files = await workspace.handle('botFiles', {id})
+    assert.equal(files.homePath, homePath)
+    assert.equal(readFileSync(journal, 'utf8'), 'Archived note')
+    assert.equal(existsSync(join(homePath, 'later.md')), false)
+    assert.equal(existsSync(join(homePath, 'unmanaged-link')), false)
+    assert.equal(readFileSync(join(outside, 'note.txt'), 'utf8'), 'Private sibling')
+    const malformed = new DatabaseSync(backup)
+    try {
+      malformed.prepare("INSERT INTO files VALUES('workspaces/.bots/.owners','directory',0,'',0)").run()
+    } finally { malformed.close() }
+    await assert.rejects(() => stageWorkspaceRestore(root, backup), /损坏/)
+  } finally { await workspace.close() }
+})
+
+test('an older backup without a homeFolder restores its hashed Bot workspace alongside unrelated folders', async t => {
+  const { Workspace } = await import('../desktop/workspace.mjs')
+  const temp = mkdtempSync(join(tmpdir(), 'boteam-v1-home-restore-'))
+  t.after(() => rmSync(temp, {recursive:true, force:true}))
+  const root = join(temp, 'source'), target = join(temp, 'target'), backup = join(temp, 'legacy.boteam')
+  const options = {adapters:{codex:{}}}
+  const source = new Workspace({...options, root})
+  let id
+  try {
+    source.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('a','codex','fixture','{}')")
+    id = await source.handle('createBot', {accountId:'a', name:'Cedar'})
+    const {homePath} = await source.handle('botFiles', {id})
+    writeFileSync(join(homePath, 'custom.txt'), 'Legacy content')
+    await exportWorkspaceBackup(root, backup)
+  } finally { await source.close() }
+  // Version-one backups stored actual files in workspaces/.bots/<hash> and no named-home field.
+  const old = new DatabaseSync(backup)
+  try { old.exec("UPDATE records SET cells=json_remove(cells,'$.homeFolder') WHERE name='bot_profiles'") }
+  finally { old.close() }
+  await new Workspace({...options, root:target}).close()
+  const external = join(target, 'bots', 'Cedar')
+  mkdirSync(external, {recursive:true})
+  writeFileSync(join(external, 'original.txt'), 'Personal folder')
+  await stageWorkspaceRestore(target, backup)
+  await applyWorkspaceRestore(target)
+  const restored = new Workspace({...options, root:target})
+  try {
+    const {homePath} = await restored.handle('botFiles', {id})
+    assert.notEqual(homePath, external)
+    assert.equal(readFileSync(join(homePath, 'custom.txt'), 'utf8'), 'Legacy content')
+    assert.equal(readFileSync(join(external, 'original.txt'), 'utf8'), 'Personal folder')
+  } finally { await restored.close() }
+})

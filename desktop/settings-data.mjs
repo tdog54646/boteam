@@ -3,7 +3,10 @@ import { setImmediate as yieldToApp } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
+import { botAvatarBytes } from '../shared/bot-avatar.mjs'
+import { restoredBotPicture } from './bot-pictures.mjs'
+import { botHomesRoot, isBotHomeFolderName, legacyBotFolder, registeredBotHome } from './bot-home-storage.mjs'
 
 const database = 'workspace.sqlite3'
 const folders = ['attachments', 'workspaces']
@@ -17,7 +20,7 @@ const supportedTables = new Set((
   'members messages tasks subagent_entries threads group_delivery composer_settings context_usage token_metrics ' +
   'pending_chat_goals quota_usage attachments attachment_folders fork_attachments fork_member_context ' +
   'chat_title_requests native_fork_attachments schedules schedule_runs channel_chats channel_deliveries channel_events ' +
-  'bot_permission_defaults project_permission_defaults bot_profiles bot_groups bot_items bot_side_chats chat_agent_permissions agent_terminal_chats ' +
+  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_side_chats chat_agent_permissions agent_terminal_chats ' +
   'agent_sessions agent_composer_settings agent_pending_goals agent_fork_context'
 ).split(' '))
 const allowedSetting = key => ['onboarded', 'scheduleLocalZone'].includes(key) || /^notification\./.test(key)
@@ -25,6 +28,35 @@ const sqlName = name => '"' + name.replaceAll('"','""') + '"'
 const tables = db => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").all().map(r => r.name)
 const corrupt = () => new Error('备份文件损坏或格式不兼容。')
 const optionalStat = path => lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; return null })
+
+function storedHomes(db) {
+  if (!db.prepare('PRAGMA table_info(bot_profiles)').all().some(column => column.name === 'homeFolder')) return []
+  return db.prepare('SELECT botId,homeFolder FROM bot_profiles WHERE homeFolder IS NOT NULL').all()
+}
+
+function managedHomes(db, root) {
+  const homes = []
+  for (const {botId,homeFolder} of storedHomes(db)) {
+    const home = registeredBotHome(root, botId, homeFolder)
+    if (home) homes.push({home, folder:basename(home), legacy:legacyBotFolder(root, botId)})
+  }
+  return homes
+}
+
+async function currentHomes(root) {
+  const file = join(root, database)
+  if (!await optionalStat(file)) return []
+  const db = new DatabaseSync(file, {readOnly:true})
+  try { return managedHomes(db, root) } finally { db.close() }
+}
+
+function checkArchivedHomes(db, archive) {
+  const directory = archive.prepare("SELECT 1 FROM files WHERE path=? AND kind='directory'")
+  for (const {botId} of storedHomes(db)) {
+    const path = legacyBotFolder('',botId).split(sep).join('/')
+    if (!directory.get(path)) throw new Error('备份缺少 Bot 的工作目录，请检查 Bot 文件后重试。')
+  }
+}
 
 function safeAccount(info, provider, identity) {
   const { email, plan, organization } = JSON.parse(info)
@@ -47,13 +79,31 @@ async function diskSize(path, signal) {
 }
 
 export async function readStorageUsage(root, signal) {
+  root = await realpath(root)
   const result = { database: 0, attachments: 0, workspaces: 0, worktrees: 0, profiles: 0, other: 0, total: 0 }
+  const homes = await currentHomes(root)
+  const botRoot = botHomesRoot(root)
+  const localBotRoot = dirname(botRoot) === root
   for (const name of await readdir(root)) {
+    if (localBotRoot && name === basename(botRoot) && (await optionalStat(botRoot))?.isDirectory()) {
+      const owned = new Set(homes.map(({folder}) => folder))
+      for (const folder of await readdir(botRoot)) {
+        const bytes = await diskSize(join(botRoot, folder), signal)
+        result[owned.has(folder) ? 'workspaces' : 'other'] += bytes
+        result.total += bytes
+      }
+      continue
+    }
     const bytes = await diskSize(join(root, name), signal)
     result.total += bytes
     if (name === database || sidecars.includes(name)) result.database += bytes
     else if ([...folders, 'worktrees', 'profiles'].includes(name)) result[name] += bytes
     else result.other += bytes
+  }
+  if (!localBotRoot) for (const {home} of homes) {
+    const bytes = await diskSize(home, signal)
+    result.workspaces += bytes
+    result.total += bytes
   }
   return result
 }
@@ -68,9 +118,8 @@ function safeIdentifier(id) {
   return safeRelative(id) && !/[\\/:\x00-\x1f]/.test(id)
 }
 
-async function walkSnapshot(root, path, archive, signal) {
+async function walkSnapshot(target, path, archive, signal) {
   signal?.throwIfAborted()
-  const target = join(root, path)
   const stat = await optionalStat(target)
   if (!stat || stat.isSymbolicLink() || !(stat.isDirectory() || stat.isFile())) return
   if (!safeRelative(path) || await realpath(target) !== target) throw new Error('备份期间工作文件路径已变化。')
@@ -78,8 +127,8 @@ async function walkSnapshot(root, path, archive, signal) {
   if (stat.isDirectory()) {
     insert.run(path, 'directory', 0, '', 0)
     for (const name of await readdir(target)) {
-      if (path === 'workspaces' && name === '.catalog') continue
-      await walkSnapshot(root, path + '/' + name, archive, signal)
+      if ((path === 'workspaces' && name === '.catalog') || (path === 'workspaces/.bots' && name === '.owners')) continue
+      await walkSnapshot(join(target, name), path + '/' + name, archive, signal)
     }
     return
   }
@@ -108,9 +157,11 @@ async function walkSnapshot(root, path, archive, signal) {
 }
 
 export async function exportWorkspaceBackup(root, destination, signal) {
+  const profileRoot = root
   root = await realpath(root)
   const parent = await realpath(dirname(destination))
-  if (parent === root || parent.startsWith(root + sep)) throw new Error('请选择工作台数据目录以外的备份位置。')
+  if ([root, botHomesRoot(root)].some(dir => parent === dir || parent.startsWith(dir + sep)))
+    throw new Error('请选择工作台数据目录以外的备份位置。')
   const temporary = join(parent, '.boteam-export-' + randomUUID())
   const file = await open(temporary, 'wx', 0o600)
   await file.close()
@@ -126,12 +177,26 @@ export async function exportWorkspaceBackup(root, destination, signal) {
       BEGIN;`)
     archive.prepare('INSERT INTO metadata VALUES(?)').run(root)
     source.exec('BEGIN')
+    const homes = managedHomes(source, root)
+    // Encode managed cwd values through the portable legacy path understood by older snapshots.
+    const portablePaths = homes.flatMap(({home,folder,legacy}) =>
+      [home, join(botHomesRoot(profileRoot),folder), join(profileRoot,relative(root,legacy))]
+      .map(path => [path,legacy]))
     const put = archive.prepare('INSERT INTO records VALUES(?,?)')
     let processed = 0
     for (const name of tables(source).filter(name => supportedTables.has(name))) {
       for (const row of source.prepare('SELECT * FROM ' + sqlName(name) + ' ORDER BY rowid').iterate()) {
+        if (name === 'bot_pictures' && row.png !== null) {
+          if (!(row.png instanceof Uint8Array) || row.png.length > botAvatarBytes) throw corrupt()
+          row.png = Buffer.from(row.png).toString('base64')
+        }
         if (name === 'accounts') row.info = safeAccount(row.info, row.provider, row.identity)
         if (name === 'settings' && !allowedSetting(row.key)) continue
+        for (const key of ['path','cwd']) {
+          if (typeof row[key] !== 'string') continue
+          const from = portablePaths.find(([path]) => row[key] === path || row[key].startsWith(path + sep))
+          if (from) row[key] = from[1] + row[key].slice(from[0].length)
+        }
         put.run(name, JSON.stringify(row))
         if (++processed % 128 === 0) {
           await yieldToApp()
@@ -139,7 +204,11 @@ export async function exportWorkspaceBackup(root, destination, signal) {
         }
       }
     }
-    for (const path of folders) await walkSnapshot(root, path, archive, signal)
+    for (const path of folders) await walkSnapshot(join(root, path), path, archive, signal)
+    // Snapshot verified physical homes under their portable keys; never follow filesystem links.
+    for (const {home,legacy} of homes)
+      await walkSnapshot(home, relative(root, legacy).split(sep).join('/'), archive, signal)
+    checkArchivedHomes(source, archive)
     const storedFile = archive.prepare('SELECT kind,size FROM files WHERE path=?')
     for (const row of source.prepare('SELECT id,name,kind,size FROM attachments').iterate()) {
       const file = storedFile.get(['attachments',row.id,row.name].join('/'))
@@ -161,7 +230,9 @@ async function unpackFiles(archive, incoming, signal) {
   for (const entry of archive.prepare('SELECT * FROM files ORDER BY path').iterate()) {
     signal?.throwIfAborted()
     const { path, kind, size, digest } = entry
-    if (!safeRelative(path) || !folders.includes(path.split('/')[0]) || !Number.isSafeInteger(size) || size < 0) throw corrupt()
+    if (!safeRelative(path) || !folders.includes(path.split('/')[0]) ||
+        /^workspaces\/\.bots\/\.owners(?:\/|$)/i.test(path.normalize('NFC')) ||
+        !Number.isSafeInteger(size) || size < 0) throw corrupt()
     const target = join(incoming, path)
     if (kind === 'directory' && !size) { await mkdir(target, {recursive: true, mode: 0o700}); continue }
     if (kind !== 'file' || !path.includes('/')) throw corrupt()
@@ -212,9 +283,11 @@ async function sameHistory(source, staged, chatId, signal) {
 
 // A local database supplies the schema. The backup only supplies scalar field values.
 async function loadRecords(source, staged, archive, oldRoot, root, signal) {
+  const archiveSep = /^([A-Za-z]:\\|\\\\)/.test(oldRoot) ? '\\' : '/'
+  const workspacePrefix = oldRoot + archiveSep + 'workspaces' + archiveSep
   const localTables = tables(staged)
   const localBindings = source.prepare('SELECT info FROM accounts WHERE provider=? AND identity=?')
-  const knownThread = source.prepare(`SELECT a.provider,a.identity FROM threads t JOIN accounts a ON a.id=t.accountId
+  const knownThread = source.prepare(`SELECT a.provider,a.identity,t.cwd FROM threads t JOIN accounts a ON a.id=t.accountId
     WHERE t.threadId=? AND t.accountId=? AND t.botId=? AND t.chatId=?`)
   const inserts = new Map()
   let processed = 0
@@ -235,10 +308,13 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
     }
     if (name === 'accounts') row.info = localBindings.get(row.provider,row.identity)?.info || safeAccount(row.info, row.provider, row.identity)
     if (name === 'settings' && !allowedSetting(row.key)) throw corrupt()
+    if (name === 'bot_pictures') row.png = restoredBotPicture(row)
+    if (name === 'bot_profiles' && row.homeFolder != null && !isBotHomeFolderName(row.homeFolder)) throw corrupt()
     if (name === 'threads') {
       const known = knownThread.get(row.threadId,row.accountId,row.botId,row.chatId)
       const saved = staged.prepare('SELECT provider,identity FROM accounts WHERE id=?').get(row.accountId)
       if (!known || !saved || known.provider !== saved.provider || known.identity !== saved.identity) continue
+      row.cwd = known.cwd
     }
     if (name === 'schedules') row.enabled = 0
     if (name === 'tasks' && ['queued','running','approval'].includes(row.status)) {
@@ -247,8 +323,9 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
     if (name === 'attachments' && !safeIdentifier(row.name)) throw corrupt()
     if (name === 'attachment_folders' && !JSON.parse(row.entries).every(item => safeRelative(item.path))) throw corrupt()
     for (const key of ['cwd','path']) {
-      if (typeof row[key] === 'string' && row[key].startsWith(oldRoot + '/workspaces/')) {
-        const rel = row[key].slice(oldRoot.length + 1)
+      if (name === 'threads' && key === 'cwd') continue
+      if (typeof row[key] === 'string' && row[key].startsWith(workspacePrefix)) {
+        const rel = row[key].slice(oldRoot.length + 1).split(archiveSep).join('/')
         if (!safeRelative(rel)) throw corrupt()
         row[key] = join(root,rel)
       }
@@ -272,6 +349,40 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
   )`)
   if (staged.prepare('PRAGMA foreign_key_check').get()) throw corrupt()
   staged.exec('COMMIT')
+}
+
+// Early backups copied the Bot directory (including its versioned manifest and picture)
+// but omitted bot_pictures. Reconstruct only a matching, verified image from the staged directory.
+async function restoreLegacyPictures(db,incoming,signal) {
+  if (!tables(db).includes('bot_pictures')) return
+  const known = db.prepare('SELECT 1 FROM bot_pictures WHERE botId=?')
+  const withLook = db.prepare('PRAGMA table_info(bot_pictures)').all().some(c=>c.name==='outfit')
+  const save = db.prepare(withLook ? 'INSERT INTO bot_pictures(botId,avatar,revision,png,color,outfit) VALUES(?,?,?,?,?,?)' :
+    'INSERT INTO bot_pictures(botId,avatar,revision,png) VALUES(?,?,?,?)')
+  for (const {botId} of storedHomes(db)) {
+    signal?.throwIfAborted()
+    if (known.get(botId)) continue
+    const home = legacyBotFolder(incoming,botId)
+    const path = join(home,'bot.json')
+    const stat = await optionalStat(path)
+    if (!stat?.isFile() || stat.size > 128*1024) continue
+    let saved
+    try { saved = JSON.parse(await readFile(path,'utf8')) } catch (error) {
+      if (error instanceof SyntaxError) continue
+      throw error
+    }
+    if (saved?.id !== botId || typeof saved.avatar !== 'string' || !Number.isSafeInteger(saved.avatarRevision) ||
+      saved.avatarRevision < 1) continue
+    let png = null
+    if (saved.avatar.startsWith('upload:')) {
+      const image = join(home,'avatar.png')
+      const file = await optionalStat(image)
+      if (!file?.isFile() || file.size > botAvatarBytes) throw corrupt()
+      png = (await readFile(image)).toString('base64')
+    }
+    const decoded = restoredBotPicture({avatar:saved.avatar,revision:saved.avatarRevision,png,color:saved.avatarColor,outfit:saved.avatarOutfit})
+    save.run(botId,saved.avatar,saved.avatarRevision,decoded,...(withLook ? [saved.avatarColor ?? null,saved.avatarOutfit ?? null] : []))
+  }
 }
 
 export async function stageWorkspaceRestore(root, path, canCommit = () => true, signal) {
@@ -306,7 +417,9 @@ export async function stageWorkspaceRestore(root, path, canCommit = () => true, 
       ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 1 WHEN 'index' THEN 2 ELSE 3 END,rowid`)
     for (const entry of schema.iterate()) staged.exec(entry.sql)
     await loadRecords(source, staged, archive, oldRoot, root, signal)
+    checkArchivedHomes(staged, archive)
     await unpackFiles(archive, incoming, signal)
+    await restoreLegacyPictures(staged,incoming,signal)
     for (const row of staged.prepare('SELECT id,name,kind,size FROM attachments').iterate()) {
       const file = await optionalStat(join(incoming, 'attachments', row.id, row.name))
       if (!file || (row.kind === 'folder' ? !file.isDirectory() : !file.isFile() || file.size !== row.size)) throw corrupt()
@@ -328,15 +441,35 @@ export async function stageWorkspaceRestore(root, path, canCommit = () => true, 
 // Called before SQLite or the native adapters open. Each rename stays on the same volume.
 // The journal also lets a subsequent launch roll back an interrupted directory swap.
 export async function applyWorkspaceRestore(root) {
-  const pending = join(root,pendingName)
-  const info = await optionalStat(pending)
+  const info = await optionalStat(join(root,pendingName))
   if (!info) return
   if (!info.isDirectory() || info.isSymbolicLink()) throw corrupt()
+  root = await realpath(root)
+  const pending = join(root,pendingName)
   const previous = join(pending,'previous'), incoming = join(pending,'incoming')
   const journal = join(pending,'applying.json')
-  const cleanup = () => rm(pending,{recursive:true,force:true})
-  if (await optionalStat(join(pending,'done'))) { await cleanup(); return }
-  async function rollBack(original) {
+  const botRoot = botHomesRoot(root)
+  const saved = await optionalStat(journal) ? JSON.parse(await readFile(journal,'utf8')) : null
+  // Older pending restores used an array of profile entries and no external storage.
+  const record = Array.isArray(saved) ? {original:saved} : saved
+  async function parkedDirectory(record) {
+    if (!record?.park) return null
+    if (!/^\.boteam-restore-[0-9a-f-]{36}$/.test(record.park) ||
+        await realpath(botRoot) !== botRoot) throw corrupt()
+    const park = join(botRoot, record.park)
+    const stat = await optionalStat(park)
+    if (!stat) return null
+    if (!stat.isDirectory()) throw corrupt()
+    return park
+  }
+  async function cleanup(record) {
+    const park = await parkedDirectory(record)
+    if (park) await rm(park,{recursive:true})
+    await rm(pending,{recursive:true,force:true})
+  }
+  if (await optionalStat(join(pending,'done'))) { await cleanup(record); return }
+  async function rollBack(record) {
+    const {original} = record
     for (const name of parts) {
       const old = join(previous,name), target = join(root,name)
       if (await optionalStat(old)) {
@@ -344,21 +477,35 @@ export async function applyWorkspaceRestore(root) {
         await rename(old,target)
       } else if (!original.includes(name)) await rm(target,{recursive:true,force:true})
     }
-    await cleanup()
+    const park = await parkedDirectory(record)
+    if (park) for (const folder of await readdir(park)) {
+      const target = join(botRoot,folder)
+      if (await optionalStat(target)) throw new Error('Bot 目录在恢复期间被占用，请移开该目录后重新启动。')
+      await rename(join(park,folder), target)
+    }
+    await cleanup(record)
   }
-  if (await optionalStat(journal)) { await rollBack(JSON.parse(await readFile(journal,'utf8'))); return }
+  if (record) { await rollBack(record); return }
   const original = []
   for (const name of parts) if (await optionalStat(join(root,name))) original.push(name)
+  const homes = await currentHomes(root)
+  const next = {original, park:homes.length ? '.boteam-restore-' + randomUUID() : null}
   await mkdir(previous, {recursive:true, mode:0o700})
-  await writeFile(join(pending,'journal.tmp'),JSON.stringify(original),{mode:0o600})
+  await writeFile(join(pending,'journal.tmp'),JSON.stringify(next),{mode:0o600})
   await rename(join(pending,'journal.tmp'),journal)
   try {
+    if (next.park) {
+      // Keep this swap on the Bot volume even if the Electron profile is mounted elsewhere.
+      const park = join(botRoot,next.park)
+      await mkdir(park, {mode:0o700})
+      for (const {home,folder} of homes) await rename(home,join(park,folder))
+    }
     for (const name of original) await rename(join(root,name),join(previous,name))
     for (const name of [database,...folders]) await rename(join(incoming,name),join(root,name))
     await writeFile(join(pending,'done'),'1',{mode:0o600})
   } catch (error) {
-    await rollBack(original)
+    await rollBack(next)
     throw new Error('恢复失败，已恢复原工作台。',{cause:error})
   }
-  await cleanup()
+  await cleanup(next)
 }

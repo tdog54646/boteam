@@ -4,7 +4,6 @@ import { open, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { agentsById } from './agent-catalog.mjs'
-import { botFiles } from './bot-files.mjs'
 
 const prefix = 'boteam://bot/import#'
 const maxText = 128 * 1024
@@ -28,7 +27,7 @@ export function botTemplate(value) {
 
 export function prepareBotShare(workspace, {id, revision, includeSoul, includeMemory}) {
   const bot = workspace.bot(id)
-  const files = botFiles(workspace.root, id)
+  const files = workspace.botProfiles.files(id)
   if (revision !== files.revision) throw new Error('Bot 文件已更改，请重新预览分享内容。')
   return botTemplate({ format:'boteam.bot', version:1, name:bot.name, provider:workspace.db.account(bot.accountId).provider,
     files:{ ...(includeSoul === true && {soul:files.soul}), ...(includeMemory === true && {memory:files.memory}) } })

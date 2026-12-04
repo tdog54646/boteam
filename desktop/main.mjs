@@ -12,7 +12,6 @@ import { localAgentAdapters } from './adapters/local-agents.mjs'
 import { discoverySources, locate, redact } from './native.mjs'
 import { platformById } from './channels/catalog.mjs'
 import { Workspace } from './workspace.mjs'
-import { botFolder } from './bot-files.mjs'
 import { applyWorkspaceRestore, exportWorkspaceBackup, readStorageUsage, stageWorkspaceRestore } from './settings-data.mjs'
 import { configurePanelBrowser } from './panel-browser.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
@@ -348,7 +347,7 @@ else {
       }
       if (method === 'copyBotPath') {
         const bot = workspace.bot(payload.id)
-        clipboard.writeText(botFolder(workspace.root,bot.id))
+        clipboard.writeText(workspace.botProfiles.home(bot.id))
         return
       }
       if (method === 'copyProfileSummary') {

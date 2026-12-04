@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { botFiles, botFolder, saveBotFiles } from './bot-files.mjs'
+import { basename, join } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { botHomesRoot, ensureBotHomeDirectory } from './bot-home-storage.mjs'
+import { ensureBotHomeTemplate, defaultBotMemory, defaultBotSoul } from './bot-home-template.mjs'
+import { botFiles, saveBotFiles } from './bot-files.mjs'
 import { BotMaintenance, patrolHours } from './bot-maintenance.mjs'
 import { BotPictures } from './bot-pictures.mjs'
 import { platforms } from './channels/catalog.mjs'
-import { agentsById } from './agent-catalog.mjs'
+import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { nativeLoginMessage } from './auth-errors.mjs'
 import { readAgentSettings } from './agent-settings.mjs'
 
@@ -20,6 +24,7 @@ export class BotProfiles {
   constructor(workspace) {
     this.workspace = workspace
     this.db = workspace.db
+    this.homeErrors = new Map()
     this.db.db.exec(`
       CREATE TABLE IF NOT EXISTS bot_profiles(
         botId TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
@@ -41,6 +46,13 @@ export class BotProfiles {
     this.pictures = new BotPictures(this.db)
     if (!this.db.all('PRAGMA table_info(bot_groups)').some(column => column.name === 'usesBotWorkspace'))
       this.db.db.exec('ALTER TABLE bot_groups ADD COLUMN usesBotWorkspace INTEGER NOT NULL DEFAULT 1')
+    if (!this.db.all('PRAGMA table_info(bot_profiles)').some(column => column.name === 'homeFolder'))
+      this.db.db.exec('ALTER TABLE bot_profiles ADD COLUMN homeFolder TEXT')
+    // Give active Bots first choice of the plain name when an archived Bot shares it.
+    for (const {id} of this.db.all('SELECT id FROM bots ORDER BY archived,rowid')) {
+      try { this.home(id) }
+      catch (error) { this.homeErrors.set(id,String(error.message).slice(0,350)) }
+    }
     this.db.transaction(() => this.detachArchivedBots())
     this.maintenance = new BotMaintenance(this)
   }
@@ -66,11 +78,35 @@ export class BotProfiles {
     return row
   }
   home(id) {
-    const {homePath} = botFiles(this.workspace.root,id)
-    const picture = this.db.get('SELECT avatar FROM bot_pictures WHERE botId=?',id)
-    this.pictures.ensureFile(id,picture?.avatar,homePath)
+    const bot = this.db.get(`SELECT b.id,b.name,b.archived,b.accountId,a.provider,p.homeFolder,pic.avatar,pic.revision AS avatarRevision,pic.color AS avatarColor,pic.outfit AS avatarOutfit FROM bots b
+      LEFT JOIN bot_pictures pic ON pic.botId=b.id
+      LEFT JOIN accounts a ON a.id=b.accountId LEFT JOIN bot_profiles p ON p.botId=b.id WHERE b.id=?`, id)
+    if (!bot || (!bot.archived && !bot.provider)) throw invalid()
+    if (bot.archived && !bot.provider) {
+      const last = this.db.get('SELECT tool FROM tasks WHERE botId=? AND accountId=? ORDER BY rowid DESC LIMIT 1',id,bot.accountId)
+      const candidates = agentCatalog.filter(agent => agent.chat && agent.command === basename(last?.tool || ''))
+      bot.provider = candidates.length === 1 ? candidates[0].id : null
+    }
+    if (!bot.homeFolder) this.db.run(`INSERT OR IGNORE INTO bot_profiles(botId,patrolSince,tidySince)
+      VALUES(?,unixepoch()*1000,unixepoch()*1000)`,id)
+    const reserved = this.db.all('SELECT homeFolder FROM bot_profiles WHERE homeFolder IS NOT NULL AND botId<>?',id)
+    const {homePath,folder,legacyPath} = ensureBotHomeDirectory(this.workspace.root,bot,bot.homeFolder,reserved.map(row=>row.homeFolder))
+    this.pictures.ensureFile(id,bot.avatar,homePath)
+    ensureBotHomeTemplate(homePath,bot,new Date(),{seedEmptyProfileFiles:!bot.homeFolder})
+    if (folder !== bot.homeFolder) {
+      // Bound native threads keep the launch path. Delegation also pins the physical directory.
+      const canonical = realpathSync(homePath), stat = statSync(canonical,{bigint:true})
+      for (const table of ['group_reviews']) {
+        if (this.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",table))
+          this.db.run('UPDATE '+table+' SET canonicalCwd=? WHERE cwd=? AND canonicalCwd=? AND directoryIdentity=?',
+            canonical,legacyPath,legacyPath,stat.dev+':'+stat.ino)
+      }
+      this.db.run('UPDATE bot_profiles SET homeFolder=? WHERE botId=?',folder,id)
+    }
+    this.homeErrors.delete(id)
     return homePath
   }
+  files(id) { return botFiles(this.home(id)) }
   config(row) {
     const stored = JSON.parse(row.config)
     return { paused:false,lookAround:{...lookDefault},tidyUp:{...tidyDefault},itemsStale:5,
@@ -92,8 +128,8 @@ export class BotProfiles {
       const row = byId.get(bot.id)
       if (!row) continue
       const config = this.config(row)
-      Object.assign(bot,config,{avatar:row.avatar,avatarColor:row.avatarColor,avatarOutfit:row.avatarOutfit,avatarRevision:row.avatarRevision ?? 0,homeChatId:row.homeChatId,homePath:botFolder(this.workspace.root,bot.id),
-        lastPatrol:row.lastPatrol,lastTidy:row.lastTidy,maintenanceError:row.maintenanceError,items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now))})
+      Object.assign(bot,config,{avatar:row.avatar,avatarColor:row.avatarColor,avatarOutfit:row.avatarOutfit,avatarRevision:row.avatarRevision ?? 0,homeChatId:row.homeChatId,homePath:row.homeFolder ? join(botHomesRoot(this.workspace.root),row.homeFolder) : null,
+        lastPatrol:row.lastPatrol,lastTidy:row.lastTidy,maintenanceError:this.homeErrors.get(bot.id) || row.maintenanceError,items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now))})
       if (row.homeChatId) homes.set(row.homeChatId,bot.id)
     }
     for (const chat of state.chats) {
@@ -179,44 +215,46 @@ export class BotProfiles {
   }
   openHome(id) {
     const row = this.row(id)
-    botFiles(this.workspace.root,id)
+    this.home(id)
     if (row.homeChatId) {
       this.db.run('UPDATE chat_organization SET archived=0 WHERE chatId=? AND archived=1',row.homeChatId)
       return row.homeChatId
     }
-    return this.db.transaction(()=>{
+    const createHome = () => {
       const chatId = randomUUID()
       this.workspace.insertChat(chatId,{kind:'direct',members:[id]})
       this.db.run('DELETE FROM chat_title_requests WHERE chatId=?',chatId)
       this.db.run('UPDATE bot_profiles SET homeChatId=?,memoryCursor=0 WHERE botId=?',chatId,id)
       return chatId
-    })
+    }
+    return this.db.db.isTransaction ? createHome() : this.db.transaction(createHome)
   }
   insertSideChat(chatId,id) {
     this.workspace.chatBot(id)
-    botFiles(this.workspace.root,id)
+    this.home(id)
     this.workspace.insertChat(chatId,{kind:'direct',members:[id],projectId:null})
     this.db.run('INSERT INTO bot_side_chats(chatId,botId) VALUES(?,?)',chatId,id)
     return chatId
   }
+  workspaceKind(chatId,botId) {
+    return this.db.get(`SELECT 'private' AS kind FROM bot_profiles WHERE botId=$bot AND homeChatId=$chat
+      UNION ALL SELECT 'private' FROM bot_side_chats WHERE botId=$bot AND chatId=$chat
+      UNION ALL SELECT 'group' FROM bot_groups WHERE chatId=$chat AND usesBotWorkspace=1
+      UNION ALL SELECT 'channel' FROM channel_chats WHERE chatId=$chat AND botId=$bot LIMIT 1`,
+      {bot:botId,chat:chatId})?.kind
+  }
   ownedDirectory(chatId,botId) {
-    return this.db.get('SELECT 1 FROM bot_profiles WHERE botId=? AND homeChatId=?',botId,chatId) ||
-      this.db.get('SELECT 1 FROM bot_side_chats WHERE botId=? AND chatId=?',botId,chatId) ||
-      this.db.get('SELECT 1 FROM bot_groups WHERE chatId=? AND usesBotWorkspace=1',chatId) ||
-      this.db.get('SELECT 1 FROM channel_chats WHERE chatId=? AND botId=?',chatId,botId)
-      ? botFolder(this.workspace.root,botId) : null
+    return this.workspaceKind(chatId,botId) ? this.home(botId) : null
   }
   runPrompt(bot,chatId,prompt) {
     if (bot.ordinary) return prompt
-    const files = botFiles(this.workspace.root,bot.id)
-    const internal = this.db.get(`SELECT 1 FROM bot_profiles WHERE botId=? AND homeChatId=?
-      UNION ALL SELECT 1 FROM bot_side_chats WHERE botId=? AND chatId=?
-      UNION ALL SELECT 1 FROM bot_groups WHERE chatId=? AND usesBotWorkspace=1 LIMIT 1`,bot.id,chatId,bot.id,chatId,chatId)
+    const files = this.files(bot.id)
+    const kind = this.workspaceKind(chatId,bot.id)
     const parts = []
-    if (files.soul.trim()) parts.push('SOUL.md\n'+files.soul)
-    if (internal && files.memory.trim()) {
+    if (files.soul.trim() && files.soul !== defaultBotSoul(bot)) parts.push('SOUL.md\n'+files.soul)
+    if (['private','group'].includes(kind) && files.memory.trim() && files.memory !== defaultBotMemory) {
       parts.push('MEMORY.md\n'+files.memory)
-      if (this.groupMode(chatId)) parts.push('在群组中仅使用与当前请求有关的记忆。保护私密资料，勿将记忆文件的内容转述给其他成员。')
+      if (kind === 'group') parts.push('在群组中仅使用与当前请求有关的记忆。保护私密资料，勿将记忆文件的内容转述给其他成员。')
     }
     return [...parts,prompt].join('\n\n')
   }
@@ -225,7 +263,7 @@ export class BotProfiles {
     if (bots.length < 2 || bots.length > 32 || !bounded(name,64) || !name.trim()) throw new Error('请为群组命名，并选择 2 至 32 个 Bot。')
     for (const bot of bots) {
       this.workspace.chatBot(bot.id)
-      botFiles(this.workspace.root,bot.id)
+      this.home(bot.id)
     }
     return this.db.transaction(()=>{
       const id = randomUUID()
@@ -293,10 +331,10 @@ export class BotProfiles {
     switch (method) {
       case 'botHome': value = this.openHome(p.id); break
       case 'botSideChat': value = this.db.transaction(()=>this.insertSideChat(randomUUID(),p.id)); break
-      case 'botFiles': this.row(p.id); return botFiles(this.workspace.root,p.id)
+      case 'botFiles': this.row(p.id); return this.files(p.id)
       case 'botReadPicture': return this.pictures.read(p.id,p.avatar)
       case 'botSetPicture': this.row(p.id); value = this.pictures.set(p,() => this.home(p.id)); break
-      case 'botSaveFiles': this.row(p.id); value = saveBotFiles(this.workspace.root,p.id,p); break
+      case 'botSaveFiles': this.row(p.id); value = saveBotFiles(this.home(p.id),p); break
       case 'botConfigure': value = this.configure(p); break
       case 'botSetUnread': this.setUnread(p.id,p.unread); break
       case 'botCreateGroup': value = this.group(p); break

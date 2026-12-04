@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workspace } from '../desktop/workspace.mjs'
@@ -255,7 +255,8 @@ test('local maintenance takes only explicit Home memories, filters patrol findin
   assert.equal(profile().lastPatrol,now)
   assert.equal(profile().lastTidy,now)
   const text = (await w.handle('botFiles',{id})).memory
-  assert.equal(text,'- 折扣以百分数表示。')
+  assert.match(text,/^# Memory/)
+  assert.deepEqual(text.split('\n').filter(line=>line.startsWith('- ')),['- 折扣以百分数表示。'])
   assert.equal(profile().items.length,1)
   assert.equal(profile().items[0].title,'fix payments CI')
   const itemId = profile().items[0].id
@@ -399,4 +400,36 @@ test('upgrading an old database or restoring its backup preserves existing Bot-g
       assert.equal(workspace.botProfiles.ownedDirectory(group,a),(await workspace.handle('botFiles',{id:a})).homePath)
     } finally { await workspace.close() }
   }
+})
+
+test('upgrading a legacy profile keeps its native chat, files and name when an older archived Bot has the same name',async t => {
+  const {workspace:w,root} = await fixture(t)
+  const legacy = id => join(root,'workspaces','.bots',createHash('sha256').update(id).digest('hex'))
+  for (const [id,archived] of [['retired',1],['active',0]]) {
+    w.db.run("INSERT INTO bots(id,accountId,name,cwd,archived) VALUES(?,'a','cc','',?)",id,archived)
+    if (archived) w.db.run("UPDATE bots SET accountId='removed-subscription' WHERE id=?",id)
+    await mkdir(legacy(id),{recursive:true})
+    await writeFile(join(legacy(id),'SOUL.md'),'Operator instructions '+id)
+    await writeFile(join(legacy(id),'MEMORY.md'),'')
+  }
+  w.insertChat('original',{kind:'direct',members:['active']})
+  w.db.run("INSERT INTO bot_profiles(botId,homeChatId,patrolSince,tidySince) VALUES('active','original',0,0)")
+  w.associateThread('original','active','a','native-id',legacy('active'))
+  await w.close()
+  const app = new Workspace({root,adapters:{}})
+  t.after(()=>app.close())
+  const files = await app.handle('botFiles',{id:'active'})
+  assert.equal(files.homePath,join(root,'bots','cc'))
+  assert.equal(files.soul,'Operator instructions active')
+  assert.ok(files.memory.trim())
+  assert.equal(await realpath(legacy('active')),await realpath(files.homePath))
+  assert.notEqual(await realpath(legacy('retired')),await realpath(files.homePath))
+  assert.equal(JSON.parse(await readFile(join(legacy('retired'),'bot.json'),'utf8')).agent,null)
+  assert.equal(await app.handle('botHome',{id:'active'}),'original')
+  assert.equal(app.db.get("SELECT threadId FROM threads WHERE chatId='original'").threadId,'native-id')
+  assert.equal(await realpath(await app.ensureChatDirectory('original',app.bot('active'))),await realpath(files.homePath))
+  await app.handle('editBot',{id:'active',name:'Renamed'})
+  assert.equal(app.botProfiles.home('active'),files.homePath)
+  assert.equal(JSON.parse(await readFile(join(files.homePath,'bot.json'),'utf8')).name,'Renamed')
+  assert.equal((await app.handle('botFiles',{id:'active'})).soul,files.soul)
 })

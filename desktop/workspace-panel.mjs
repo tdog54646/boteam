@@ -1,5 +1,5 @@
 import { agentTerminalCommand } from './agent-terminal.mjs'
-import { botFiles, saveBotProfileDocument } from './bot-files.mjs'
+import { saveBotProfileDocument } from './bot-files.mjs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { localPath, panelFiles, panelRead, panelSave, resolveWorkspaceFilePath } from './panel-files.mjs'
@@ -120,7 +120,7 @@ export class WorkspacePanel {
     const app = this.workspace
     if (botWorkspace) {
       app.bot(botId)
-      return realpath(botFiles(app.root,botId).homePath)
+      return realpath(app.botProfiles.home(botId))
     }
     if (fileTaskId !== undefined) {
       if (!chatId || !botId || typeof fileTaskId !== 'string' || !sessionUuid.test(fileTaskId))
@@ -209,7 +209,7 @@ export class WorkspacePanel {
       case 'panelSave': {
         const name = localPath(root, p.path)
         if (p.botWorkspace) {
-          const profile = saveBotProfileDocument(this.workspace.root,p.botId,relative(root,name),p)
+          const profile = saveBotProfileDocument(this.workspace.botProfiles.home(p.botId),relative(root,name),p)
           if (profile) return profile
         }
         const previous = this.writes.get(name) || Promise.resolve()

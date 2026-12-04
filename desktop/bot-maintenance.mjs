@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { botFiles, saveBotFiles } from './bot-files.mjs'
+import { saveBotFiles } from './bot-files.mjs'
 
 const day = 86_400_000
 export const patrolHours = {'every-4h':[8,12,16,20], 'every-2h':[8,10,12,14,16,18,20], 'twice-daily':[8,13], mornings:[8]}
@@ -84,7 +84,7 @@ export class BotMaintenance {
     })
   }
   tidy(id,row,now) {
-    const files = botFiles(this.profiles.workspace.root,id)
+    const files = this.profiles.files(id)
     // Only owner-authored instructions in the Bot's private Home can become persistent memories.
     const entries = row.homeChatId ? this.db.all(`SELECT rowid,text FROM messages WHERE chatId=? AND author='user'
       AND rowid>? ORDER BY rowid LIMIT 1000`,row.homeChatId,row.memoryCursor) : []
@@ -102,7 +102,7 @@ export class BotMaintenance {
     }
     if (lines.join('\n') !== files.memory) {
       const memory = lines.join('\n').replace(/^\n(?=- )/,'')
-      saveBotFiles(this.profiles.workspace.root,id,{revision:files.revision,memory})
+      saveBotFiles(files.homePath,{revision:files.revision,memory})
     }
     this.db.run("UPDATE bot_profiles SET lastTidy=?,memoryCursor=?,maintenanceError='' WHERE botId=?",
       now,entries.at(-1)?.rowid ?? row.memoryCursor,id)
