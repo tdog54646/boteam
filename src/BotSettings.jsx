@@ -6,6 +6,7 @@ import {
 import { platforms } from "../desktop/channels/catalog.mjs";
 import { agentsById } from "../desktop/agent-catalog.mjs";
 import { BotForm } from "./Bots";
+import { BotIdentitySettings } from "./BotIdentitySettings";
 import { BotSharing } from "./BotSharing";
 import { BotAvatar } from "./BotAvatar";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
@@ -16,7 +17,7 @@ import { Button, errorText, Field, IconButton, Notice, providerName, Select } fr
 import "./bot-settings.css";
 
 const pageNames = {
-  main: ["设置", "Settings"], permission: ["权限", "Permissions"], host: ["电脑", "Computer"],
+  identity:["名称和头像","Name and picture"], main: ["设置", "Settings"], permission: ["权限", "Permissions"], host: ["电脑", "Computer"],
   lookAround: ["巡视", "Look around"], tidyUp: ["记忆维护", "Memory upkeep"], soul: ["灵魂", "Soul"],
   memory: ["记忆", "Memory"], connectors: ["连接器", "Connectors"], access: ["谁可以提问", "Who can ask"], tools: ["工具", "Tools"],
   skills:["技能","Skills"], sharing:["分享","Sharing"], agent:["智能体","Agent"],
@@ -221,9 +222,10 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       <span aria-hidden="true">/</span><h1>{label(section)}</h1>
     </header>
     <Notice>{error}</Notice>
+    {section === "identity" && <BotIdentitySettings key={bot.id} {...{bot,run,busy}}/>}
     {section === "main" && <>
       <div className="bot-profile-tile">
-        <button className="bot-profile-name" type="button" onClick={() => goto("agent")} title={t("编辑 Bot", "Edit bot")}>
+        <button className="bot-profile-name" type="button" onClick={() => goto("identity")} title={label("identity")}>
           <BotAvatar bot={bot} size={34}/><strong>{bot.name}</strong><Pencil size={13} aria-hidden="true"/>
         </button>
         {onOpenChat && <IconButton icon={MessageSquare} label={t("打开 Bot 专属会话", "Open bot home chat")}

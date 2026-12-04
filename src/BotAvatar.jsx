@@ -1,9 +1,53 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { avatarOf, botMascot, darkMascotTile, mascotColors } from "../shared/bot-avatar.mjs";
 
-const faces = Object.values(import.meta.glob("../assets/bot-avatars/*.webp", { eager: true, import: "default" }));
+const faces = import.meta.glob("../assets/bot-avatars/*.webp", { eager: true, import:"default" });
+const sheets = import.meta.glob("../assets/bot-avatars/outfits/*.webp", {eager:true,import:"default"});
+const layouts = import.meta.glob("../assets/bot-avatars/outfits/*.json", {eager:true,import:"default"});
+const images = new Map();
+
+function OutfitLayer({sheet,dimensions,rect,at}) {
+  const [width,height]=dimensions, [sx,sy,sw,sh]=rect;
+  const [left,top,w,h]=at.map(n=>n/128*100+"%");
+  return <span style={{position:"absolute",overflow:"hidden",left,top,width:w,height:h}}>
+    <img src={sheet} alt="" draggable={false} decoding="async" style={{display:"block",maxWidth:"none",
+      width:width/sw*100+"%",height:height/sh*100+"%",transform:`translate(${-sx/width*100}%, ${-sy/height*100}%)`}}/>
+  </span>;
+}
+
+export function readBotPicture(id, avatar) {
+  const key = id + "/" + avatar;
+  if (!images.has(key)) {
+    const load = window.boteam.invoke("botReadPicture",{id,avatar}).catch(error => {
+      images.delete(key); throw error;
+    });
+    images.set(key,load);
+    if (images.size > 32) images.delete(images.keys().next().value);
+  }
+  return images.get(key);
+}
 
 export function BotAvatar({ bot, size = 24 }) {
-  const seed = Array.from(bot?.id || "").reduce((sum, c) => (sum * 31 + c.codePointAt(0)) >>> 0, 0);
-  return <img className="bot-mascot" src={faces[seed % faces.length]} width={size} height={size}
-    alt="" draggable={false} style={{ flex: "none", objectFit: "contain" }}/>;
+  const avatar = avatarOf(bot), id = bot?.id;
+  const [upload,setUpload] = useState(null);
+  useEffect(() => {
+    if (!avatar.startsWith("upload:") || !id) return;
+    let active = true;
+    readBotPicture(id,avatar).then(src => {if (active) setUpload({avatar,src});}).catch(() => {});
+    return () => {active = false;};
+  },[id,avatar]);
+  const mascot = avatar.startsWith("mascot:") ? avatar.slice(7) : botMascot(id);
+  const photo = avatar.startsWith("upload:") && upload?.avatar === avatar && upload.src;
+  const color = bot?.avatarColor || mascotColors[0];
+  const root = "../assets/bot-avatars/outfits/"+bot?.avatarOutfit;
+  const layout = layouts[root+".json"], art = layout?.layers[mascot], sheet = sheets[root+".webp"];
+  const base = {position:"absolute",inset:0,width:"100%",height:"100%",objectFit:"contain"};
+  return <span className="bot-mascot" aria-hidden="true" style={{flex:"none",display:"inline-block",position:"relative",
+    width:size,height:size,overflow:"hidden",borderRadius:"22%",backgroundColor:color}}>
+    {!photo && darkMascotTile(color) && <img src={faces[`../assets/bot-avatars/${mascot}-rim.webp`]} style={base} draggable={false} alt=""/>}
+    {!photo && art?.faceRect
+      ? <OutfitLayer sheet={sheet} dimensions={layout.sheet} rect={art.faceRect} at={[0,0,128,128]}/>
+      : <img src={photo || faces[`../assets/bot-avatars/${mascot}.webp`]} style={base} alt="" draggable={false}/>}
+    {!photo && art && <OutfitLayer sheet={sheet} dimensions={layout.sheet} rect={art.rect} at={art.at}/>}
+  </span>;
 }

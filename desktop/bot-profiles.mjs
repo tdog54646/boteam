@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { botFiles, botFolder, saveBotFiles } from './bot-files.mjs'
 import { BotMaintenance, patrolHours } from './bot-maintenance.mjs'
+import { BotPictures } from './bot-pictures.mjs'
 import { platforms } from './channels/catalog.mjs'
 import { agentsById } from './agent-catalog.mjs'
 import { nativeLoginMessage } from './auth-errors.mjs'
@@ -37,6 +38,7 @@ export class BotProfiles {
       INSERT OR IGNORE INTO bot_profiles(botId,patrolSince,tidySince)
         SELECT id,unixepoch()*1000,unixepoch()*1000 FROM bots;
       DROP TRIGGER IF EXISTS bot_new_profile;`)
+    this.pictures = new BotPictures(this.db)
     if (!this.db.all('PRAGMA table_info(bot_groups)').some(column => column.name === 'usesBotWorkspace'))
       this.db.db.exec('ALTER TABLE bot_groups ADD COLUMN usesBotWorkspace INTEGER NOT NULL DEFAULT 1')
     this.db.transaction(() => this.detachArchivedBots())
@@ -63,6 +65,12 @@ export class BotProfiles {
     }
     return row
   }
+  home(id) {
+    const {homePath} = botFiles(this.workspace.root,id)
+    const picture = this.db.get('SELECT avatar FROM bot_pictures WHERE botId=?',id)
+    this.pictures.ensureFile(id,picture?.avatar,homePath)
+    return homePath
+  }
   config(row) {
     const stored = JSON.parse(row.config)
     return { paused:false,lookAround:{...lookDefault},tidyUp:{...tidyDefault},itemsStale:5,
@@ -70,7 +78,7 @@ export class BotProfiles {
       notifications:{...defaultNotifications,...stored.notifications} }
   }
   snapshot(state) {
-    const byId = new Map(this.db.all('SELECT * FROM bot_profiles').map(row=>[row.botId,row]))
+    const byId = new Map(this.db.all('SELECT p.*,pic.avatar,pic.revision AS avatarRevision,pic.color AS avatarColor,pic.outfit AS avatarOutfit FROM bot_profiles p LEFT JOIN bot_pictures pic ON pic.botId=p.botId').map(row=>[row.botId,row]))
     const items = new Map()
     for (const item of this.db.all('SELECT * FROM bot_items ORDER BY botId,updatedAt DESC,rowid DESC')) {
       if (!items.has(item.botId)) items.set(item.botId,[])
@@ -84,7 +92,7 @@ export class BotProfiles {
       const row = byId.get(bot.id)
       if (!row) continue
       const config = this.config(row)
-      Object.assign(bot,config,{homeChatId:row.homeChatId,homePath:botFolder(this.workspace.root,bot.id),
+      Object.assign(bot,config,{avatar:row.avatar,avatarColor:row.avatarColor,avatarOutfit:row.avatarOutfit,avatarRevision:row.avatarRevision ?? 0,homeChatId:row.homeChatId,homePath:botFolder(this.workspace.root,bot.id),
         lastPatrol:row.lastPatrol,lastTidy:row.lastTidy,maintenanceError:row.maintenanceError,items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now))})
       if (row.homeChatId) homes.set(row.homeChatId,bot.id)
     }
@@ -286,6 +294,8 @@ export class BotProfiles {
       case 'botHome': value = this.openHome(p.id); break
       case 'botSideChat': value = this.db.transaction(()=>this.insertSideChat(randomUUID(),p.id)); break
       case 'botFiles': this.row(p.id); return botFiles(this.workspace.root,p.id)
+      case 'botReadPicture': return this.pictures.read(p.id,p.avatar)
+      case 'botSetPicture': this.row(p.id); value = this.pictures.set(p,() => this.home(p.id)); break
       case 'botSaveFiles': this.row(p.id); value = saveBotFiles(this.workspace.root,p.id,p); break
       case 'botConfigure': value = this.configure(p); break
       case 'botSetUnread': this.setUnread(p.id,p.unread); break

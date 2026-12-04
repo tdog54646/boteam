@@ -1,8 +1,12 @@
 import { agentsById } from "../desktop/agent-catalog.mjs";
+import { BotAvatarGenerator } from "./BotAvatarGenerator";
+import { MascotPicker } from "./BotIdentitySettings";
+import { botPictureAccept,cropBotPicture } from "./botPictureFile";
+import { botMascot } from "../shared/bot-avatar.mjs";
 import { BotAvatar } from "./BotAvatar";
 import { availableBots } from "./agentAvailability";
 import { useLanguage } from "./preferences";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Download, FolderOpen, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
 import { TemplatePreview } from "./BotSharing";
 import {
@@ -41,11 +45,19 @@ export function BotForm({
   const { agents: installed, loading: scanning, error: scanError, retry } = useInstalledAgents(invoke, agentSettings);
   const agents = installed.filter(agent => agent.chat);
   const [selection, setSelection] = useState(initial?.accountId || "");
+  const [picturePending,setPicturePending]=useState(false);
   const history = accounts.filter(account => account.id === initial?.accountId || (
     agentsById[account.provider]?.chat && !account.identity?.startsWith("native:") &&
     agentSettings?.agents?.[account.provider]?.enabled !== false));
   const localProvider = selection.startsWith("system:") ? selection.slice(7) : null;
+  const [draftKey] = useState(()=>crypto.randomUUID());
+  const draftPicture = useRef({png:null,created:null});
+  const [picture,setPicture] = useState(null);
+  const [mascot,setMascot] = useState(null),[pickMascot,setPickMascot] = useState(false);
+  const uploadPicture=useRef(null);
   const [template, setTemplate] = useState(importedTemplate || null);
+  const look=mascot || template?.appearance || {mascot:botMascot(draftKey)};
+  const draftAvatar={id:draftKey,avatar:"mascot:"+(look.mascot || botMascot(draftKey)),avatarColor:look.color,avatarOutfit:look.outfit};
   const [name, setName] = useState(initial?.name || importedTemplate?.name || "");
   const [cwd, setCwd] = useState(initial?.cwd || "");
   const [model, setModel] = useState(initial?.model || "");
@@ -77,9 +89,17 @@ export function BotForm({
     setError("");
     try {
       const next = await invoke("botShareImport", {language:document.documentElement.lang});
-      if (next) { setTemplate(next); setName(next.name); }
+      if (next) importTemplate(next);
     } catch (err) { setError(errorText(err)); }
     finally { setBusy(false); }
+  }
+  function importTemplate(next) {
+    setTemplate(next);setName(next.name);setMascot(null);setPicture(null);draftPicture.current.png=null;
+  }
+  async function applyPicture(png) {
+    draftPicture.current.png=png;setPicture(png);
+    const created=draftPicture.current.created;
+    if(created) await invoke("botSetPicture",{...created,png});
   }
   async function save(e) {
     e.preventDefault();
@@ -90,9 +110,20 @@ export function BotForm({
       const data = { name: name.trim(), cwd: cwd.trim(), model, effort };
       if (localProvider) data.provider = localProvider;
       else if (selection !== initial?.accountId) data.accountId = selection;
+      const requestedPicture = draftPicture.current.png;
+      let expected="mascot:"+look.mascot;
+      if (!initial && !requestedPicture && look.png) {
+        const bytes=Uint8Array.from(atob(look.png),c=>c.charCodeAt(0));
+        expected="upload:"+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
+      }
       const id = initial
         ? await invoke("editBot", { id: initial.id, ...data })
-        : await invoke("createBot", { ...data, ...(template && {template}), access: { mode: "owner", members: [] }, connectors: [] });
+        : await invoke("createBot", { ...data, ...(template && {template}), ...(requestedPicture ? {picture:requestedPicture} : look.mascot && {mascot:look}), access: { mode: "owner", members: [] }, connectors: [] });
+      if (!initial) {
+        draftPicture.current.created={id,expected,revision:1};
+        if (!requestedPicture && draftPicture.current.png)
+          await invoke("botSetPicture",{...draftPicture.current.created,png:draftPicture.current.png});
+      }
       await onDone(initial?.id || id);
     } catch (err) {
       setError(errorText(err));
@@ -103,11 +134,31 @@ export function BotForm({
   return (
     <form onSubmit={save} className="bot-form">
       {!initial && <div className="field bot-import">
-        <Button icon={Download} disabled={busy} onClick={chooseTemplate}>{tr("导入分享文件", "Import shared file")}</Button>
+        <Button icon={Download} disabled={busy || picturePending} onClick={chooseTemplate}>{tr("导入分享文件", "Import shared file")}</Button>
         {template && <>
+          {template.appearance?.png && <img src={"data:image/png;base64,"+template.appearance.png} width="48" height="48" alt={tr("分享的头像","Shared avatar")}/>}
+          {template.appearance?.mascot && <BotAvatar bot={{id:"template",avatar:"mascot:"+template.appearance.mascot,avatarColor:template.appearance.color,avatarOutfit:template.appearance.outfit}} size={48}/>}
           <small>{tr("分享的智能体", "Shared agent")} · {providerName(template.provider)}</small>
           <TemplatePreview files={template.files} t={tr}/>
         </>}
+      </div>}
+      {!initial && <div className="field">
+        <div className="bot-picture-tools">
+          {picture || look.png ? <img src={"data:image/png;base64,"+(picture || look.png)} width="64" height="64" alt={tr("Bot 头像","Bot picture")}/>
+            : <BotAvatar bot={draftAvatar} size={64}/>}
+          <Button aria-expanded={pickMascot} disabled={busy || picturePending} onClick={()=>setPickMascot(!pickMascot)}>{tr("选择头像","Choose picture")}</Button>
+          <Button disabled={busy || picturePending} onClick={()=>uploadPicture.current?.click()}>{tr("上传图片","Upload picture")}</Button>
+        </div>
+        <input type="file" hidden accept={botPictureAccept} ref={uploadPicture} onChange={async e=>{
+          const file=e.target.files[0];e.target.value="";if(!file)return;
+          setBusy(true);try{await applyPicture(await cropBotPicture(file,tr));}catch(err){setError(errorText(err));}finally{setBusy(false);}
+        }}/>
+        {pickMascot && <MascotPicker bot={draftAvatar} disabled={busy || picturePending} change={next=>{
+          const {color,outfit}=look;
+          setMascot({color:next.color===undefined ? color : next.color,outfit:next.outfit===undefined ? outfit : next.outfit,mascot:next.avatar.slice(7)});
+          setPicture(null);draftPicture.current.png=null;
+        }}/>}
+        <BotAvatarGenerator owner={draftKey} disabled={busy} onRunningChange={setPicturePending} apply={applyPicture}/>
       </div>}
       <Field label={tr("Bot 名称", "Bot name")}>
         <input

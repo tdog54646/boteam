@@ -1,3 +1,5 @@
+import { avatarOf as initialBotAvatar } from '../shared/bot-avatar.mjs'
+import { BotAvatarGeneration } from './bot-avatar-generation.mjs'
 import { agentActor, composerTable, forkContextTable, goalTable } from './agent-sessions.mjs'
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { chatPermission, readAgentSettings, saveAgentSettings, surfacePermission } from './agent-settings.mjs'
@@ -131,6 +133,7 @@ export class Workspace {
     this.closed = false
     this.schedules = new Schedules(this)
     this.channels = new Channels(this, { safeStorage: options.safeStorage, connectors: options.channelConnectors })
+    this.avatarGeneration = new BotAvatarGeneration(this)
     this.botProfiles = new BotProfiles(this)
     this.reviews = new GroupReviews(this)
     this.reviews.recover()
@@ -579,6 +582,12 @@ export class Workspace {
         const files = botFiles(this.root,id)
         if (template) saveBotFiles(this.root, id, {revision:files.revision, ...template.files})
       }
+      const appearance=p.picture!==undefined ? {png:p.picture} : p.mascot ?? template?.appearance
+      if (!prev && appearance) {
+        if (p.mascot && !p.picture && typeof appearance.mascot!=='string') throw new Error('请选择有效的吉祥物。')
+        const picture=appearance.mascot ? {avatar:'mascot:'+appearance.mascot,color:appearance.color,outfit:appearance.outfit} : {png:appearance.png}
+        this.botProfiles.pictures.set({id,...picture,revision:0,expected:initialBotAvatar({id})},()=>this.botProfiles.home(id))
+      }
     })
     this.notify()
     return id
@@ -591,11 +600,14 @@ export class Workspace {
         WHERE s.chatId=? AND a.id IS NULL AND NOT EXISTS(SELECT 1 FROM agent_terminal_chats t WHERE t.chatId=s.chatId)`, p.chatId)
       if (missing) await this.accountOperation(this.agentLaunchAccount(missing.provider))
     }
-    if (['botHome','botSideChat','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem'].includes(method))
+    if (['botHome','botSideChat','botReadPicture','botSetPicture','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem'].includes(method))
       return this.botProfiles.handle(method,p)
     if (typeof method === 'string' && method.startsWith('panel')) return this.accountOperation(this.panel.handle(method, p, context.terminals))
     if (typeof method === 'string' && method.startsWith('schedule:')) return this.accountOperation(this.schedules.handle(method, p))
     switch (method) {
+      case 'botAvatarCapability': return this.accountOperation(this.avatarGeneration.capability())
+      case 'botAvatarGenerate': return this.accountOperation(this.avatarGeneration.generate(p,context.window))
+      case 'botAvatarCancel': return this.avatarGeneration.cancel(p,context.window)
       case 'setViewedChat': {
         if (!context.window) return
         context.viewedChatId = typeof p.chatId === 'string' && p.chatId.length <= 120 ? p.chatId : null

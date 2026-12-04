@@ -70,6 +70,7 @@ else {
     const resetRenderer = () => {
       context.viewedChatId = null
       context.storageRead?.abort()
+      workspace.avatarGeneration.cancelOwner(window)
       workspace.accounts.cancelAllLogins(window)
       workspace.channels.cancelSetupsForWindow(window)
       context.terminals.close()
