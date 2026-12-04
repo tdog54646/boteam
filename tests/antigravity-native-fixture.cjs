@@ -112,7 +112,7 @@ if (args.includes('/usage')) {
         agentInfo: { name: 'Antigravity ACP Server' },
         agentCapabilities: {
           loadSession: true,
-          ...(args.includes('--process-per-session') && {mcpCapabilities:{http:true}}),
+          ...(!state.noHttpMcp && args.includes('--process-per-session') && {mcpCapabilities:{http:true}}),
           promptCapabilities: { image: true },
           sessionCapabilities: { ...(state.loadOnly ? {} : { resume: {} }), ...(state.listTitle && { list: {} }), close: {} },
         },
@@ -165,6 +165,7 @@ if (args.includes('/usage')) {
       if (method !== 'session/new') current.listedModes = state.restoredModes
       sessions.set(sessionId, current)
       if (state.traceSessions) save({ method, sessionId, cwd:params.cwd, serverCount:params.mcpServers?.length })
+      if (state.traceOwnTools) save({method,servers:params.mcpServers})
       if (state.traceReview) {
         const [server] = params.mcpServers || []
         save({ method, review: server?.type || null, name: server?.name, worker: args.includes('--process-per-session') })

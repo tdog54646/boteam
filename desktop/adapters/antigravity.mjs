@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { acpOwnServers } from '../bot-own-tools.mjs'
 import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
 import { open, readFile, cp, mkdir, lstat, realpath } from 'node:fs/promises'
@@ -23,7 +24,7 @@ import { antigravityLocationError, couldBeAntigravityLocationWarning, isAntigrav
 import { cliPreferences, externalSource, hasCliLogin, installCliLogin, withCliLogin } from './antigravity-import.mjs'
 import { commandUpdates, sessionSkills, sessionSlashCommands } from './antigravity-actions.mjs'
 import { slashPrompt } from './native-slash.mjs'
-import { openReviewBridge } from './group-review-tool.mjs'
+import { dispatchUnavailable, openReviewBridge } from './group-review-tool.mjs'
 import { authExpiredError, isSystemAccount } from '../auth-errors.mjs'
 import { localAgentEnv, nativeEnv, redact } from '../native.mjs'
 import { agentActivity, commandActivity, fileActivity, toolCallActivity, webActivity } from './chat-activity.mjs'
@@ -602,7 +603,7 @@ export async function run({
   prompt,
   attachments,
   titleRequest,
-  reviewDelegation,
+  reviewDelegation, itemTool, ownServers = [],
   permission = 'default',
   planMode = false,
   extensionIds = [],
@@ -823,12 +824,16 @@ export async function run({
         targetEffort ||= select(configs, 'thought_level').current
       })
     }
-    const args = { cwd, mcpServers: [] }
-    if (reviewDelegation) {
-      if (!capabilities?.mcpCapabilities?.http)
-        throw new Error('当前 Antigravity CLI 不支持群任务派发工具，请更新 agy 后重试。')
+    const args = { cwd, mcpServers: acpOwnServers(ownServers).filter(entry=>!entry.url || capabilities?.mcpCapabilities?.http) }
+    if (args.mcpServers.length < ownServers.length)
+      await emit({type:'tool',kind:'meta',value:'当前 Antigravity CLI 不支持 HTTP MCP，此 Bot 的 HTTP 工具未加载。'})
+    const useBotTools = Boolean(reviewDelegation || itemTool)
+    const missingDispatch = useBotTools && !capabilities?.mcpCapabilities?.http
+    if (missingDispatch && reviewDelegation && !reviewDelegation.crossChat)
+      throw new Error('当前 Antigravity CLI 不支持群任务派发工具，请更新 agy 后重试。')
+    if (useBotTools && !missingDispatch) {
       reviewBridge = await openReviewBridge({
-        ...reviewDelegation,
+        ...reviewDelegation, itemTool,
         verifyCaller: () => authorized,
       }, signal)
       args.mcpServers.push(reviewBridge.acpConfig)
@@ -866,6 +871,8 @@ export async function run({
       prompt = [selected.label, prompt].filter(Boolean).join(' ')
     }
     await emit({ type: 'identity', value: found.email, key: found.identity })
+    if (missingDispatch) prompt = await dispatchUnavailable(prompt, emit, Boolean(reviewDelegation), Boolean(itemTool))
+    else if (itemTool?.instructions) prompt = itemTool.instructions + '\n\n' + prompt
     if (slashCommand) await emit({ type: 'tool', kind: 'meta', value: 'Antigravity 原生命令 · /' + slashCommand })
     const model = select(configs, 'model'),
       effort = select(configs, 'thought_level')
@@ -1040,7 +1047,7 @@ export async function run({
     }
   },
   { cwd: resolvedCwd, requestReview:profile.systemDefault && (requestReview || planMode),
-    skipPermissions: !planMode && (permission === 'full' || (!profile.systemDefault && permission === 'workspace-auto')), fullAccess: !planMode && permission === 'full', processPerSession: Boolean(reviewDelegation) },
+    skipPermissions: !planMode && (permission === 'full' || (!profile.systemDefault && permission === 'workspace-auto')), fullAccess: !planMode && permission === 'full', processPerSession: Boolean(reviewDelegation || itemTool || ownServers.length) },
   ).finally(() => {
     authorized = false
     reviewBridge?.close()

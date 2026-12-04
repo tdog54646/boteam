@@ -7,9 +7,9 @@ const peers = [
   { id:'c', name:'评审', provider:'codex', modes:['task','review'] },
 ]
 
-async function serve(t, members = peers, verifyCaller, batch = false, beforeReceipt) {
+async function serve(t, members = peers, verifyCaller, batch = false, beforeReceipt, crossChat = false) {
   const calls = [], batches = []
-  const bridge = await openReviewBridge({ members, verifyCaller,
+  const bridge = await openReviewBridge({ members, verifyCaller, crossChat,
     ...(batch && {async requestBatch(input, key) {
       batches.push({input,key})
       await beforeReceipt?.()
@@ -38,6 +38,18 @@ test('the native catalog advertises each addressable member and the worktree sem
   assert.deepEqual(tool.inputSchema.properties.botId.enum, ['a','c'])
   assert.match(tool.inputSchema.properties.botId.description,/开发/)
   assert.match(tool.description,/worktree/i)
+})
+
+test('cross-chat dispatch describes separate task chats and distinguishes duplicate Bot names by ID', async t => {
+  const members = peers.map(peer => ({...peer,name:'Worker',modes:['task']}))
+  const f = await serve(t,members,undefined,true,undefined,true)
+  const {tools:[tool]} = await f.list()
+  assert.match(tool.description,/separate chat/)
+  assert.deepEqual(tool.inputSchema.properties.mode.enum,['task'])
+  assert.deepEqual(tool.inputSchema.properties.botId.enum,['a','c'])
+  const result = await f.delegate({botId:'c',task:'Generate the report'})
+  assert.equal(result.isError,undefined)
+  assert.deepEqual(f.calls.map(call=>call.input.botId),['c'])
 })
 
 test('only advertised modes can dispatch and identical implicit and explicit tasks share a receipt', async t => {
@@ -142,4 +154,20 @@ test('an invalid batch never queues a partial assignment or consumes the turn', 
   assert.equal(f.batches.length, 0)
   const singleOnly = await serve(t)
   assert.equal((await singleOnly.delegate({assignments:parallelTasks})).isError, true)
+})
+
+test('cross-chat actions include takeover and consultation and preserve the default assignment to Codex', async t => {
+  const modes = ['task','handoff','review','question']
+  for (const mode of modes) {
+    const member = {id:'c', name:'Worker', provider:'codex', modes}
+    const f = await serve(t,[member],undefined,false,undefined,true)
+    const catalog = (await f.list()).tools[0]
+    assert.deepEqual(new Set(catalog.inputSchema.properties.mode.enum),new Set(modes))
+    const receipt = await f.delegate({botId:'c',task:'read this brief',...(mode!=='task' && {mode})})
+    assert.equal(receipt.isError,undefined)
+    assert.equal(f.calls[0].input.mode,mode)
+    const restricted = await serve(t,[{...member,modes:[mode]}],undefined,false,undefined,true)
+    await restricted.delegate({botId:'c',task:'read this brief'})
+    assert.equal(restricted.calls[0].input.mode,mode)
+  }
 })

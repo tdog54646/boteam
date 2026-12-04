@@ -5,6 +5,13 @@ import { redact } from '../native.mjs'
 export const reviewToolName = 'delegate_to_member'
 export const claudeReviewTool = 'mcp__boteam__' + reviewToolName
 
+export async function dispatchUnavailable(prompt, emit, delegation = true, items = false, connectors = false) {
+  const value = [delegation && '当前 CLI 的 Bot 派工工具不可用。', items && '当前 CLI 的 Bot 事项工具不可用。',
+    connectors && '本轮 Bot 连接器工具不可用。'].filter(Boolean).join('')
+  await emit({ type:'tool', kind:'meta', value })
+  return value + ' 请如实告知需要用到这些工具的操作未执行。\n\n' + prompt
+}
+
 function toolReply(text, failed = false) {
   return { content: [{ type: 'text', text }], ...(failed && { isError: true }) }
 }
@@ -15,22 +22,28 @@ function validTask(task) {
 
 // A verified native process connects to this per-turn MCP server. The
 // bearer travels over its native control pipe, outside the model prompt.
-export async function openReviewBridge({ members, request, requestBatch, verifyCaller }, signal) {
+export async function openReviewBridge({ members = [], request, requestBatch, verifyCaller, crossChat = false, itemTool }, signal) {
   // A v1 catalog without modes offered read-only reviews to its Codex members.
   const catalog = members.map(({ id, name, provider, modes = ['review'] }) => ({
     id, name, provider, modes,
-    defaultMode: modes.includes('review') && (provider === 'codex' || !modes.includes('task')) ? 'review' : 'task',
+    defaultMode: crossChat ? (modes.includes('task') ? 'task' : modes[0])
+      : modes.includes('review') && (provider === 'codex' || !modes.includes('task')) ? 'review' : 'task',
   }))
   const addresses = new Map(catalog.map(member => [member.id,member]))
-  const modes = ['task','review'].filter(mode => catalog.some(member => member.modes.includes(mode)))
+  const modes = ['task','handoff','review','question'].filter(mode => catalog.some(member => member.modes.includes(mode)))
   const taskMembers = catalog.filter(member => member.modes.includes('task')).map(member => member.id)
+  const batchLimit = crossChat ? Math.min(100,taskMembers.length) : taskMembers.length
   const batchEnabled = typeof requestBatch === 'function' && taskMembers.length >= 2
-  const requestLimit = 64 * 1024 * (batchEnabled ? taskMembers.length : 1)
+  const requestLimit = 64 * 1024 * (batchEnabled ? batchLimit : 1)
   const taskSchema = { type: 'string', minLength: 1, maxLength: 8000, description: 'What the member should do and what to report back. Include relevant context, files or tests.' }
   const tool = {
     name: reviewToolName,
-    description: 'Assign work to members of this group. For one member, supply botId and task. Use mode task for work in their own conversation and worktree, or review for a read-only inspection of your current worktree, including uncommitted files. ' +
-      (batchEnabled ? 'For parallel tasks, make a single call with only assignments. Each named member works in their own worktree. After all members finish, BoTeam resumes this conversation with their results together. ' : '') +
+    description: (crossChat
+      ? 'Engage a listed Bot in a separate chat and workspace. Use task for a bounded assignment, handoff for one Bot to take responsibility for the whole task, review for a read-only critique of supplied material, and question for read-only advice. Include the deliverable and relevant evidence. Your source files and attachments are not shared. '
+      : 'Assign work to members of this group. For one member, supply botId and task. Use mode task for work in their own conversation and worktree, or review for a read-only inspection of your current worktree, including uncommitted files. ') +
+      (batchEnabled ? 'For parallel tasks, make a single call with only assignments. ' +
+        (crossChat ? '' : 'Each named member works in their own worktree. ') +
+        'After all members finish, BoTeam resumes this conversation with their results together. ' : '') +
       'After the queued receipt, end this turn and wait for BoTeam to resume your conversation.',
     inputSchema: {
       type: 'object', additionalProperties: false, ...(!batchEnabled && { required: ['botId', 'task'] }),
@@ -39,7 +52,7 @@ export async function openReviewBridge({ members, request, requestBatch, verifyC
         mode: { type: 'string', enum: modes, description: 'Select a mode supported by the recipient. When omitted, the listed defaultMode applies.' },
         task: taskSchema,
         ...(batchEnabled && { assignments: {
-          type: 'array', minItems: 2, maxItems: taskMembers.length,
+          type: 'array', minItems: 2, maxItems: batchLimit,
           description: 'Independent tasks for two or more distinct members. Provide only this field for a parallel dispatch.',
           items: {
             type: 'object', additionalProperties: false, required: ['botId', 'task'],
@@ -49,6 +62,8 @@ export async function openReviewBridge({ members, request, requestBatch, verifyC
       },
     },
   }
+  const hostTools = itemTool ? [itemTool,...(itemTool.companions || [])] : []
+  const tools = [...(catalog.length && request ? [tool] : []), ...hostTools.map(entry=>entry.definition)]
   let pending
   function queue(input, identity, submit) {
     // Native transports can reconnect with fresh JSON-RPC ids. One originating
@@ -72,12 +87,18 @@ export async function openReviewBridge({ members, request, requestBatch, verifyC
       if (!verified) return toolReply('此调用不属于当前成员的原生会话。', true)
     }
     const args = params?.arguments
-    if (params?.name !== reviewToolName || !args || typeof args !== 'object' || Array.isArray(args))
-      return toolReply('请提供群任务派发参数。', true)
     if (signal?.aborted) return toolReply('此任务已取消。', true)
+    if (!args || typeof args !== 'object' || Array.isArray(args))
+      return toolReply('请提供工具参数。', true)
+    const hostTool = hostTools.find(entry=>entry.definition.name===params.name)
+    if (hostTool) {
+      try { return toolReply(JSON.stringify(await hostTool.call(args))) }
+      catch (error) { return toolReply(redact(error.message || '事项操作失败。').slice(0, 600), true) }
+    }
+    if (params.name !== reviewToolName || !request || !catalog.length) return toolReply('没有此工具。', true)
     if (Object.hasOwn(args, 'assignments')) {
       if (!batchEnabled || Object.keys(args).length !== 1 || !Array.isArray(args.assignments) ||
-          args.assignments.length < 2 || args.assignments.length > taskMembers.length)
+          args.assignments.length < 2 || args.assignments.length > batchLimit)
         return toolReply('并行派发时请仅提供 assignments，并选择两名或更多可接任务的群成员。', true)
       const assignments = [], seen = new Set()
       for (const item of args.assignments) {
@@ -126,7 +147,7 @@ export async function openReviewBridge({ members, request, requestBatch, verifyC
             serverInfo: { name: 'boteam', version: '1' }, capabilities: { tools: {} } }
           break
         case 'ping': reply.result = {}; break
-        case 'tools/list': reply.result = { tools: [tool] }; break
+        case 'tools/list': reply.result = { tools }; break
         case 'tools/call': reply.result = await delegate(msg.params); break
         default: reply.error = { code: -32601, message: 'Method not found' }
       }
@@ -142,6 +163,7 @@ export async function openReviewBridge({ members, request, requestBatch, verifyC
   })
   const url = 'http://127.0.0.1:' + server.address().port + '/mcp'
   return {
+    toolNames: tools.map(tool => tool.name),
     acpConfig: { type: 'http', name:'boteam', url, headers:[{name:'Authorization', value:authorization}] },
     config: { type: 'http', url, headers: { Authorization: authorization } },
     close() {

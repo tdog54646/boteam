@@ -175,6 +175,10 @@ export class CodexRpc {
             'Invalid request: unknown variant `' + p.method + '`,',
           )
         error.rpcCode = unknown ? -32601 : msg.error.code
+        if ([-32600,-32602].includes(msg.error.code) &&
+            ['thread/start','thread/resume','thread/fork'].includes(p.method) &&
+            /(?:unknown (?:field|setting)|unsupported (?:field|setting|configuration))[^\n]{0,50}\bmcp_servers(?:\.boteam)?\b/i.test(String(msg.error.message)))
+          error.mcpConfigUnsupported = true
         error.goalsDisabled =
           msg.error.code === -32600 && msg.error.message === 'goals feature is disabled'
         p.reject(error)
@@ -204,7 +208,8 @@ export class CodexRpc {
     const id = this.#nextId++
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
-        const error = new Error('Codex 原生请求超时，请重试。')
+        const error = new Error('Codex 原生请求超时（'+method+'），请重试。')
+        error.code = 'CODEX_RPC_TIMEOUT'
         if (optionalTimeout) {
           this.#pending.delete(id)
           reject(error)

@@ -1180,6 +1180,20 @@ test('Antigravity supplies the group review MCP on new and resumed writer sessio
   assert.deepEqual(sessions.map(s => s.method), ['session/new','session/resume'])
 })
 
+test('Antigravity runs Bot-owned MCP servers only on the configured ACP session',mac,async t=>{
+  const {account,cwd,state,seen}=await setup(t)
+  Object.assign(account,await adapter.detect(account))
+  const ownServers=[{name:'notes',command:'fixture-notes',args:['spaces preserved']},{name:'docs',url:'http://127.0.0.1:5280/mcp'}]
+  await state({traceOwnTools:true})
+  const scope={account,cwd,prompt:'hello',emit(){},approve:()=>false}
+  await adapter.run({...scope,ownServers})
+  await adapter.run(scope)
+  const received=(await seen()).trim().split('\n').map(JSON.parse).filter(record=>record.servers)
+  assert.deepEqual(received.map(record=>record.servers),[
+    [{...ownServers[0],env:[]},{...ownServers[1],type:'http',headers:[]}],[],
+  ])
+})
+
 test('Antigravity forwards a parallel dispatch through the originating ACP session', mac, async t => {
   const { account, cwd, state, seen } = await setup(t)
   Object.assign(account, await adapter.detect(account))
@@ -1198,6 +1212,21 @@ test('Antigravity forwards a parallel dispatch through the originating ACP sessi
   assert.match(batches[0].callId, /^[a-f0-9]{64}$/)
   assert.match(events.find(e => e.type === 'text').value, /batch-acp/)
   assert.ok((await seen()).trim().split('\n').map(JSON.parse).some(e => e.dispatchBeforePromptDenied))
+})
+
+test('Antigravity keeps ordinary chat usable when older ACP omits HTTP MCP support', async t => {
+  const {account,cwd,state} = await setup(t)
+  Object.assign(account,{provider:'antigravity',managed:false,identity:'native:antigravity'})
+  const previous = process.env.HOME
+  process.env.HOME = account.source
+  t.after(() => { if (previous == null) delete process.env.HOME; else process.env.HOME = previous })
+  await state({listTitle:'Test',noHttpMcp:true,batchPromptResult:true,promptUpdates:[
+    {sessionUpdate:'agent_message_chunk',content:{type:'text',text:'native reply'}}]})
+  const events = [], tool = {members:[{id:'worker',name:'Worker',modes:['task']}],request:assert.fail}
+  await adapter.run({account,cwd,prompt:'hello',reviewDelegation:{...tool,crossChat:true},emit:event => events.push(event)})
+  assert.ok(events.some(e => e.type === 'text' && e.value === 'native reply'))
+  assert.ok(events.some(e => e.type === 'tool' && e.value.includes('派工工具不可用')))
+  await assert.rejects(adapter.run({account,cwd,prompt:'hello',reviewDelegation:tool,emit() {}}),/不支持群任务派发工具/)
 })
 
 test('Antigravity system default checks its current login without a new session and accepts a free account', async t => {

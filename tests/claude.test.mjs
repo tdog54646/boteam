@@ -57,17 +57,37 @@ if (args.includes('auth')) {
 }
 const write = m => console.log(JSON.stringify(m))
 const session = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id')+1]
-let model, appliedPermission, reviewServer, afterClose = []
+let model, appliedPermission, reviewServer, ownServers = {}, afterClose = []
 for await (const line of createInterface({input:process.stdin})) {
   const m = JSON.parse(line)
   if (m.type === 'control_request') {
     if (m.request.subtype === 'mcp_set_servers') {
+      if (existsSync(process.env.CLAUDE_CONFIG_DIR + '/old-mcp-set')) {
+        write({type:'control_response',response:{subtype:'error',request_id:m.request_id,error:'Unsupported control request subtype: mcp_set_servers'}})
+        continue
+      }
       reviewServer = m.request.servers.boteam
+      if (existsSync(process.env.CLAUDE_CONFIG_DIR + '/capture-bot-mcp')) {
+        ownServers = Object.fromEntries(Object.entries(m.request.servers).filter(([name])=>name!=='boteam'))
+        appendFileSync(process.env.CLAUDE_CONFIG_DIR + '/captured-bot-mcp',JSON.stringify(ownServers)+'\\n')
+      }
       write({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{added:['boteam'],errors:{}}}})
       continue
     }
     if (m.request.subtype === 'mcp_status') {
-      write({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{mcpServers:[{name:'boteam',status:'connected',tools:[{name:'delegate_to_member'}]}]}}})
+      if (existsSync(process.env.CLAUDE_CONFIG_DIR + '/old-mcp-status')) {
+        write({type:'control_response',response:{subtype:'error',request_id:m.request_id,error:'Unknown control request: mcp_status'}})
+        continue
+      }
+      if (!reviewServer) {
+        const mcpServers=['occupied',...Object.keys(ownServers)].map(name=>({name,status:'connected',tools:[]}))
+        write({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{mcpServers}}})
+        continue
+      }
+      const response = await fetch(reviewServer.url, {method:'POST',headers:{...reviewServer.headers,'Content-Type':'application/json'},
+        body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})})
+      const {tools} = (await response.json()).result
+      write({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{mcpServers:[{name:'boteam',status:'connected',tools}]}}})
       continue
     }
     if (m.request.subtype === 'generate_session_title') {
@@ -85,6 +105,12 @@ for await (const line of createInterface({input:process.stdin})) {
   } else if (m.type === 'user') {
     appendFileSync(process.env.CLAUDE_CONFIG_DIR + '/submitted', JSON.stringify({args,model,appliedPermission,text:m.message.content,override:!!process.env.ANTHROPIC_API_KEY})+'\\n')
     write({type:'system',subtype:'init',session_id:session})
+    if (m.message.content === 'exercise item bridge') {
+      const response = await fetch(reviewServer.url,{method:'POST',headers:{...reviewServer.headers,'Content-Type':'application/json'},
+        body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'bot_item',arguments:{action:'list'}}})})
+      write({type:'result',subtype:'success',is_error:false,result:(await response.json()).result.content[0].text,session_id:session})
+      continue
+    }
     if (m.message.content === 'exercise review bridge') {
       let marker = 'missing'
       if (reviewServer) {
@@ -933,6 +959,36 @@ test('Claude exposes review only for its verified task and addresses members by 
   await assert.rejects(fetch(actual.url))
 })
 
+test('Claude adds Bot-owned MCP through its verified process without replacing inherited entries',async t=>{
+  const f=await fixture(t)
+  const account={...f,...await detect(f)}
+  const events=[]
+  const scope={account,cwd:f.source,prompt:'hello',emit:event=>events.push(event),approve:()=>false}
+  await writeFile(path.join(f.source,'capture-bot-mcp'),'')
+  await run({...scope,ownServers:[{name:'notes',command:'fixture-notes',args:[]},{name:'occupied',url:'http://127.0.0.1:5280/mcp'}]})
+  await run(scope)
+  const received=(await readFile(path.join(f.source,'captured-bot-mcp'),'utf8')).trim().split('\n').map(JSON.parse)
+  assert.deepEqual(received,[{notes:{type:'stdio',command:'fixture-notes',args:[]}}])
+  assert.ok(events.some(event=>event.value?.includes?.('同名原生 MCP')))
+})
+
+test('Claude preserves normal replies with optional cross-chat dispatch on older native MCP controls', async t => {
+  const f = await fixture(t)
+  const account = { ...f, ...await detect(f) }
+  const tool = {members:[{id:'worker',name:'Worker',modes:['task']}],request:assert.fail}
+  for (const marker of ['old-mcp-set','old-mcp-status']) {
+    const file = path.join(f.source,marker)
+    await writeFile(file,'')
+    try {
+      const events = []
+      await run({account,cwd:f.source,prompt:'hello',reviewDelegation:{...tool,crossChat:true},emit:e => events.push(e),approve:() => false})
+      assert.ok(events.some(e => e.type === 'text'))
+      assert.ok(events.some(e => e.type === 'tool' && e.value.includes('派工工具不可用')))
+      await assert.rejects(run({account,cwd:f.source,prompt:'hello',reviewDelegation:tool,emit() {}}),/派发工具/)
+    } finally { await rm(file) }
+  }
+})
+
 test('Claude system default runs the configured API provider through stream-json without subscription attestation', async t => {
   const f = await fixture(t,{loggedIn:true,authMethod:'api_key'},{apiProvider:'custom',apiKeySource:'environment'})
   const old = process.env.ANTHROPIC_API_KEY
@@ -947,6 +1003,17 @@ test('Claude system default runs the configured API provider through stream-json
   assert.ok(!submission.args.includes('--safe-mode'))
   assert.ok(events.some(e => e.type === 'identity' && e.key === 'native:claude'))
   assert.ok(events.some(e => e.type === 'text'))
+})
+
+test('Claude invokes the native item tool on a Bot turn without other Bot recipients', async t => {
+  const f = await fixture(t)
+  const account = {...f,...await detect(f)}
+  const events = [], calls = []
+  await run({account, cwd:f.source, prompt:'exercise item bridge', emit:e=>events.push(e),
+    itemTool:{definition:{name:'bot_item',description:'Read items',inputSchema:{type:'object'}},
+      call(args) { calls.push(args); return 'item receipt' }}})
+  assert.deepEqual(calls,[{action:'list'}])
+  assert.ok(events.some(e=>e.type==='text' && e.value.includes('item receipt')))
 })
 
 test('Claude subscription rejection travels through its native stream with the last blocking reset',async t=>{

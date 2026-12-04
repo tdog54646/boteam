@@ -1,7 +1,7 @@
 import { ClaudeUsageStop } from './usage-limit-stop.mjs'
 import { commandActivity, fileActivity, toolCallActivity, webActivity } from './chat-activity.mjs'
 import { claudeSubagents } from './claude-subagents.mjs'
-import { claudeReviewTool, openReviewBridge, reviewToolName } from './group-review-tool.mjs'
+import { claudeReviewTool, dispatchUnavailable, openReviewBridge } from './group-review-tool.mjs'
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -590,7 +590,7 @@ async function nativeSession(
     prompt,
     attachments,
     titleRequest,
-    reviewDelegation,
+    reviewDelegation, itemTool, ownServers = [],
     extensionIds = [],
     slashCommand,
     cwd,
@@ -657,8 +657,13 @@ async function nativeSession(
     ...(systemDefault ? [] : ['--strict-mcp-config']),
     ...(operation === 'run' && resolvedCwd ? ['--add-dir', resolvedCwd] : []),
   ]
-  if (operation === 'run' && reviewDelegation)
-    args.push('--append-system-prompt', 'Use ' + claudeReviewTool + ' when the user assigns work to group members or an independent review would help. Select members by ID. Use task to delegate work to their workspace, or review to have one member inspect your current worktree. If the tool offers assignments, use a single call with that array to assign parallel tasks to different members. After the queued receipt, end this turn. BoTeam resumes this conversation when all results are ready.')
+  if (operation === 'run' && reviewDelegation) {
+    const purpose = reviewDelegation.crossChat
+      ? ' for collaboration with a listed Bot. Choose the recipient by its ID and select the available action: task for a subtask, handoff to transfer ownership of the whole task, review for a critique, or question for advice. Describe the outcome and include relevant material; the recipient works in its own chat and workspace.'
+      : ' when the user assigns work to group members or an independent review would help. Select members by ID. Use task to delegate work to their workspace, or review to have one member inspect your current worktree.'
+    args.push('--append-system-prompt', 'Use ' + claudeReviewTool + purpose +
+      ' If the tool offers assignments, use a single call with that array to assign parallel tasks to different members. After the queued receipt, end this turn. BoTeam resumes this conversation when all results are ready.')
+  }
   if (operation !== 'actions' && !extensionIds.length && !slashCommand) args.push('--disable-slash-commands')
   if (operation !== 'run') args.push('--no-session-persistence')
   else args.push(threadId ? '--resume' : '--session-id', id)
@@ -698,7 +703,7 @@ async function nativeSession(
     }
   })()
   let observeAgents, reviewBridge
-  async function control(request, failure) {
+  async function control(request, failure, optional = false) {
     const requestId = randomUUID()
     send({ type: 'control_request', request_id: requestId, request })
     for (;;) {
@@ -708,7 +713,12 @@ async function nativeSession(
         await observeAgents?.(message)
         continue
       }
-      if (message.response.subtype !== 'success') throw new Error(failure)
+      if (message.response.subtype !== 'success') {
+        const reason = message.response.error
+        if (optional && typeof reason === 'string' && reason.includes(request.subtype) &&
+            /^(?:error:\s*)?(?:unsupported|unknown|unrecognized|unimplemented) (?:(?:control )?request|subtype|method)\b/i.test(reason)) return null
+        throw new Error(failure)
+      }
       return message.response.response
     }
   }
@@ -794,13 +804,42 @@ async function nativeSession(
       if (applied.effort) detail.push('思考强度 ' + applied.effort)
       await emit({ type: 'tool', kind: 'meta', value: detail.join(' · ') })
     }
-    if (reviewDelegation) {
-      reviewBridge = await openReviewBridge(reviewDelegation, signal)
-      const failure = '当前 Claude CLI 未能连接群任务派发工具，请检查 CLI 版本。'
-      await control({ subtype: 'mcp_set_servers', servers: { boteam: reviewBridge.config } }, failure)
-      const status = await control({ subtype: 'mcp_status' }, failure)
-      if (!status?.mcpServers?.some(server => server.name === 'boteam' && server.status === 'connected' &&
-          server.tools?.some(tool => tool.name === reviewToolName))) throw new Error(failure)
+    const custom = Object.create(null)
+    if (ownServers.length) {
+      // Read the effective catalog before adding per-process servers. A Bot override
+      // must not replace the owner's existing project or account configuration.
+      const existing = await control({subtype:'mcp_status'},'当前 Claude CLI 无法读取已有 MCP 服务器。',true)
+      if (!Array.isArray(existing?.mcpServers)) {
+        await emit({type:'tool',kind:'meta',value:'未能核对原生 MCP 配置，此 Bot 的额外工具未加载。'})
+      } else {
+        const occupied = new Set(existing.mcpServers.map(server=>server.name))
+        for (const {name,...entry} of ownServers) {
+          if (occupied.has(name))
+            await emit({type:'tool',kind:'meta',value:'已有同名原生 MCP 服务器，跳过 Bot 工具 ' + name})
+          else custom[name] = {type:entry.url ? 'http' : 'stdio',...entry}
+        }
+      }
+    }
+    if (reviewDelegation || itemTool)
+      reviewBridge = await openReviewBridge({...reviewDelegation,itemTool}, signal)
+    if (reviewBridge || Object.keys(custom).length) {
+      const failure = reviewDelegation ? '当前 Claude CLI 未能连接群任务派发工具，请检查 CLI 版本。' : '当前 Claude CLI 未能连接 Bot 事项工具。'
+      const optional = !reviewDelegation || reviewDelegation.crossChat === true
+      const servers = {...custom,...(reviewBridge && {boteam:reviewBridge.config})}
+      const registration = await control({ subtype: 'mcp_set_servers', servers }, failure, optional)
+      if (optional && registration?.errors?.boteam) throw new Error(failure)
+      const status = optional && registration === null ? null : await control({ subtype:'mcp_status' }, failure, optional)
+      for (const name of Object.keys(custom)) {
+        if (registration?.errors?.[name] || !status?.mcpServers?.some(server=>server.name===name && server.status==='connected'))
+          await emit({type:'tool',kind:'meta',value:'Claude 未确认连接 Bot 的 MCP 工具 ' + name})
+      }
+      const server = status?.mcpServers?.find(server => server.name==='boteam')
+      if (reviewBridge && (server?.status!=='connected' || !reviewBridge.toolNames.every(name => server.tools?.some(tool => tool.name === name)))) {
+        if (!optional || server && server.status!=='connected') throw new Error(failure)
+        reviewBridge.close()
+        reviewBridge = undefined
+        prompt = await dispatchUnavailable(prompt, emit, Boolean(reviewDelegation), Boolean(itemTool))
+      } else if (itemTool?.instructions) prompt = itemTool.instructions + '\n\n' + prompt
     }
     clearTimeout(timer)
     const images = (await inlineImages(attachments)).map(({ data, mimeType }) => ({
@@ -901,8 +940,8 @@ async function nativeSession(
         const label = toolName(req.tool_name)
         let ok = false
         if (req.subtype === 'can_use_tool') {
-          if (reviewBridge && req.tool_name === claudeReviewTool) {
-            // The host enforces group membership, supported modes and dispatch permissions.
+          if (reviewBridge?.toolNames.some(name => req.tool_name === 'mcp__boteam__' + name)) {
+            // Host-bound actions are scoped to this Bot and chat.
             // A provider subagent cannot act as the root group member.
             ok = !req.agent_id && !message.parent_tool_use_id
           } else if (

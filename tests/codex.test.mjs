@@ -7,7 +7,7 @@ import path from 'node:path'
 import * as codex from '../desktop/adapters/codex.mjs'
 import { detect, login, options, prepare, run } from '../desktop/adapters/codex.mjs'
 import { locate } from '../desktop/native.mjs'
-import { nativeError } from '../desktop/adapters/codex-rpc.mjs'
+import { CodexRpc, nativeError } from '../desktop/adapters/codex-rpc.mjs'
 
 test('system Codex switches from the signed bundle to the newly installed CLI while managed discovery keeps the bundle', async (t) => {
   const desktop = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
@@ -48,8 +48,10 @@ const out = (o) => process.stdout.write(JSON.stringify(o)+'\\n');
 const notify = (method,params) => out({method,params});
 let account, threadId, delegationServer, turnId = 'turn-1';
 async function delegate(meta) {
+ const params = scenario.items ? {name:'bot_item',arguments:{action:'list'}}
+   : {name:'delegate_to_member',arguments:{botId:'worker',task:'inspect fixtures',mode:'task'}};
  const response=await fetch(delegationServer.url,{method:'POST',headers:{'Content-Type':'application/json',...delegationServer.http_headers},
-   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'delegate_to_member',arguments:{botId:'worker',task:'inspect fixtures',mode:'task'},_meta:meta}})});
+   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{...params,_meta:meta}})});
  return (await response.json()).result;
 }
 const optFile = require('node:path').join(__dirname, 'scenario.json');
@@ -152,6 +154,8 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
  }
  if(method==='thread/start'||method==='thread/resume'){
    delegationServer=p.config?.['mcp_servers.boteam'];
+   if(scenario.oldMcpConfig && delegationServer)
+     return out({id,error:{code:-32602,message:'Unknown setting mcp_servers.boteam'}});
    if(scenario.delegate && !delegationServer) return out({id,error:{code:-32602,message:'missing delegation server'}});
    if(scenario.delegate && (delegationServer.tools?.delegate_to_member?.approval_mode!=='approve' ||
        delegationServer.default_tools_approval_mode || Object.keys(delegationServer.tools).length!==1))
@@ -199,8 +203,17 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
      return reply({thread:{...read(child),forkedFromId:scenario.wrongForkParent?'other':parent.id},model:p.model,modelProvider:p.modelProvider,reasoningEffort:p.config?.model_reasoning_effort,approvalPolicy:'never',sandbox:{type:'readOnly'}});
    }catch{return out({id,error:{code:-32600,message:'no rollout found'}})}
  }
+ if(method==='mcpServerStatus/list' && scenario.toolDiscoveryDelay)await new Promise(resolve=>setTimeout(resolve,scenario.toolDiscoveryDelay));
+ if(method==='mcpServerStatus/list' && scenario.items){
+   const names = delegationServer?.enabled_tools || [];
+   return reply({data:[{name:'boteam',tools:Object.fromEntries(names.map(name=>[name,{name}]))}]});
+ }
  if(method==='mcpServerStatus/list' && scenario.delegate)
    return reply({data:scenario.missingDelegate ? [] : [{name:'boteam',tools:{delegate_to_member:{name:'delegate_to_member'}}}]});
+ if(method==='mcpServerStatus/list' && scenario.oldMcp)
+   return out({id,error:{ code:-32601,message:'Unknown method' }});
+ if(method==='mcpServerStatus/list' && scenario.badMcpAuth)
+   return out({id,error:{ code:401,message:'Authentication expired' }});
  if(method==='mcpServerStatus/list')return reply({data:[{name:'notes',tools:{search:{description:'secret data'}},toolsError:null,runtimeStatus:'connected',httpOrigin:'sensitive url',authStatus:'oAuth'}],nextCursor:null});
  if(method==='thread/compact/start') {
    reply({});
@@ -236,12 +249,12 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
      out({id:'external-refresh',method:'account/chatgptAuthTokens/refresh',params:{}});return reply({turn:{id:turnId}});
    }
    reply({turn:{id:turnId}});
-   if(scenario.delegate){
+   if(scenario.delegate || scenario.items){
      const invalid = await delegate({threadId:'another-thread',turnId});
      const stale = await delegate({threadId,'x-codex-turn-metadata':{turn_id:'previous-turn'}});
      const missing = await delegate({threadId});
      const accepted = await delegate({threadId,'x-codex-turn-metadata':{turn_id:turnId}});
-     if(!invalid?.isError || !stale?.isError || !missing?.isError || accepted?.isError || !accepted?.content?.[0]?.text.includes('queued')) {
+     if(!invalid?.isError || !stale?.isError || !missing?.isError || accepted?.isError || !accepted?.content?.[0]?.text.includes(scenario.items?'listed':'queued')) {
        notify('turn/completed',{threadId,turn:{id:turnId,status:'failed',items:[]}});return;
      }
      notify('turn/completed',{threadId,turn:{id:turnId,status:'completed',items:[]}});return;
@@ -1078,6 +1091,20 @@ test('Codex exposes a scoped member tool in a new or resumed thread and rejects 
   assert.equal(dispatches.length,2)
 })
 
+test('Codex preserves ordinary replies when cross-chat delegation status or tool exposure is unavailable', async t => {
+  const { f, task, events } = await composerFixture(t)
+  const scope = {...task,reviewDelegation:{crossChat:true,members:[{id:'worker',name:'Worker',modes:['task']}],request:assert.fail}}
+  for (const options of [{oldMcp:true}, {oldMcpConfig:true}, {}]) {
+    events.length = 0
+    await f.scenario(options)
+    await run(scope)
+    assert.ok(events.some(e => e.type === 'text'))
+    assert.ok(events.some(e => e.type === 'tool' && e.value.includes('派工工具不可用')))
+  }
+  await f.scenario({badMcpAuth:true})
+  await assert.rejects(run(scope), error => error.authExpired === true)
+})
+
 test('Codex system default uses its own provider, credentials, persistent thread and login status', async t => {
   const f = await fixture(t)
   const old = process.env.OPENAI_API_KEY
@@ -1188,6 +1215,42 @@ test('Codex restores the bound archived chat before checking its goal and submit
   await archived(f.source)
   await assert.rejects(run(task),/工作目录/)
   assert.ok(!(await calls()).some(r => ['thread/unarchive','turn/start'].includes(r.method)))
+})
+
+test('Codex waits for cold tool discovery and checks the caller on its native MCP turn', async t => {
+  const {f,task} = await composerFixture(t)
+  await f.scenario({items:true,toolDiscoveryDelay:11_000})
+  const calls = []
+  await run({...task, signal:AbortSignal.timeout(60_000), itemTool:{definition:{name:'bot_item',description:'Read items',inputSchema:{type:'object'}},
+    call(args) { calls.push(args); return 'listed' }}})
+  assert.deepEqual(calls,[{action:'list'}])
+})
+
+test('a late MCP inventory permits one ordinary reply but cannot start a required delegation', async t=>{
+  const {f,task,events,audit}=await composerFixture(t)
+  await f.scenario({audit:true,toolDiscoveryDelay:80})
+  const request=CodexRpc.prototype.request
+  t.mock.method(CodexRpc.prototype,'request',function(method,params,timeout){
+    return request.call(this,method,params,method==='mcpServerStatus/list'?10:timeout)
+  })
+  const reviewDelegation={members:[{id:'worker',name:'Worker',modes:['task']}],request:assert.fail}
+  await run({...task,reviewDelegation:{...reviewDelegation,crossChat:true}})
+  assert.ok(events.some(e=>e.type==='text'))
+  assert.ok(events.some(e=>e.type==='tool' && e.value.includes('派工工具不可用')))
+  await assert.rejects(run({...task,reviewDelegation}),error=>error.code==='CODEX_RPC_TIMEOUT')
+  assert.equal((await audit()).filter(call=>call.method==='turn/start').length,1)
+})
+
+test('Codex scopes Bot-owned MCP to the current thread and preserves inherited servers',async t=>{
+  const {f,task,events,audit}=await composerFixture(t)
+  await f.scenario({audit:true,nativePolicy:{mcp_servers:{occupied:{command:'existing'}}}})
+  const ownServers=[{name:'notes',command:'fixture-notes',args:['spaces preserved']},{name:'occupied',url:'http://127.0.0.1:5280/mcp'}]
+  await run({...task,ownServers})
+  await run(task)
+  const configs=(await audit()).filter(record=>record.method==='thread/start').map(record=>record.p.config || {})
+  assert.deepEqual(configs.map(cfg=>cfg['mcp_servers.notes']),[{command:'fixture-notes',args:['spaces preserved']},undefined])
+  assert.ok(configs.every(cfg=>!cfg['mcp_servers.occupied']))
+  assert.ok(events.some(event=>event.value?.includes?.('同名原生 MCP')))
 })
 
 test('Codex attributes a final usage stop to its root turn and account rate-limit windows',async t=>{

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { isSystemAccount, nativeLoginMessage, authExpiredError } from '../auth-errors.mjs'
 import { nativeEnv, redact } from '../native.mjs'
 import { CodexRpc, nativeError } from './codex-rpc.mjs'
-import { openReviewBridge, reviewToolName } from './group-review-tool.mjs'
+import { dispatchUnavailable, openReviewBridge } from './group-review-tool.mjs'
 
 import {
   allowsAutoReview, checkedGoal, extensionCatalog, goalFields, hasPlanMode,
@@ -841,17 +841,24 @@ async function openThread(rpc, hints, scope, { ephemeral = false, fork, delegati
   const readOnly = permission === 'read-only' || permission === 'ask' || hints.nativePolicy?.sandbox === 'read-only'
   const automatic = permission === 'auto-review'
   const config = { ...hints.workspaceSandbox }
+  if (scope.ownServers?.length && !readOnly) {
+    const {config:inherited} = await rpc.request('config/read',{cwd,includeLayers:false})
+    for (const {name,...entry} of scope.ownServers) {
+      if (Object.hasOwn(inherited.mcp_servers || {},name)) {
+        await scope.emit({type:'tool',kind:'meta',value:'已有同名原生 MCP 服务器，跳过 Bot 工具 ' + name})
+      } else config['mcp_servers.' + name] = entry
+    }
+  }
   if (effort) config.model_reasoning_effort = effort
   if (delegation) {
     // Send the short-lived endpoint and bearer through stdio for this thread only.
     config['mcp_servers.boteam'] = {
       url: delegation.url,
       http_headers: delegation.headers,
-      enabled_tools: [reviewToolName],
-      // The bridge validates this dispatch against the group and caller. The
-      // receiving Bot's file, command and other tool approvals remain native.
-      tools: { [reviewToolName]: { approval_mode: 'approve' } },
-      required: true,
+      enabled_tools: delegation.toolNames,
+      // Only per-turn tools with host-verified scope get this approval.
+      tools: Object.fromEntries(delegation.toolNames.map(name => [name,{approval_mode:'approve'}])),
+      required: !delegation.optional,
     }
   }
   const options = {
@@ -1050,18 +1057,32 @@ export async function run(scope) {
   try {
     return await withTaskSession(scope, async (rpc, hints, verified, home) => {
       await scope.emit({ type: 'identity', value: verified.email, key: verified.identity })
-      if (scope.reviewDelegation && !trackGoal && !scope.slashCommand) {
+      const optional = !scope.reviewDelegation || scope.reviewDelegation.crossChat === true
+      if ((scope.reviewDelegation || scope.itemTool) && !trackGoal && !scope.slashCommand) {
         bridge = await openReviewBridge({
-          ...scope.reviewDelegation,
+          ...scope.reviewDelegation, itemTool:scope.itemTool,
           // Codex supplies the native thread ID on MCP calls, including calls made
           // by its own subagents. Only the originating Bot's active turn can send.
           verifyCaller: meta => Boolean(bridgeTurn && meta?.threadId === bridgeThread &&
             (meta['x-codex-turn-metadata']?.turn_id ?? meta.turnId) === bridgeTurn),
         }, scope.signal)
       }
+      let dispatchMissing = false
+      const openWithDelegation = async (target, options = {}) => {
+        const delegation = bridge && { ...bridge.config, toolNames:bridge.toolNames, optional }
+        try {
+          return await openThread(rpc, hints, target, { ...options, delegation })
+        } catch (error) {
+          if (!optional || !bridge || !error.mcpConfigUnsupported || error.authExpired) throw error
+          bridge.close()
+          bridge = undefined
+          dispatchMissing = true
+          return openThread(rpc, hints, target, options)
+        }
+      }
       const openCurrent = async () => {
         if (threadId) await parkActiveGoal(rpc, threadId)
-        return openThread(rpc, hints, scope, { delegation: bridge?.config })
+        return openWithDelegation(scope)
       }
       const opened = await openCurrent().catch(async error => {
         if (!threadId || error.unavailableThreadId !== threadId) throw error
@@ -1074,8 +1095,8 @@ export async function run(scope) {
         // native history through a verified fork, leaving the other writer alone.
         let child
         try {
-          child = await openThread(rpc, hints, { ...scope, threadId:null }, {
-            fork:{ parentId:threadId }, delegation:bridge?.config,
+          child = await openWithDelegation({ ...scope, threadId:null }, {
+            fork:{ parentId:threadId },
           })
         } catch (forkError) {
           if (forkError.rpcCode === -32601)
@@ -1095,8 +1116,16 @@ export async function run(scope) {
       const session = opened.thread.id
       if (bridge) {
         bridgeThread = session
-        await confirmDelegationTool(rpc, session)
+        const ready = await confirmBotTools(rpc, session, optional, bridge.toolNames)
+        if (!ready) {
+          bridge.close()
+          bridge = undefined
+          dispatchMissing = true
+        }
       }
+      let runScope = scope
+      if (dispatchMissing) runScope = {...scope,prompt:await dispatchUnavailable(scope.prompt,scope.emit,Boolean(scope.reviewDelegation),Boolean(scope.itemTool),Boolean(scope.itemTool?.companions?.length))}
+      else if (scope.itemTool?.instructions) runScope = {...scope,prompt:scope.itemTool.instructions + '\n\n' + scope.prompt}
       if (scope.slashCommand === 'compact') {
         await scope.emit({ type: 'session', value: session })
         return compactThread(rpc, scope, opened)
@@ -1130,7 +1159,7 @@ export async function run(scope) {
       }
       await scope.emit({ type: 'session', value: session })
       if (scope.titleRequest?.() && opened.thread.name) await scope.emit({ type: 'title', value: opened.thread.name })
-      await runTurns(rpc, scope, opened, {
+      await runTurns(rpc, runScope, opened, {
         trackGoal,
         fields,
         extraInput,
@@ -1159,19 +1188,29 @@ export async function run(scope) {
   }
 }
 
-async function confirmDelegationTool(rpc, threadId) {
+async function confirmBotTools(rpc, threadId, optional, names) {
   const cursors = new Set()
   let cursor
   do {
     const page = await rpc.request('mcpServerStatus/list', {
       threadId, detail: 'toolsAndAuthOnly', limit: 100, ...(cursor && { cursor }),
-    }, 10000)
-    if (page?.data?.some(server => server.name === 'boteam' && !server.toolsError &&
-      Object.hasOwn(server.tools || {}, reviewToolName))) return
+    // A cold CLI may still be discovering other MCP servers after opening the thread.
+    // Keep the RPC connection alive on timeout so an optional bridge can be closed
+    // without discarding an ordinary chat or submitting a second turn.
+    }, 45_000).catch(error => {
+      if (optional && !error.authExpired && (error.rpcCode === -32601 || error.code === 'CODEX_RPC_TIMEOUT')) return null
+      throw error
+    })
+    if (!page && optional) return false
+    const server = page?.data?.find(server => server.name==='boteam')
+    if (optional && (server?.toolsError || ['failed','authenticationRequired','cancelled'].includes(server?.runtimeStatus)))
+      throw new Error(names.includes('delegate_to_member') ? 'Codex 原生会话未连接 Bot 派工工具。' : 'Codex 原生会话未连接 Bot 事项工具。')
+    if (!server?.toolsError && names.every(name => Object.hasOwn(server?.tools || {},name))) return true
     cursor = page?.nextCursor
     if (cursors.has(cursor)) break
     cursors.add(cursor)
   } while (cursor)
+  if (optional) return false
   throw new Error('Codex 原生会话未连接群成员委派工具。')
 }
 
