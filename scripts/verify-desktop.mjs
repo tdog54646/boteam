@@ -1,5 +1,6 @@
 // An isolated desktop acceptance run. Model turns require the explicit --live-codex switch.
 // Use --account-rail to exercise cached quota readings without starting account discovery.
+// Use --channel-pairing to exercise desktop approvals with offline IM and agent transports.
 import { expect } from '@playwright/test'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 import { mkdtemp, rm, realpath } from 'node:fs/promises'
@@ -131,6 +132,106 @@ async function verifyChannelPermissions(page) {
     await pending.evaluate(fixture => fixture.restore())
     await pending.dispose()
   }
+}
+
+async function verifyChannelPairing() {
+  // The same profile shape as the reported issue. No real account, IM credential or CLI is used.
+  await seedChannelHistory()
+  const env = Object.fromEntries(['LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','TMPDIR','SystemRoot']
+    .filter(key => process.env[key]).map(key => [key, process.env[key]]))
+  const page = await launch({ ...env, HOME:userData, USERPROFILE:userData, PATH:'/usr/bin:/bin' })
+  const fixture = await app.evaluateHandle(({ app }) => {
+    const load = process.getBuiltinModule('node:module').createRequire(app.getAppPath() + '/package.json')
+    const { Workspace } = load('./desktop/workspace.mjs')
+    const snapshot = Workspace.prototype.snapshot
+    let ws
+    Workspace.prototype.snapshot = function () {
+      ws = this
+      Workspace.prototype.snapshot = snapshot
+      return snapshot.call(this)
+    }
+    const contexts = new Map(), replies = []
+    return {
+      install() {
+        ws.channels.safeStorage = { isEncryptionAvailable:() => true, decryptString:bytes => bytes.toString() }
+        ws.adapters.codex = { permissionModes:['default', 'full'], options:async () => ({models:[]}), run:async ({account, emit}) => {
+          emit({type:'identity', key:account.identity, value:'Local fixture'})
+          emit({type:'text', value:'Fixture Bot reply'})
+        } }
+        ws.showNotification = null
+        ws.db.run("UPDATE accounts SET info=json_set(info,'$.status','ready') WHERE id='codex'")
+        ws.botProfiles.configure({id:'codex',access:{mode:'owner',members:[]},connectors:[]})
+        ws.db.run("INSERT INTO channels VALUES('wechat','codex',1,?,'fixture-wechat')", Buffer.from('{}'))
+        ws.db.run("UPDATE channel_permissions SET mode='full' WHERE channel='wechat'")
+        ws.db.run("UPDATE channels SET botId='', enabled=1, credentials=? WHERE id='telegram'", Buffer.from('{}'))
+        for (const id of ['wechat','telegram']) {
+          ws.channels.connectors = {...ws.channels.connectors, [id]:async ctx => {
+            contexts.set(id,ctx)
+            ctx.ready(id+'-fixture')
+            await new Promise(resolve => ctx.signal.addEventListener('abort',resolve,{once:true}))
+          }}
+          ws.channels.start(id)
+        }
+        ws.db.run("INSERT INTO channel_access VALUES(?, 'telegram', ?, ?, ?, ?)",
+          'before-bot', ws.channels.sessions.get('telegram').identity, 'old-peer', 'old-peer', 'Telegram 验收用户')
+        ws.notify()
+      },
+      receive(id, sender = 'fixture-sender', channel = 'wechat') {
+        return contexts.get(channel).receive({id, room:sender, sender, name:channel === 'wechat' ? '微信验收用户' : 'Telegram 验收用户',
+          text:'Hello', reply:async text => { replies.push(text) }})
+      },
+      replies:() => replies.slice(),
+    }
+  })
+  try {
+    const snapshot = () => page.evaluate(() => window.boteam.invoke('snapshot'))
+    await snapshot()
+    await fixture.evaluate(f => f.install())
+    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'频道',exact:true}).click()
+    const config = id => page.locator('[data-channel="'+id+'"]')
+    await expect(config('wechat')).toContainText('Bot 连接器已关闭')
+    await expect(config('telegram')).toContainText('未绑定可用 Bot')
+    await config('wechat').getByRole('button').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('combobox',{name:'操作权限'})).toHaveValue('full')
+    await expect(dialog.getByRole('combobox',{name:'私信策略'})).toHaveValue('pairing')
+    await fixture.evaluate(f => f.receive('request'))
+    const approve = dialog.getByRole('button',{name:'批准并启用',exact:true})
+    await expect(approve).toBeVisible()
+    const state = await snapshot(), channel = state.channels.find(c => c.id === 'wechat')
+    expect(channel.chats).toHaveLength(0)
+    expect(await fixture.evaluate(f => f.replies())).toEqual([expect.stringContaining(channel.pending[0].code)])
+    await approve.click()
+    await expect(approve).toHaveCount(0)
+    const consent = (await snapshot()).bots.find(bot => bot.id === 'codex')
+    expect(consent.access).toEqual({mode:'allowlist', members:[{channel:'wechat', sender:'fixture-sender'}]})
+    expect(consent.connectors).toEqual(['wechat'])
+    await fixture.evaluate(f => f.receive('followup'))
+    expect(await fixture.evaluate(f => f.replies())).toEqual([expect.stringContaining(channel.pending[0].code), 'Fixture Bot reply'])
+    expect((await snapshot()).channels.find(c => c.id === 'wechat').chats).toHaveLength(1)
+    await fixture.evaluate(f => f.receive('another-request','another-sender'))
+    const another = (await snapshot()).channels.find(c => c.id === 'wechat')
+    expect(another.pending.map(req => req.sender)).toEqual(['another-sender'])
+    expect(another.chats).toHaveLength(1)
+    expect((await fixture.evaluate(f => f.replies())).at(-1)).toContain(another.pending[0].code)
+    await dialog.getByRole('button',{name:'关闭',exact:true}).click()
+    await config('telegram').getByRole('button').click()
+    const bot = dialog.getByRole('combobox',{name:'接收消息的 Bot'})
+    await expect(bot).toHaveValue('')
+    await bot.selectOption('codex')
+    await expect.poll(async () => (await snapshot()).bots.find(b => b.id === 'codex').connectors).toContain('telegram')
+    expect((await snapshot()).channels.find(c=>c.id==='telegram').botId).toBe('codex')
+    const existingMember = dialog.locator('.setup-access-row').filter({hasText:'Telegram 验收用户'})
+    await expect(existingMember).toBeVisible()
+    const before = await fixture.evaluate(f => f.replies())
+    await fixture.evaluate(f => f.receive('before-consent','old-peer','telegram'))
+    expect(await fixture.evaluate(f => f.replies())).toEqual(before)
+    await existingMember.getByRole('button',{name:'授权此人',exact:true}).click()
+    await expect.poll(async () => (await snapshot()).bots.find(b => b.id === 'codex').access.members)
+      .toContainEqual({channel:'telegram', sender:'old-peer'})
+    await fixture.evaluate(f => f.receive('after-consent','old-peer','telegram'))
+    expect(await fixture.evaluate(f => f.replies())).toEqual([...before,'Fixture Bot reply'])
+  } finally { await fixture.dispose() }
 }
 
 async function verifyChannelPermissionChoices(page, pending) {
@@ -886,7 +987,10 @@ async function verifyDesktop() {
 }
 
 try {
-  if (process.argv.includes('--account-rail')) {
+  if (process.argv.includes('--channel-pairing')) {
+    await verifyChannelPairing()
+    console.log('Passed WeChat pairing, single-sender approval and replies, and Telegram routing for a previously paired sender in the isolated desktop app.')
+  } else if (process.argv.includes('--account-rail')) {
     await seedChannelHistory()
     const page = await launch()
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '设置', exact: true }).click()

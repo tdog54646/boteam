@@ -181,6 +181,101 @@ test('configuring a new connector from a Bot binds and grants it only to the sel
   assert.equal(stored().access.mode,'owner')
 })
 
+test('each channel can pair a sender with a restricted Bot without granting other senders or replaying requests', async t => {
+  const f = await workspace(t), w = f.ws, botId = f.bots.codex
+  for (const platform of platforms) {
+    const id = platform.id
+    const access = {mode:'owner',members:[]}
+    await w.handle('botConfigure', {id:botId,connectors:[],access})
+    if (platform.qr) await w.handle('channelBeginSetup', {id,setupId:'setup',initialBotId:botId})
+    else await w.handle('channelSave', {id,botId,fields:{token:'123:token',secret:'secret',id:'app',region:'lark'}})
+    // Reproduce an existing assignment with access disabled, including the no-op reconnect path.
+    await w.handle('botConfigure', {id:botId,connectors:[]})
+    await w.handle('channelSave', {id,fields:{}})
+    const config = () => w.channels.snapshot().find(c => c.id === id)
+    const profile = () => w.botProfiles.config(w.botProfiles.row(botId))
+    assert.deepEqual(profile().connectors,[])
+    const replies = [], tasksBefore = w.snapshot().tasks.length
+    const incoming = (event,sender) => f.contexts.get(id).receive({id:event,room:sender,sender,text:'hello',reply:async msg => replies.push(msg)})
+    await incoming('request','friend')
+    await incoming('request-2','stranger')
+    const [friend, stranger] = config().pending
+    assert.equal(friend.sender,'friend')
+    assert.equal(stranger.sender,'stranger')
+    assert.ok(replies.every(r => r.includes('配对码')))
+    assert.equal(w.snapshot().tasks.length,tasksBefore)
+    const approval = {id,requestId:friend.id,grantBotId:botId,expectedAccessMode:'owner',grantConnector:true,
+      expectedRevision:config().permissionRevision}
+    await assert.rejects(w.handle('channelPair', {...approval, expectedRevision:'old'}))
+    await assert.rejects(w.handle('channelPair', {...approval, grantBotId:f.bots.claude}))
+    assert.deepEqual(config().allowed,[])
+    assert.deepEqual(profile().access,access)
+    await w.handle('channelPair', approval)
+    assert.deepEqual(profile().connectors,[id])
+    assert.deepEqual(profile().access,{mode:'allowlist',members:[{channel:id,sender:'friend'}]})
+    await incoming('request','friend')
+    await incoming('still-unapproved','stranger')
+    assert.equal(w.snapshot().tasks.length,tasksBefore)
+    await incoming('accepted','friend')
+    assert.equal(replies.at(-1),'codex/hello')
+    const add = {...approval,requestId:stranger.id,expectedAccessMode:'allowlist',grantConnector:false}
+    await w.handle('channelPair',add)
+    assert.deepEqual(profile().access.members,[{channel:id,sender:'friend'},{channel:id,sender:'stranger'}])
+    await incoming('also-accepted','stranger')
+    assert.equal(w.snapshot().tasks.length,tasksBefore+2)
+  }
+})
+
+test('pairing never enables dormant access or grants a different binding; failed code delivery can be retried', async t => {
+  const f = await workspace(t), w = f.ws, id = 'wechat', botId = f.bots.codex
+  const oldMembers = [{channel:id,sender:'someone'}]
+  await w.handle('channelBeginSetup',{id,setupId:'setup',initialBotId:botId})
+  await w.handle('botConfigure',{id:botId,connectors:[],access:{mode:'owner',members:oldMembers}})
+  const send = (event,reply) => f.contexts.get(id).receive({id:event,room:'dm',sender:'friend',text:'hello',reply})
+  const cfg = () => w.channels.snapshot().find(c => c.id===id)
+  await send('first', async () => {throw new Error('unavailable')})
+  let code = ''
+  await send('retry', async text => {code=text})
+  const req = cfg().pending[0]
+  assert.ok(code.includes(req.code))
+  const params = {id,requestId:req.id,grantBotId:botId,grantConnector:true,expectedAccessMode:'owner',expectedRevision:cfg().permissionRevision}
+  await assert.rejects(w.handle('channelPair',params))
+  assert.deepEqual(cfg().allowed,[])
+  await w.handle('botConfigure',{id:botId,access:{mode:'allowlist',members:oldMembers}})
+  await assert.rejects(w.handle('channelPair',{...params,expectedAccessMode:'allowlist'}))
+  await w.handle('channelSetBot',{id,botId:f.bots.claude})
+  await assert.rejects(w.handle('channelPair',params))
+  assert.deepEqual(cfg().allowed,[])
+  assert.deepEqual(w.botProfiles.config(w.botProfiles.row(botId)).connectors,[])
+  assert.equal(w.snapshot().tasks.length,0)
+})
+
+test('a replacement Bot can grant existing channel senders without changing their channel policy', async t => {
+  const f = await workspace(t), w = f.ws, id = 'telegram', botId = f.bots.codex, replies = []
+  const cfg = () => w.channels.snapshot().find(c => c.id === id)
+  await w.handle('channelSave',{id,fields:{token:'123:test'}})
+  const receive = (event,sender) => f.contexts.get(id).receive({id:event,sender,room:sender,text:'hello',reply:async text => replies.push(text)})
+  await receive('request','paired')
+  await w.handle('channelPair',{id,requestId:cfg().pending[0].id,expectedBotId:'',expectedRevision:cfg().permissionRevision})
+  await w.handle('channelSetAccess',{id,access:{...cfg().access,allowFrom:['listed']}})
+  await w.handle('botConfigure',{id:botId,connectors:[],access:{mode:'owner',members:[]}})
+  await w.handle('channelSetBot',{id,botId})
+  const params = {id,grantBotId:botId,expectedRevision:cfg().permissionRevision,expectedAccessMode:'owner'}
+  const original = cfg(), grantId = original.allowed[0].id
+  await assert.rejects(w.handle('channelGrantSender',{...params,sender:'stranger',grantId}))
+  await assert.rejects(w.handle('channelGrantSender',{...params,sender:'stranger'}))
+  await w.handle('channelGrantSender',{...params,sender:'paired',grantId})
+  await w.handle('channelGrantSender',{...params,sender:'listed',expectedAccessMode:'allowlist'})
+  await receive('paired-message','paired')
+  await receive('listed-message','listed')
+  assert.deepEqual(replies.slice(1),['codex/hello','codex/hello'])
+  assert.deepEqual(cfg().allowed,original.allowed)
+  assert.deepEqual(cfg().access,original.access)
+  await w.handle('channelPair',{id,requestId:grantId,revoke:true})
+  await assert.rejects(w.handle('channelGrantSender',{...params,sender:'paired',grantId,expectedAccessMode:'allowlist'}))
+  assert.equal(w.snapshot().tasks.length,2)
+})
+
 test('archived channel chats stay archived, restarting preserves grants, revocation and credential changes cut off delivery', async t => {
   const f = await workspace(t)
   const id = 'telegram', botId = f.bots.claude, token = '000:fake'

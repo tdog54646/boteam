@@ -20,3 +20,13 @@ export function statusLabel(status, t) {
   }[status] || ["未配置", "Not configured"];
   return t(...label);
 }
+
+export function channelBotRestriction(channel, bot, t) {
+  if (!bot || bot.archived) return t("未绑定可用 Bot", "No available bot assigned");
+  if (bot.paused) return t("Bot 已暂停", "Bot paused");
+  if (!bot.connectors?.includes(channel.id)) return t("Bot 连接器已关闭", "Bot connector off");
+  if (bot.access?.mode === "owner") return t("Bot 仅限本人提问", "Owner-only bot");
+  if (bot.access?.mode === "allowlist" && !bot.access.members.some(member => member.channel === channel.id))
+    return t("尚未授权频道成员", "No channel members authorized");
+  return "";
+}

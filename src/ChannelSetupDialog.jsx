@@ -1,7 +1,7 @@
 import { availableBots } from "./agentAvailability";
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { RotateCw, X } from "lucide-react";
-import { PlatformIcon, statusLabel } from "./ChannelPlatform";
+import { channelBotRestriction, PlatformIcon, statusLabel } from "./ChannelPlatform";
 import { ChannelAccessSettings } from "./ChannelAccessSettings";
 import { permissionInfo, permissionLabel } from "./ComposerActionMenu";
 import { permissionCapability, permissionModesForCatalog } from "../desktop/permission-modes.mjs";
@@ -248,7 +248,7 @@ function ChannelPermission({ config, state, bot, catalog, action, busy, switchin
   </div>;
 }
 
-function ConfiguredChannel({ platform, config, state, invoke, action, busy, catalog, onManageBots, onClose, edit }) {
+function ConfiguredChannel({ platform, config, state, invoke, refreshSnapshot, action, busy, catalog, onManageBots, onBotAccess, onClose, edit }) {
   const t = useLanguage();
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [pendingBot, setPendingBot] = useState(null);
@@ -257,11 +257,11 @@ function ConfiguredChannel({ platform, config, state, invoke, action, busy, cata
   const unavailable = previousBot && !bots.some(bot => bot.id === previousBot.id);
   const activeBot = bots.find(bot => bot.id === (pendingBot ?? config.botId));
   const switching = pendingBot !== null && pendingBot !== config.botId;
-  async function changeBot(event) {
-    const botId = event.target.value;
+  const restriction = previousBot && channelBotRestriction(config,previousBot,t);
+  async function assignBot(botId) {
     setPendingBot(botId);
     try {
-      await action("channelSetBot", { botId, expectedBotId: config.botId, expectedRevision: config.permissionRevision });
+      await action("channelSetBot", { botId, grantConnector:!!botId, expectedBotId: config.botId, expectedRevision: config.permissionRevision });
     } finally { setPendingBot(null); }
   }
   const qrNeeded = platform.qr && config.enabled && ["pairing","pin","scanned","expired"].includes(config.status);
@@ -276,16 +276,24 @@ function ConfiguredChannel({ platform, config, state, invoke, action, busy, cata
     </div>
     <section className="channel-binding-section">
       <label className="setup-field"><span>{t("接收消息的 Bot", "Bot for incoming messages")}</span>
-        <select value={pendingBot ?? config.botId ?? ""} disabled={busy} onChange={changeBot}>
+        <select value={pendingBot ?? config.botId ?? ""} disabled={busy} onChange={e => assignBot(e.target.value)}>
           <option value="">{t("未绑定 Bot", "No bot assigned")}</option>
           {unavailable && <option value={previousBot.id} disabled>{previousBot.name} · {t("不可用", "Unavailable")}</option>}
           {bots.map(bot => <option key={bot.id} value={bot.id}>{bot.name} · {providerName(state.accounts.find(a => a.id === bot.accountId)?.provider)}</option>)}
         </select></label>
       {unavailable && <p className="info-line">{t("请选择已启用且支持聊天的智能体接收频道消息。", "Choose an enabled chat agent to receive channel messages.")}</p>}
+      {!switching && previousBot && <div className="channel-bot-access">
+        {restriction && <span>{restriction}</span>}
+        {activeBot && !activeBot.connectors?.includes(config.id) && <button type="button" className="channel-guide-link" disabled={busy}
+          onClick={() => assignBot(activeBot.id)}>{t("启用此连接器", "Enable this connector")}</button>}
+        {!previousBot.archived && previousBot.access?.mode !== "channel" && <button type="button" className="channel-guide-link" disabled={busy}
+          onClick={() => onBotAccess(previousBot.id)}>{t("设置谁可以提问", "Manage who can ask")}</button>}
+      </div>}
       {!bots.length && <button type="button" className="channel-guide-link" onClick={() => { onClose(); onManageBots(); }}>{t("添加 Bot", "Add bot")}</button>}
       <ChannelPermission config={config} state={state} bot={activeBot} catalog={catalog} action={action} busy={busy || switching} switching={switching}/>
     </section>
-    <ChannelAccessSettings config={config} invoke={invoke}/>
+    <ChannelAccessSettings config={config} platform={platform} bot={activeBot} bindingBusy={busy || switching}
+      invoke={invoke} refreshSnapshot={refreshSnapshot}/>
     <div className="setup-actions">
       {!confirmRemove ? <>
         {!platform.qr && <button type="button" className="btn secondary" onClick={edit}>{t("编辑凭据", "Edit credentials")}</button>}
@@ -299,7 +307,7 @@ function ConfiguredChannel({ platform, config, state, invoke, action, busy, cata
   </div>;
 }
 
-function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onManageBots, initialBotId }) {
+function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onManageBots, onBotAccess, initialBotId }) {
   const t = useLanguage();
   const catalog = useChannelPermissionOptions(config, state, invoke);
   const ref = useRef(null);
@@ -331,7 +339,7 @@ function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onM
       if (mounted.current && saved?.permissionRevision && config?.permissionRevision !== saved.permissionRevision) {
         setWaitingForRevision(config.permissionRevision);
         await refreshSnapshot?.();
-      }
+      } else if (mounted.current && method === "channelSetBot") await refreshSnapshot?.();
       return mounted.current;
     } catch (e) {
       if (mounted.current) { setWaitingForRevision(null); setError(errorText(e)); }
@@ -366,7 +374,7 @@ function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onM
     <div className="channel-setup-body">
       <Notice>{error || config?.detail}</Notice>
       {!configured && initialBotId && <p className="setup-qr-hint">{t("连接到", "Connect to")} {state.bots.find(bot => bot.id === initialBotId)?.name}</p>}
-      {configured && !edit ? <ConfiguredChannel {...{ platform, config, state, invoke, action, busy, catalog, onManageBots, onClose }}
+      {configured && !edit ? <ConfiguredChannel {...{ platform, config, state, invoke, refreshSnapshot, action, busy, catalog, onManageBots, onBotAccess, onClose }}
         edit={() => { setError(""); setEdit(true); }}/>
         : platform.qr ? <QrSetup {...{ platform, config, invoke, initialBotId }}/>
         : <CredentialForm {...{ platform, config, invoke, action, busy }} onSaved={() => setEdit(false)} onCancel={edit ? () => setEdit(false) : null}/>}

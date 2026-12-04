@@ -84,5 +84,8 @@
 .channel-operation-permission > small { margin-top: 5px; }
 .channel-binding-section > p, .setup-actions > p { color: var(--muted); font-size: 13px; line-height: 19px; }
 .channel-binding-section > .channel-guide-link { display: inline-block; margin-top: 8px; font-size: 13px; }
+.channel-bot-access { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--muted); font-size: 13px; }
+.channel-bot-access:not(:empty) { margin-top: 7px; }
+.setup-access-row small { display: block; overflow-wrap: anywhere; }
 .setup-access-row { padding: 8px 0; }
 .setup-configured > .setup-actions { border-top: 1px solid var(--line); padding-top: 16px; }

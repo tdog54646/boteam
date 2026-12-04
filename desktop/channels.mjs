@@ -16,6 +16,7 @@ class ChannelStorageError extends ChannelError {
 }
 const missingBot = '频道已连接，尚未绑定可用 Bot。请在频道配置中选择接收消息的 Bot。'
 const expiredPairing = '有配对申请已过期。请让发送者重新发一条消息以获得新配对码。'
+const undeliveredCode = '配对码未能送达，请让发送者再发一条私信重试。'
 const displayName = value => String(value).replace(/[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 120)
 const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !value.includes('\0')
 
@@ -125,6 +126,22 @@ export class Channels {
     const {connectors} = profiles.config(profiles.row(botId))
     if (!connectors.includes(channel)) profiles.configure({id:botId, connectors:[...connectors,channel]})
   }
+  approveBotSender(channel, sender, p) {
+    const botId = this.validBot(p.grantBotId)
+    if (!botId || typeof p.expectedRevision !== 'string') throw new Error('请重新检查接收消息的 Bot。')
+    this.permissions.binding(channel, botId, p.expectedRevision)
+    const profiles = this.workspace.botProfiles
+    const {access, connectors} = profiles.config(profiles.row(botId))
+    const newList = access.mode === 'owner' && !access.members.length
+    const enabled = connectors.includes(channel)
+    if (access.mode !== p.expectedAccessMode || (!newList && access.mode !== 'allowlist') ||
+        (!enabled && !(newList && p.grantConnector === true)))
+      throw new Error('Bot 的访问设置已更改，请检查连接器和允许提问的成员后重试。')
+    const members = access.members.some(m => m.channel === channel && m.sender === sender)
+      ? access.members : [...access.members, {channel,sender}]
+    profiles.configure({id:botId, access:{mode:'allowlist',members},
+      ...(!enabled && {connectors:[...connectors,channel]})})
+  }
   action(method, p, owner) {
     if (method === 'channelRefresh' && p.id == null) {
       for (const [id, live] of this.sessions) if (live.status === 'error') this.start(id)
@@ -168,13 +185,14 @@ export class Channels {
       const botId = this.validBot(p.botId)
       this.db.transaction(() => {
         this.db.run('UPDATE channels SET botId=? WHERE id=?', botId, id)
-        if (p.grantConnector === true && botId) this.grantConnector(botId,id)
+        if (botId && (p.grantConnector === true || (p.grantConnector === undefined && botId !== row.botId)))
+          this.grantConnector(botId,id)
       })
       const live = this.sessions.get(id)
       if (botId && live?.detail === missingBot) live.detail = ''
     } else if (method === 'channelSave') {
       if (platform.qr && !row) throw new Error('请打开频道配置，扫码完成配对。')
-      const botId = initialBotId || this.validBot(p.botId === undefined ? row?.botId || '' : p.botId)
+      const botId = initialBotId || (p.botId === undefined ? row?.botId || '' : this.validBot(p.botId))
       const previous = row && !platform.qr ? JSON.parse(this.unseal(row.credentials)) : {}
       const credentials = {}
       for (const key of platform.fields) {
@@ -193,7 +211,7 @@ export class Channels {
         this.db.run(`INSERT INTO channels VALUES (?,?,1,?,?) ON CONFLICT(id) DO UPDATE SET
           botId=excluded.botId,enabled=1,credentials=excluded.credentials,generation=excluded.generation`,
           id, botId, sealed, changed ? randomUUID() : row.generation)
-        if (initialBotId) this.grantConnector(initialBotId,id)
+        if (botId && botId !== row?.botId) this.grantConnector(botId,id)
         const { id: appId, region } = credentials
         this.db.run('INSERT OR REPLACE INTO channel_public VALUES(?,?)', id, JSON.stringify({ id: appId, region }))
         if (changed) {
@@ -218,6 +236,17 @@ export class Channels {
       })
     } else if (method === 'channelRefresh') {
       if (row?.enabled && this.sessions.get(id)?.status !== 'connected') this.start(id)
+    } else if (method === 'channelGrantSender' && row) {
+      this.db.transaction(() => {
+        const access = this.access.read(id)
+        const native = this.db.get('SELECT nativeId FROM channel_identities WHERE channel=?', id)
+        const listed = p.grantId === undefined ? access.allowFrom.includes(p.sender)
+          : native && this.db.get('SELECT 1 FROM channel_access WHERE id=? AND channel=? AND identity=? AND sender=?',
+            p.grantId, id, JSON.stringify([row.generation,native.nativeId]), p.sender)
+        if (access.dmPolicy === 'disabled' || !identifier(p.sender) || !listed)
+          throw new Error('此发送者已不在频道的有效私信名单中，请检查最新设置。')
+        this.approveBotSender(id, p.sender, p)
+      })
     } else if (method === 'channelPair' && (row || p.setupId)) {
       const live = p.setupId ? this.setups.get(id) : this.sessions.get(id)
       if (p.setupId && (live?.setupId !== p.setupId || live.owner !== owner || p.pin === undefined))
@@ -230,8 +259,19 @@ export class Channels {
       } else {
         const entry = live?.pending.get(p.requestId)
         if (!entry || entry.expiresAt <= Date.now() || live.status !== 'connected' || !live.identity) throw new Error('配对请求已过期，请重新发送消息。')
-        this.db.run('INSERT OR IGNORE INTO channel_access VALUES(?,?,?,?,?,?)',
-          entry.id, id, live.identity, entry.room, entry.sender, entry.name)
+        this.db.transaction(() => {
+          if (this.access.decision(id, { ...entry, group:false, paired:false }) !== 'pair')
+            throw new Error('频道已更改私信策略，请检查后重试。')
+          if (p.expectedBotId !== undefined) {
+            if (p.expectedBotId !== row.botId || p.expectedRevision !== this.permissions.read(id).permissionRevision)
+              throw new Error('接收消息的 Bot 或权限已更改，请检查最新设置后重试。')
+            if (row.botId && p.grantBotId === undefined && !this.workspace.botProfiles.allows(row.botId,id,entry.sender))
+              throw new Error('Bot 的访问设置已更改，请检查连接器和允许提问的成员后重试。')
+          }
+          if (p.grantBotId !== undefined) this.approveBotSender(id, entry.sender, p)
+          this.db.run('INSERT OR IGNORE INTO channel_access VALUES(?,?,?,?,?,?)',
+            entry.id, id, live.identity, entry.room, entry.sender, entry.name)
+        })
         live.pending.delete(entry.id)
       }
     } else throw new Error('频道操作无效。')
@@ -457,9 +497,10 @@ export class Channels {
       WHERE c.id=? AND c.enabled=1 AND b.archived=0`, row.id)
     if (this.db.get('SELECT 1 FROM channel_events WHERE channel=? AND identity=? AND room=? AND event=?', row.id, identity, room, id)) return
     const recordEvent = () => this.db.run('INSERT INTO channel_events VALUES(?,?,?,?,?)', row.id, identity, room, id, Date.now())
-    if (bot && !this.workspace.botProfiles.allows(bot.id,row.id,sender)) { recordEvent(); return }
     const decision = policy()
-    if (decision === 'deny') return
+    if (decision === 'deny') { recordEvent(); return }
+    // Pairing identifies a DM sender to the desktop owner. Only subsequent
+    // messages are eligible to run, after both channel and Bot checks pass.
     if (decision === 'pair') {
       const now = Date.now()
       for (const [key, req] of live.pending) if (req.expiresAt <= now) live.pending.delete(key)
@@ -469,10 +510,17 @@ export class Channels {
         const code = String(randomInt(100000, 1000000))
         const req = { id: randomUUID(), room, sender, code, name: displayName(event.name || sender), expiresAt: now + 30 * 60000 }
         live.pending.set(req.id, req)
-        if (live.detail === expiredPairing) live.detail = ''
+        if ([expiredPairing, undeliveredCode].includes(live.detail)) live.detail = ''
         this.schedulePendingExpiry(live)
         this.workspace.notify()
-        if (!event.group) await reply('BoTeam 配对码 ' + code + '。请在桌面端核对此码并批准访问。')
+        try {
+          await reply('BoTeam 配对码 ' + code + '。请在桌面端核对此码并批准访问，批准后再发送消息。')
+        } catch {
+          if (live.pending.delete(req.id) && !signal.aborted) {
+            live.detail = undeliveredCode
+            this.workspace.notify()
+          }
+        }
       }
       return
     }
@@ -482,6 +530,7 @@ export class Channels {
       return
     }
     const botId = bot.id
+    if (!this.workspace.botProfiles.allows(botId,row.id,sender)) { recordEvent(); return }
     const { permission, permissionRevision } = this.permissions.read(row.id)
     const checkAccess = () => {
       if (signal.aborted || live.identity !== identity || !this.db.get(

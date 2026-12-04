@@ -323,7 +323,7 @@ export default function App() {
     setError("");
     select(key);
   }, [select, updateDraft]);
-  async function openBotHome(id, tab = "home") {
+  async function openBotHome(id, tab = "home", section) {
     const request = ++botNavigation.current;
     const selected = latest.current.chats.find(c => c.id === chatIdForPage(currentPage.current));
     const currentSession = selected || draftPages.current[currentPage.current];
@@ -333,12 +333,13 @@ export default function App() {
       if (!editInPlace) await refresh();
       if (request !== botNavigation.current) return;
       if (!editInPlace) select(chatId);
-      setPanel({ kind: "bot", key: chatId, botId: id, tab });
+      setPanel({ kind: "bot", key: chatId, botId: id, tab, section });
     } catch (err) {
       if (request !== botNavigation.current) return;
       if (tab === "settings") {
         // A bot with a disabled agent may not have a home chat yet. Its settings are still editable.
-        setPanel({ kind: "bot", key: currentDraftId.current || chatIdForPage(currentPage.current), botId: id, tab });
+        if (workPage) setPanel({ kind: "bot", key: currentDraftId.current || chatIdForPage(currentPage.current), botId: id, tab, section });
+        else select(botSettingsPrefix + id);
       } else setError(errorText(err));
     }
   }
@@ -842,7 +843,8 @@ export default function App() {
       {dialogPlatform && <ChannelSetupDialog key={dialogPlatform.id} platform={dialogPlatform}
         initialBotId={dialog.botId}
         config={state.channels?.find(channel => channel.id === dialogPlatform.id)} state={state}
-        invoke={invoke} refreshSnapshot={refresh} onClose={close} onManageBots={() => select("bots")}/>}
+        invoke={invoke} refreshSnapshot={refresh} onClose={close} onManageBots={() => select("bots")}
+        onBotAccess={id => { close(); openBotHome(id,"settings","access"); }}/>}
       {dialog?.type === "project" && (!dialog.id || dialogProject) && (
         <ProjectDialog key={dialog.id || "import"} project={dialogProject} initialChat={dialog.initialChat}
           initialFolder={dialog.initialFolder} invoke={invoke} onDone={async createdId => {

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useLanguage } from "./preferences";
 import { Notice, errorText } from "./ui";
+import { pairingGrant } from "./channelPairing";
 
 function DeliverySettings({ value, save, busy }) {
   const t = useLanguage();
@@ -23,7 +24,7 @@ function DeliverySettings({ value, save, busy }) {
   </form>;
 }
 
-export function ChannelAccessSettings({ config, invoke }) {
+export function ChannelAccessSettings({ config, bot, platform, bindingBusy, invoke, refreshSnapshot }) {
   const t = useLanguage();
   const [error, setError] = useState("");
   const [busy,setBusy] = useState(false);
@@ -37,13 +38,37 @@ export function ChannelAccessSettings({ config, invoke }) {
 
   async function action(method, payload) {
     setError(""); setBusy(true);
-    try { await invoke(method, { id, ...payload }); return true; }
+    try { await invoke(method, { id, ...payload }); await refreshSnapshot?.(); return true; }
     catch (e) { setError(errorText(e)); return false; }
     finally { setBusy(false); }
   }
   function save(patch) { return action("channelSetAccess", { access: { ...access, ...patch }, expectedAccess: access }); }
   function removeButton(label, handler) {
     return <button type="button" className="setup-secondary" disabled={busy} onClick={handler}>{label}</button>;
+  }
+  function grantDescription(grant) {
+    return grant.grantConnector
+      ? t(`启用 ${bot.name} 的 ${platform.name} 连接器，仅允许此用户向该 Bot 提问。`,
+        `Enable ${platform.name} for ${bot.name} and allow only this user to message the bot.`)
+      : t(`允许此用户通过 ${platform.name} 向 ${bot.name} 提问。`, `Allow this user to message ${bot.name} through ${platform.name}.`);
+  }
+  function allowedRow(senderId, pairing) {
+    const grant = pairingGrant(config,bot,senderId);
+    const canGrant = grant?.grantBotId && access.dmPolicy !== "disabled";
+    return <div className="setup-access-row" key={pairing ? pairing.id : senderId}>
+      <div><strong>{pairing?.name || senderId}</strong>
+        {pairing && <small>{senderId} · {pairing.room}</small>}
+        {canGrant ? <small>{grantDescription(grant)}</small> : bot && !grant &&
+          <small>{t(`${bot.name} 尚未允许此用户提问`, `${bot.name} has not enabled access for this user`)}</small>}
+      </div>
+      <div className="setup-actions">
+        {canGrant && <button type="button" className="setup-secondary" disabled={busy || bindingBusy}
+          onClick={() => action("channelGrantSender", {sender:senderId, ...grant, ...(pairing && {grantId:pairing.id})})}>
+          {grant.grantConnector ? t("启用并授权此人", "Enable and grant access") : t("授权此人", "Grant access")}</button>}
+        {pairing ? removeButton(t("撤销","Revoke"), () => action("channelPair", { requestId:pairing.id, revoke:true }))
+          : removeButton(t("移除","Remove"), () => save({ allowFrom:access.allowFrom.filter(x => x !== senderId) }))}
+      </div>
+    </div>;
   }
   const groups = access.groups;
   const discord = id === "discord";
@@ -73,17 +98,29 @@ export function ChannelAccessSettings({ config, invoke }) {
       </select>
     </label>
     <h4>{t("待批准配对", "Pending pairings")}</h4>
-    {!config.pending?.length && <p>{t("暂无待批准配对。", "No pending pairings.")}</p>}
-    {config.pending?.map(req => <div className="setup-access-row" key={req.id}><div><strong>{req.name}</strong>
-      <small>{req.sender} · {req.room}{req.code && " · " + t("配对码 ", "Code ") + req.code}</small></div>
-      {removeButton(t("批准", "Approve"), () => action("channelPair", { requestId:req.id }))}</div>)}
+    {!config.pending?.length && <p>{access.dmPolicy === "pairing" && config.status === "connected"
+      ? t("新用户私信机器人后，配对请求会显示在这里。核对配对码并批准后，请对方再发一条消息。",
+        "When a new user sends a direct message, their request appears here. Verify the code, approve, then ask them to send another message.")
+      : t("暂无待批准配对。", "No pending pairings.")}</p>}
+    {config.pending?.map(req => {
+      const grant = pairingGrant(config, bot, req.sender);
+      const grantLabel = grant?.grantConnector ? t("批准并启用", "Approve and enable")
+        : grant?.grantBotId ? t("批准并授权", "Approve and grant access") : t("批准", "Approve");
+      return <div className="setup-access-row" key={req.id}><div><strong>{req.name}</strong>
+        <small>{req.sender} · {req.room}{req.code && " · " + t("配对码 ", "Code ") + req.code}</small>
+        {grant?.grantBotId && <small>{grantDescription(grant)}</small>}
+        {!config.botId && <small>{t("仅批准此频道的配对。选择接收 Bot 并允许此人提问后，Bot 才会回复。",
+          "Approves this channel pairing only. Assign a bot and grant this user access to receive replies.")}</small>}
+        {!grant && <small>{t("请先在上方选择可用的 Bot 并检查其连接器和提问权限。",
+          "Choose an available bot above and check its connector and sender permissions first.")}</small>}
+      </div>
+        <button type="button" className="setup-secondary" disabled={busy || bindingBusy || !grant || config.status !== "connected"} onClick={() =>
+          action("channelPair", {requestId:req.id, ...grant})}>{grantLabel}</button></div>;
+    })}
     <h4>{t("私信允许名单", "DM allowlist")}</h4>
     {!config.allowed?.length && !access.allowFrom.length && <p>{t("暂无已允许的用户。", "No allowed users yet.")}</p>}
-    {config.allowed?.map(grant => <div className="setup-access-row" key={grant.id}><div>
-      <strong>{grant.name}</strong><small>{grant.sender} · {grant.room}</small></div>
-      {removeButton(t("撤销","Revoke"), () => action("channelPair", { requestId:grant.id, revoke:true }))}</div>)}
-    {access.allowFrom.map(user => <div className="setup-access-row" key={user}><span>{user}</span>
-      {removeButton(t("移除","Remove"), () => save({ allowFrom:access.allowFrom.filter(x => x !== user) }))}</div>)}
+    {config.allowed?.map(pairing => allowedRow(pairing.sender, pairing))}
+    {access.allowFrom.map(user => allowedRow(user))}
     <form className="channel-allow-user" onSubmit={async e => {
       e.preventDefault(); if (await save({ allowFrom:[...new Set([...access.allowFrom, sender.trim()])] })) setSender("");
     }}>

@@ -632,6 +632,7 @@ export class Workspace {
       case 'channelDisconnect':
       case 'channelRemove':
       case 'channelRefresh':
+      case 'channelGrantSender':
       case 'channelPair':
         return this.channels.action(method, p, context.window)
       case 'detectAgents':

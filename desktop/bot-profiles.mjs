@@ -135,6 +135,7 @@ export class BotProfiles {
     }
     const now = Date.now()
     const sideChats = new Map(this.db.all('SELECT * FROM bot_side_chats').map(row=>[row.chatId,row.botId]))
+    const channels = new Map(this.db.all('SELECT chatId,botId FROM channel_chats').map(row=>[row.chatId,row.botId]))
     const homes = new Map(), groups = new Map(this.db.all('SELECT * FROM bot_groups').map(row=>[row.chatId,row]))
     for (const bot of state.bots) {
       const row = byId.get(bot.id)
@@ -147,6 +148,7 @@ export class BotProfiles {
     for (const chat of state.chats) {
       if (homes.has(chat.id)) chat.homeBotId = homes.get(chat.id)
       if (sideChats.has(chat.id)) chat.sideBotId = sideChats.get(chat.id)
+      if (channels.has(chat.id)) chat.channelBotId = channels.get(chat.id)
       const group = groups.get(chat.id)
       if (group) Object.assign(chat,{botGroup:Boolean(group.usesBotWorkspace),replyMode:JSON.parse(group.replyMode)})
     }
