@@ -1,0 +1,15 @@
+.chat-item-receipts { display: grid; gap: 6px; margin: 10px 0; }
+.chat-item-receipt, .chat-item-address {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0;
+  color: var(--muted); font-size: 13px;
+}
+.chat-item-address { margin-bottom: 5px; }
+.chat-item-chip {
+  min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 5px;
+  border: 0; border-radius: 7px; padding: 2px 7px; background: var(--hover);
+  color: var(--fg); font: inherit; line-height: 1.5; cursor: pointer;
+}
+.chat-item-chip:hover, .chat-item-chip:focus-visible { background: var(--selected); }
+.chat-item-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-item-chip svg { flex: none; }
+.chat-item-done { color: var(--success, #168448); }

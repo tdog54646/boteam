@@ -275,6 +275,7 @@ export class Database {
       if (!columns.includes('model')) this.db.exec("ALTER TABLE bots ADD COLUMN model TEXT NOT NULL DEFAULT ''")
       if (!columns.includes('effort')) this.db.exec("ALTER TABLE bots ADD COLUMN effort TEXT NOT NULL DEFAULT ''")
       if (!taskColumns.includes('groupCutoff')) this.db.exec('ALTER TABLE tasks ADD COLUMN groupCutoff INTEGER')
+      if (!taskColumns.includes('chatItemId')) this.db.exec('ALTER TABLE tasks ADD COLUMN chatItemId TEXT')
       const messageColumns = this.all('PRAGMA table_info(messages)').map(c => c.name)
       if (!messageColumns.includes('publishSeq')) {
         this.db.exec(`

@@ -261,9 +261,9 @@ test('local maintenance takes only explicit Home memories, filters patrol findin
   assert.equal(profile().items[0].title,'fix payments CI')
   const itemId = profile().items[0].id
   w.db.run('UPDATE bot_items SET updatedAt=? WHERE id=?',Date.now()-6*86400000,itemId)
-  assert.equal(profile().items[0].status,'stale')
+  assert.equal(profile().items[0].stale,true)
   await w.handle('botConfigure',{id,itemsStale:'never'})
-  assert.equal(profile().items[0].status,'open')
+  assert.ok(!profile().items[0].stale)
   await w.handle('botSetItem',{id,itemId,status:'done'})
   await w.handle('botConfigure',{id,paused:true})
   await assert.rejects(w.handle('botRunPatrol',{id}),/暂停/)
@@ -356,6 +356,9 @@ test('a backup restored to another data root preserves Bot homes, side chats, gr
   await w.handle('editGroup',{id:legacy,members:[a,b],replyMode:{kind:'bot',botId:b}})
   const before = await w.handle('botFiles',{id:a})
   await w.handle('botSaveFiles',{id:a,revision:before.revision,memory:'restored facts'})
+  const itemRequest = {botId:a,chatId:side,taskId:'turn',title:'First week',doneMeans:'Demo runs',requestKey:'create-1'}
+  const item = w.botProfiles.items.create(itemRequest)
+  const commented = w.botProfiles.items.comment({botId:a,itemId:item.id,text:'Begin on Monday',actor:'user',requestKey:'comment-1'})
   const archive = join(destination,'backup.boteam'), target = join(destination,'restored')
   await exportWorkspaceBackup(root,archive)
   const empty = new Workspace({root:target,adapters:w.adapters})
@@ -369,6 +372,8 @@ test('a backup restored to another data root preserves Bot homes, side chats, gr
     assert.ok(after.homePath.startsWith(target+'/'))
     assert.equal(await restored.handle('botHome',{id:a}),home)
     assert.equal(restored.snapshot().chats.find(c=>c.id===side).sideBotId,a)
+    assert.deepEqual(restored.botProfiles.items.create(itemRequest),commented)
+    assert.deepEqual(restored.botProfiles.items.get(a,'#'+item.number),commented)
     assert.deepEqual(restored.botProfiles.groupMode(group),{kind:'all'})
     assert.equal(restored.botProfiles.ownedDirectory(group,a),after.homePath)
     assert.deepEqual(restored.botProfiles.groupMode(legacy),{kind:'bot',botId:b})
@@ -376,12 +381,17 @@ test('a backup restored to another data root preserves Bot homes, side chats, gr
   } finally { await restored.close() }
 })
 
-test('upgrading an old database or restoring its backup preserves existing Bot-group ownership', async t => {
+test('upgrading an old database or restoring its backup preserves Bot-group ownership and patrol items', async t => {
   const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore} = await import('../desktop/settings-data.mjs')
   const {workspace:w,create,root} = await fixture(t)
   const a = await create('Former A'), b = await create('Former B')
   const group = await w.handle('botCreateGroup',{name:'Old Bots',members:[a,b],replyMode:{kind:'all'}})
   w.db.db.exec('ALTER TABLE bot_groups DROP COLUMN usesBotWorkspace')
+  w.db.db.exec(`DROP TABLE bot_item_requests; DROP TABLE bot_item_events; DROP TABLE bot_items;
+    CREATE TABLE bot_items(id TEXT PRIMARY KEY,botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      taskId TEXT NOT NULL,chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,detail TEXT NOT NULL,status TEXT NOT NULL,updatedAt INTEGER NOT NULL,UNIQUE(botId,taskId))`)
+  w.db.run("INSERT INTO bot_items VALUES ('old-item',?,'task',?,'Check','Release','open',100)",a,group)
   await w.close()
   const destination = await mkdtemp(join(tmpdir(),'boteam-legacy-group-backup-'))
   t.after(()=>rm(destination,{recursive:true,force:true}))
@@ -394,6 +404,8 @@ test('upgrading an old database or restoring its backup preserves existing Bot-g
   for (const dataRoot of [root,target]) {
     const workspace = new Workspace({root:dataRoot,adapters:w.adapters})
     try {
+      const item = workspace.botProfiles.items.get(a,'#1')
+      assert.deepEqual([item.id,item.chatId,item.description,item.status,item.activity.length],['old-item',group,'Release','open',1])
       const chat = workspace.snapshot().chats.find(chat=>chat.id===group)
       assert.equal(chat.botGroup,true)
       assert.deepEqual(chat.replyMode,{kind:'all'})
@@ -432,4 +444,39 @@ test('upgrading a legacy profile keeps its native chat, files and name when an o
   assert.equal(app.botProfiles.home('active'),files.homePath)
   assert.equal(JSON.parse(await readFile(join(files.homePath,'bot.json'),'utf8')).name,'Renamed')
   assert.equal((await app.handle('botFiles',{id:'active'})).soul,files.soul)
+})
+
+test('changing an item records its real status in the Bot Files monthly journal once',async t => {
+  const {workspace:w,create} = await fixture(t)
+  const id = await create('Reporter')
+  const chat = await w.handle('botHome',{id})
+  w.db.run("INSERT INTO bot_items(id,botId,taskId,chatId,title,detail,status,updatedAt) VALUES('i',?,'t',?,'Check release','','open',1)",id,chat)
+  const change = {id,itemId:'i',status:'done'}
+  await w.handle('botSetItem',change)
+  await w.handle('botSetItem',change)
+  const panel = {botWorkspace:true,botId:id}
+  const dir = await w.handle('panelFiles',{...panel,path:'memory/journal'})
+  const monthly = dir.entries.find(entry=>entry.name.endsWith('.md'))
+  const {content} = await w.handle('panelRead',{...panel,path:monthly.path})
+  assert.equal(content.split('Check release').length,2)
+  assert.match(content,/item #1 \| done \| Check release/)
+})
+
+test('bulk owner actions are all-or-nothing across revisions and item ownership', async t=>{
+  const {workspace:w,create} = await fixture(t)
+  const id = await create('June'), chatId = await w.handle('botHome',{id})
+  const items = ['One','Two'].map(title=>w.botProfiles.items.create({botId:id,chatId,title}))
+  const refs = items.map(({id:itemId,version})=>({itemId,version}))
+  await assert.rejects(w.handle('botSetItem',{id,items:[refs[0],{...refs[1],version:0}],status:'done'}))
+  assert.equal(w.botProfiles.items.get(id,items[0].id).status,'planned')
+  await w.handle('botSetItem',{id,items:refs,status:'waiting',waitNote:'CI scheduled'})
+  assert.ok(w.botProfiles.items.list(id).every(item=>item.waitNote==='CI scheduled'))
+  const maintenance = w.botProfiles.maintenance
+  const day = 86_400_000
+  const sample = {updatedAt:1,status:'waiting'}
+  assert.ok(!maintenance.itemView(sample,3,3*day+1,true).stale)
+  assert.ok(maintenance.itemView(sample,3,3*day+1).stale)
+  assert.ok(!maintenance.itemView({...sample,snoozedUntil:3*day},3,4*day).stale)
+  assert.ok(!maintenance.itemView({...sample,status:'planned'},3,8*day).stale)
+  assert.ok(maintenance.itemView({...sample,status:'planned'},3,9*day+1).stale)
 })

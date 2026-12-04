@@ -3,9 +3,11 @@ import { basename, join } from 'node:path'
 import { realpathSync, statSync } from 'node:fs'
 import { botHomesRoot, ensureBotHomeDirectory } from './bot-home-storage.mjs'
 import { ensureBotHomeTemplate, defaultBotMemory, defaultBotSoul } from './bot-home-template.mjs'
+import { flushItemJournal, installItemJournal } from './bot-item-journal.mjs'
 import { botFiles, saveBotFiles } from './bot-files.mjs'
 import { BotMaintenance, patrolHours } from './bot-maintenance.mjs'
 import { BotPictures } from './bot-pictures.mjs'
+import { BotItems } from './bot-items.mjs'
 import { platforms } from './channels/catalog.mjs'
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { nativeLoginMessage } from './auth-errors.mjs'
@@ -36,14 +38,14 @@ export class BotProfiles {
       CREATE TABLE IF NOT EXISTS bot_groups(
         chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,replyMode TEXT NOT NULL,
         usesBotWorkspace INTEGER NOT NULL DEFAULT 1);
-      CREATE TABLE IF NOT EXISTS bot_items(
-        id TEXT PRIMARY KEY, botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        taskId TEXT NOT NULL,chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-        title TEXT NOT NULL,detail TEXT NOT NULL,status TEXT NOT NULL,updatedAt INTEGER NOT NULL,UNIQUE(botId,taskId));
       INSERT OR IGNORE INTO bot_profiles(botId,patrolSince,tidySince)
         SELECT id,unixepoch()*1000,unixepoch()*1000 FROM bots;
       DROP TRIGGER IF EXISTS bot_new_profile;`)
     this.pictures = new BotPictures(this.db)
+    this.items = new BotItems(this.db,id=>{
+      this.syncJournal(id)
+    })
+    installItemJournal(this.db)
     if (!this.db.all('PRAGMA table_info(bot_groups)').some(column => column.name === 'usesBotWorkspace'))
       this.db.db.exec('ALTER TABLE bot_groups ADD COLUMN usesBotWorkspace INTEGER NOT NULL DEFAULT 1')
     if (!this.db.all('PRAGMA table_info(bot_profiles)').some(column => column.name === 'homeFolder'))
@@ -104,7 +106,14 @@ export class BotProfiles {
       this.db.run('UPDATE bot_profiles SET homeFolder=? WHERE botId=?',folder,id)
     }
     this.homeErrors.delete(id)
+    try { flushItemJournal(this.db,id,homePath) }
+    catch { this.homeErrors.set(id,'事项日志尚未写入，将在下次访问时重试。') }
     return homePath
+  }
+  syncJournal(id) {
+    if (this.db.db.isTransaction || !this.db.get('SELECT 1 FROM bot_item_journal_pending WHERE botId=? LIMIT 1',id)) return
+    try { this.home(id) }
+    catch { this.homeErrors.set(id,'事项日志尚未写入，请检查 Bot 工作目录。') }
   }
   files(id) { return botFiles(this.home(id)) }
   config(row) {
@@ -115,11 +124,14 @@ export class BotProfiles {
   }
   snapshot(state) {
     const byId = new Map(this.db.all('SELECT p.*,pic.avatar,pic.revision AS avatarRevision,pic.color AS avatarColor,pic.outfit AS avatarOutfit FROM bot_profiles p LEFT JOIN bot_pictures pic ON pic.botId=p.botId').map(row=>[row.botId,row]))
+    const liveTasks = new Set(this.db.all(`SELECT id FROM tasks WHERE status IN ${active}
+      UNION SELECT d.parentTaskId FROM group_reviews d JOIN group_review_children c ON c.delegationId=d.id
+        JOIN tasks t ON t.id=c.taskId WHERE d.stopped=0 AND t.status IN ${active}`).map(task => task.id))
+    const liveItems = new Set(this.db.all(`SELECT chatItemId FROM tasks WHERE chatItemId IS NOT NULL AND status IN ${active}`).map(task => task.chatItemId))
     const items = new Map()
-    for (const item of this.db.all('SELECT * FROM bot_items ORDER BY botId,updatedAt DESC,rowid DESC')) {
+    for (const item of this.items.list()) {
       if (!items.has(item.botId)) items.set(item.botId,[])
-      const list = items.get(item.botId)
-      if (list.length < 200) list.push(item)
+      items.get(item.botId).push(item)
     }
     const now = Date.now()
     const sideChats = new Map(this.db.all('SELECT * FROM bot_side_chats').map(row=>[row.chatId,row.botId]))
@@ -129,7 +141,7 @@ export class BotProfiles {
       if (!row) continue
       const config = this.config(row)
       Object.assign(bot,config,{avatar:row.avatar,avatarColor:row.avatarColor,avatarOutfit:row.avatarOutfit,avatarRevision:row.avatarRevision ?? 0,homeChatId:row.homeChatId,homePath:row.homeFolder ? join(botHomesRoot(this.workspace.root),row.homeFolder) : null,
-        lastPatrol:row.lastPatrol,lastTidy:row.lastTidy,maintenanceError:this.homeErrors.get(bot.id) || row.maintenanceError,items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now))})
+        lastPatrol:row.lastPatrol,lastTidy:row.lastTidy,maintenanceError:this.homeErrors.get(bot.id) || row.maintenanceError,items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now,liveTasks.has(item.taskId) || liveItems.has(item.id) || item.links.some(link => link.kind==='dispatch' && liveTasks.has(link.ref))))})
       if (row.homeChatId) homes.set(row.homeChatId,bot.id)
     }
     for (const chat of state.chats) {
@@ -340,10 +352,22 @@ export class BotProfiles {
       case 'botCreateGroup': value = this.group(p); break
       case 'botSetGroupReply': this.editGroup(p); break
       case 'botRunPatrol': case 'botRunTidy': this.maintenance.run(p.id,method === 'botRunPatrol' ? 'patrol' : 'tidy'); break
-      case 'botSetItem':
+      case 'botSetItem': {
         this.row(p.id)
-        if (!['open','planned','done'].includes(p.status) || !this.db.run('UPDATE bot_items SET status=?,updatedAt=? WHERE id=? AND botId=?',p.status,Date.now(),p.itemId,p.id).changes) throw invalid()
+        if (p.status === undefined && p.snoozedUntil === undefined) throw invalid()
+        const refs = p.items ?? [{itemId:p.itemId, version:p.version}]
+        if (!Array.isArray(refs) || !refs.length || refs.length > 500 || (p.items && p.itemId) ||
+          refs.some(ref => typeof ref?.itemId !== 'string' || (p.items && !Number.isSafeInteger(ref.version))) ||
+          new Set(refs.map(ref => ref.itemId)).size !== refs.length) throw invalid()
+        const updated = this.db.transaction(() => refs.map(({itemId,version}) => this.items.update({
+          botId:p.id,itemId,version,status:p.status,snoozedUntil:p.snoozedUntil,waitNote:p.waitNote,
+          reason:p.reason,note:p.note,actor:'user',requestKey:p.items && p.requestKey ? p.requestKey+'-'+itemId : p.requestKey,
+        })))
+        this.syncJournal(p.id)
+        value = p.items ? updated : updated[0]
         break
+      }
+      case 'botItemDetail': this.row(p.id); return this.items.get(p.id,p.itemId)
       default: throw invalid()
     }
     this.workspace.notify()

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { saveBotFiles } from './bot-files.mjs'
 
 const day = 86_400_000
@@ -76,9 +75,9 @@ export class BotMaintenance {
       for (const task of tasks) {
         const text = [task.chat,task.request,task.error].join(' ').toLocaleLowerCase()
         if (words.length && !words.some(word=>text.includes(word))) continue
-        this.db.run(`INSERT INTO bot_items(id,botId,taskId,chatId,title,detail,status,updatedAt)
-          VALUES(?,?,?,?,?,?,'open',?) ON CONFLICT(botId,taskId) DO NOTHING`,randomUUID(),id,task.id,task.chatId,
-          (task.request || task.chat).slice(0,160),task.status === 'approval' ? '等待批准' : (task.error || '任务失败').slice(0,500), now)
+        if (this.db.get('SELECT 1 FROM bot_items WHERE botId=? AND taskId=?',id,task.id)) continue
+        this.profiles.items.create({botId:id,taskId:task.id,chatId:task.chatId,status:'open',
+          title:(task.request || task.chat).slice(0,160),description:task.status === 'approval' ? '等待批准' : (task.error || '任务失败').slice(0,500),now})
       }
       this.db.run("UPDATE bot_profiles SET lastPatrol=?,maintenanceError='' WHERE botId=?",now,id)
     })
@@ -107,9 +106,11 @@ export class BotMaintenance {
     this.db.run("UPDATE bot_profiles SET lastTidy=?,memoryCursor=?,maintenanceError='' WHERE botId=?",
       now,entries.at(-1)?.rowid ?? row.memoryCursor,id)
   }
-  itemView(item,staleDays,now) {
+  itemView(item,staleDays,now,hasLiveWorker = false) {
+    if (staleDays === 'never' || item.snoozedUntil > now || ['done','canceled'].includes(item.status)) return item
+    if (hasLiveWorker && ['working','waiting'].includes(item.status)) return item
     const ageLimit = staleDays * day * (item.status === 'planned' ? 3 : 1)
-    if (staleDays !== 'never' && item.status !== 'done' && item.updatedAt < now - ageLimit) return {...item,status:'stale'}
+    if (Math.max(item.updatedAt,item.snoozedUntil ?? 0) <= now-ageLimit) return {...item,stale:true}
     return item
   }
   close() { clearInterval(this.timer) }

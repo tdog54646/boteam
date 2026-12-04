@@ -25,6 +25,7 @@ import { isBotImportLink, isWorkspaceLink, workspaceLinkPattern } from "../deskt
 import { classifyPreviewFile, fileBasename, parseFileReference } from "../desktop/file-preview-rules.mjs";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { conversationActors } from "./conversationActors";
+import { BotItemReceipts, ItemCommentLabel, chatItemReceipts } from "./BotItemReceipts";
 import { Composer } from "./Composer";
 import { EndResourceCard } from "./FilePreviewView";
 import { MarkdownContent } from "./MarkdownContent";
@@ -846,6 +847,8 @@ function AssistantTurnBody({
   openWorkspace,
   recipientNames,
   delegationStatus,
+  itemReceipts,
+  openBotItem,
   fileBotId,
   fileTaskId,
 }) {
@@ -1076,6 +1079,7 @@ function AssistantTurnBody({
         </div>
       )}
 
+      <BotItemReceipts entries={itemReceipts} onOpen={openBotItem} />
       {/* Final assistant Markdown response */}
       {finalSegment?.text && (
         <div className="turn-final-answer">
@@ -1215,12 +1219,14 @@ export function Conversation({
   sourceControl,
   onDraftFiles,
   restoreChat,
+  openBotItem,
   openBotSettings,
   onError,
   firstProject,
 }) {
   const tr = useLanguage();
   const { accounts, messages, tasks } = state;
+  const itemReceipts = useMemo(() => chatItemReceipts(state.bots, chat.id), [state.bots, chat.id]);
   const members = conversationActors(chat, state);
   const bots = chat.kind === "agent" ? members : state.bots;
   const channel = state.channels?.find(c => c.configured && c.chats?.some(entry => entry.id === chat.id));
@@ -1274,6 +1280,8 @@ export function Conversation({
       <div key={task.id} className="pending-turn">
         <AssistantTurnBody
           message={null}
+          itemReceipts={itemReceipts.tasks.get(task.id)}
+          openBotItem={openBotItem}
           task={task}
           bot={bot}
           account={account}
@@ -1363,7 +1371,8 @@ export function Conversation({
                       <>
                         <div className="user-bubble" aria-label={sender ? tr(sender + "的消息", "Message from " + sender) : tr("你的消息", "Your message")}>
                           {sender && <div className="channel-sender-name">{sender}</div>}
-                          {group && m.recipients?.length > 0 && (
+                          <ItemCommentLabel receipt={itemReceipts.comments.get(m.id)} onOpen={openBotItem} />
+                          {group && !itemReceipts.comments.has(m.id) && m.recipients?.length > 0 && (
                             <div className="sent-recipients">
                               {m.recipients
                                 .map((id) => "@" + (bots.find((b) => b.id === id)?.name || tr("已归档 Bot", "Archived bot")))
@@ -1427,6 +1436,8 @@ export function Conversation({
                       <>
                         <AssistantTurnBody
                           message={legacyLocationFailure ? { ...m, text: "", segments: [] } : m}
+                          itemReceipts={itemReceipts.tasks.get(task?.id)}
+                          openBotItem={openBotItem}
                           fileBotId={review?.mode === "review" ? review.writerId : undefined}
                           fileTaskId={review?.detachedSession ? task.id : undefined}
                           delegationStatus={delegationProgress(waiting, botName, tr)}

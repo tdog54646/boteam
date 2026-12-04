@@ -14,7 +14,7 @@ const tabs = [
 ];
 
 export function BotWorkbench({ bot, tab, section, settingsProps, onTab, onClose, onOpenWorkspace,
-  onOpenHome, onOpenChat, onNewChat, onConfigureChannel, onOpenAgent }) {
+  onOpenHome, onOpenChat, onOpenItemResource, onNewChat, onConfigureChannel, onOpenAgent }) {
   const t = useLanguage();
   const id = useId();
   const buttons = useRef([]);
@@ -44,9 +44,9 @@ export function BotWorkbench({ bot, tab, section, settingsProps, onTab, onClose,
     <div className="bot-workbench-content" id={id + "-content"} aria-labelledby={id + active} role="tabpanel">
       {tab === "settings" ? <BotSettings key={section || "main"} {...settingsProps} embedded initialSection={section}
         onBack={() => onTab("home")}/> :
-        <BotWorkbenchTabs tab={tab} bot={bot} snapshot={settingsProps.state} invoke={settingsProps.invoke}
+        <BotWorkbenchTabs tab={tab} section={section} bot={bot} snapshot={settingsProps.state} invoke={settingsProps.invoke}
           onTab={onTab} onSettings={onSettings} onRefresh={settingsProps.refresh}
-          onOpenHome={onOpenHome} onOpenChat={onOpenChat} onNewChat={onNewChat} onConfigureChannel={onConfigureChannel}
+          onOpenHome={onOpenHome} onOpenChat={onOpenChat} onOpenItemResource={onOpenItemResource} onNewChat={onNewChat} onConfigureChannel={onConfigureChannel}
           onOpenAgent={onOpenAgent} onOpenSchedule={id => settingsProps.select("schedule:" + id)}/>}
     </div>
   </aside>;

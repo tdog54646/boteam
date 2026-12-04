@@ -4,7 +4,7 @@ import { agentActor, composerTable, forkContextTable, goalTable } from './agent-
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { chatPermission, readAgentSettings, saveAgentSettings, surfacePermission } from './agent-settings.mjs'
 import { randomUUID } from 'node:crypto'
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { Database } from './database.mjs'
 import { profileStats } from './profile-stats.mjs'
@@ -13,6 +13,7 @@ import { WorkspacePanel } from './workspace-panel.mjs'
 import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
 import { BotProfiles } from './bot-profiles.mjs'
+import { botItemTool, isReadOnlyItemRun, linkedItemPrompt } from './bot-item-tool.mjs'
 import { legacyBotFolder } from './bot-home-storage.mjs'
 import { saveBotFiles } from './bot-files.mjs'
 import { botTemplate } from './bot-sharing.mjs'
@@ -28,6 +29,7 @@ import { protectedNativePaths } from './codex-permissions.mjs'
 import { commandName } from './adapters/native-slash.mjs'
 import { closeWorkspaceAcpSessions } from './adapters/acp-session-pool.mjs'
 import { GroupReviews } from './group-reviews.mjs'
+import { deliverItemCommentReply, sendItemComment } from './bot-item-turns.mjs'
 import { initMemberWorktrees, memberWorktree, resolveMemberWorktree } from './member-worktrees.mjs'
 import { groupRunDirectory, leaseGroupCheckout } from './group-working-directory.mjs'
 import { groupPrompt } from './group-context.mjs'
@@ -601,7 +603,7 @@ export class Workspace {
         WHERE s.chatId=? AND a.id IS NULL AND NOT EXISTS(SELECT 1 FROM agent_terminal_chats t WHERE t.chatId=s.chatId)`, p.chatId)
       if (missing) await this.accountOperation(this.agentLaunchAccount(missing.provider))
     }
-    if (['botHome','botSideChat','botReadPicture','botSetPicture','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem'].includes(method))
+    if (['botHome','botSideChat','botReadPicture','botSetPicture','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem','botItemDetail'].includes(method))
       return this.botProfiles.handle(method,p)
     if (typeof method === 'string' && method.startsWith('panel')) return this.accountOperation(this.panel.handle(method, p, context.terminals))
     if (typeof method === 'string' && method.startsWith('schedule:')) return this.accountOperation(this.schedules.handle(method, p))
@@ -609,6 +611,8 @@ export class Workspace {
       case 'botAvatarCapability': return this.accountOperation(this.avatarGeneration.capability())
       case 'botAvatarGenerate': return this.accountOperation(this.avatarGeneration.generate(p,context.window))
       case 'botAvatarCancel': return this.avatarGeneration.cancel(p,context.window)
+      case 'botItemComment':
+        return sendItemComment(this,p)
       case 'setViewedChat': {
         if (!context.window) return
         context.viewedChatId = typeof p.chatId === 'string' && p.chatId.length <= 120 ? p.chatId : null
@@ -971,7 +975,7 @@ export class Workspace {
     return prepared.map(entry => entry.messageId)
   }
   prepareMessage({ chatId, recipients, text = '', attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
-    {goalObjective, slash, first, origin, delivery}) {
+    {goalObjective, slash, first, origin, delivery, itemComment, itemVersion, itemSubmission, itemAskId, itemPlain}) {
     const messageId = first ? first.draft.id : randomUUID()
     const now = stamp()
     if (first) {
@@ -983,7 +987,12 @@ export class Workspace {
       throw new Error('请先恢复已归档的聊天，再发送消息。')
     if (!Array.isArray(attachmentIds)) throw new Error('附件列表无效。')
     if (this.db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?',chatId)) throw new Error('请在智能体终端中输入消息。')
+    const chat = this.db.get('SELECT kind FROM chats WHERE id=?', chatId)
+    if (!chat) throw new Error('会话已不存在。')
     const session = this.db.get('SELECT provider FROM agent_sessions WHERE chatId=?',chatId)
+    const channel = this.db.get('SELECT botId FROM channel_chats WHERE chatId=?',chatId)
+    const members = new Set(this.db.all('SELECT botId FROM members WHERE chatId=?',chatId).map(m => m.botId))
+    const owner = channel?.botId || (chat.kind === 'direct' && members.values().next().value)
     let bots
     if (session) {
       const actor = agentActor(this.db,session.provider)
@@ -1022,7 +1031,6 @@ export class Workspace {
     const message = hasContent && text === '' ? '' : required(text, 200_000)
     if (expectedProjectCwd !== undefined && expectedProjectCwd !== chatProjectCwd(this.db,chatId))
       throw new Error('聊天工作目录已在其他窗口更改，请确认后重新发送。')
-    const chat = this.db.get('SELECT kind FROM chats WHERE id=?', chatId)
     const ordinaryGroup = chat.kind === 'group' && !slash && !goalObjective
     if (replyToMessageId !== null && (!ordinaryGroup || typeof replyToMessageId !== 'string' ||
         !this.db.get('SELECT 1 FROM messages WHERE chatId=? AND id=? AND publishSeq IS NOT NULL', chatId, replyToMessageId)))
@@ -1040,12 +1048,14 @@ export class Workspace {
       replyToMessageId,
     )
     origin?.onEnqueued(messageId)
+    const channelInvitation = Boolean(channel && itemComment)
     let groupCutoff = null
     if (ordinaryGroup) {
-      groupCutoff = message ? this.db.publishGroupMessage(chatId, messageId) : this.db.groupBoundary(chatId)
+      groupCutoff = message && !channelInvitation ? this.db.publishGroupMessage(chatId, messageId) : this.db.groupBoundary(chatId)
     }
     const attached = attachmentIds.length ? this.attachments.claim({
-      chatId, draftScope: first?.scope, homeBotId: chat.kind === 'direct' ? bots[0].id : null, messageId, ids: attachmentIds,
+      chatId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
+      homeBotId: chat.kind === 'direct' ? owner : null, messageId, ids: attachmentIds,
     }) : null
     if (first?.scope.startsWith('draft:'))
       this.db.run('UPDATE attachments SET scope=? WHERE scope=? AND messageId IS NULL', chatId, first.scope)
@@ -1094,9 +1104,16 @@ export class Workspace {
         groupCutoff,
       )
       delivery?.bind({id,replyId,messageId})
+      if (itemComment) {
+        if (itemVersion !== undefined && this.botProfiles.items.row(bot.id,itemComment.id).version !== itemVersion)
+          throw new Error('事项已更新，请查看最新问题后再回复。')
+        this.db.run('UPDATE tasks SET chatItemId=? WHERE id=?',itemComment.id,id)
+        this.botProfiles.items.comment({botId:bot.id,itemId:itemComment.id,text:message,actor:'user',
+          taskId:id,messageId,attachmentIds,submission:itemSubmission,askId:itemAskId,plain:itemPlain,requestKey:'comment:'+messageId})
+      }
       return {
         titleDescription: bot.id === bots[0].id ? titleDescription : null,
-        id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort },
+        id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort }, channelInvitation,
         account, prompt, replyId, messageId, groupCutoff,
         publishReview: chat.kind === 'group' && account.provider === 'codex' && slash?.action === 'review',
         permission: settings.permission, planMode: settings.planMode,
@@ -1157,7 +1174,9 @@ export class Workspace {
     next.then(cleanup,cleanup)
     return next
   }
-  async execute({ id, chatId, titleDescription, bot, account, prompt, replyId, messageId, groupCutoff, publishReview, permission, planMode, extensionIds, goalObjective, slashCommand, attachments, origin }) {
+  async execute(task) {
+    let { id, chatId, titleDescription, bot, account, prompt, replyId, messageId, groupCutoff, channelInvitation,
+    publishReview, permission, planMode, extensionIds, goalObjective, slashCommand, attachments, origin } = task
     if (this.closed || this.db.get('SELECT status FROM tasks WHERE id=?', id)?.status !== 'queued')
       return
     const controller = new AbortController()
@@ -1294,7 +1313,10 @@ export class Workspace {
           cutoff: groupCutoff, messageId, prompt, quoteIds,
         })
       }
-      const reviewDelegation = !relation && !origin && groupCutoff!=null && !slashCommand && !goalObjective
+      const itemContext = !bot.ordinary && this.db.get(`SELECT chatItemId,
+        json_extract(runSettings,'$.reviewItemWrites') AS reviewItemWrites FROM tasks WHERE id=?`,id)
+      const linkedId = itemContext?.chatItemId
+      const reviewDelegation = !relation && !linkedId && !origin && groupCutoff!=null && !slashCommand && !goalObjective
         ? this.reviews.tool({id,chatId,bot,account,cwd,baseCommit,permission,planMode,
           leaseRoot:!baseCommit && groupDirectory?.release ? groupDirectory.leaseRoot : null,signal:controller.signal}) : undefined
       state.nativeActive = true
@@ -1304,8 +1326,35 @@ export class Workspace {
         if (this.botProfiles.isPaused(bot.id)) throw new Error('此 Bot 已暂停。')
         prompt = this.botProfiles.runPrompt(bot,chatId,prompt)
       }
+      let itemTool
+      if (!bot.ordinary && !origin && !slashCommand && !goalObjective &&
+          ['codex','claude','antigravity'].includes(account.provider)) {
+        const items = this.botProfiles.items
+        if (linkedId) {
+          const item = items.get(bot.id,linkedId)
+          if (item.chatId !== chatId) throw new Error('当前聊天中没有这个事项。')
+          prompt = linkedItemPrompt(item,prompt,Boolean(delegatedTask))
+        }
+        const itemCwd = await realpath(cwd)
+        const readOnly = isReadOnlyItemRun({permission,planMode})
+        const ownerPrivate = !relation && !linkedId &&
+          this.botProfiles.workspaceKind(chatId,bot.id) === 'private'
+        itemTool = botItemTool(items, {botId:bot.id, chatId, taskId:id, replyId,
+          canAccessOwnerChat:ownerPrivate ? target => this.botProfiles.workspaceKind(target,bot.id) === 'private' : undefined,
+          attachFiles: readOnly ? undefined : (paths,record) => this.attachments.attachBotFiles({chatId,replyId,cwd:itemCwd},paths,record),
+          readOnly:readOnly &&
+            !(itemContext.reviewItemWrites && isolatedReview),
+          verify: () => {
+            controller.signal.throwIfAborted()
+            if (this.closed || !state.verified || !this.db.get(`SELECT 1 FROM tasks WHERE id=? AND botId=?
+              AND chatId=? AND accountId=? AND verifiedKey<>'' AND status='running'`,id,bot.id,chatId,account.id))
+              throw new Error('事项操作需要已核验的原生会话。')
+          },
+          notify: () => this.notify(),
+        })
+      }
       await this.adapters[account.provider].run({
-        reviewDelegation,
+        reviewDelegation, itemTool,
         account,
         bot,
         chatId,
@@ -1427,10 +1476,11 @@ export class Workspace {
         flushTimer = null
         const text = redact(rawText)
         const savedSegments = serializedSegments()
-        const publish = (groupCutoff != null || publishReview) && Boolean(text.trim())
+        const publish = !channelInvitation && (groupCutoff != null || publishReview) && Boolean(text.trim())
         this.db.transaction(() => {
           this.db.run('UPDATE messages SET text=?,segments=?,nativeThreadId=? WHERE id=?', text, savedSegments, publish ? nativeThreadId : null, replyId)
           this.db.run("UPDATE tasks SET status='done',approval=NULL,completedAt=? WHERE id=?", stamp(), id)
+          deliverItemCommentReply(this,id)
           if (goalObjective)
             this.db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
           if (seed && nativeThreadId)

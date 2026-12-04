@@ -1,0 +1,355 @@
+import { normalizeItemQuestions, answerItemQuestions } from '../shared/bot-item-questions.mjs'
+import { randomUUID } from 'node:crypto'
+import { attachItemLinks, linkItemRefs, recordItemWorker } from './bot-item-links.mjs'
+
+const statuses = new Set(['open','planned','working','waiting','needs_you','done','canceled'])
+const closed = status => status === 'done' || status === 'canceled'
+const limits = {title:200,description:20000,doneMeans:2000,text:8000,waitNote:200,ask:500,option:150}
+const has = (obj, field) => Object.hasOwn(obj, field) && obj[field] !== undefined
+
+function checkedText(value, field) {
+  if (typeof value !== 'string' || value.length > limits[field] || value.includes('\0') ||
+      (field === 'title' && !value.trim())) throw new Error('事项内容为空、过长或无效，请修改后重试。')
+  return value.trim()
+}
+
+function checkedStatus(value) {
+  if (!statuses.has(value)) throw new Error('无效的事项状态。')
+  return value
+}
+
+function decodeEvent(row) {
+  return {...row, changes:JSON.parse(row.changes), attachmentIds:JSON.parse(row.attachmentIds)}
+}
+
+function decodeItem({questionState, ...row}) {
+  const pending = questionState ? JSON.parse(questionState) : null
+  return {...row, options:JSON.parse(row.options), askId:pending?.askId ?? null,
+    questions:pending?.questions ?? [], answers:pending?.answers ?? []}
+}
+
+function askEventChanges(detail) {
+  return [{field:'options',after:detail.options},{field:'questions',after:detail.questions}]
+}
+
+function statusDetails(item, input, status, actor) {
+  const entering = item.status !== status
+  let waitNote = status === 'waiting' ? item.waitNote : ''
+  let ask = status === 'needs_you' ? item.ask : ''
+  let options = status === 'needs_you' ? item.options : []
+  if (has(input,'waitNote')) {
+    if (status !== 'waiting') throw new Error('等待原因只适用于等待中事项。')
+    waitNote = checkedText(input.waitNote,'waitNote')
+    if (!waitNote || /[\r\n]/.test(waitNote)) throw new Error('请用一行文字说明正在等什么。')
+  }
+  if (status === 'waiting' && entering) {
+    if (!waitNote) throw new Error('请填写等待原因。')
+    if (actor === 'bot' && item.status === 'needs_you') throw new Error('事项正在等主人答复，请将进展补充在评论中。')
+  }
+  if (has(input,'ask') || has(input,'options')) {
+    if (status !== 'needs_you') throw new Error('请将需要主人决定的事项设为「需要你」。')
+    if (has(input,'ask')) {
+      const question = checkedText(input.ask,'ask')
+      if (!question) throw new Error('请填写问题。')
+      if (question !== ask) options = []
+      ask = question
+    }
+    if (has(input,'options')) {
+      if (!ask || !Array.isArray(input.options) || input.options.length > 8) throw new Error('请为问题提供有效的选项。')
+      options = input.options.map(value => checkedText(value,'option'))
+      if (options.some(value => !value) || new Set(options).size !== options.length) throw new Error('问题选项不能为空或重复。')
+    }
+  }
+  let questions = status === 'needs_you' ? item.questions || [] : []
+  if (has(input,'questions')) {
+    if (status !== 'needs_you' || has(input,'ask') || has(input,'options')) throw new Error('请在「需要你」中单独提供问题列表。')
+    questions = normalizeItemQuestions(input.questions)
+    ask = questions[0].prompt
+    options = questions[0].options.map(option => option.label)
+  } else if (has(input,'ask') || has(input,'options')) {
+    questions = [{prompt:ask,options:options.map(label => ({label}))}]
+  }
+  const changed = JSON.stringify(questions) !== JSON.stringify(item.questions || [])
+  const askId = questions.length ? (changed ? randomUUID() : item.askId) : null
+  const state = askId ? JSON.stringify({askId,questions,answers:changed ? questions.map(()=>null) : item.answers}) : ''
+  return {waitNote,ask,options,questions,askId,state}
+}
+
+// A savepoint also works when dispatch or chat delivery owns the outer transaction.
+function transaction(db, action) {
+  db.db.exec('SAVEPOINT write_bot_item')
+  try {
+    const value = action()
+    db.db.exec('RELEASE write_bot_item')
+    return value
+  } catch (error) {
+    db.db.exec('ROLLBACK TO write_bot_item; RELEASE write_bot_item')
+    throw error
+  }
+}
+
+export class BotItems {
+  constructor(db, afterWrite) {
+    this.db = db
+    this.afterWrite = afterWrite
+    transaction(db, () => {
+      const columns = db.all('PRAGMA table_info(bot_items)')
+      const legacy = columns.length > 0 && !columns.some(col => col.name === 'number')
+      // The old unique (botId,taskId) allowed just one finding per turn. Each native call may create an item.
+      if (legacy) db.db.exec('ALTER TABLE bot_items RENAME TO bot_items_legacy')
+      db.db.exec(`
+        CREATE TABLE IF NOT EXISTS bot_items(
+          id TEXT PRIMARY KEY,botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+          taskId TEXT NOT NULL DEFAULT '',chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',status TEXT NOT NULL,updatedAt INTEGER NOT NULL,
+          number INTEGER UNIQUE,doneMeans TEXT NOT NULL DEFAULT '',version INTEGER NOT NULL DEFAULT 1,
+          snoozedUntil INTEGER,createdAt INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS bot_items_by_bot ON bot_items(botId,updatedAt);
+        CREATE INDEX IF NOT EXISTS bot_items_by_task ON bot_items(botId,taskId);
+        CREATE TABLE IF NOT EXISTS bot_item_events(
+          id TEXT PRIMARY KEY,itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+          actor TEXT NOT NULL,kind TEXT NOT NULL,text TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,status TEXT NOT NULL,taskId TEXT NOT NULL DEFAULT '',messageId TEXT,
+          changes TEXT NOT NULL DEFAULT '[]',attachmentIds TEXT NOT NULL DEFAULT '[]',createdAt INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS bot_item_history ON bot_item_events(itemId,createdAt);
+        CREATE TABLE IF NOT EXISTS bot_item_requests(
+          botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,requestKey TEXT NOT NULL,
+          itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,operation TEXT NOT NULL,
+          PRIMARY KEY(botId,requestKey));
+        CREATE TRIGGER IF NOT EXISTS bot_item_legacy_insert AFTER INSERT ON bot_items WHEN NEW.number IS NULL BEGIN
+          UPDATE bot_items SET number=(SELECT COALESCE(MAX(number),0)+1 FROM bot_items),createdAt=NEW.updatedAt WHERE id=NEW.id;
+          INSERT INTO bot_item_events(id,itemId,actor,kind,title,status,taskId,createdAt)
+            VALUES(lower(hex(randomblob(16))),NEW.id,'bot','created',NEW.title,NEW.status,NEW.taskId,NEW.updatedAt);
+        END;`)
+      if (!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_item_links'")) {
+        db.db.exec(`CREATE TABLE bot_item_links(itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,ref TEXT NOT NULL,PRIMARY KEY(itemId,kind,ref));
+          INSERT OR IGNORE INTO bot_item_links(itemId,kind,ref)
+          SELECT i.id,'dispatch',i.taskId FROM bot_items i JOIN bot_item_requests r ON i.id=r.itemId
+          WHERE r.operation='create' AND r.requestKey='dispatch:'||i.taskId;`)
+      }
+      const itemColumns = db.all('PRAGMA table_info(bot_items)').map(column => column.name)
+      for (const [column,initial] of [['waitNote',''],['ask',''],['options','[]'],['questionState','']]) {
+        if (!itemColumns.includes(column)) db.db.exec(`ALTER TABLE bot_items ADD COLUMN ${column} TEXT NOT NULL DEFAULT '${initial}'`)
+      }
+      if (legacy) db.db.exec(`
+        INSERT INTO bot_items(id,botId,taskId,chatId,title,detail,status,updatedAt)
+          SELECT id,botId,taskId,chatId,title,detail,status,updatedAt FROM bot_items_legacy ORDER BY rowid;
+        DROP TABLE bot_items_legacy;`)
+    })
+  }
+
+  row(botId, ref) {
+    if (typeof ref !== 'string' && !Number.isSafeInteger(ref)) throw new Error('缺少事项编号。')
+    const number = /^#?\d+$/.test(String(ref)) ? Number(String(ref).replace(/^#/,'')) : null
+    const row = this.db.get('SELECT * FROM bot_items WHERE botId=? AND (id=? OR number=?)',botId,String(ref),number)
+    if (!row) throw new Error('找不到此 Bot 的事项。')
+    return decodeItem(row)
+  }
+
+  get(botId, ref) {
+    const row = this.row(botId,ref)
+    const history = this.db.all('SELECT * FROM bot_item_events WHERE itemId=? ORDER BY createdAt,rowid',row.id)
+    const item = {...row,description:row.detail,activity:history.map(decodeEvent),links:[]}
+    attachItemLinks(this.db,new Map([[item.id,item]]),'WHERE i.id=?',[item.id])
+    return item
+  }
+
+  replay(botId, requestKey) {
+    const previous = this.db.get('SELECT itemId FROM bot_item_requests WHERE botId=? AND requestKey=?',botId,requestKey)
+    return previous ? this.get(botId,previous.itemId) : null
+  }
+
+  list(botId, chatId) {
+    const args = []
+    const filters = []
+    if (botId !== undefined) { filters.push('i.botId=?'); args.push(botId) }
+    if (chatId !== undefined) { filters.push('i.chatId=?'); args.push(chatId) }
+    const where = filters.length ? 'WHERE '+filters.join(' AND ') : ''
+    const rows = this.db.all('SELECT i.* FROM bot_items i '+where+' ORDER BY i.updatedAt DESC,i.number DESC',...args)
+    const items = new Map(rows.map(row=>[row.id,{...decodeItem(row),description:row.detail,activity:[],links:[]}]))
+    if (items.size) {
+      const history = this.db.all('SELECT e.* FROM bot_item_events e JOIN bot_items i ON i.id=e.itemId '+where+
+        ' ORDER BY e.createdAt,e.rowid',...args)
+      for (const event of history) items.get(event.itemId).activity.push(decodeEvent(event))
+    }
+    attachItemLinks(this.db,items,where,args)
+    return [...items.values()]
+  }
+
+  write(operation, input, action) {
+    const {botId,requestKey} = input
+    const actor = input.actor ?? 'bot'
+    if (!['user','bot'].includes(actor) || typeof botId !== 'string' ||
+        (requestKey !== undefined && (typeof requestKey !== 'string' || !requestKey || requestKey.length > 512)))
+      throw new Error('事项请求无效。')
+    const result = transaction(this.db,()=>{
+      const replay = requestKey && this.db.get('SELECT itemId,operation FROM bot_item_requests WHERE botId=? AND requestKey=?',botId,requestKey)
+      if (replay) {
+        if (operation !== replay.operation || (operation !== 'create' && this.row(botId,input.itemId).id !== replay.itemId))
+          throw new Error('此请求已用于另一项操作。')
+        return this.get(botId,replay.itemId)
+      }
+      const itemId = action(actor)
+      if (requestKey) this.db.run('INSERT INTO bot_item_requests(botId,requestKey,itemId,operation) VALUES(?,?,?,?)',
+        botId,requestKey,itemId,operation)
+      return this.get(botId,itemId)
+    })
+    if (!this.db.db.isTransaction) this.afterWrite?.(botId)
+    return result
+  }
+
+  event(item, kind, input, actor, changes = []) {
+    this.db.run(`INSERT INTO bot_item_events(id,itemId,actor,kind,text,title,status,taskId,messageId,changes,attachmentIds,createdAt)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,input.eventId ?? randomUUID(),item.id,actor,kind,input.text ?? '',item.title,item.status,
+      input.taskId ?? '',input.messageId || null,JSON.stringify(changes),JSON.stringify(input.attachmentIds ?? []),item.updatedAt)
+  }
+
+  create(input) {
+    return this.write('create',input,actor=>{
+      const {botId,chatId,taskId = ''} = input
+      const title = checkedText(input.title,'title'), description = checkedText(input.description ?? '','description')
+      const doneMeans = checkedText(input.doneMeans ?? '','doneMeans'), status = checkedStatus(input.status ?? 'planned')
+      const detail = statusDetails({status:null,waitNote:'',ask:'',options:[]},input,status,actor)
+      const id = randomUUID(), now = input.now ?? Date.now()
+      this.db.run(`INSERT INTO bot_items(id,botId,chatId,taskId,title,detail,doneMeans,status,createdAt,updatedAt,waitNote,ask,options,questionState,number)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(number),0)+1 FROM bot_items))`,
+        id,botId,chatId,taskId,title,description,doneMeans,status,now,now,detail.waitNote,detail.ask,JSON.stringify(detail.options),detail.state)
+      recordItemWorker(this.db,{id,botId,chatId,taskId})
+      const eventItem = {id,title,status,updatedAt:now}
+      this.event(eventItem,'created',{taskId},actor)
+      if (detail.ask) this.event(eventItem,'comment',{taskId,text:detail.ask,eventId:detail.askId},actor,askEventChanges(detail))
+      return id
+    })
+  }
+
+  usageLimitWait(item,note) {
+    const changed = transaction(this.db,()=>{
+      const current = this.row(item.botId,item.id)
+      if (current.status==='waiting') {
+        const last = this.db.get("SELECT actor FROM bot_item_events WHERE itemId=? AND kind='status' ORDER BY createdAt DESC,rowid DESC LIMIT 1",item.id)
+        if (last?.actor!=='usage_limit' || current.waitNote===note) return false
+      } else if (current.status!=='working' || !note) return false
+      const status = note ? 'waiting' : 'working'
+      const updatedAt = Math.max(Date.now(),current.updatedAt+1)
+      this.db.run('UPDATE bot_items SET status=?,waitNote=?,updatedAt=?,snoozedUntil=NULL,version=version+1 WHERE id=?',
+        status,note || '',updatedAt,item.id)
+      this.event({...current,status,updatedAt},'status',{text:note || ''},'usage_limit',
+        [{field:'status',before:current.status,after:status}])
+      return true
+    })
+    if (changed) this.afterWrite?.(item.botId)
+  }
+
+  update(input) {
+    return this.write('update',input,actor=>{
+      const item = this.row(input.botId,input.itemId)
+      if (has(input,'version') && input.version !== item.version) throw new Error('事项已更新，请查看最新内容后重试。')
+      const changes = []
+      for (const field of ['title','description','doneMeans']) {
+        if (!has(input,field)) continue
+        const key = field === 'description' ? 'detail' : field
+        const after = checkedText(input[field],field)
+        if (after !== item[key]) { changes.push({field,before:item[key],after}); item[key] = after }
+      }
+      const beforeStatus = item.status
+      const status = has(input,'status') ? checkedStatus(input.status) : beforeStatus
+      if (closed(beforeStatus)) {
+        if ((status !== beforeStatus || changes.length) && !['working','planned'].includes(status))
+          throw new Error('请先将事项重新打开为「进行中」或「已计划」。')
+        if (actor === 'bot' && beforeStatus === 'canceled' && status !== beforeStatus) {
+          const last = this.db.get("SELECT actor FROM bot_item_events WHERE itemId=? AND kind='status' ORDER BY createdAt DESC,rowid DESC LIMIT 1",item.id)
+          if (last?.actor === 'user') throw new Error('主人已取消此事项，请先在评论中询问主人。')
+        }
+      }
+      const detail = statusDetails(item,input,status,actor)
+      if (has(input,'reason') && status !== 'canceled') throw new Error('取消原因只适用于已取消事项。')
+      const note = checkedText(input.reason ?? input.note ?? '', 'text')
+      if (status === 'canceled' && status !== beforeStatus && actor === 'bot' && !note) throw new Error('请说明取消原因。')
+      const statusChanged = status !== beforeStatus
+      const detailChanged = detail.waitNote !== item.waitNote || detail.ask !== item.ask ||
+        JSON.stringify(detail.options) !== JSON.stringify(item.options) || detail.askId !== item.askId
+      let until = statusChanged ? null : item.snoozedUntil
+      if (has(input,'snoozedUntil')) {
+        until = input.snoozedUntil
+        const now = Date.now()
+        if (until !== null && (closed(status) || !Number.isSafeInteger(until) || until <= now || until > now+366*86400000))
+          throw new Error('请为未关闭事项选择一年内的稍后提醒时间。')
+      }
+      const snoozeChanged = until !== item.snoozedUntil
+      if (!changes.length && !statusChanged && !detailChanged && !snoozeChanged) return item.id
+      item.updatedAt = Math.max(Date.now(),item.updatedAt+1)
+      this.db.run(`UPDATE bot_items SET title=?,detail=?,doneMeans=?,status=?,waitNote=?,ask=?,options=?,questionState=?,snoozedUntil=?,updatedAt=?,version=version+1 WHERE id=?`,
+        item.title,item.detail,item.doneMeans,status,detail.waitNote,detail.ask,JSON.stringify(detail.options),detail.state,until,item.updatedAt,item.id)
+      const source = {taskId:input.taskId}
+      if (changes.length) this.event(item,'edited',source,actor,changes)
+      if (statusChanged && snoozeChanged && !has(input,'snoozedUntil') && item.snoozedUntil > Date.now())
+        this.event(item,'unsnoozed',source,actor,[{field:'snoozedUntil',before:item.snoozedUntil,after:null}])
+      item.status = status
+      if (statusChanged || (detailChanged && status === 'waiting')) {
+        this.event(item,'status',{...source,text:detail.waitNote || note},actor,[{field:'status',before:beforeStatus,after:status}])
+      }
+      if (status === 'needs_you' && detail.ask && detailChanged) {
+        this.event(item,'comment',{...source,text:detail.ask,eventId:detail.askId},actor,askEventChanges(detail))
+      }
+      if (snoozeChanged && has(input,'snoozedUntil'))
+        this.event(item,until === null ? 'unsnoozed' : 'snoozed',source,actor,[{field:'snoozedUntil',before:item.snoozedUntil,after:until}])
+      return item.id
+    })
+  }
+
+  link(input) {
+    return this.write('link',input,actor=>{
+      const item = this.row(input.botId,input.itemId)
+      if (closed(item.status)) throw new Error('请先重新打开事项，再关联工作。')
+      const added = linkItemRefs(this.db,item,input.refs)
+      if (added.length) {
+        item.updatedAt = Math.max(Date.now(),item.updatedAt+1)
+        this.db.run('UPDATE bot_items SET updatedAt=?,version=version+1 WHERE id=?',item.updatedAt,item.id)
+        this.event(item,'linked',{taskId:input.taskId,text:added.map(link => link.ref).join('、')},actor)
+      }
+      return item.id
+    })
+  }
+
+  comment(input) {
+    return this.write('comment',input,actor=>{
+      const item = this.row(input.botId,input.itemId)
+      const text = checkedText(input.text ?? '','text'), attachmentIds = input.attachmentIds ?? []
+      if (!Array.isArray(attachmentIds) || attachmentIds.length > 30 || (!text && !attachmentIds.length))
+        throw new Error('请填写评论或添加附件。')
+      if (input.messageId && !this.db.get('SELECT 1 FROM messages WHERE id=? AND chatId=?',input.messageId,item.chatId))
+        throw new Error('评论消息不属于此事项的聊天。')
+      for (const id of attachmentIds) {
+        if (typeof id !== 'string' || !this.db.get(`SELECT 1 FROM message_attachments ma JOIN messages m ON m.id=ma.messageId
+          WHERE ma.attachmentId=? AND m.chatId=?`,id,item.chatId))
+          throw new Error('评论附件不属于此事项的聊天。')
+      }
+      item.updatedAt = Math.max(Date.now(),item.updatedAt+1)
+      if (has(input,'askId') && (!item.askId || input.askId !== item.askId)) throw new Error('事项问题已更新，请查看最新问题后再回复。')
+      if (input.submission !== undefined && (actor !== 'user' || item.status !== 'needs_you' || !item.askId))
+        throw new Error('事项问题已更新，请查看最新问题后再回复。')
+      const answer = input.plain !== true && actor === 'user' && item.status === 'needs_you' && item.askId
+        ? answerItemQuestions(item,text,input.submission) : null
+      this.event(item,'comment',{...input,text,attachmentIds:[...new Set(attachmentIds)]},actor,
+        answer?.replies.length ? [{field:'answers',askId:item.askId,after:answer.replies}] : [])
+      // An owner's reply hands a Needs you item back to its Bot and wakes a snoozed item.
+      const source = {taskId:input.taskId}
+      if (actor === 'user') {
+        if (item.snoozedUntil > Date.now())
+          this.event(item,'unsnoozed',source,actor,[{field:'snoozedUntil',before:item.snoozedUntil,after:null}])
+        item.snoozedUntil = null
+        if (item.status === 'needs_you' && input.plain !== true && (!answer || answer.complete)) {
+          item.status = 'working'
+          this.event(item,'status',source,actor,[{field:'status',before:'needs_you',after:'working'}])
+        }
+      }
+      this.db.run(`UPDATE bot_items SET status=?,snoozedUntil=?,updatedAt=?,version=version+1,
+        ask=CASE WHEN ?='needs_you' THEN ask ELSE '' END,
+        options=CASE WHEN ?='needs_you' THEN options ELSE '[]' END,questionState=? WHERE id=?`,
+        item.status,item.snoozedUntil,item.updatedAt,item.status,item.status,
+        item.status === 'needs_you' && item.askId ? JSON.stringify({askId:item.askId,questions:item.questions,answers:answer?.answers || item.answers}) : '',item.id)
+      return item.id
+    })
+  }
+}

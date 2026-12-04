@@ -61,14 +61,14 @@ function transferredFile(file) {
   }
 }
 
-async function copyFileSnapshot(source, destination, remaining = Infinity) {
+async function copyFileSnapshot(source, destination, remaining = Infinity, singleLink = false) {
   const handle = await open(source, flags)
   try {
     const info = await handle.stat()
     const current = await lstat(source)
-    if (!info.isFile() || info.dev !== current.dev || info.ino !== current.ino || await realpath(source) !== source)
+    if (!info.isFile() || (singleLink && info.nlink !== 1) || info.dev !== current.dev || info.ino !== current.ino || await realpath(source) !== source)
       throw new Error('文件已移动或变为链接，请重试。')
-    if (info.size > remaining) throw new Error('文件夹附件最多支持 64 MiB，请选择较小的子目录。')
+    if (info.size > remaining) throw new Error(singleLink ? '附件超过大小限制，请选择较小的文件。' : '文件夹附件最多支持 64 MiB，请选择较小的子目录。')
     if (info.size) {
       // A growing input cannot exceed the size checked against the folder budget.
       await pipeline(handle.createReadStream({ end: info.size - 1 }),
@@ -232,6 +232,8 @@ export class AttachmentStore {
     if (typeof scope !== 'string' || scope.length > 180) throw new Error('附件草稿无效。')
     if (scope.startsWith('draft:') && uuid.test(scope.slice(6)) &&
         !this.db.get('SELECT 1 FROM chats WHERE id=?', scope.slice(6))) return
+    if (scope.startsWith('item:') && this.db.get(
+      'SELECT 1 FROM bot_items i JOIN bots b ON b.id=i.botId WHERE i.id=? AND b.archived=0', scope.slice(5))) return
     const valid = scope.startsWith('home:')
       ? this.db.get('SELECT 1 FROM bots WHERE id=? AND archived=0', scope.slice(5))
       : this.db.get('SELECT 1 FROM chats WHERE id=?', scope)
@@ -283,10 +285,31 @@ export class AttachmentStore {
       throw new Error('单次拖放或粘贴最多支持 64 MiB，大文件请通过文件选择器添加。')
     return this.stage(scope, entries)
   }
-  async stage(scope, entries) {
+  async attachBotFiles({chatId, replyId, cwd}, paths, record) {
+    if (!Array.isArray(paths) || paths.length < 1 || paths.length > 10 || new Set(paths).size !== paths.length)
+      throw new Error('每次可附上 1 至 10 个不同的工作目录文件。')
+    const protectedPaths = [this.dir, ...protectedNativePaths(dirname(this.dir),
+      this.db.all('SELECT id FROM accounts').map(row => this.db.account(row.id)))]
+    let remaining = maxFolderBytes
+    const entries = paths.map(path => {
+      if (typeof path !== 'string' || !path || isAbsolute(path) ||
+          path.split(/[\\/]/).some(part => !part || part === '..' || (part !== '.' && omittedName(part,false))))
+        throw new Error('请提供当前 Bot 工作目录内的普通文件相对路径。')
+      const source = resolve(cwd,path)
+      if (!within(source,cwd) || protectedPaths.some(privatePath => within(source,privatePath)))
+        throw new Error('此文件不属于可添加附件的工作目录。')
+      return {name:fileName(basename(source)), kind:'file', save:async destination => {
+        const size = await copyFileSnapshot(source,destination,Math.min(50 * 1024 * 1024,remaining),true)
+        remaining -= size
+        return {size}
+      }}
+    })
+    return this.stage(chatId,entries,{messageId:replyId,record})
+  }
+  async stage(scope, entries, {messageId = null, record} = {}) {
     const copies = [], directories = []
     const checkCapacity = () => {
-      const { count } = this.db.get('SELECT count(*) AS count FROM attachments WHERE scope=? AND messageId IS NULL', scope)
+      const { count } = this.db.get('SELECT count(*) AS count FROM attachments WHERE scope=? AND messageId IS ?', scope,messageId)
       if (count + entries.length > maxFiles) throw new Error('每条消息最多添加 32 个附件。')
     }
     checkCapacity()
@@ -299,17 +322,19 @@ export class AttachmentStore {
         const metadata = await save(join(dir, name))
         copies.push({ id, name, kind, ...metadata })
       }
-      this.db.transaction(() => {
+      return this.db.transaction(() => {
         this.validateScope(scope)
+        if (messageId && !this.db.get("SELECT 1 FROM messages WHERE id=? AND chatId=? AND author='bot'",messageId,scope))
+          throw new Error('找不到本轮 Bot 的回复。')
         checkCapacity()
         for (const { id, name, size, kind, entries, fileCount, skippedCount } of copies) {
-          this.db.run('INSERT INTO attachments(id,scope,name,size,kind) VALUES(?,?,?,?,?)', id, scope, name, size, kind)
+          this.db.run('INSERT INTO attachments(id,scope,name,size,kind,messageId) VALUES(?,?,?,?,?,?)', id, scope, name, size, kind, messageId)
           if (kind === 'folder')
             this.db.run('INSERT INTO attachment_folders(id,fileCount,skippedCount,entries) VALUES(?,?,?,?)',
               id, fileCount, skippedCount, JSON.stringify(entries))
         }
+        return record ? record(copies.map(file => file.id)) : copies.map(({entries,...summary}) => summary)
       })
-      return copies.map(({ entries, ...summary }) => summary)
     } catch (error) {
       await Promise.all(directories.map(path => rm(path, { recursive: true, force: true })))
       throw error

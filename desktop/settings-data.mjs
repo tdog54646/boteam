@@ -6,6 +6,7 @@ import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { botAvatarBytes } from '../shared/bot-avatar.mjs'
 import { restoredBotPicture } from './bot-pictures.mjs'
+import { recoverRecentItemClosures } from './bot-item-journal.mjs'
 import { botHomesRoot, isBotHomeFolderName, legacyBotFolder, registeredBotHome } from './bot-home-storage.mjs'
 
 const database = 'workspace.sqlite3'
@@ -20,7 +21,7 @@ const supportedTables = new Set((
   'members messages tasks subagent_entries threads group_delivery composer_settings context_usage token_metrics ' +
   'pending_chat_goals quota_usage attachments attachment_folders fork_attachments fork_member_context ' +
   'chat_title_requests native_fork_attachments schedules schedule_runs channel_chats channel_deliveries channel_events ' +
-  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_side_chats chat_agent_permissions agent_terminal_chats ' +
+  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_item_events bot_item_requests bot_item_links bot_item_journal_pending bot_side_chats chat_agent_permissions agent_terminal_chats ' +
   'agent_sessions agent_composer_settings agent_pending_goals agent_fork_context'
 ).split(' '))
 const allowedSetting = key => ['onboarded', 'scheduleLocalZone'].includes(key) || /^notification\./.test(key)
@@ -292,6 +293,10 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
   const inserts = new Map()
   let processed = 0
   staged.exec('PRAGMA foreign_keys=OFF; BEGIN')
+  const journalTrigger = staged.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='bot_item_closed'").get()
+  // Import preserves pending closes from the source. Replaying every historic event
+  // through the live trigger would incorrectly journal years of work afresh.
+  if (journalTrigger) staged.exec('DROP TRIGGER bot_item_closed')
   for (const { name, cells } of archive.prepare('SELECT name,cells FROM records ORDER BY rowid').iterate()) {
     if (++processed % 128 === 0) {
       await yieldToApp()
@@ -340,6 +345,10 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
     }
     if (Object.keys(row).length !== insert.keys.length || !insert.keys.every(key => Object.hasOwn(row,key))) throw corrupt()
     insert.statement.run(...insert.keys.map(key => row[key]))
+  }
+  if (journalTrigger) {
+    staged.exec(journalTrigger.sql)
+    recoverRecentItemClosures(staged)
   }
   for (const { chatId } of staged.prepare('SELECT DISTINCT chatId FROM threads').all()) {
     if (!await sameHistory(source, staged, chatId, signal)) staged.prepare('DELETE FROM threads WHERE chatId=?').run(chatId)

@@ -1,9 +1,10 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Activity, ArrowLeft, CalendarClock, ChevronRight,
-  GitBranch, House, ListTodo, MessageCircle, Play, Search, Settings, SquarePen, Users,
+  GitBranch, House, ListFilter, MessageCircle, Play, Search, Settings, SquarePen, Users,
 } from "lucide-react";
 import { platforms } from "../desktop/channels/catalog.mjs";
+import { BotItemsHome, BotItemDetail } from "./BotItemsPanel";
 import { BotAvatar } from "./BotAvatar";
 import { listSubagents, agentStatusLabel } from "./Subagents";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
@@ -18,10 +19,6 @@ const taskStates = {
   done:["已完成", "Completed"], failed:["运行失败", "Failed"], interrupted:["已中断", "Interrupted"],
   skipped:["已跳过", "Skipped"], stopped:["已停止", "Stopped"], cancelled:["已取消", "Cancelled"],
 };
-const itemStates = {
-  open:["待处理", "Open"], planned:["已计划", "Planned"], done:["已完成", "Done"], stale:["长期无活动", "Inactive"],
-};
-
 function Section({ title, action, children }) {
   return <section className="bwt-section">
     <header><h3>{title}</h3>{action}</header>
@@ -44,46 +41,28 @@ function formatTime(value, t) {
   });
 }
 
-function Home({ bot, snapshot, onOpenChat, onOpenHome, onSettings, onNewChat, onOpenSchedule, act, busy }) {
+function Home({ hidden, bot, snapshot, onOpenChat, onOpenHome, onSettings, onNewChat, onOpenSchedule, onOpenItem, act, busy }) {
   const t = useLanguage();
-  const [filter, setFilter] = useState("pending");
-  const [showMore, setShowMore] = useState(false);
+  const [needsYouOnly, setNeedsYouOnly] = useState(false);
   const [taskLimit, setTaskLimit] = useState(5);
   const account = snapshot.accounts.find(account => account.id === bot.accountId);
   const tasks = snapshot.tasks.filter(task => task.botId === bot.id).reverse();
   const messages = new Map(snapshot.messages.map(message => [message.id,message]));
-  const items = (bot.items || []).filter(item => filter === "all" ||
-    (filter === "done" ? item.status === "done" : item.status !== "done"));
   const jobs = (snapshot.schedules || []).filter(job => job.botId === bot.id && job.enabled && job.nextRunAt)
     .sort((a,b) => a.nextRunAt - b.nextRunAt);
-  return <div className="bwt-scroll">
+  return <div className="bwt-scroll" hidden={hidden}>
     <div className="bwt-identity">
       <BotAvatar bot={bot} size={44}/>
       <div><h2>{bot.name}</h2><small>{providerName(account?.provider)} · {bot.paused ? t("已暂停","Paused") : t("已启用","Enabled")}</small></div>
+      {bot.items?.length > 0 && <IconButton icon={ListFilter} aria-pressed={needsYouOnly}
+        label={t("只看需要你的事项","Show only items that need you")} onClick={() => setNeedsYouOnly(value => !value)}/>}
       <IconButton icon={Settings} label={t("Bot 设置","Bot settings")} onClick={() => onSettings()}/>
     </div>
+    <BotItemsHome key={bot.id} {...{bot,needsYouOnly,onOpenItem,act,busy,hidden}}/>
     <div className="bwt-actions">
       <Button icon={House} onClick={() => onOpenHome(bot.id)}>{t("主聊天","Main chat")}</Button>
       <Button icon={SquarePen} disabled={bot.paused} onClick={() => onNewChat(bot.id)}>{t("新建聊天","New chat")}</Button>
     </div>
-    <Section title={t("事项","Items")} action={<select aria-label={t("筛选事项","Filter items")} value={filter}
-      onChange={event => { setFilter(event.target.value); setShowMore(false); }}>
-      <option value="pending">{t("未完成","Unfinished")}</option>
-      <option value="done">{t("已完成","Completed")}</option>
-      <option value="all">{t("全部","All")}</option>
-    </select>}>
-      {!items.length && <p className="bwt-empty">{t("没有符合条件的事项","No matching items")}</p>}
-      {(showMore ? items : items.slice(0,5)).map(item =>
-        <div className="bwt-item" key={item.id}>
-          <ActionRow icon={ListTodo} title={item.title} detail={item.detail} onClick={() => onOpenChat(item.chatId)}/>
-          <select aria-label={item.title + " · " + t("事项状态","Item status")} disabled={busy} value={item.status}
-            onChange={event => act("botSetItem", {id:bot.id, itemId:item.id, status:event.target.value})}>
-            {Object.entries(itemStates).filter(([key]) => key !== "stale" || item.status === key)
-              .map(([key, label]) => <option key={key} value={key} disabled={key === "stale"}>{t(...label)}</option>)}
-          </select>
-        </div>)}
-      {!showMore && items.length > 5 && <button className="bwt-more" onClick={() => setShowMore(true)}>{t("查看全部事项","Show all items")}</button>}
-    </Section>
     <Section title={t("活动","Activity")}>
       {!tasks.length && <p className="bwt-empty">{t("暂无运行记录","No runs yet")}</p>}
       {tasks.slice(0,taskLimit).map(task => <ActionRow key={task.id} icon={Activity}
@@ -260,10 +239,19 @@ function BotFiles({bot, invoke}) {
   </div>;
 }
 
-export default function BotWorkbenchTabs({tab, bot, snapshot, invoke, onOpenChat, onSettings, onRefresh, onNewChat, onOpenHome, onConfigureChannel, onOpenAgent, onOpenSchedule}) {
+export default function BotWorkbenchTabs({tab, section, onTab, bot, snapshot, invoke, onOpenChat, onOpenItemResource, onSettings, onRefresh, onNewChat, onOpenHome, onConfigureChannel, onOpenAgent, onOpenSchedule}) {
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const pending = useRef(false);
+  const itemWalk = useRef(null);
+  function openItem(id, ids) {
+    itemWalk.current = {botId:bot.id,id,ids};
+    onTab("home",id);
+  }
+  function backFromItem() {
+    itemWalk.current = null;
+    onTab("home");
+  }
   async function act(method, payload) {
     if (pending.current) return false;
     pending.current = true;
@@ -274,7 +262,11 @@ export default function BotWorkbenchTabs({tab, bot, snapshot, invoke, onOpenChat
   }
   return <div className="bot-workbench-page" data-bot-tab={tab}>
     <Notice>{error}</Notice>
-    {tab === "home" && <Home {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onSettings,onOpenSchedule,act,busy}}/>}
+    {tab === "home" && <Home hidden={Boolean(section)} onOpenItem={openItem}
+      {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onSettings,onOpenSchedule,act,busy}}/>}
+    {tab === "home" && section && <BotItemDetail key={section} itemId={section} onBack={backFromItem}
+      walkIds={itemWalk.current?.id === section && itemWalk.current.botId === bot.id ? itemWalk.current.ids : undefined}
+      onOpenItem={openItem} {...{bot,snapshot,invoke,onOpenChat,onOpenItemResource,act,busy}}/>}
     {tab === "chats" && <ChatList {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onOpenAgent}}/>}
     {tab === "connectors" && <Connectors {...{bot,snapshot,onConfigureChannel,onSettings,act,busy}}/>}
     {tab === "files" && <BotFiles key={bot.id} {...{bot,invoke}}/>}

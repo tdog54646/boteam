@@ -1,0 +1,123 @@
+import { itemQuestionsSchema } from '../shared/bot-item-questions.mjs'
+import { createHash } from 'node:crypto'
+
+export const itemToolName = 'bot_item'
+const statuses = ['planned', 'working', 'waiting', 'needs_you', 'done', 'canceled']
+const fields = {
+  list: ['all','scope'],
+  get: ['itemId'],
+  create: ['title', 'description', 'doneMeans', 'status'],
+  update: ['itemId', 'version', 'title', 'description', 'doneMeans', 'status', 'waitNote', 'ask', 'options', 'questions', 'note', 'reason'],
+  link: ['itemId','refs'],
+  comment: ['itemId', 'text', 'attachmentIds', 'files'],
+}
+
+export const isReadOnlyItemRun = ({permission,planMode}) => Boolean(planMode || ['read-only','plan'].includes(permission))
+
+// Included in the actual native turn once its item tool is connected.
+const itemRules = [
+  'BoTeam 事项由你通过 bot_item 管理。只有主人明确要求建待办，或你接下需要追踪的交付、审查或决定时，才建事项。寒暄、即问即答、小查询和仅供参考的状态消息直接回复即可。',
+  '先看现有事项；同一项交付或决定只跟踪一条。用 create 记下标题和可验收的 doneMeans。尚待开展的工作设 planned，已经接手执行的设 working。修改前 get 最新版本，再 update 原事项。',
+  '为事项派工后，可用 link 把返回的 dispatch:派工编号或对应的 GitHub Pull Request 与事项关联。',
+  '下一步需要主人提供资料、数量、选择或批准时，用 needs_you，并通过 ask 或 questions 把问题放在同一事项上。一次可提 1 至 5 个独立问题，每题可有选项、推荐项与多选。收到全部答复后继续工作。',
+  'waiting 专指主人、你和你的协作 Bot 都无法推进的外部条件，例如 CI 或部署。waitNote 中写明外部依赖和到时唤醒你的机制。自己或协作 Bot 仍在执行时保持 working。',
+  '核对实际交付是否符合 doneMeans。符合时先用 comment 记录结果或证据，再主动 update 原事项为 done 后答复；仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
+].join('\n')
+
+export function botItemTool(items, {botId, chatId, taskId, replyId, readOnly, verify, notify, attachFiles, canAccessOwnerChat}) {
+  const actions = readOnly ? ['list', 'get'] : Object.keys(fields)
+  const definition = {
+    name: itemToolName,
+    description: readOnly ? 'Read this Bot’s items in the current chat.' : 'Track an owner commitment, deliverable or decision, including an accepted review. Reuse its item. Routine questions need only a reply. Record evidence and mark the item done yourself when its acceptance criteria are satisfied.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
+      action: {type:'string', enum:actions},
+      ...(canAccessOwnerChat && {scope:{type:'string',enum:['chat','bot'],description:'For list. Use bot when your owner asks about your work in their other private chats, or references an item from one of them. Defaults to this chat.'}}),
+      all: {type:'boolean',description:'For list, include closed items. Defaults to false.'},
+      itemId: {type:'string', description:'Item ID, or its displayed number, e.g. "#3". Required for get, update, comment.'},
+      ...(!readOnly && {
+        refs:{type:'array',minItems:1,maxItems:50,items:{type:'string'},description:'For link. Use dispatch:<delegationId returned by delegation> or a GitHub pull request URL for work on this item.'},
+        title:{type:'string'}, description:{type:'string'}, doneMeans:{type:'string'},
+        status:{type:'string',enum:statuses},
+        waitNote:{type:'string',maxLength:200,description:'For waiting, state the external dependency and how work will resume.'},
+        ask:{type:'string',maxLength:500,description:'Optional question for the owner when changing to needs_you.'},
+        options:{type:'array',maxItems:8,items:{type:'string',maxLength:150},description:'Optional suggested answers to ask.'},
+        questions:{...itemQuestionsSchema,description:'For needs_you. Ask independent decisions together, each with optional choices, zero-based recommended index and multi-select.'},
+        note:{type:'string',description:'A short completion or status note.'},
+        reason:{type:'string',description:'The reason the work was dropped. Required for canceled.'},
+        version:{type:'integer',minimum:1,description:'Current version returned by get. Required for update.'},
+        text:{type:'string',description:'Comment body.'},
+        ...(attachFiles && {files:{type:'array',maxItems:10,items:{type:'string'},description:'Attach generated reports or other output files using paths relative to this Bot’s working directory.'}}),
+        attachmentIds:{type:'array',items:{type:'string'},description:'Existing attachment IDs from this chat.'},
+      }),
+    } },
+  }
+  const pendingFiles = new Map()
+  async function call(args) {
+    verify()
+    const action = args?.action
+    if (!actions.includes(action) || Object.keys(args).some(key => key !== 'action' && !fields[action].includes(key)))
+      throw new Error('事项操作或参数无效。')
+    if (action === 'list') {
+      if (args.all !== undefined && typeof args.all !== 'boolean') throw new Error('all 应为布尔值。')
+      const allChats = args.scope === 'bot'
+      if (args.scope !== undefined && (!canAccessOwnerChat || !['chat','bot'].includes(args.scope))) throw new Error('无法在此聊天访问其他事项。')
+      return items.list(botId, allChats ? undefined : chatId)
+        .filter(item=>!allChats || item.chatId === chatId || canAccessOwnerChat(item.chatId)).filter(item=>args.all || !['done','canceled'].includes(item.status))
+        .map(({id,number,title,status,version}) => ({id,number,title,status,version}))
+    }
+    if (action === 'create' && args.status !== undefined && !['planned','working'].includes(args.status))
+      throw new Error('新事项应为已计划或进行中。请创建后按实际进展更新状态。')
+    const input = {}
+    for (const key of fields[action]) {
+      if (Object.hasOwn(args,key)) input[key] = args[key]
+    }
+    let targetChatId = chatId
+    if (action !== 'create') {
+      if (typeof input.itemId !== 'string' || !input.itemId.trim()) throw new Error('请选择事项编号。')
+      const item = items.get(botId, input.itemId)
+      if (item.chatId !== chatId && !canAccessOwnerChat?.(item.chatId)) throw new Error('当前聊天中没有这个事项。')
+      targetChatId = item.chatId
+      if (targetChatId !== chatId && (input.files?.length || input.attachmentIds?.length))
+        throw new Error('请在事项的来源聊天中附加文件。')
+      if (action === 'get') return item
+      input.itemId = item.id
+    }
+    if (action === 'update' && (!Number.isSafeInteger(input.version) || input.version < 1))
+      throw new Error('请先读取事项的最新版本，再提交修改。')
+    // Native clients can reconnect with a new RPC id. Identical mutations within
+    // a single turn share a receipt, including edits made from an old version.
+    const requestKey = createHash('sha256').update(JSON.stringify([taskId,action,input])).digest('hex')
+    const {files, ...data} = input
+    const write = ids => {
+      verify()
+      return items[action]({...data, ...(ids && {attachmentIds:[...(data.attachmentIds ?? []), ...ids]}),
+        ...(action === 'comment' && targetChatId === chatId && {messageId:replyId}), botId, chatId:targetChatId, taskId, actor:'bot', requestKey})
+    }
+    let item
+    if (files !== undefined) {
+      if (!attachFiles || !Array.isArray(files) || !files.length) throw new Error('请选择要附上的工作目录文件。')
+      item = items.replay(botId,requestKey)
+      if (!item) {
+        let receipt = pendingFiles.get(requestKey)
+        if (!receipt) {
+          receipt = attachFiles(files,write)
+          pendingFiles.set(requestKey,receipt)
+        }
+        try { item = await receipt } finally { pendingFiles.delete(requestKey) }
+      }
+    } else item = write()
+    notify()
+    return {id:item.id, number:item.number, title:item.title, status:item.status, version:item.version,
+      ...(item.waitNote && {waitNote:item.waitNote}), ...(item.ask && {ask:item.ask,options:item.options}), ...(item.questions?.length && {questions:item.questions,answers:item.answers})}
+  }
+  return {definition, call, instructions: readOnly ? '' : itemRules}
+}
+
+export function linkedItemPrompt(item, prompt, delegated) {
+  const reference = JSON.stringify({id:item.id, number:item.number, title:item.title,
+    description:item.description, doneMeans:item.doneMeans, status:item.status, version:item.version})
+  const instruction = delegated
+    ? '这次派工已有对应事项。请读取并持续更新同一事项，满足完成标准时记录结果并主动标记完成。'
+    : '本轮是主人对这条事项的评论。请先用 bot_item 的 get 读取最新详情和活动。需要修改时用 update 更新这个编号，再答复主人。'
+  return [instruction, reference, prompt].join('\n\n')
+}
