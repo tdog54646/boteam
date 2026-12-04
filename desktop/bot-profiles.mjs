@@ -8,6 +8,7 @@ import { botFiles, saveBotFiles } from './bot-files.mjs'
 import { BotMaintenance, patrolHours } from './bot-maintenance.mjs'
 import { BotPictures } from './bot-pictures.mjs'
 import { BotItems } from './bot-items.mjs'
+import { BotSuggestions } from './bot-suggestions.mjs'
 import { platforms, slackInstallation } from './channels/catalog.mjs'
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { nativeLoginMessage } from './auth-errors.mjs'
@@ -46,6 +47,7 @@ export class BotProfiles {
       this.syncJournal(id)
     })
     installItemJournal(this.db)
+    this.suggestions = new BotSuggestions(this.db)
     if (!this.db.all('PRAGMA table_info(bot_groups)').some(column => column.name === 'usesBotWorkspace'))
       this.db.db.exec('ALTER TABLE bot_groups ADD COLUMN usesBotWorkspace INTEGER NOT NULL DEFAULT 1')
     if (!this.db.all('PRAGMA table_info(bot_profiles)').some(column => column.name === 'homeFolder'))
@@ -134,6 +136,11 @@ export class BotProfiles {
       items.get(item.botId).push(item)
     }
     const now = Date.now()
+    const suggestions = new Map()
+    for (const entry of this.suggestions.listed(now)) {
+      if (!suggestions.has(entry.botId)) suggestions.set(entry.botId,[])
+      suggestions.get(entry.botId).push(entry)
+    }
     const sideChats = new Map(this.db.all('SELECT * FROM bot_side_chats').map(row=>[row.chatId,row.botId]))
     const channels = new Map(this.db.all('SELECT chatId,botId FROM channel_chats').map(row=>[row.chatId,row.botId]))
     const homes = new Map(), groups = new Map(this.db.all('SELECT * FROM bot_groups').map(row=>[row.chatId,row]))
@@ -142,7 +149,7 @@ export class BotProfiles {
       if (!row) continue
       const config = this.config(row)
       Object.assign(bot,config,{avatar:row.avatar,avatarColor:row.avatarColor,avatarOutfit:row.avatarOutfit,avatarRevision:row.avatarRevision ?? 0,homeChatId:row.homeChatId,homePath:row.homeFolder ? join(botHomesRoot(this.workspace.root),row.homeFolder) : null,
-        lastPatrol:row.lastPatrol,lastTidy:row.lastTidy,maintenanceError:this.homeErrors.get(bot.id) || row.maintenanceError,items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now,liveTasks.has(item.taskId) || liveItems.has(item.id) || item.links.some(link => link.kind==='dispatch' && liveTasks.has(link.ref))))})
+        suggestions:suggestions.get(bot.id) || [], patrolRunning:this.maintenance.looking.has(bot.id), lastPatrol:row.lastPatrol,lastTidy:row.lastTidy,maintenanceError:this.homeErrors.get(bot.id) || row.maintenanceError,items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now,liveTasks.has(item.taskId) || liveItems.has(item.id) || item.links.some(link => link.kind==='dispatch' && liveTasks.has(link.ref))))})
       if (row.homeChatId) homes.set(row.homeChatId,bot.id)
     }
     for (const chat of state.chats) {
@@ -353,7 +360,25 @@ export class BotProfiles {
       case 'botSetUnread': this.setUnread(p.id,p.unread); break
       case 'botCreateGroup': value = this.group(p); break
       case 'botSetGroupReply': this.editGroup(p); break
-      case 'botRunPatrol': case 'botRunTidy': this.maintenance.run(p.id,method === 'botRunPatrol' ? 'patrol' : 'tidy'); break
+      case 'botRunPatrol': return this.maintenance.run(p.id,'patrol')
+      case 'botRunTidy': return this.maintenance.run(p.id,'tidy')
+      case 'botTidyHistory': return this.maintenance.memory.history(p.id)
+      case 'botUndoTidy': this.maintenance.memory.undo(p.id,p.runId); break
+      case 'botStartSuggestion': {
+        value = this.db.transaction(() => {
+          const ask = this.suggestions.resolve(p.id,p.suggestionId,'started')
+          return {chatId:this.openHome(p.id),ask}
+        })
+        break
+      }
+      case 'botDismissSuggestion':
+        this.row(p.id)
+        this.suggestions.resolve(p.id,p.suggestionId,'dismissed')
+        break
+      case 'botSuggestionsSeen':
+        this.row(p.id)
+        if (!this.suggestions.markSeen(p.id,p.through)) return
+        break
       case 'botSetItem': {
         this.row(p.id)
         if (p.status === undefined && p.snoozedUntil === undefined) throw invalid()

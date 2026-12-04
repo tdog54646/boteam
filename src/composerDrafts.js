@@ -127,6 +127,14 @@ export function setComposerDraft(scope, value) {
   persistToStorage();
 }
 
+// A suggestion is an explicit edit from the Bot panel, including when Home is already open.
+export function appendComposerDraft(scope, ask) {
+  const current = getComposerDraft(scope);
+  const text = current?.text ? current.text + "\n" + ask : ask;
+  setComposerDraft(scope, { ...current, text });
+  for (const listener of subscribers.get(scope) || []) listener(getComposerDraft(scope));
+}
+
 export function deleteComposerDraft(scope) {
   if (!scope || !cache.has(scope)) return;
   cache.delete(scope);

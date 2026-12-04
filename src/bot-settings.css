@@ -159,3 +159,10 @@
 .bot-import { align-items: flex-start; }
 .bot-import small { font-size: 12px; color: var(--muted); }
 .bot-import .bot-template-preview { width: 100%; margin: 0; }
+.bot-tidy-row { width: 100%; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; text-align: start; color: var(--fg); }
+.bot-tidy-row:hover { background: var(--hover); }
+.bot-tidy-row small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.bot-tidy-row + .bot-tidy-row { border-top: 1px solid var(--line); }
+.bot-tidy-changes { margin: 8px 0 20px; overflow-wrap: anywhere; }
+.bot-tidy-changes h3 { font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
+.bot-tidy-changes ul { padding-inline-start: 18px; }

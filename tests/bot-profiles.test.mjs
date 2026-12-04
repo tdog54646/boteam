@@ -236,10 +236,16 @@ test('installed but signed-out provider can own a Bot and verifies sign-in at fi
   assert.equal(w.snapshot().tasks.at(-1).status,'done')
 })
 
-test('local maintenance takes only explicit Home memories, filters patrol findings, and honors stale and paused settings',async t=>{
+test('a read-only patrol suggests follow-ups without creating items, and respects the Bot schedule and settings',async t=>{
   const {workspace:w,create,calls} = await fixture(t)
   const id = await create('Birch'), chatId = await w.handle('botHome',{id})
   await w.handle('send',{chatId,recipients:[id],text:'记住：折扣以百分数表示。'})
+  await w.lanes.get(chatId+'/'+id)
+  const guest = await create('Cedar')
+  // Existing databases can contain old Home turns that only invited a guest.
+  w.db.run('INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,?,?,?,?,?)',
+    randomUUID(),chatId,'user','我','记住：旧版单独交给 Cedar 的备注。',new Date().toISOString(),JSON.stringify([guest]))
+  await w.handle('send',{chatId,recipients:[id],mentionedBotIds:[guest],text:'记住：交付时注明 @Cedar 的贡献。'})
   await w.lanes.get(chatId+'/'+id)
   const otherChat = await w.handle('createChat',{kind:'direct',members:[id]})
   await w.handle('send',{chatId:otherChat,recipients:[id],text:'记住：无关会话。'})
@@ -250,26 +256,39 @@ test('local maintenance takes only explicit Home memories, filters patrol findin
   await w.handle('botConfigure',{id,lookAround:{focus:'payments',every:'mornings'},tidyUp:{every:'night'}})
   const now = +new Date(2026,11,7,9)
   w.db.run('UPDATE bot_profiles SET patrolSince=?,tidySince=? WHERE botId=?',now-86400000,now-86400000,id)
-  w.botProfiles.maintenance.tick(now)
+  w.db.run('UPDATE tasks SET createdAt=? WHERE botId=?',new Date(now-3*86400000).toISOString(),id)
+  let samples = 0
+  const suggestion = {title:'Check payments CI', why:'A check failed', ask:'Please check payments CI.'}
+  w.adapters.codex.followupSuggestion = async ({transcript}) => {
+    samples++
+    assert.ok(transcript.includes('fix payments CI'))
+    assert.ok(!transcript.includes('无关会话'))
+    return JSON.stringify([suggestion])
+  }
+  await w.botProfiles.maintenance.tick(now)
   const profile = ()=>w.snapshot().bots.find(b=>b.id===id)
   assert.equal(profile().lastPatrol,now)
   assert.equal(profile().lastTidy,now)
   const text = (await w.handle('botFiles',{id})).memory
   assert.match(text,/^# Memory/)
-  assert.deepEqual(text.split('\n').filter(line=>line.startsWith('- ')),['- 折扣以百分数表示。'])
-  assert.equal(profile().items.length,1)
-  assert.equal(profile().items[0].title,'fix payments CI')
-  const itemId = profile().items[0].id
-  w.db.run('UPDATE bot_items SET updatedAt=? WHERE id=?',Date.now()-6*86400000,itemId)
+  assert.deepEqual(text.split('\n').filter(line=>line.startsWith('- ')),['- 折扣以百分数表示。','- 交付时注明 @Cedar 的贡献。'])
+  assert.equal(samples,1)
+  assert.equal(profile().items.length,0)
+  assert.equal(w.botProfiles.suggestions.history(id,now).open[0],suggestion.title)
+  w.adapters.codex.followupSuggestion = async () => '[{"title":"Partial response"}]'
+  await assert.rejects(w.botProfiles.maintenance.run(id,'patrol',now),/内容无效/)
+  assert.deepEqual(w.botProfiles.suggestions.history(id,now).open,[suggestion.title])
+  const item = w.botProfiles.items.create({botId:id,chatId,title:'Resolve issue',status:'working'})
+  w.db.run('UPDATE bot_items SET updatedAt=? WHERE id=?',Date.now()-6*86400000,item.id)
   assert.equal(profile().items[0].stale,true)
+  assert.equal(profile().items[0].status,'working')
   await w.handle('botConfigure',{id,itemsStale:'never'})
   assert.ok(!profile().items[0].stale)
-  await w.handle('botSetItem',{id,itemId,status:'done'})
   await w.handle('botConfigure',{id,paused:true})
   await assert.rejects(w.handle('botRunPatrol',{id}),/暂停/)
-  w.botProfiles.maintenance.tick(now+86400000)
+  await w.botProfiles.maintenance.tick(now+86400000)
   assert.equal(profile().lastPatrol,now)
-  assert.equal(calls.length,2)
+  assert.equal(calls.length,3)
 })
 
 test('owner side chats and group members use the right Bot memory, folder and native sessions',async t=>{

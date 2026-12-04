@@ -8,6 +8,7 @@ import { agentsById } from "../desktop/agent-catalog.mjs";
 import { BotForm } from "./Bots";
 import { BotIdentitySettings } from "./BotIdentitySettings";
 import { BotSharing } from "./BotSharing";
+import { BotTidyReview } from "./BotTidyReview";
 import { BotAvatar } from "./BotAvatar";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
 import { permissionInfo } from "./ComposerActionMenu";
@@ -100,15 +101,15 @@ function BotFile({ bot, kind, invoke }) {
   </section>;
 }
 
-function ScheduleDetails({ bot, kind, setting, configure, run, busy }) {
+function ScheduleDetails({ bot, kind, setting, configure, run, busy, invoke }) {
   const t = useLanguage();
   const patrol = kind === "lookAround";
   const [focus, setFocus] = useState(setting.focus || "");
   const last = patrol ? bot.lastPatrol : bot.lastTidy;
   return <>
     <p className="bot-settings-note">{patrol
-      ? t("定期检查此 Bot 的失败任务和待审批请求。", "Periodically check the bot’s failed tasks and pending approvals.")
-      : t("将专属会话中明确要求记住的内容整理到记忆文件。", "Collect explicit requests to remember information from the bot’s home chat in its memory file.")}</p>
+      ? t("巡视会查看此 Bot 的近期工作，把可以跟进的事列在主页的建议中。", "Look around checks recent work and suggests follow-ups on the bot’s home page.")
+      : t("从此 Bot 的主聊天和独立聊天收集你要求记住的内容。Bot 也会整理带日期的记忆，将过时记录和主题细节归档。", "Collect what you ask this bot to remember in its private chats. The bot can organize dated notes and file stale information or topic details.")}</p>
     <Group title={t("安排", "Schedule")}>
       <Row label={t("自动运行", "Run automatically")}><Switch label={t("自动运行", "Run automatically")} checked={setting.on}
         disabled={busy} onChange={() => configure({ [kind]: { on: !setting.on } })}/></Row>
@@ -120,7 +121,7 @@ function ScheduleDetails({ bot, kind, setting, configure, run, busy }) {
         disabled={busy} onChange={() => configure({ lookAround: { weekdaysOnly: !setting.weekdaysOnly } })}/></Row>}
     </Group>
     {patrol && <div className="bot-settings-form">
-      <Field label={t("关注内容", "Focus")} hint={t("留空可检查所有失败和待审批任务。", "Leave blank to check all failed tasks and approval requests.")}>
+      <Field label={t("关注内容", "Focus")} hint={t("留空使用默认巡视范围。", "Leave blank to use the default scope.")}>
         <input value={focus} maxLength={500} onChange={e => setFocus(e.target.value)}/>
       </Field>
       <Button disabled={busy || focus === (setting.focus || "")} onClick={() => configure({ lookAround: { focus } })}>{t("保存", "Save")}</Button>
@@ -131,6 +132,7 @@ function ScheduleDetails({ bot, kind, setting, configure, run, busy }) {
         {t("立即运行", "Run now")}
       </Button></div>
     <Notice>{bot.maintenanceError}</Notice>
+    {!patrol && <BotTidyReview key={bot.id} bot={bot} invoke={invoke}/>}
   </>;
 }
 
@@ -302,7 +304,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       <Row icon={FolderOpen} label={t("原有会话的备用工作目录", "Fallback directory for existing chats")} value={bot.cwd || t("默认", "Default")} open={() => goto("agent")}/>
     </Group>}
     {(section === "lookAround" || section === "tidyUp") && <ScheduleDetails key={section} kind={section}
-      setting={section === "lookAround" ? lookAround : tidyUp} bot={bot} configure={configure} run={run} busy={busy}/>}
+      setting={section === "lookAround" ? lookAround : tidyUp} bot={bot} configure={configure} run={run} busy={busy} invoke={invoke}/>}
     {(section === "soul" || section === "memory") && <BotFile key={section} bot={bot} kind={section} invoke={invoke}/>}
     {section === "connectors" && <>
       <Group title={t("绑定到此 Bot 的频道", "Channels assigned to this bot")}>

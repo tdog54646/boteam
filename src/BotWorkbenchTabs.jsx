@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { channelPlatforms } from "../desktop/channels/catalog.mjs";
 import { BotItemsHome, BotItemDetail } from "./BotItemsPanel";
+import { BotSuggestions } from "./BotSuggestions";
 import { BotAvatar } from "./BotAvatar";
 import { listSubagents, agentStatusLabel } from "./Subagents";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
@@ -41,7 +42,7 @@ function formatTime(value, t) {
   });
 }
 
-function Home({ hidden, bot, snapshot, onOpenChat, onOpenHome, onSettings, onNewChat, onOpenSchedule, onOpenItem, act, busy }) {
+function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpenChat, onOpenHome, onSettings, onNewChat, onOpenSchedule, onOpenItem, act, busy }) {
   const t = useLanguage();
   const [needsYouOnly, setNeedsYouOnly] = useState(false);
   const [taskLimit, setTaskLimit] = useState(5);
@@ -84,6 +85,7 @@ function Home({ hidden, bot, snapshot, onOpenChat, onOpenHome, onSettings, onNew
       {jobs.map(job => <ActionRow key={job.id} icon={CalendarClock} title={job.name}
         detail={formatTime(job.nextRunAt,t)} onClick={() => onOpenSchedule(job.id)}/>)}
     </Section>
+    <BotSuggestions {...{bot,hidden,reveal,invoke,onOpenChat,onOpenItemResource}}/>
     <Notice>{bot.maintenanceError}</Notice>
   </div>;
 }
@@ -263,9 +265,9 @@ export default function BotWorkbenchTabs({tab, section, onTab, bot, snapshot, in
   }
   return <div className="bot-workbench-page" data-bot-tab={tab}>
     <Notice>{error}</Notice>
-    {tab === "home" && <Home hidden={Boolean(section)} onOpenItem={openItem}
-      {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onSettings,onOpenSchedule,act,busy}}/>}
-    {tab === "home" && section && <BotItemDetail key={section} itemId={section} onBack={backFromItem}
+    {tab === "home" && <Home hidden={Boolean(section && section !== "suggestions")} reveal={section === "suggestions"} onOpenItem={openItem}
+      {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onSettings,onOpenSchedule,invoke,onOpenItemResource,act,busy}}/>}
+    {tab === "home" && section && section !== "suggestions" && <BotItemDetail key={section} itemId={section} onBack={backFromItem}
       walkIds={itemWalk.current?.id === section && itemWalk.current.botId === bot.id ? itemWalk.current.ids : undefined}
       onOpenItem={openItem} {...{bot,snapshot,invoke,onOpenChat,onOpenItemResource,act,busy}}/>}
     {tab === "chats" && <ChatList {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onOpenAgent}}/>}

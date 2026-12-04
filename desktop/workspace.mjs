@@ -604,7 +604,7 @@ export class Workspace {
         WHERE s.chatId=? AND a.id IS NULL AND NOT EXISTS(SELECT 1 FROM agent_terminal_chats t WHERE t.chatId=s.chatId)`, p.chatId)
       if (missing) await this.accountOperation(this.agentLaunchAccount(missing.provider))
     }
-    if (['botHome','botSideChat','botReadPicture','botSetPicture','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem','botItemDetail'].includes(method))
+    if (['botHome','botSideChat','botReadPicture','botSetPicture','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem','botItemDetail','botStartSuggestion','botDismissSuggestion','botSuggestionsSeen','botTidyHistory','botUndoTidy'].includes(method))
       return this.botProfiles.handle(method,p)
     if (typeof method === 'string' && method.startsWith('panel')) return this.accountOperation(this.panel.handle(method, p, context.terminals))
     if (typeof method === 'string' && method.startsWith('schedule:')) return this.accountOperation(this.schedules.handle(method, p))

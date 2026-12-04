@@ -1,0 +1,87 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { homedir } from 'node:os'
+import { isAbsolute, normalize } from 'node:path'
+import { nativeEnv } from './native.mjs'
+
+const exec = promisify(execFile)
+const week = 7*86400000
+
+// Only use workspaces the owner has actually opened in BoTeam. A regular agent chat
+// can be offered for adoption; a private chat owned by another bot cannot.
+export function patrolWorkspaces(db,botId,now) {
+  const cutoff=new Date(now-week).toISOString()
+  return db.all(`SELECT c.id AS chatId, p.projectId AS workspaceId, c.name AS chat,
+    coalesce(nullif(p.cwd,''),th.cwd) AS cwd, max(t.createdAt) AS activeAt,
+    (SELECT substr(m.text,1,220) FROM messages m WHERE m.chatId=c.id AND m.author='user'
+      ORDER BY m.rowid DESC LIMIT 1) AS lastRequest,
+    EXISTS(SELECT 1 FROM agent_sessions s WHERE s.chatId=c.id) AS unowned
+    FROM threads th JOIN chats c ON c.id=th.chatId JOIN tasks t ON t.chatId=c.id AND t.botId=th.botId
+    LEFT JOIN chat_projects p ON p.chatId=c.id
+    LEFT JOIN chat_organization o ON o.chatId=c.id
+    WHERE coalesce(o.archived,0)=0 AND t.inherited=0 AND t.createdAt>=? AND
+    ((th.botId=? AND (c.id=(SELECT homeChatId FROM bot_profiles WHERE botId=?) OR
+       EXISTS(SELECT 1 FROM bot_side_chats b WHERE b.chatId=c.id AND b.botId=?))) OR
+     (EXISTS(SELECT 1 FROM agent_sessions s WHERE s.chatId=c.id AND th.botId='agent:'||s.provider)
+       AND NOT EXISTS(SELECT 1 FROM bot_profiles b WHERE b.homeChatId=c.id)
+       AND NOT EXISTS(SELECT 1 FROM bot_side_chats b WHERE b.chatId=c.id)))
+    GROUP BY th.chatId,th.cwd ORDER BY activeAt DESC LIMIT 12`,cutoff,botId,botId,botId)
+}
+
+function githubRepo(origin) {
+  const match=/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)\/?$/i.exec(origin)
+  const path=match?.[1].replace(/\.git$/i,'')
+  return path && !path.split('/').some(segment=>['.','..'].includes(segment)) ? path : null
+}
+
+async function readCommand(bin,args,cwd,signal) {
+  const env=nativeEnv({GIT_TERMINAL_PROMPT:'0',GH_PROMPT_DISABLED:'1',GH_PAGER:'cat',GH_HOST:'github.com'})
+  if (bin==='gh') {
+    for (const key of ['GH_TOKEN','GITHUB_TOKEN','GH_CONFIG_DIR']) if (process.env[key]) env[key]=process.env[key]
+  }
+  const result=await exec(bin,args,{cwd,env,signal:AbortSignal.any([signal,AbortSignal.timeout(4500)]),maxBuffer:60000,windowsHide:true})
+  return result.stdout.trim()
+}
+
+export async function readPatrolWorkspaces(db,botId,now,signal,read=readCommand) {
+  const rows=patrolWorkspaces(db,botId,now)
+  const workspaces=rows.map(({cwd,...row})=>row)
+  const dirs=[...new Set(rows.map(row=>row.cwd).filter(path=>typeof path==='string' && isAbsolute(path) && normalize(path)!==homedir()))].slice(0,5)
+  const roots=new Map(),failures=[]
+  const git=['--no-optional-locks','-c','core.fsmonitor=false','--no-pager']
+  await Promise.all(dirs.map(async cwd=>{
+    // Ordinary workspaces need not be git repositories.
+    const root=await read('git',[...git,'rev-parse','--show-toplevel'],cwd,signal).catch(()=>null)
+    if (!root || !isAbsolute(root) || roots.has(root)) return
+    const record={chats:rows.filter(row=>row.cwd===cwd).map(row=>row.chatId)}
+    roots.set(root,record)
+    try {
+      const [log,branch,origin]=await Promise.all([
+        read('git',[...git,'log','--no-show-signature','--since=7.days','-3','--format=%h %s','HEAD','--'],root,signal).catch(()=>''),
+        read('git',[...git,'branch','--show-current'],root,signal),
+        read('git',[...git,'remote','get-url','origin'],root,signal).catch(()=>'')
+      ])
+      record.branch=branch.slice(0,120);record.recentCommits=log.slice(0,750)
+      const repo=githubRepo(origin)
+      if (!repo) return
+      record.repository=repo
+      const fields='number,title,url,updatedAt'
+      const queries=[
+        ['reviews',['pr','list','--search','review-requested:@me','--state','open']],
+        ['issues',['issue','list','--assignee','@me','--state','open']],
+        ['ownPulls',['pr','list','--author','@me','--state','open']]
+      ]
+      await Promise.all(queries.map(async ([key,command])=>{
+        try {
+          const raw=await read('gh',[...command,'--repo',repo,'--limit','3','--json',fields+(key==='ownPulls'?',statusCheckRollup':'')],root,signal)
+          record[key]=JSON.parse(raw).slice(0,3).map(({number,title,url,statusCheckRollup})=>({
+            number,title:String(title).slice(0,180),url,
+            ...(statusCheckRollup && {failedChecks:statusCheckRollup.filter(c=>['FAILURE','ERROR','TIMED_OUT'].includes(c.conclusion || c.state)).length})
+          }))
+        } catch {failures.push({source:'GitHub '+repo,message:'无法读取此仓库的 GitHub 活动。'})}
+      }))
+    } catch {failures.push({source:'Git',message:'部分工作区记录暂不可用。'})}
+  }))
+  signal.throwIfAborted()
+  return {workspaces,repositories:[...roots.values()],failures}
+}
