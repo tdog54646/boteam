@@ -134,6 +134,9 @@
   font: 13px/1.6 var(--mono);
 }
 .bot-file-path { display: block; margin-top: 6px; overflow-wrap: anywhere; }
+.bot-mcp-command { display: block; margin: 0 12px 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.bot-mcp-editor { display: grid; gap: 10px; padding: 12px; }
+.bot-mcp-editor textarea { width: 100%; min-height: 55px; resize: vertical; font-family: var(--mono); }
 @media (max-width: 700px) {
   .bot-settings-scroll .settings-page.bot-settings { padding-inline: 14px; }
   .bot-option-value { max-width: 53%; }
