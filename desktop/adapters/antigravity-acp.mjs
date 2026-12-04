@@ -5,6 +5,7 @@ import { devNull } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { invocation } from './antigravity-profile.mjs'
+import { agyUsageStop } from './usage-limit-stop.mjs'
 import { inputWindowError } from './usage.mjs'
 import { antigravityLocationError, isAntigravityLocationRpcError } from './antigravity-errors.mjs'
 
@@ -13,6 +14,8 @@ function rpcError(error, method, configId) {
   if (method === 'session/prompt') {
     const overflow = inputWindowError(error?.message)
     if (overflow) return overflow
+    const stop=agyUsageStop([error?.message,error?.data?.details,error?.data?.message].filter(v=>typeof v==='string').join('\n'))
+    if (stop) return stop
   }
   if (error?.code === -32000 || /authenticat|unauthorized|sign in/i.test(error?.message))
     return Object.assign(new Error('Antigravity 原生登录已失效，请重新授权。'), {

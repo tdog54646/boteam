@@ -251,6 +251,9 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
      notify('thread/name/updated',{threadId,threadName:scenario.eventTitle});
    }
    if(scenario.turnError) {
+     if(scenario.limitFrame) notify('account/rateLimits/updated',{rateLimits:scenario.limitFrame});
+     if(scenario.retryQuota) notify('error',{threadId,turnId,willRetry:true,error:{codexErrorInfo:'usageLimitExceeded',message:'try later'}});
+     if(scenario.retryQuota) notify('error',{threadId,turnId,willRetry:false,error:{codexErrorInfo:'other',message:'try later'}});
      notify('turn/completed',{threadId,turn:{id:turnId,status:'failed',error:scenario.turnError,items:[]}});
      return;
    }
@@ -1185,4 +1188,12 @@ test('Codex restores the bound archived chat before checking its goal and submit
   await archived(f.source)
   await assert.rejects(run(task),/工作目录/)
   assert.ok(!(await calls()).some(r => ['thread/unarchive','turn/start'].includes(r.method)))
+})
+
+test('Codex attributes a final usage stop to its root turn and account rate-limit windows',async t=>{
+  const {task,f}=await composerFixture(t)
+  const reset=Math.floor(Date.now()/1000)+3600
+  await f.scenario({retryQuota:true,turnError:{codexErrorInfo:'other',message:'try later'},
+    limitFrame:{primary:{usedPercent:100,windowDurationMins:300,resetsAt:reset}}})
+  await assert.rejects(run(task),error=>error.code==='USAGE_LIMIT_REACHED' && error.resetsAt===reset*1000)
 })

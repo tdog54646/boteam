@@ -16,6 +16,7 @@ import {
 import { sampleCodexFollowup } from './codex-followup.mjs'
 import { stageFork, verifyFork } from './codex-fork.mjs'
 import { codexCommands, compactThread, installedMethods, mcpInfo } from './codex-slash.mjs'
+import { codexUsageStop } from './usage-limit-stop.mjs'
 import { contextUsage, imageSnapshots, inclusiveTurnMetrics, quotaWindow } from './usage.mjs'
 import { codexActivity, commandActivity, fileActivity, toolCallActivity } from './chat-activity.mjs'
 import { codexSubagents } from './codex-subagents.mjs'
@@ -1184,6 +1185,8 @@ async function runTurns(
   const session = opened.thread.id
   const subagents = codexSubagents({ emit, parentId: session, rpc })
   let currentQuota = await readQuota(rpc, opened.model)
+  let terminalQuota, retryEvidence
+  let accountQuota = currentQuota?.scope === 'account' ? currentQuota : undefined
   if (currentQuota) await emit({ type: 'quota', value: currentQuota })
   let turn,
     usageModel = opened.model,
@@ -1276,6 +1279,11 @@ async function runTurns(
     }
     if (msg.method === 'account/rateLimits/updated') {
       const update = codexQuota(p, opened.model)
+      if (update?.scope==='account') {
+        const windows = new Map((accountQuota?.windows || []).map(w => [w.minutes,w]))
+        for (const w of update.windows) windows.set(w.minutes,w)
+        accountQuota = {...update,windows:[...windows.values()]}
+      }
       if (update && (!currentQuota || currentQuota.scope !== 'model' || update.scope === 'model')) {
         const windows = new Map(
           (currentQuota?.scope === update.scope ? currentQuota.windows : []).map((w) => [
@@ -1313,6 +1321,7 @@ async function runTurns(
       if (!p.turn?.id || turn) throw new Error('Codex 原生目标任务顺序异常。')
       activationObserved = true
       turn = p.turn.id
+      terminalQuota = retryEvidence = null
       usageModel = opened.model
       sent.clear()
       itemPhases.clear()
@@ -1324,6 +1333,15 @@ async function runTurns(
       continue
     }
     if (!turn || (p.turnId || p.turn?.id) !== turn) continue
+    if (msg.method === 'error') {
+      const err = p.error
+      const words = [err?.message,err?.additionalDetails].filter(Boolean).join('\n')
+      const stop = codexUsageStop(err?.codexErrorInfo,words,accountQuota?.windows)
+      if (p.willRetry) retryEvidence = stop && {turn,text:words,error:stop}
+      else terminalQuota = stop || (retryEvidence?.turn===turn && retryEvidence.text===words &&
+        (err?.codexErrorInfo==='other' || Object.hasOwn(err?.codexErrorInfo || {},'other')) ? retryEvidence.error : null)
+      continue
+    }
     if (msg.method === 'model/rerouted' && typeof p.toModel === 'string' && p.toModel)
       usageModel = p.toModel
     if (review) {
@@ -1524,7 +1542,12 @@ async function runTurns(
       // Read only children identified by this parent turn, before closing RPC.
       await subagents.recover()
       if (p.turn.status === 'interrupted') throw new Error('Codex 任务已中断。')
-      if (p.turn.status !== 'completed') throw nativeError(p.turn.error?.message, p.turn.error?.codexErrorInfo)
+      if (p.turn.status !== 'completed') {
+        const failure = p.turn.error
+        if (terminalQuota && (!failure?.codexErrorInfo || failure.codexErrorInfo==='other')) throw terminalQuota
+        throw nativeError([failure?.message,failure?.additionalDetails].filter(Boolean).join('\n'),
+          failure?.codexErrorInfo, accountQuota?.windows)
+      }
       if (publicReview) {
         if (!finalReview?.trim()) throw new Error('Codex 未返回可在群中发布的最终审查结果。')
         await emit({ type: 'text', value: finalReview })

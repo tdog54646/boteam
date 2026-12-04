@@ -3,9 +3,12 @@ import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { localAgentEnv, nativeEnv } from '../native.mjs'
 import { codexFullInvocation } from '../codex-permissions.mjs'
+import { codexUsageStop } from './usage-limit-stop.mjs'
 import { inputWindowError } from './usage.mjs'
 
-export function nativeError(message, codexErrorInfo) {
+export function nativeError(message, codexErrorInfo, windows) {
+  const stopped = codexUsageStop(codexErrorInfo,message,windows)
+  if (stopped) return stopped
   const overflow = inputWindowError(message, codexErrorInfo)
   if (overflow) return overflow
   const text = String(message || '')
@@ -42,6 +45,7 @@ const notifications = new Set([
   'item/started',
   'item/completed',
   'turn/completed',
+  'error',
 ])
 
 export class CodexRpc {

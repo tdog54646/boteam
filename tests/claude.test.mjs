@@ -948,3 +948,12 @@ test('Claude system default runs the configured API provider through stream-json
   assert.ok(events.some(e => e.type === 'identity' && e.key === 'native:claude'))
   assert.ok(events.some(e => e.type === 'text'))
 })
+
+test('Claude subscription rejection travels through its native stream with the last blocking reset',async t=>{
+  const reset = Math.floor(Date.now()/1000)+3600
+  await assert.rejects(observeAgents(t,[
+    {type:'rate_limit_event',rate_limit_info:{status:'rejected',rateLimitType:'five_hour',resetsAt:reset}},
+    {type:'assistant',error:'rate_limit',api_error:'usage_limit_reached',message:{content:[]}},
+    {type:'result',is_error:true,subtype:'error_during_execution',api_error_status:429,result:'request failed'},
+  ]),error=>error.code==='USAGE_LIMIT_REACHED' && error.resetsAt===reset*1000)
+})

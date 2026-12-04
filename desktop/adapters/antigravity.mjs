@@ -18,6 +18,7 @@ import {
 } from './antigravity-profile.mjs'
 import { authenticatePersonal, withAcp } from './antigravity-acp.mjs'
 import { geminiQuotaWindows, isGeminiModel } from '../antigravity-quota.mjs'
+import { agyUsageStop,possibleAgyLimitNotice } from './usage-limit-stop.mjs'
 import { antigravityLocationError, couldBeAntigravityLocationWarning, isAntigravityLocationWarning } from './antigravity-errors.mjs'
 import { cliPreferences, externalSource, hasCliLogin, installCliLogin, withCliLogin } from './antigravity-import.mjs'
 import { commandUpdates, sessionSkills, sessionSlashCommands } from './antigravity-actions.mjs'
@@ -762,7 +763,8 @@ export async function run({
         text = pendingWarning + text
         pendingWarning = ''
         const marker = text.lastIndexOf('⚠')
-        if (couldBeAntigravityLocationWarning(marker < 0 ? text : text.slice(marker))) {
+        const candidate = marker < 0 ? text : text.slice(marker)
+        if (couldBeAntigravityLocationWarning(candidate) || possibleAgyLimitNotice(candidate)) {
           const preceding = marker > 0 ? text.slice(0, marker).replace(/\r?\n$/, '') : ''
           pendingWarning = text.slice(preceding.length)
           text = preceding
@@ -903,6 +905,8 @@ export async function run({
       const result = await request('session/prompt', { sessionId: id, prompt: content })
       await drainEvents()
       let phase
+      const stop=agyUsageStop(pendingWarning,true)
+      if (stop) throw stop
       if (isAntigravityLocationWarning(pendingWarning)) {
         const nativeFailure = watermark >= 0 || isFreshSession
           ? await readAntigravityLocationFailure(profile.home, id, watermark) : undefined

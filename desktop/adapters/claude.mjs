@@ -1,3 +1,4 @@
+import { ClaudeUsageStop } from './usage-limit-stop.mjs'
 import { commandActivity, fileActivity, toolCallActivity, webActivity } from './chat-activity.mjs'
 import { claudeSubagents } from './claude-subagents.mjs'
 import { claudeReviewTool, openReviewBridge, reviewToolName } from './group-review-tool.mjs'
@@ -860,6 +861,7 @@ async function nativeSession(
       })
       return true
     }
+    const usageStop = new ClaudeUsageStop()
     const emitAggregatedMetrics = async (durationOverrideMs) => {
       let uncachedInputTokens = 0
       let cachedInputTokens = 0
@@ -891,6 +893,7 @@ async function nativeSession(
         seenSession = true
         await emit({ type: 'session', value: id })
       }
+      usageStop.observe(message)
       await observeAgents(message)
       if (message.type === 'control_request') {
         const req = message.request || {}
@@ -1022,7 +1025,7 @@ async function nativeSession(
           await emit({ ...prior, status: 'completed' })
         }
         pendingTools.clear()
-        if (message.is_error || message.subtype !== 'success') throw failResult(message)
+        if (message.is_error || message.subtype !== 'success') throw usageStop.failure(message) || failResult(message)
         if (!seenSession) throw new Error('Claude 未返回可恢复的原生会话。')
         if (!emittedText && typeof message.result === 'string')
           await emit({ type: 'text', value: message.result, itemId: 'claude-seg-' + segmentSeq })
