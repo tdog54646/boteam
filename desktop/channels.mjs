@@ -11,6 +11,9 @@ import { antigravityLocationMessage } from './adapters/antigravity-errors.mjs'
 
 const adapters = { telegram, dingtalk, discord, qq, wechat, wecom, feishu, whatsapp }
 const diagnostic = e => e instanceof ChannelError ? e.message : '请检查网络、平台凭据与机器人配置。'
+class ChannelStorageError extends ChannelError {
+  constructor() { super('无法访问频道凭据。请解锁系统钥匙串或密钥环，允许 BoTeam 访问后再刷新频道。') }
+}
 const missingBot = '频道已连接，尚未绑定可用 Bot。请在频道配置中选择接收消息的 Bot。'
 const expiredPairing = '有配对申请已过期。请让发送者重新发一条消息以获得新配对码。'
 const displayName = value => String(value).replace(/[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 120)
@@ -66,6 +69,9 @@ export class Channels {
     // locally without automatically repeating a potentially delivered message.
     this.db.run("UPDATE channel_deliveries SET state='unconfirmed' WHERE state='pending'")
     this.db.run('DELETE FROM channel_events WHERE received < ?', Date.now() - 30 * 86400_000)
+    this.startConfigured()
+  }
+  startConfigured() {
     for (const row of this.db.all('SELECT id FROM channels WHERE enabled=1')) this.start(row.id)
   }
   requireStorage() {
@@ -75,6 +81,19 @@ export class Channels {
   }
   seal(text) { this.requireStorage(); return this.safeStorage.encryptString(text) }
   unseal(bytes) { this.requireStorage(); return this.safeStorage.decryptString(Buffer.from(bytes)) }
+  async useAsyncStorage(operation) {
+    const storage = this.safeStorage
+    try {
+      if (!await storage.isAsyncEncryptionAvailable() ||
+          (process.platform === 'linux' && storage.getSelectedStorageBackend?.() === 'basic_text'))
+        throw new ChannelStorageError()
+      return await operation(storage)
+    } catch { throw new ChannelStorageError() }
+  }
+  async unsealAsync(bytes) {
+    const {result} = await this.useAsyncStorage(storage => storage.decryptStringAsync(Buffer.from(bytes)))
+    return result
+  }
   snapshot() {
     const sessions = this.db.all(`SELECT cc.channel,c.id,c.name,c.updatedAt,
       (SELECT count(*) FROM channel_deliveries d WHERE d.chatId=c.id AND d.state='unconfirmed') AS unconfirmed
@@ -156,8 +175,7 @@ export class Channels {
     } else if (method === 'channelSave') {
       if (platform.qr && !row) throw new Error('请打开频道配置，扫码完成配对。')
       const botId = initialBotId || this.validBot(p.botId === undefined ? row?.botId || '' : p.botId)
-      this.requireStorage()
-      const previous = row ? JSON.parse(this.unseal(row.credentials)) : {}
+      const previous = row && !platform.qr ? JSON.parse(this.unseal(row.credentials)) : {}
       const credentials = {}
       for (const key of platform.fields) {
         const input = p.fields?.[key]
@@ -168,7 +186,7 @@ export class Channels {
         credentials[key] = value
       }
       const changed = !row || JSON.stringify(credentials) !== JSON.stringify(previous)
-      const sealed = this.seal(JSON.stringify(credentials))
+      const sealed = platform.qr ? row.credentials : this.seal(JSON.stringify(credentials))
       this.cancelSetup(id)
       this.stop(id)
       this.db.transaction(() => {
@@ -300,6 +318,9 @@ export class Channels {
   }
   async run(row, live) {
     const signal = live.controller.signal
+    // A newly paired session already uses the synchronous keyring to commit its keys.
+    // Restored WeChat sessions use the asynchronous keyring for both reads and cursor writes.
+    const asyncWechatKeys = row.id === 'wechat' && !live.keys && !!this.safeStorage?.decryptStringAsync
     let retry = 1000
     while (!signal.aborted) {
       const attempt = new AbortController()
@@ -371,7 +392,8 @@ export class Channels {
           if (current.aborted) return null
           if (live.keys) return live.keys.get(key) ?? null
           const result = this.db.get('SELECT value FROM channel_keys WHERE channel=? AND key=?', row.id, key)
-          return result ? this.unseal(result.value) : null
+          if (!result) return null
+          return asyncWechatKeys ? this.unsealAsync(result.value) : this.unseal(result.value)
         },
         store: (key, value) => {
           if (current.aborted) return
@@ -381,7 +403,11 @@ export class Channels {
             return
           }
           if (value == null) this.db.run('DELETE FROM channel_keys WHERE channel=? AND key=?', row.id, key)
-          else this.db.run('INSERT OR REPLACE INTO channel_keys VALUES(?,?,?)', row.id, key, this.seal(value))
+          else if (asyncWechatKeys) {
+            return this.useAsyncStorage(storage => storage.encryptStringAsync(value)).then(sealed => {
+              if (!current.aborted) this.db.run('INSERT OR REPLACE INTO channel_keys VALUES(?,?,?)', row.id, key, sealed)
+            })
+          } else this.db.run('INSERT OR REPLACE INTO channel_keys VALUES(?,?,?)', row.id, key, this.seal(value))
         },
         clearKeys: () => {
           if (current.aborted) return
@@ -391,14 +417,20 @@ export class Channels {
         transaction: callback => { if (!current.aborted) return live.keys ? callback() : this.db.transaction(callback) },
       }
       try {
-        const credentials = live.keys ? {} : JSON.parse(this.unseal(row.credentials))
+        let credentials = {}
+        if (!live.keys && !platformById(row.id).qr) {
+          credentials = JSON.parse(this.safeStorage?.decryptStringAsync
+            ? await this.unsealAsync(row.credentials)
+            : this.unseal(row.credentials))
+          if (current.aborted) return
+        }
         await this.connectors[row.id](ctx, credentials)
       } catch (e) {
         if (!current.aborted) {
           live.qr = ''
           if (e instanceof PairingRestart) update('scanned')
           else {
-            holdSetup = !!live.keys || e instanceof PairingExpired
+            holdSetup = !!live.keys || e instanceof PairingExpired || e instanceof ChannelStorageError
             update(e instanceof PairingExpired ? 'expired' : 'error', diagnostic(e))
           }
         }

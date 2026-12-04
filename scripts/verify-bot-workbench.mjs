@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 import { Workspace } from '../desktop/workspace.mjs'
 import { agentCatalog } from '../desktop/agent-catalog.mjs'
 
@@ -36,9 +37,8 @@ async function seed() {
 
 async function launch() {
   const executable = process.env.BOTEAM_TEST_EXECUTABLE
-  app = await electron.launch({
+  app = await launchCredentialFixture(profile, {
     ...(executable && {executablePath:resolve(executable)}),
-    args:[...(executable ? [] : ['.']),'--user-data-dir='+profile],
     env:{HOME:home,USERPROFILE:home,PATH:[bin,'/usr/bin','/bin'].join(delimiter),
       ...Object.fromEntries(['LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','TMPDIR','SystemRoot'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]))},
   })

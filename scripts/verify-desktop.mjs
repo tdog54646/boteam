@@ -1,6 +1,7 @@
 // An isolated desktop acceptance run. Model turns require the explicit --live-codex switch.
 // Use --account-rail to exercise cached quota readings without starting account discovery.
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
@@ -12,10 +13,10 @@ const executable = process.env.BOTEAM_TEST_EXECUTABLE
 const userData = await mkdtemp(join(tmpdir(), 'boteam-desktop-'))
 let app
 const botName = '验收工作号'
-async function launch() {
-  app = await electron.launch({
+async function launch(env) {
+  app = await launchCredentialFixture(userData, {
     ...(executable ? { executablePath: resolve(executable) } : {}),
-    args: [...(executable ? [] : ['.']), '--user-data-dir=' + userData],
+    ...(env && { env }),
   })
   const isolated = await app.evaluate(({ app }) => app.getPath('userData'))
   if ((await realpath(isolated)) !== (await realpath(userData)))

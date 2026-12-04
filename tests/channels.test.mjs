@@ -85,6 +85,88 @@ test('every listed platform routes only explicitly paired peers to its configure
   }
 })
 
+test('a pending Keychain read leaves chat available and cannot restart a disconnected channel', async t => {
+  const {ws,bots} = await workspace(t)
+  const started = Promise.withResolvers(), unlock = Promise.withResolvers()
+  ws.channels.safeStorage = {...safeStorage,
+    isAsyncEncryptionAvailable: async () => true,
+    decryptStringAsync: async () => { started.resolve(); return unlock.promise },
+  }
+  let connections = 0
+  ws.channels.connectors.telegram = async () => { connections++ }
+  await ws.handle('channelSave',{id:'telegram',botId:bots.codex,fields:{token:'test'}})
+  await started.promise
+  assert.equal(ws.channels.sessions.get('telegram').status,'connecting')
+  assert.ok(await ws.handle('botSideChat',{id:bots.codex}))
+  await ws.handle('channelDisconnect',{id:'telegram'})
+  unlock.resolve({result:'{"token":"test"}'})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(connections,0)
+})
+
+test('WeChat restores the paired account and advances its saved cursor using one Keychain backend', async t => {
+  const {ws} = await workspace(t)
+  const account = JSON.stringify({id:'paired-user',token:'fixture',host:'https://ilinkai.weixin.qq.com'})
+  ws.db.run("INSERT INTO channels VALUES('wechat','',1,?,'original')",safeStorage.encryptString('{}'))
+  for (const [key,value] of [['account',account],['cursor','saved-cursor']])
+    ws.db.run("INSERT INTO channel_keys VALUES('wechat',?,?)",key,safeStorage.encryptString(value))
+  const reads = [], cursors = []
+  ws.channels.safeStorage = {
+    isEncryptionAvailable: () => { throw Error('unexpected synchronous Keychain access') },
+    isAsyncEncryptionAvailable: async () => true,
+    decryptStringAsync: async bytes => {
+      const result = safeStorage.decryptString(bytes)
+      reads.push(result)
+      return {result}
+    },
+    encryptStringAsync: async text => safeStorage.encryptString(text),
+  }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.pathname,'/ilink/bot/getupdates')
+    assert.equal(options.headers.Authorization,'Bearer fixture')
+    cursors.push(JSON.parse(options.body).get_updates_buf)
+    if (cursors.length === 1) return Response.json({get_updates_buf:'new-cursor'})
+    await untilAborted(options.signal)
+    throw options.signal.reason
+  })
+  ws.channels.connectors.wechat = wechat
+  ws.channels.startConfigured()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ws.channels.snapshot()[0].status,'connected')
+  assert.deepEqual(reads,[account,'saved-cursor'])
+  assert.deepEqual(cursors,['saved-cursor','new-cursor'])
+  const persisted = ws.db.get("SELECT value FROM channel_keys WHERE channel='wechat' AND key='cursor'")
+  assert.equal(safeStorage.decryptString(persisted.value),'new-cursor')
+})
+
+test('a denied channel Keychain read waits for an explicit retry and keeps the saved session', async t => {
+  const {ws} = await workspace(t)
+  const account = JSON.stringify({id:'paired-user',token:'fixture',host:'https://ilinkai.weixin.qq.com'})
+  ws.db.run("INSERT INTO channels VALUES('wechat','',1,?,'original')",safeStorage.encryptString('{}'))
+  ws.db.run("INSERT INTO channel_keys VALUES('wechat','account',?)",safeStorage.encryptString(account))
+  let reads = 0, unlocked = false
+  ws.channels.safeStorage = {...safeStorage, isAsyncEncryptionAvailable: async () => true,
+    decryptStringAsync: async bytes => {
+      reads++
+      if (!unlocked) throw Error('user denied access')
+      return {result:safeStorage.decryptString(bytes)}
+    },
+  }
+  ws.channels.connectors.wechat = async ctx => {
+    ctx.ready(JSON.parse(await ctx.load('account')).id)
+    await untilAborted(ctx.signal)
+  }
+  ws.channels.startConfigured()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ws.channels.snapshot()[0].status,'error')
+  await new Promise(resolve => setTimeout(resolve,1100))
+  assert.equal(reads,1)
+  unlocked = true
+  await ws.handle('channelRefresh',{id:'wechat'})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ws.channels.snapshot()[0].account,'paired-user')
+})
+
 test('configuring a new connector from a Bot binds and grants it only to the selected Bot', async t => {
   const f = await workspace(t)
   const id = f.bots.codex
