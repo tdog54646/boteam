@@ -149,7 +149,7 @@ export class Schedules {
     this.changed()
   }
 
-  save(input) {
+  save(input,{startDisabled=false}={}) {
     const existing = input.id != null ? this.get(input.id, input.revision) : null
     if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120)
       throw new Error('请输入 1 到 120 字的任务名称。')
@@ -160,7 +160,7 @@ export class Schedules {
     draftProjectCwd(this.db, { projectId })
     const now = Date.now()
     const rule = scheduleRule(input.rule, now)
-    const enabled = existing?.enabled ?? true
+    const enabled = existing?.enabled ?? !startDisabled
     const id = existing?.id || randomUUID()
     const next = enabled ? nextOccurrence(rule, now) : null
     this.db.run(`INSERT INTO schedules(id,name,prompt,botId,projectId,rule,enabled,nextRunAt)
@@ -169,7 +169,7 @@ export class Schedules {
       nextRunAt=excluded.nextRunAt,revision=schedules.revision+1`,
       id, redact(input.name.trim()), redact(input.prompt.trim()), bot.id, projectId,
       JSON.stringify(rule), Number(enabled), next)
-    this.changed()
+    if (!startDisabled) this.changed()
     return id
   }
 

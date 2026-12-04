@@ -1,3 +1,8 @@
+import { automationParts, selectedAutomation } from './bot-shared-automations.mjs'
+import { selectShareServices, serviceDescriptors } from './bot-shared-services.mjs'
+import { reviewedSkills } from './bot-share-skills.mjs'
+import { sharePicturePng } from './bot-pictures.mjs'
+import { selectableMascots,botMascot,mascotLook } from '../shared/bot-avatar.mjs'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, rename, unlink } from 'node:fs/promises'
@@ -7,7 +12,7 @@ import { agentsById } from './agent-catalog.mjs'
 
 const prefix = 'boteam://bot/import#'
 const maxText = 128 * 1024
-const maxPackage = 2 * 1024 * 1024
+export const maxBotTemplateBytes = 24 * 1024 * 1024
 const invalid = () => new Error('这不是有效的 BoTeam Bot 分享包。')
 const textWithin = (text, limit) => typeof text === 'string' && !text.includes('\0') && Buffer.byteLength(text) <= limit
 
@@ -22,14 +27,26 @@ export function botTemplate(value) {
     if (!textWithin(value.files[key], maxText)) throw invalid()
     files[key] = value.files[key]
   }
-  return { format:'boteam.bot', version:1, name:value.name.trim(), provider:value.provider, files }
+  let appearance
+  if (value.appearance) {
+    if (value.appearance.png && !value.appearance.mascot) appearance={png:sharePicturePng(value.appearance.png)}
+    else if (!value.appearance.png && selectableMascots.includes(value.appearance.mascot)) appearance={mascot:value.appearance.mascot,...mascotLook(value.appearance.color,value.appearance.outfit)}
+    else throw invalid()
+  }
+  return { ...automationParts(value), ...serviceDescriptors(value), ...(value.skills?.length && {skills:reviewedSkills(value.skills)}), ...(appearance && {appearance}), format:'boteam.bot', version:1, name:value.name.trim(), provider:value.provider, files }
 }
 
-export function prepareBotShare(workspace, {id, revision, includeSoul, includeMemory}) {
+export function prepareBotShare(workspace, {id, revision, includeSoul, includeMemory, includePicture, pictureRevision, serviceSelection, automationSelection}) {
   const bot = workspace.bot(id)
   const files = workspace.botProfiles.files(id)
   if (revision !== files.revision) throw new Error('Bot 文件已更改，请重新预览分享内容。')
-  return botTemplate({ format:'boteam.bot', version:1, name:bot.name, provider:workspace.db.account(bot.accountId).provider,
+  let appearance
+  if (includePicture) {
+    const row=workspace.db.get('SELECT avatar,png,revision,color,outfit FROM bot_pictures WHERE botId=?',id)
+    if ((row?.revision ?? 0)!==pictureRevision) throw new Error('头像已更改，请查看后再分享。')
+    appearance=row?.png ? {png:Buffer.from(row.png).toString('base64')} : {mascot:row?.avatar.slice(7) || botMascot(id),...mascotLook(row?.color,row?.outfit)}
+  }
+  return botTemplate({ ...(automationSelection && selectedAutomation(workspace,id,automationSelection)), ...(serviceSelection && selectShareServices(workspace,id,serviceSelection)), ...(appearance && {appearance}), format:'boteam.bot', version:1, name:bot.name, provider:workspace.db.account(bot.accountId).provider,
     files:{ ...(includeSoul === true && {soul:files.soul}), ...(includeMemory === true && {memory:files.memory}) } })
 }
 
@@ -44,7 +61,7 @@ export function templateFromLink(url) {
   const encoded = url.slice(prefix.length)
   if (encoded.length > 7200 || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw invalid()
   try {
-    const json = inflateRawSync(Buffer.from(encoded, 'base64url'), {maxOutputLength:maxPackage})
+    const json = inflateRawSync(Buffer.from(encoded, 'base64url'), {maxOutputLength:maxBotTemplateBytes})
     return botTemplate(JSON.parse(json))
   } catch { throw invalid() }
 }
@@ -53,7 +70,7 @@ export async function readBotTemplate(path) {
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
   try {
     const stat = await file.stat()
-    if (!stat.isFile() || stat.size > maxPackage) throw invalid()
+    if (!stat.isFile() || stat.size > maxBotTemplateBytes) throw invalid()
     // Match the length we approved, even if another process replaces or extends the source.
     const buffer = Buffer.alloc(stat.size)
     let offset = 0
@@ -68,6 +85,7 @@ export async function readBotTemplate(path) {
 
 export async function writeBotTemplate(path, template) {
   const contents = JSON.stringify(botTemplate(template), null, 2) + '\n'
+  if (Buffer.byteLength(contents)>maxBotTemplateBytes) throw new Error('分享包超过 24 MB，请减少选择后再导出。')
   const temporary = join(dirname(path), '.' + randomUUID() + '.boteambot')
   const file = await open(temporary, 'wx', 0o600)
   try {
