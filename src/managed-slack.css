@@ -1,0 +1,32 @@
+.managed-slack {display:grid;gap:12px;font-size:13px;min-width:0}
+.managed-slack p {margin:0;color:var(--muted);line-height:1.5}
+.managed-slack > .btn,.slack-setup-fields > .btn {justify-self:start}
+.managed-slack details {padding:5px 0}
+.managed-slack details > summary {cursor:pointer;color:var(--muted);font-size:12px}
+.managed-slack details[open] > summary {margin-bottom:10px}
+.slack-setup-fields {display:grid;gap:10px}
+.slack-handoff {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.slack-handoff code {overflow-wrap:anywhere;user-select:all}
+.slack-identity {position:relative;color:var(--muted);line-height:1.7}
+.slack-picker-button {display:inline-flex;align-items:center;gap:3px;background:transparent;color:var(--fg);font-weight:600;cursor:pointer;border:0}
+.slack-picker {display:grid;gap:3px;max-width:300px;padding:5px;margin:6px 0;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.slack-picker button {padding:7px 8px;display:flex;align-items:center;gap:9px;cursor:pointer;background:transparent;border:0;border-radius:5px;text-align:left;color:inherit}
+.slack-picker button:hover,.slack-picker button[aria-pressed="true"] {background:var(--hover)}
+.slack-picker button span {flex:1;min-width:0}
+.slack-picker small {display:block;font-size:11px}
+.slack-pending {display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}.slack-pending p {width:100%}
+.slack-mirror-control {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 7px 5px;color:var(--muted);font-size:12px}
+.slack-mirror-control label {display:flex;align-items:center;gap:5px;cursor:pointer}
+
+.slack-mirror-control {position:relative}
+.slack-mirror-control > .slack-picker-button {color:var(--muted);font-size:12px;font-weight:450}
+.slack-mirror-control .connector-brand,.slack-mirror-control .connector-brand img {width:14px;height:14px;box-shadow:none;border-radius:0}
+.slack-mirror-menu {position:absolute;bottom:calc(100% + 6px);left:0;z-index:6;width:min(270px,90%);background:var(--surface);padding:11px 12px;border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 20px #0002;display:grid;gap:7px}
+.slack-mirror-menu label,.slack-mirror-menu button {display:flex;align-items:center;justify-content:space-between;color:var(--fg);font-size:13px}
+.slack-mirror-menu button {padding:7px 0 0;background:transparent;border:0;border-top:1px solid var(--line);cursor:pointer}
+
+.slack-people {display:grid;gap:3px}.slack-people h4 {color:var(--muted);font-size:12px;font-weight:500;margin:0 0 4px}
+.slack-person,.slack-directory button {display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px}
+.slack-person small,.slack-directory small {color:var(--muted)}
+.slack-directory {display:grid;gap:3px;border:1px solid var(--line);border-radius:8px;padding:7px;max-height:230px;overflow:auto;background:var(--surface)}
+.slack-directory button {text-align:start;padding:4px 6px;border-radius:4px}.slack-directory button:hover {background:var(--hover)}
