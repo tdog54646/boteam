@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity, BookOpen, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen,
   Hourglass, Laptop, MessageSquare, Moon, Pencil, Plug, Share2, Shield, Smile, Trash2, Users, Wrench,
@@ -7,12 +7,14 @@ import { channelPlatforms } from "../desktop/channels/catalog.mjs";
 import { agentsById } from "../desktop/agent-catalog.mjs";
 import { BotForm } from "./Bots";
 import { BotIdentitySettings } from "./BotIdentitySettings";
+import { BotOwnToolsSettings } from "./BotOwnToolsSettings";
 import { BotSharing } from "./BotSharing";
 import { BotTidyReview } from "./BotTidyReview";
 import { BotAvatar } from "./BotAvatar";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
 import { permissionInfo } from "./ComposerActionMenu";
 import { NativeCatalog } from "./IntegrationSettings";
+import { useNativeCatalog } from "./useNativeCatalog";
 import { useLanguage } from "./preferences";
 import { Button, errorText, Field, IconButton, Notice, providerName, Select } from "./ui";
 import "./bot-settings.css";
@@ -38,6 +40,25 @@ const accessModes = [
 
 function Group({ title, children }) {
   return <section className="bot-settings-group">{title && <h2>{title}</h2>}<div className="bot-inset">{children}</div></section>;
+}
+
+function OwnSkills({bot,invoke,run}) {
+  const t = useLanguage();
+  const query = useCallback(() => invoke("botOwnSkills",{id:bot.id}),[invoke,bot.id]);
+  const key = "bot-skills-" + bot.id;
+  const {data,error,pending,retry} = useNativeCatalog({id:key,binding:key,enabled:true,query});
+  return <Group title={t("此 Bot 的技能","This bot’s skills")}>
+    <Row icon={FolderOpen} label={t("显示技能文件夹","Show skills folder")} value="skills/" open={()=>run("botRevealSkills",{id:bot.id})}/>
+    {(data?.skills || []).map(skill=><div key={skill.folder} className="bot-option">
+      <div className="bot-option-content"><BookOpen size={15}/><span className="bot-option-label">{skill.name}</span>
+        {skill.loadedBy.length < 2 && <span className="bot-option-value">{skill.loadedBy.length === 0 ? t("未加载","Not loaded") :
+          skill.loadedBy.includes("claude") ? t("仅 Claude","Claude only") : t("通用代理目录","Shared agent directory")}</span>}</div>
+      <p className="bot-settings-note">{skill.description}</p>
+    </div>)}
+    {!error && !pending && !data?.skills.length && <p className="bot-settings-note">{t("把含有 SKILL.md 的技能文件夹放入 skills/。","Add a skill folder containing SKILL.md to skills/.")}</p>}
+    {error && <Notice>{error}</Notice>}
+    <Button busy={pending} onClick={retry}>{t("重新扫描","Rescan")}</Button>
+  </Group>;
 }
 
 function Row({ icon: Icon, label, value, open, children }) {
@@ -323,10 +344,14 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
     </>}
     {section === "access" && <AccessSettings platforms={platforms} activeConnectors={activeConnectors} access={access} configure={configure} busy={busy}/>}
     {section === "tools" && <>
+      {["claude","codex","antigravity"].includes(provider) && <BotOwnToolsSettings bot={bot} invoke={invoke}/>}
       <NativeCatalog botHome page="tools" bot={bot} account={account} invoke={invoke}/>
       {provider === "codex" && <NativeCatalog botHome page="mcp" bot={bot} account={account} invoke={invoke}/>}
     </>}
-    {section === "skills" && <NativeCatalog botHome page="skills" bot={bot} account={account} invoke={invoke}/>}
+    {section === "skills" && <>
+      <OwnSkills bot={bot} invoke={invoke} run={run}/>
+      <NativeCatalog botHome page="skills" bot={bot} account={account} invoke={invoke}/>
+    </>}
     {section === "sharing" && <BotSharing key={bot.id} bot={bot} provider={provider} invoke={invoke}/>}
   </article></div>;
 }

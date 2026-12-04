@@ -52,6 +52,67 @@ test('legacy picture stays stable; choosing, uploading and renaming retain the v
   assert.equal(await readFile(target,'utf8'),'do not overwrite')
 })
 
+test('backup round-trips mascots, verified picture blobs and earlier picture manifests without restoring local tool trust',async t=>{
+  const {DatabaseSync}=await import('node:sqlite')
+  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore}=await import('../desktop/settings-data.mjs')
+  const dir=await mkdtemp(join(tmpdir(),'boteam-backup-pictures-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const w=new Workspace({root:join(dir,'source'),adapters:{}})
+  const archive=join(dir,'backup.boteam'), png=squarePng(), encoded=png.toString('base64')
+  let mascot,upload,original,avatar
+  try {
+    w.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('a','codex','fixture',?)",JSON.stringify({status:'ready'}))
+    const create=name=>w.handle('createBot',{name,accountId:'a'})
+    mascot=await create('Mascot');upload=await create('Upload');original=await create('Default')
+    await w.handle('botSetPicture',{id:mascot,expected:'mascot:'+botMascot(mascot),avatar:'mascot:J1'})
+    avatar=await w.handle('botSetPicture',{id:upload,expected:'mascot:'+botMascot(upload),png:encoded})
+    w.db.run('INSERT OR REPLACE INTO bot_tool_revisions(botId,revision) VALUES(?,?)',mascot,'local-only')
+    await exportWorkspaceBackup(join(dir,'source'),archive)
+  } finally {await w.close()}
+  const records=new DatabaseSync(archive)
+  try {
+    assert.equal(records.prepare("SELECT COUNT(*) n FROM records WHERE name='bot_tool_revisions'").get().n,0)
+    const saved=JSON.parse(records.prepare("SELECT cells FROM records WHERE name='bot_pictures' AND json_extract(cells,'$.botId')=?").get(upload).cells)
+    assert.equal(saved.png,encoded)
+    assert.equal(typeof saved.png,'string')
+  } finally {records.close()}
+  for (const legacy of [false,true]) {
+    if (legacy) {
+      const old=new DatabaseSync(archive)
+      old.prepare("DELETE FROM records WHERE name='bot_pictures'").run()
+      old.close()
+    }
+    const target=join(dir,legacy?'legacy':'current')
+    const empty=new Workspace({root:target,adapters:{}}); await empty.close()
+    await stageWorkspaceRestore(target,archive)
+    await applyWorkspaceRestore(target)
+    const restored=new Workspace({root:target,adapters:{}})
+    try {
+      const byId=new Map(restored.snapshot().bots.map(bot=>[bot.id,bot]))
+      assert.equal(avatarOf(byId.get(mascot)),'mascot:J1')
+      assert.equal(avatarOf(byId.get(original)),'mascot:'+botMascot(original))
+      assert.equal(avatarOf(byId.get(upload)),avatar)
+      assert.equal(byId.get(upload).avatarRevision,1)
+      assert.equal(await restored.handle('botReadPicture',{id:upload,avatar}),'data:image/png;base64,'+encoded)
+      await restored.handle('botFiles',{id:upload})
+      assert.deepEqual(await readFile(join(byId.get(upload).homePath,'avatar.png')),png)
+      assert.equal(restored.db.get("SELECT COUNT(*) n FROM bot_tool_revisions WHERE revision='local-only'").n,0)
+    } finally {await restored.close()}
+    if (!legacy) {
+      const bad=new DatabaseSync(archive)
+      try {
+        const save=bad.prepare("UPDATE records SET cells=json_set(cells,'$.png',?) WHERE name='bot_pictures' AND json_extract(cells,'$.botId')=?")
+        save.run(encoded+'=',upload)
+        await assert.rejects(stageWorkspaceRestore(target,archive),/PNG|头像/)
+        save.run(encoded,upload)
+        bad.prepare("UPDATE records SET cells=json_set(cells,'$.avatar',?) WHERE name='bot_pictures' AND json_extract(cells,'$.botId')=?")
+          .run('upload:'+'0'.repeat(64),upload)
+        await assert.rejects(stageWorkspaceRestore(target,archive),/校验/)
+      } finally {bad.close()}
+    }
+  }
+})
+
 test('a generated draft picture is committed with its bot and cannot overwrite a later choice', async t => {
   const root=await mkdtemp(join(tmpdir(),'boteam-picture-draft-'))
   const w=new Workspace({root,adapters:{}})

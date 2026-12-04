@@ -1,0 +1,77 @@
+.bot-connector-surface { padding: 12px 14px 24px; background: color-mix(in srgb, var(--fg) 2%, var(--canvas)); }
+.connector-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px 16px; text-align: center; }
+.connector-logo-line { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.connector-brand {
+  width: 32px; height: 32px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  overflow: hidden; border-radius: 8px; color: #161618; background: #fff; box-shadow: inset 0 0 0 1px #19191d17;
+}
+.connector-brand[data-brand="linear"] { background: #0b0b0c; }
+.connector-brand > img, .connector-brand > .channel-icon { width: 20px; height: 20px; object-fit: contain; }
+.connector-brand > .channel-icon { border-radius: 4px; }
+.connector-empty p { max-width: 256px; margin: 0; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 20px; overflow-wrap: anywhere; }
+.connector-empty .btn { height: 32px; padding: 0 12px; gap: 6px; border-radius: 8px; background: var(--fg); color: var(--canvas); border: 0; font-size: 13px; font-weight: 550; }
+.connector-empty .btn:hover { background: color-mix(in srgb, var(--fg) 87%, var(--canvas)); }
+.connector-list-header, .connector-row, .connector-page-title, .connector-back, .connector-search-line, .connector-search,
+.connector-filters, .connector-catalog-footer > button, .connector-catalog-body li { display: flex; align-items: center; }
+.connector-list-header { justify-content: space-between; min-height: 30px; padding: 0 4px 4px 13px; }
+.connector-list-header h3, .connector-page-title h3 { margin: 0; color: var(--fg); font-size: 14px; font-weight: 600; line-height: 20px; }
+.connector-list-header .btn { height: 25px; min-height: 25px; border: 0; border-radius: 5px; padding: 0 7px; gap: 4px; background: transparent; box-shadow: none; color: var(--fg); font-size: 12px; }
+.connector-list-header .btn:hover { background: var(--hover); }
+.connector-list { padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.connector-row { width: 100%; min-height: 46px; padding: 6px 8px; gap: 9px; border-radius: 6px; color: var(--fg); text-align: start; }
+.connector-row:hover, .connector-back:hover, .connector-catalog-body li:hover { background: var(--hover); }
+.connector-row > svg:last-child { flex: none; color: var(--muted); }
+.connector-copy { flex: 1; min-width: 0; }
+.connector-copy strong, .connector-copy small, .connector-copy h3 { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connector-copy strong { font-size: 13px; font-weight: 520; line-height: 18px; }
+.connector-copy small, .connector-channel-detail dt { font-size: 12px; color: var(--muted); line-height: 17px; }
+.connector-back { gap: 5px; margin-bottom: 10px; padding: 3px 5px; border-radius: 5px; color: var(--muted); font-size: 12px; }
+.connector-page-title { gap: 9px; margin: 12px 0 14px; }
+.connector-setup.bot-settings { width: 100%; max-width: 100%; height: auto; margin: 0; padding: 0; overflow: visible; display: block; }
+.connector-setup .bot-settings-group { margin: 0 0 12px; }
+.connector-setup .bot-settings-group h2, .connector-setup h3 { margin: 0 0 8px; font-size: 13px; line-height: 19px; font-weight: 550; }
+.connector-setup .bot-inset { padding: 6px; }
+.connector-setup .bot-option { flex-wrap: wrap; min-width: 0; padding: 4px 6px; }
+.connector-setup .bot-option-content { flex-wrap: wrap; gap: 7px; padding: 4px 0; }
+.connector-setup input:not([type="checkbox"]):not([type="radio"]), .connector-setup select, .connector-setup textarea { max-width: 100%; min-width: 0; }
+.connector-setup .form-actions { flex-wrap: wrap; }
+.connector-step .connector-back { margin-top: -5px; margin-bottom: 12px; }
+.connector-step-brand { margin-bottom: 12px; }
+.connector-step-brand .connector-brand { height: 42px; width: 42px; border-radius: 10px; }
+.connector-step .connector-brand > img { height: 25px; width: 25px; }
+.connector-manual { margin: 16px 0 0; border-top: 1px solid var(--line); padding-top: 12px; color: var(--muted); font-size: 12px; }
+.connector-manual > summary { cursor: pointer; }
+.connector-manual[open] > summary { margin-bottom: 10px; }
+.connector-manual > button { display: block; margin-top: 6px; }
+.connector-channel-detail { color: var(--fg); font-size: 13px; }
+.connector-channel-detail dl { display: grid; grid-template-columns: minmax(60px,auto) 1fr; gap: 10px; padding: 14px 12px; margin: 0 0 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.connector-channel-detail dd { margin: 0; overflow-wrap: anywhere; }
+.connector-channel-detail .btn + .btn { margin-inline-start: 8px; }
+.connector-url-form { display: grid; gap: 12px; }
+.connector-url-form .field { margin-bottom: 0; }
+.connector-url-form .btn { justify-self: end; }
+.connector-tool-detail code { display: block; padding: 8px; overflow-wrap: anywhere; background: var(--hover); border-radius: 5px; }
+.modal.connector-catalog { width: min(920px,100%); height: min(700px,calc(100dvh - 64px)); display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.connector-catalog .modal-header { flex: none; min-height: 64px; margin: 0; padding: 0 23px; align-items: center; }
+.connector-catalog .modal-header h2 { font-size: 18px; line-height: 24px; font-weight: 600; }
+.connector-catalog-tools { padding: 0 24px 4px; }
+.connector-search-line { gap: 8px; }
+.connector-search-line .btn { white-space: nowrap; }
+.connector-search { flex: 1; min-width: 0; height: 38px; gap: 8px; padding: 0 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 7px; }
+.connector-search:focus-within { border-color: var(--accent); }
+.connector-search input { flex: 1; min-width: 0; outline: 0; padding: 0; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13px; }
+.connector-filters { gap: 6px; margin-top: 12px; padding: 1px 0; overflow-x: auto; }
+.connector-filters > button, .connector-pill { flex: none; padding: 5px 11px; font-size: 12px; line-height: 17px; font-weight: 500; background: var(--hover); color: var(--fg); border-radius: 100px; }
+.connector-filters > button[aria-pressed="true"] { color: var(--canvas); background: var(--fg); }
+.connector-catalog-body { flex: 1; min-height: 0; padding: 0 16px 16px; overflow-y: auto; container-type: inline-size; }
+.connector-catalog-body h3 { margin: 14px 8px 4px; font-size: 11px; font-weight: 550; color: var(--muted); }
+.connector-catalog-body h3 span { margin-inline-start: 3px; font-variant-numeric: tabular-nums; }
+.connector-catalog-body ul { display: grid; grid-template-columns: minmax(0,1fr); gap: 2px 16px; margin: 0; padding: 0; list-style: none; }
+@container (min-width: 700px) { .connector-catalog-body ul { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+.connector-catalog-body li { gap: 12px; min-height: 60px; padding: 0 8px; border-radius: 8px; min-width: 0; }
+.connector-catalog-body li .connector-brand { width: 40px; height: 40px; }
+.connector-pill:hover { background: color-mix(in srgb, var(--fg) 15%, var(--canvas)); }
+.connector-no-match { display: grid; justify-items: center; gap: 10px; padding-top: 64px; color: var(--muted); font-size: 13px; }
+.connector-no-match p { margin: 0; }
+.connector-catalog-footer { padding: 8px 24px; border-top: 1px solid var(--line); }
+.connector-catalog-footer > button { gap: 6px; color: var(--muted); font-size: 12px; padding: 4px 0; }

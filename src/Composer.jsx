@@ -33,6 +33,7 @@ import {
 import { GoalDialog } from "./GoalDialog";
 import { ComposerTools } from "./ComposerTools";
 import { useComposerActions } from "./useComposerActions";
+import { SlackMirrorControl } from "./BotManagedSlack";
 import { permissionCapability } from "../desktop/permission-modes.mjs";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { SketchDialog } from "./SketchDialog";
@@ -695,6 +696,7 @@ export function Composer({
   return (
     <div className={`composer-area${draft ? " home-composer" : ""}`}>
       <div className="composer-wrap" ref={root}>
+        {chat?.slackMirror && <SlackMirrorControl key={chat.id} chat={chat} invoke={invoke}/>}
         {firstProject && <div className="composer-project-row">
           <FirstChatProject projects={state.projects} {...firstProject} disabled={firstProject.disabled || busy} />
         </div>}

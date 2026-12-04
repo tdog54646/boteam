@@ -138,6 +138,7 @@ else {
     workspace = new Workspace({
       root: app.getPath('userData'),
       safeStorage,
+      openServiceUrl: url => shell.openExternal(url),
       isChatVisible: chatId => [...windows.values()].some(context =>
         context.viewedChatId === chatId && !context.window.isDestroyed() && context.window.isFocused()),
       showNotification: Notification.isSupported() ? ({ type, status, name, chatId, language }) => {

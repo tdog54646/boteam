@@ -14,9 +14,14 @@ import { beginChatTitle, applyNativeTitle, suggestChatTitle } from './chat-title
 import { WorkspacePanel } from './workspace-panel.mjs'
 import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
+import { BotComposioEvents } from './bot-composio-events.mjs'
 import { BotProfiles } from './bot-profiles.mjs'
 import { botItemTool, isReadOnlyItemRun, linkedItemPrompt } from './bot-item-tool.mjs'
 import { botOwnSkills, botOwnSkillsFolder, botSkillPrompt } from './bot-own-skills.mjs'
+import { BotOwnTools } from './bot-own-tools.mjs'
+import { BotServices } from './bot-services.mjs'
+import { stageSharedServices } from './bot-shared-services.mjs'
+import { serviceCardInstructions } from './bot-service-cards.mjs'
 import { legacyBotFolder } from './bot-home-storage.mjs'
 import { saveBotFiles } from './bot-files.mjs'
 import { botTemplate } from './bot-sharing.mjs'
@@ -142,6 +147,9 @@ export class Workspace {
     this.channels = new Channels(this, { safeStorage: options.safeStorage, connectors: options.channelConnectors })
     this.avatarGeneration = new BotAvatarGeneration(this)
     this.botProfiles = new BotProfiles(this)
+    this.botOwnTools = new BotOwnTools(this.db)
+    this.botServices = new BotServices(this,options)
+    this.composioEvents = new BotComposioEvents(this)
     this.reviews = new GroupReviews(this)
     this.reviews.recover()
     this.channels.startConfigured()
@@ -153,6 +161,8 @@ export class Workspace {
     const permissionModes = Object.fromEntries(Object.entries(this.adapters)
       .map(([name, adapter]) => [name, adapter.permissionModes || ['default']]))
     const state = this.db.snapshot()
+    this.botServices.cards.attach(state.tasks)
+    this.botServices.slack.attach(state.chats)
     this.botProfiles.snapshot(state)
     const sharedSetup=new Map(this.db.all('SELECT botId,draft FROM bot_shared_automation').map(row=>[row.botId,JSON.parse(row.draft)]))
     for (const bot of state.bots) if (sharedSetup.has(bot.id)) bot.sharedAutomation=sharedSetup.get(bot.id)
@@ -600,6 +610,7 @@ export class Workspace {
         this.botProfiles.pictures.set({id,...picture,revision:0,expected:initialBotAvatar({id})},()=>this.botProfiles.home(id))
       }
       if (template) {
+        stageSharedServices(this.db,id,template)
         stageSharedAutomation(this,id,home,template)
       }
       if (template) saveBotFiles(home,{revision:this.botProfiles.files(id).revision,soul:'',memory:'',...template.files})
@@ -631,6 +642,17 @@ export class Workspace {
       case 'botShareSkillChoices': return previewShareSkills(this.botProfiles.home(p.id))
       case 'botOwnSkills':
         return botOwnSkills(this.botProfiles.home(p.id))
+      case 'botOwnTools':
+        return this.botOwnTools.read(p.id,this.botProfiles.home(p.id))
+      case 'botServices':
+        return this.accountOperation(this.botServices.action(p))
+      case 'botServiceCard':
+        return this.accountOperation(this.botServices.cards.answer(p))
+      case 'botSetOwnTool': {
+        const saved = this.botOwnTools.save(p.id,this.botProfiles.home(p.id),p)
+        this.botServices.reconcile(p.id,saved)
+        return saved
+      }
       case 'botRevealSkills': {
         const directory = await botOwnSkillsFolder(this.botProfiles.home(p.id))
         await this.revealProjectDirectory?.(directory)
@@ -658,6 +680,7 @@ export class Workspace {
       case 'channelGrantSender':
       case 'channelPair':
         return this.channels.action(method, p, context.window)
+      case 'botComposioEvents': return this.composioEvents.handle(p)
       case 'detectAgents':
         return this.accountOperation(Promise.all(agentCatalog.map(async ({id:provider}) => {
           const { bin, tmuxBin } = await this.accounts.locateSystem(provider)
@@ -835,8 +858,12 @@ export class Workspace {
       }
       case 'sendDraft':
         return this.accountOperation(this.sendDraft(p))
-      case 'send':
-        return p.slash == null ? this.send(p) : this.accountOperation(this.sendSlash(p))
+      case 'send': {
+        if (p.slash != null) return this.accountOperation(this.sendSlash(p))
+        const messageId=this.send(p)
+        this.botServices.slack.mirrorOwner(p.chatId,messageId)
+        return messageId
+      }
       case 'approve':
         return this.decide(p)
       case 'answerQuestions':
@@ -992,7 +1019,10 @@ export class Workspace {
   }
   enqueueMessages(entries) {
     // A delegated batch must be fully durable before any worker can enter its CLI.
-    const prepared = this.db.transaction(() => entries.map(({submission,options}) => this.prepareMessage(submission,options)))
+    const prepared = this.db.transaction(() => entries.map(({submission,options}) => {
+      options?.before?.()
+      return this.prepareMessage(submission,options)
+    }))
     for (const {tasks,delivery} of prepared)
       for (const task of tasks) this.queueTask(task,delivery?.after,delivery?.independentLane)
     this.notify()
@@ -1065,7 +1095,7 @@ export class Workspace {
       chatId,
       delivery ? (delivery.sender ? 'bot' : 'system') : 'user',
       delivery?.sender?.id || null,
-      delivery ? (delivery.sender?.name || 'BoTeam') : origin?.senderName || '我',
+      delivery ? (delivery.systemSender || delivery.sender?.name || 'BoTeam') : origin?.senderName || '我',
       message,
       now,
       JSON.stringify(bots.map((b) => b.id)),
@@ -1209,7 +1239,7 @@ export class Workspace {
     const started = performance.now()
     this.db.run("UPDATE tasks SET status='running' WHERE id=?", id)
     this.notify()
-    let groupDirectory, releaseNativeTurn
+    let groupDirectory, releaseNativeTurn, serviceRelay
     let rawText = '',
       flushTimer,
       sawToolSinceLastSegment = false
@@ -1254,6 +1284,10 @@ export class Workspace {
           throw authExpiredError(account.reason || '此账号登录已失效，请重新授权。')
         }
         throw new Error(account.reason || '此账号需要重新授权或无法隔离。')
+      }
+      if (await this.composioEvents.answer(task,account,controller.signal)) {
+        notifyTask(this,id,'completed')
+        return
       }
       const relation = this.reviews.relation(id)
       const delegatedTask = relation?.childId === id
@@ -1316,6 +1350,7 @@ export class Workspace {
         ORDER BY m.rowid DESC LIMIT 1`,chatId,messageId)?.id
       const withHistory = through => directForkPrompt(this.db,this.attachments.dir,chatId,through,prompt,'此前的聊天记录（从旧到新）')
       let turnSkills = []
+      let ownServers = []
       const recoverSession = bot.ordinary && thread && !goalObjective && !slashCommand ? newId => {
         controller.signal.throwIfAborted()
         const through = priorReply()
@@ -1355,6 +1390,16 @@ export class Workspace {
           try { turnSkills = (await botOwnSkills(home)).skills }
           catch (error) { this.event(id,'无法加载 Bot 的本地技能：' + redact(error.message).slice(0,240)) }
           prompt = botSkillPrompt(turnSkills,account.provider,prompt)
+          if (!origin && ['codex','claude','antigravity'].includes(account.provider) && !isReadOnlyItemRun({permission,planMode})) {
+            try {
+              const config = this.botOwnTools.read(bot.id,home)
+              if (config.active) {
+                serviceRelay = await this.botServices.native(bot.id,config.servers,controller.signal)
+                ownServers = serviceRelay.servers
+              }
+              else this.event(id,'Bot 工具文件已变更，请在此 Bot 的工具设置中确认。')
+            } catch (error) { this.event(id,'无法加载此 Bot 的 MCP 工具：' + redact(error.message).slice(0,200)) }
+          }
         }
       }
       let itemTool
@@ -1383,9 +1428,20 @@ export class Workspace {
           },
           notify: () => this.notify(),
         })
+        const verify=()=>{
+          controller.signal.throwIfAborted()
+          if (!state.verified || this.bot(bot.id).accountId !== account.id || !this.db.get(
+            "SELECT 1 FROM tasks WHERE id=? AND botId=? AND chatId=? AND status='running' AND verifiedKey<>''",id,bot.id,chatId))
+            throw new Error('服务操作需要已核验的原生会话。')
+        }
+        itemTool.companions=this.botServices.google.tool(bot.id,verify,controller.signal,{readOnly})
+        if (ownerPrivate && !readOnly) {
+          itemTool.companions.push(this.botServices.cards.tool({id,botId:bot.id,chatId,accountId:account.id,verify}))
+          itemTool.instructions += '\n' + serviceCardInstructions
+        }
       }
       await this.adapters[account.provider].run({
-        reviewDelegation, itemTool,
+        reviewDelegation, itemTool, ownServers,
         account,
         bot,
         chatId,
@@ -1543,6 +1599,7 @@ export class Workspace {
       flushText()
       state.approval?.resolve(false)
       releaseNativeTurn?.()
+      serviceRelay?.close?.()
       this.reviews.finishDirectory(id,groupDirectory)
       // A preflight error can occur before the child claims its inherited lease.
       this.reviews.takeCheckout(id)?.()
@@ -1780,6 +1837,7 @@ export class Workspace {
     this.schedules.close()
     this.botProfiles.maintenance.close()
     this.channels.close()
+    this.botServices.close()
     this.panel.terminals.close()
     const idleSessions = closeWorkspaceAcpSessions(this.lifetime.signal)
     this.lifetime.abort()
@@ -1788,7 +1846,7 @@ export class Workspace {
       approval?.resolve(false)
     }
     this.accounts.cancelAllLogins()
-    const pending = [...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
+    const pending = [this.composioEvents.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
     if (idleSessions) pending.push(idleSessions)
     if (pending.length) this.closing = Promise.allSettled(pending).then(() => this.db.db.close())
     else {

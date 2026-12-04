@@ -1,0 +1,237 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ArrowLeft, ChevronRight, Link2, Plus, Search, Settings } from "lucide-react";
+import { channelPlatforms, platformType } from "../desktop/channels/catalog.mjs";
+import { BotGoogleSettings } from "./BotGoogleSettings";
+import { BotManagedSlack } from "./BotManagedSlack";
+import { BotServiceConnections, BotToolSignIn } from "./BotServiceConnections";
+import { BotComposioEvents } from "./BotComposioEvents";
+import { channelBotRestriction, statusLabel } from "./ChannelPlatform";
+import { ConnectorBrand } from "./ConnectorBrand";
+import { Button, Field, Modal, Notice, errorText } from "./ui";
+import { useLanguage } from "./preferences";
+import "./bot-connectors.css";
+
+const appNames = {github:"GitHub", slack:"Slack", linear:"Linear", google:"Google", composio:"Composio"};
+const categoryLabels = {
+  all:["全部","All"], chat:["通讯","Communication"], mail:["邮件与日历","Mail & calendar"],
+  docs:["文档与项目","Docs & projects"], coding:["开发","Coding"], composio:["Composio","Composio"], custom:["自定义","Custom"],
+};
+const coreApps = [
+  {key:"github", brand:"github", category:"coding", route:"service", description:["通过 Composio 连接议题、拉取请求与代码仓库","Issues, pull requests and repositories via Composio"]},
+  {key:"slack", brand:"slack", category:"chat", route:"slack", description:["消息、私信和提及","Messages, DMs and mentions"]},
+  {key:"linear", brand:"linear", category:"docs", route:"service", description:["通过 Composio 连接议题、项目和团队","Issues, projects and teams via Composio"]},
+  {key:"google", brand:"google", category:"mail", route:"google", description:["Gmail、日历、云端硬盘及文档","Gmail, Calendar, Drive and documents"]},
+];
+const serviceName = (slug) => ({gmail:"Gmail", googledrive:"Google Drive", googlecalendar:"Google Calendar"}[slug] || appNames[slug] || slug);
+const appBrand = slug => ["gmail","googledrive","googlecalendar","googledocs","googlesheets"].includes(slug) ? "google" : appNames[slug] ? slug : "composio";
+
+function useInventory(botId, invoke) {
+  const [data,setData] = useState({});
+  const [revision,setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision(n => n+1),[]);
+  useEffect(() => {
+    let valid = true;
+    const action = (action,extra) => invoke("botServices",{id:botId,action,...extra});
+    const fetchers = {
+      google:() => action("googleStatus"),
+      slack:() => action("slackManaged",{operation:"status"}),
+      tools:() => invoke("botOwnTools",{id:botId}),
+      composio:async () => {
+        const status = await action("status");
+        const accounts = status.hasKey && status.hasSession ? await action("accounts") : [];
+        return {...status, accounts};
+      },
+      events:() => invoke("botComposioEvents",{id:botId,action:"state"}),
+    };
+    const errors = [];
+    void Promise.all(Object.entries(fetchers).map(async ([key,read]) => {
+      try {
+        const value = await read();
+        if (valid) setData(previous => ({...previous,[key]:value}));
+      } catch(e) {errors.push(errorText(e));}
+    })).then(() => {
+      if (valid) setData(previous => ({...previous,loaded:true,error:[...new Set(errors)].join(" · ")}));
+    });
+    return () => {valid = false;};
+  },[botId,invoke,revision]);
+  return [data,refresh];
+}
+
+function ConnectorRow({item,onOpen}) {
+  return <button type="button" className="connector-row" onClick={() => onOpen(item)}>
+    <ConnectorBrand brand={item.brand}/><span className="connector-copy"><strong>{item.name}</strong>
+      {item.detail && <small>{item.detail}</small>}</span><ChevronRight size={15}/>
+  </button>;
+}
+
+function AppCatalog({bot,apps,entries,onChoose,onOpenEntry,onClose,onCustom,manage}) {
+  const t = useLanguage();
+  const [query,setQuery] = useState(""), [view,setView] = useState("all");
+  const q = query.trim().toLocaleLowerCase();
+  const owned = entry => entries.some(item => item.catalogKey === entry.key);
+  const matches = item => [item.name,item.detail,item.brand].some(term => term?.toLocaleLowerCase().includes(q));
+  const filtered = view === "mine" ? entries.filter(matches) :
+    apps.filter(item => (view === "all" || view === item.category) && matches(item));
+  return <Modal title={t(`向 ${bot.name} 添加应用`,`Add apps to ${bot.name}`)} wide className="connector-catalog" onClose={onClose}>
+    <div className="connector-catalog-tools">
+      <div className="connector-search-line"><label className="connector-search"><Search size={16}/>
+        <input data-autofocus type="search" aria-label={t("搜索应用","Search apps")} placeholder={t("搜索应用","Search apps")}
+          value={query} onChange={e => setQuery(e.target.value)}/></label>
+        <Button icon={Link2} onClick={onCustom}>{t("通过 URL 添加","Add by URL")}</Button></div>
+      <div className="connector-filters" aria-label={t("筛选应用","Filter apps")}>
+        {Object.entries(categoryLabels).map(([key,label]) => <button key={key} aria-pressed={key === view}
+          onClick={() => setView(key)}>{t(...label)}</button>)}
+        {!!entries.length && <button aria-pressed={view === "mine"} onClick={() => setView("mine")}>{t("已添加","Added")} {entries.length}</button>}
+      </div>
+    </div>
+    <div className="connector-catalog-body">
+      {view === "mine" && filtered.length > 0 && <section><h3>{t("已添加","Added")} <span>{filtered.length}</span></h3>
+        <ul>{filtered.map(item => <li key={item.key}><ConnectorRow item={item} onOpen={onOpenEntry}/></li>)}</ul></section>}
+      {view !== "mine" && Object.entries(categoryLabels).map(([key,label]) => {
+        const rows = filtered.filter(item => item.category === key);
+        if (!rows.length) return null;
+        return <section key={key}><h3>{t(...label)} <span>{rows.length}</span></h3>
+          <ul>{rows.map(item => <li key={item.key}>
+            <ConnectorBrand brand={item.brand}/><div className="connector-copy"><strong>{item.name}</strong><small title={item.detail}>{item.detail}</small></div>
+            <button type="button" className="connector-pill" aria-label={t("打开","Open")+" "+item.name}
+              onClick={() => onChoose(item)}>{owned(item) ? t("管理","Manage") : t("添加","Add")}</button>
+          </li>)}</ul></section>;
+      })}
+      {!filtered.length && <div className="connector-no-match"><Search size={22}/><p>{t("没有匹配的应用","No matching apps")}</p>
+        <Button onClick={() => {setQuery("");setView("all");}}>{t("查看全部应用","See all apps")}</Button></div>}
+    </div>
+    <div className="connector-catalog-footer"><button type="button" onClick={manage}><Settings size={14}/>{t("管理连接器权限","Manage connector permissions")}</button></div>
+  </Modal>;
+}
+
+function ToolSetup({bot,invoke,tool,config,grant,refresh,onDone}) {
+  const t = useLanguage();
+  const [url,setUrl] = useState(""), [name,setName] = useState(""), [busy,setBusy] = useState(false), [error,setError] = useState("");
+  async function save(event) {
+    event.preventDefault(); if (busy) return;
+    setBusy(true); setError("");
+    try {
+      const current = await invoke("botOwnTools",{id:bot.id});
+      await invoke("botSetOwnTool",{id:bot.id,revision:current.revision,tool:{name:name.trim(),url:url.trim()}});
+      onDone();
+    } catch(e) {setError(errorText(e));} finally {setBusy(false);}
+  }
+  async function remove() {
+    if (!config?.active || !window.confirm(t(`从 ${bot.name} 移除 ${tool.name}？`,`Remove ${tool.name} from ${bot.name}?`))) return;
+    setBusy(true);setError("");
+    try {
+      await invoke("botSetOwnTool",{id:bot.id,revision:config.revision,previous:tool.name});
+      onDone();
+    } catch(e) {setError(errorText(e));} finally {setBusy(false);}
+  }
+  if (tool) return <div className="connector-tool-detail"><code>{tool.url}</code>
+    {config?.active && <BotToolSignIn bot={bot} invoke={invoke} row={tool} connected={grant} onChange={refresh}/>}
+    <Button disabled={!config?.active || busy} onClick={remove}>{t("移除应用","Remove app")}</Button><Notice>{error}</Notice></div>;
+  return <form className="connector-url-form" onSubmit={save}>
+    <Field label={t("应用名称","App name")}><input data-autofocus required pattern="[A-Za-z0-9_\-]+" maxLength={64} placeholder="my-app"
+      value={name} onChange={e => setName(e.target.value)}/></Field>
+    <Field label={t("MCP 服务器 URL","MCP server URL")}><input required type="url" placeholder="https://" value={url} onChange={e => setUrl(e.target.value)}/></Field>
+    <Notice>{error}</Notice><Button type="submit" variant="primary" busy={busy} disabled={!name.trim() || !url.trim()}>{t("添加应用","Add app")}</Button>
+  </form>;
+}
+
+export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings,act,busy}) {
+  const t = useLanguage();
+  const [inventory,refresh] = useInventory(bot.id,invoke);
+  const [page,setPage] = useState(null), [catalog,setCatalog] = useState(false), [step,setStep] = useState(null);
+  const backButton = useRef(null);
+  useEffect(() => {if(page) backButton.current?.focus();},[page]);
+  const configured = (snapshot.channels || []).filter(c => c.configured);
+  const platforms = channelPlatforms(snapshot.channels);
+  const entries = [];
+  const managed = (inventory.slack?.teams || []).filter(team => team.state === "installed");
+  for (const team of managed) entries.push({key:"managed:"+team.teamId,catalogKey:"slack",route:"slack",name:"Slack",
+    detail:team.teamName || team.teamId,brand:"slack",teamId:team.teamId});
+  for (const c of configured.filter(c => c.botId === bot.id)) {
+    if (platformType(c.id) === "slack" && managed.some(team => team.teamId === c.slack?.teamId)) continue;
+    const p = platforms.find(p => p.id === c.id);
+    if (p) entries.push({key:"channel:"+c.id,catalogKey:platformType(c.id),brand:platformType(c.id),route:"channel",
+      name:platformType(c.id) === "slack" ? "Slack" : p.name,channel:c.id,detail:c.account || statusLabel(c.status,t)});
+  }
+  const selectedGoogle = (inventory.google?.accounts || []).filter(account => account.selected && account.state === "connected");
+  if (selectedGoogle.length) entries.push({key:"google",catalogKey:"google",route:"google",brand:"google",name:"Google",detail:selectedGoogle.map(a => a.email).join(", ")});
+  for (const a of inventory.composio?.accounts || []) entries.push({key:"app:"+a.id,catalogKey:appNames[a.app] ? a.app : "composio",brand:appBrand(a.app),
+    name:serviceName(a.app),slug:a.app,detail:a.label || "Composio",route:"service"});
+  if (inventory.events?.rules?.length) entries.push({key:"events",catalogKey:"events",brand:"events",name:t("事件接收","Webhooks"),route:"events"});
+  for (const tool of inventory.tools?.servers || []) if (tool.url) entries.push({key:"tool:"+tool.name,catalogKey:"custom",route:"tool",
+    brand:"custom",name:tool.name,detail:tool.url,tool});
+  const apps = coreApps.map(a => ({...a,name:appNames[a.brand],detail:t(...a.description),slug:a.brand}));
+  for (const p of platforms.filter(p => platformType(p.id) !== "slack")) apps.push({key:p.id,brand:p.id,route:"channel",channel:p.id,
+    name:p.name,detail:t(...p.description),category:"chat"});
+  const custom = {key:"custom",route:"tool",brand:"custom",category:"custom",name:t("通过 URL 添加","Add by URL"),detail:t("使用 HTTP MCP 服务器连接应用","Connect an app using an HTTP MCP server")};
+  apps.push({key:"composio",route:"service",brand:"composio",name:"Composio",category:"composio",detail:t("浏览并连接应用账号","Browse apps and connect accounts")},
+    {key:"events",route:"events",brand:"events",name:t("事件接收","Webhooks"),category:"custom",detail:t("使用项目事件启动 Bot 工作","Start bot work from project events")},custom);
+  function close() {setStep(null);setCatalog(false);refresh();}
+  function choose(item) {
+    const c = configured.find(c => c.id === item.channel);
+    if (item.route === "channel" && !c) {close();onConfigureChannel(item.channel);return;}
+    if (item.key === "custom") {setStep(item);return;}
+    const added = entries.find(e => e.catalogKey === item.key);
+    if (added && !["slack","service"].includes(added.route)) {close();setPage(added);return;}
+    setStep(item);
+  }
+  function backFromPage() {setPage(null);refresh();}
+  function content(item) {
+    switch (item.route) {
+      case "slack": return <><BotManagedSlack {...{bot,invoke}} teamId={item.teamId} onChange={refresh}/>
+        <details className="connector-manual"><summary>{t("使用自有 Slack 应用","Use your own Slack app")}</summary>
+          {configured.filter(c => platformType(c.id) === "slack" && !c.fields?.managed).map(c => <button type="button" className="connector-link" key={c.id}
+            onClick={() => {setCatalog(false);setStep(null);setPage({name:"Slack",brand:"slack",route:"channel",channel:c.id});}}>
+            {c.slack?.teamName || c.account || c.id}</button>)}
+          <Button onClick={() => {close();onConfigureChannel("slack:"+crypto.randomUUID());}}>{t("配置 Bot Token 和 App Token","Configure Bot Token and App Token")}</Button></details></>;
+      case "google": return <BotGoogleSettings {...{bot,invoke}} onChange={refresh}/>;
+      case "service": return <BotServiceConnections {...{bot,invoke}} initialApp={item.slug} onChange={refresh}
+        onOpenGoogle={() => {const google=apps.find(a=>a.key==="google");if(catalog)setStep(google);else setPage(google);}}/>;
+      case "events": return <>{!inventory.composio?.hasKey && <Button onClick={() => {
+        const app=apps.find(a=>a.key==="composio");if(catalog)setStep(app);else setPage(app);
+      }}>{t("设置 Composio 项目","Set up Composio project")}</Button>}<BotComposioEvents botId={bot.id} invoke={invoke}/></>;
+      case "tool": return <ToolSetup {...{bot,invoke,refresh}} tool={item.tool} config={inventory.tools} grant={inventory.composio?.tools?.find(g=>g.name===item.tool?.name && g.url===item.tool?.url)?.state}
+        onDone={() => {close();setPage(null);}}/>;
+      case "channel": {
+        const c = configured.find(c => c.id === item.channel);
+        if (!c) return <Button onClick={() => {close();onConfigureChannel(item.channel);}}>{t("配置频道","Configure channel")}</Button>;
+        const mine = c.botId === bot.id, owner = snapshot.bots.find(b=>b.id === c.botId);
+        return <div className="connector-channel-detail"><dl><dt>{t("账号","Account")}</dt><dd>{c.account || item.name}</dd>
+          <dt>{t("状态","Status")}</dt><dd>{statusLabel(c.status,t)}</dd>
+          {owner && <><dt>{t("已绑定","Assigned to")}</dt><dd>{owner.name}</dd></>}
+          {mine && channelBotRestriction(c,bot,t) && <><dt>{t("访问","Access")}</dt><dd>{channelBotRestriction(c,bot,t)}</dd></>}
+        </dl>
+        <Button onClick={() => {close();onConfigureChannel(c.id);}}>{t("频道设置","Channel settings")}</Button>
+        <Button disabled={busy || (!mine && bot.paused)} onClick={async () => {
+          if (await act("channelSetBot",{id:c.id,botId:mine ? "" : bot.id,grantConnector:!mine,expectedBotId:c.botId,expectedRevision:c.permissionRevision})) {close();setPage(null);}
+        }}>{mine ? t("解除绑定","Unassign") : t(`绑定到 ${bot.name}`,`Assign to ${bot.name}`)}</Button></div>;
+      }
+    }
+  }
+  const panel = page && (entries.find(e=>e.key===page.key) || page);
+  const empty = !entries.length;
+  return <div className="bwt-scroll bot-connector-surface" onKeyDown={e => {
+    if (e.key === "Escape" && page && !catalog && !e.defaultPrevented) {e.preventDefault();backFromPage();}
+  }}>
+    {!panel && empty ? <div className="connector-empty" aria-busy={!inventory.loaded}>
+      <div className="connector-logo-line">{["slack","google","linear","github"].map(brand=><ConnectorBrand key={brand} brand={brand}/>)}</div>
+      <p>{t(`让大家在 Slack、GitHub 和 Linear 中联系 ${bot.name}，并让它在你的 Google 及其他应用中工作`,
+        `Let people reach ${bot.name} in Slack, GitHub and Linear, and let it work in your Google and other apps.`)}</p>
+      <Button icon={Plus} variant="primary" onClick={() => setCatalog(true)}>{t("添加连接器","Add a connector")}</Button>
+    </div> : !panel ? <><div className="connector-list-header"><h3>{t("连接器","Connectors")}</h3>
+      <Button icon={Plus} onClick={() => setCatalog(true)}>{t("添加","Add")}</Button></div>
+      <div className="connector-list">{entries.map(item => <ConnectorRow key={item.key} item={item} onOpen={setPage}/>)}</div></> : <>
+      <button ref={backButton} className="connector-back" onClick={backFromPage}><ArrowLeft size={14}/>{t("连接器","Connectors")}</button>
+      <div className="connector-page-title"><ConnectorBrand brand={panel.brand}/><div className="connector-copy"><h3>{panel.name}</h3>{panel.detail && <small>{panel.detail}</small>}</div></div>
+      <div className="connector-setup bot-settings" key={panel.key || panel.route}>{content(panel)}</div>
+    </>}
+    {inventory.error && <Notice>{inventory.error}</Notice>}
+    {catalog && createPortal(step ? <Modal key={step.key} title={step.name} className="connector-step" onClose={close}>
+      <button className="connector-back" onClick={() => setStep(null)}><ArrowLeft size={14}/>{t("全部应用","All apps")}</button>
+      <div className="connector-step-brand"><ConnectorBrand brand={step.brand}/></div>
+      <div className="connector-setup bot-settings">{content(step)}</div>
+    </Modal> : <AppCatalog {...{bot,apps,entries}} onChoose={choose} onOpenEntry={item => {close();setPage(item);}} onClose={close} onCustom={() => setStep(custom)}
+      manage={() => {close();onSettings("connectors");}}/>,document.body)}
+  </div>;
+}

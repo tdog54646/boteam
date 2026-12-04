@@ -1,15 +1,14 @@
 import { BotImportedAutomations } from './BotSharedAutomations';
+import { BotConnectors } from "./BotConnectors";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Activity, ArrowLeft, CalendarClock, ChevronRight,
   GitBranch, House, ListFilter, MessageCircle, Play, Search, Settings, SquarePen, Users,
 } from "lucide-react";
-import { channelPlatforms } from "../desktop/channels/catalog.mjs";
 import { BotItemsHome, BotItemDetail } from "./BotItemsPanel";
 import { BotSuggestions } from "./BotSuggestions";
 import { BotAvatar } from "./BotAvatar";
 import { listSubagents, agentStatusLabel } from "./Subagents";
-import { PlatformIcon, statusLabel } from "./ChannelPlatform";
 import { useLanguage } from "./preferences";
 import { Button, IconButton, Notice, errorText, providerName } from "./ui";
 import { BrowserView, DocumentView, FilesView, webAddress } from "./WorkspaceViews";
@@ -152,54 +151,6 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
   </div>;
 }
 
-function Connectors({bot, snapshot, onConfigureChannel, onSettings, act, busy}) {
-  const t = useLanguage();
-  const [pending,setPending] = useState("");
-  const configs = new Map((snapshot.channels || []).filter(channel => channel.configured).map(channel => [channel.id, channel]));
-  const platforms = channelPlatforms(snapshot.channels);
-  const assigned = platforms.filter(platform => configs.get(platform.id)?.botId === bot.id);
-  const available = platforms.filter(platform => configs.get(platform.id)?.botId !== bot.id);
-  function bind(channel, botId) {
-    return act("channelSetBot", {id:channel.id, botId, grantConnector:!!botId,
-      expectedBotId:channel.botId, expectedRevision:channel.permissionRevision}).then(ok => { if (ok) setPending(""); });
-  }
-  return <div className="bwt-scroll">
-    <div className="bwt-heading"><h2>{t("连接器","Connectors")}</h2>
-      <IconButton icon={Settings} label={t("连接器权限","Connector access")} onClick={() => onSettings("connectors")}/>
-    </div>
-    <Section title={t("已绑定","Assigned")}>
-      {!assigned.length && <p className="bwt-empty">{t("尚未绑定连接器","No connectors assigned")}</p>}
-      {assigned.map(p => {
-        const channel = configs.get(p.id);
-        return <div className="bwt-task" key={p.id}>
-          <ActionRow image={<PlatformIcon id={p.id}/>} title={p.name} detail={channel.account}
-            value={bot.connectors?.includes(p.id) ? statusLabel(channel.status,t) : t("访问已关闭","Access off")}
-            onClick={() => onConfigureChannel(p.id)}/>
-          <button className="bwt-text" disabled={busy} onClick={() => bind(channel,"")}>{t("解绑","Unassign")}</button>
-        </div>;
-      })}
-    </Section>
-    <Section title={t("可添加的连接器","Available connectors")}>
-      {available.map(p => {
-        const channel = configs.get(p.id);
-        const owner = snapshot.bots.find(other => other.id === channel?.botId);
-        return <React.Fragment key={p.id}>
-          <ActionRow image={<PlatformIcon id={p.id}/>} title={p.name} disabled={busy || bot.paused}
-            detail={owner ? t("当前绑定", "Assigned to") + " · " + owner.name : undefined}
-            value={channel ? t("绑定","Assign") : t("连接","Connect")}
-            onClick={() => channel ? setPending(pending === p.id ? "" : p.id) : onConfigureChannel(p.id)}/>
-          {pending === p.id && channel && <div className="bwt-confirm">
-            <p>{t(`将 ${p.name} 的新消息交给 ${bot.name}？`,`Route new ${p.name} messages to ${bot.name}?`)}</p>
-            <Button disabled={busy} onClick={() => setPending("")}>{t("取消","Cancel")}</Button>
-            <Button variant="primary" disabled={busy || bot.paused} onClick={() => bind(channel,bot.id)}>{t("确认绑定","Assign connector")}</Button>
-          </div>}
-        </React.Fragment>;
-      })}
-      {!available.length && <p className="bwt-empty">{t("所有连接器均已绑定","All connectors are assigned")}</p>}
-    </Section>
-  </div>;
-}
-
 // Preserve in-progress edits when switching sidebar tabs or visiting another bot.
 const fileDrafts = new Map();
 
@@ -273,7 +224,7 @@ export default function BotWorkbenchTabs({tab, section, onTab, bot, snapshot, in
       walkIds={itemWalk.current?.id === section && itemWalk.current.botId === bot.id ? itemWalk.current.ids : undefined}
       onOpenItem={openItem} {...{bot,snapshot,invoke,onOpenChat,onOpenItemResource,act,busy}}/>}
     {tab === "chats" && <ChatList {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onOpenAgent}}/>}
-    {tab === "connectors" && <Connectors {...{bot,snapshot,onConfigureChannel,onSettings,act,busy}}/>}
+    {tab === "connectors" && <BotConnectors key={bot.id} {...{bot,invoke,snapshot,onConfigureChannel,onSettings,act,busy}}/>}
     {tab === "files" && <BotFiles key={bot.id} {...{bot,invoke}}/>}
   </div>;
 }

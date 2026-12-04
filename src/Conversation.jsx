@@ -1,3 +1,4 @@
+import { isMetaTaskEvent, turnTailSegment } from "../shared/turn-final-answer.mjs";
 import { useLanguage } from "./preferences";
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -25,6 +26,7 @@ import { isBotImportLink, isWorkspaceLink, workspaceLinkPattern } from "../deskt
 import { classifyPreviewFile, fileBasename, parseFileReference } from "../desktop/file-preview-rules.mjs";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { conversationActors } from "./conversationActors";
+import { BotServiceCard } from "./BotServiceCard";
 import { BotItemReceipts, ItemCommentLabel, chatItemReceipts } from "./BotItemReceipts";
 import { Composer } from "./Composer";
 import { EndResourceCard } from "./FilePreviewView";
@@ -320,18 +322,6 @@ export function extractRichMarkdownArtifacts(markdownText) {
   return found;
 }
 
-function isMetaTaskEvent(ev) {
-  if (!ev) return false;
-  if (ev.kind === "meta") return true;
-  if (ev.kind || ev.callId || ev.command || ev.filePath || ev.files?.length || ev.url || ev.agent) {
-    return false;
-  }
-  const raw = typeof ev.text === "string" ? ev.text : typeof ev.value === "string" ? ev.value : "";
-  return /^(?:Antigravity 已采用 |模型 \S+.*思考强度 |(?:Codex|Claude|Antigravity) 原生命令 · )/.test(
-    raw.trim(),
-  );
-}
-
 function buildTurnModel(message, task) {
   const isRunning = Boolean(task && activeStatuses.includes(task.status));
   const rawSegments =
@@ -387,19 +377,8 @@ function buildTurnModel(message, task) {
   }
 
   const maxEventBucket = bucketTools.size ? Math.max(...bucketTools.keys()) : -1;
-  const hasTrailingEvents = maxEventBucket >= rawSegments.length;
-
-  // Determine which segment is the final response vs intermediate commentary.
-  let commentaryCount = 0;
-  let finalSegment = null;
-  if (rawSegments.length > 0) {
-    if (hasTrailingEvents) {
-      commentaryCount = rawSegments.length;
-    } else {
-      commentaryCount = Math.max(0, rawSegments.length - 1);
-      finalSegment = rawSegments[rawSegments.length - 1];
-    }
-  }
+  const finalSegment = turnTailSegment(rawSegments, maxEventBucket);
+  const commentaryCount = rawSegments.length - (finalSegment ? 1 : 0);
 
   const buildBucketBlocks = (bucketIdx) => {
     const rawItems = bucketTools.get(bucketIdx) || [];
@@ -1080,6 +1059,7 @@ function AssistantTurnBody({
       )}
 
       <BotItemReceipts entries={itemReceipts} onOpen={openBotItem} />
+      {task?.serviceCards?.map(card=><BotServiceCard key={card.id} card={card} invoke={invoke}/>)}
       {/* Final assistant Markdown response */}
       {finalSegment?.text && (
         <div className="turn-final-answer">
