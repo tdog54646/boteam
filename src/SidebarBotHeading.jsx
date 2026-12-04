@@ -1,16 +1,22 @@
+import { usageLimitWords } from "./usageLimitWords";
 import React, { useRef, useState } from "react";
-import { Bell, BellMinus, BellOff, BellRing, ChevronDown, Copy, Pause, Pencil, Play, Settings, Trash2 } from "lucide-react";
+import { Bell, BellMinus, BellOff, BellRing, Copy, Lightbulb, Pause, Pencil, Play, Settings, SquarePen, Trash2 } from "lucide-react";
 import { BotAvatar } from "./BotAvatar";
+import { RailTaskState } from "./SidebarParts";
 import { ActionMenu } from "./ActionMenu";
 import { useLanguage } from "./preferences";
 import { IconButton, errorText } from "./ui";
 
-export function SidebarBotHeading({ bot, current, tree, unread, menuAnchor, showMenu, dismiss, openHome, openSettings, remove, invoke, refresh, report }) {
+export function SidebarBotHeading({ bot, current, expanded, atHome, onActivate, onNewChat, unread, status, preview, limit, openLimit, menuAnchor, showMenu, dismiss, openHome, openSettings, remove, invoke, refresh, report }) {
   const t = useLanguage();
   const [name, setName] = useState(null);
   const saving = useRef(false);
   const row = useRef(null);
   const muted = bot.notifications?.muted;
+  const unseen = bot.suggestions?.filter(item => !item.seen).length || 0;
+  const detail = status === "running" ? t("正在回复", "Replying")
+    : status === "approval" ? t("等待批准", "Awaiting approval")
+    : status === "queued" ? t("排队中", "Queued") : "";
   function context(event, keyboard = false) {
     if (name !== null) return;
     event.preventDefault();
@@ -52,12 +58,17 @@ export function SidebarBotHeading({ bot, current, tree, unread, menuAnchor, show
       { id: "mute", text: muted ? t("取消静音", "Unmute notifications") : t("静音通知", "Mute notifications"), icon: muted ? BellRing : BellMinus }],
     [{ id: "remove", text: t("删除 Bot", "Delete bot"), icon: Trash2, danger: true }],
   ];
-  return <div className="sidebar-bot-heading" onContextMenu={context} onKeyDown={e => {
+  const headingAction = atHome && expanded ? t("收起聊天", "Collapse chats") : t("打开主聊天并展开列表", "Open home chat and show chats");
+  return <div className="sidebar-bot-heading" data-current={current || undefined} onContextMenu={context} onKeyDown={e => {
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) context(e, true);
   }}>
     {name === null ? <button ref={row} type="button" className="rail-row" aria-current={current ? "page" : undefined}
-      title={t("打开主聊天", "Open home chat")} onClick={() => openHome(bot.id)}>
-      <BotAvatar bot={bot} size={22}/><span>{bot.name}</span>
+      aria-expanded={expanded} aria-controls={expanded ? "bot-chats-" + bot.id : undefined}
+      title={[headingAction, detail || preview].filter(Boolean).join(" · ")} onClick={onActivate}>
+      <BotAvatar bot={bot} size={22}/>
+      <span className="rail-bot-name">{bot.name}</span>
+      {detail && <small>{detail}</small>}
+      <RailTaskState status={status} decorative/>
       {bot.paused && <small>{t("已暂停", "Paused")}</small>}
       {muted && <BellMinus className="bot-muted-icon" aria-label={t("通知已静音", "Notifications muted")} size={13}/>}
       {unread && <i className="chat-unread-dot" role="img" aria-label={t("未读", "Unread")}/>}
@@ -68,7 +79,14 @@ export function SidebarBotHeading({ bot, current, tree, unread, menuAnchor, show
         onBlur={() => { if (!saving.current) setName(null); }}
         onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); setName(null); requestAnimationFrame(() => row.current?.focus()); } }}/>
     </form>}
-    <IconButton icon={ChevronDown} aria-expanded={tree.expanded} label={t("展开或收起", "Toggle") + " " + bot.name} onClick={tree.toggle}/>
+    {limit && !status && !bot.paused && name===null && <button type="button" className="rail-limit-action"
+      title={usageLimitWords(limit,t)} onClick={() => openLimit(limit.chatId,limit.taskId)}>
+      {usageLimitWords(limit,t)}</button>}
+    {unseen > 0 && name === null && <button type="button" className="sidebar-bot-suggestions"
+      title={t(`${unseen} 条新建议`,`${unseen} new suggestions`)} aria-label={t(`查看 ${unseen} 条新建议`,`Show ${unseen} new suggestions`)}
+      onClick={() => openHome(bot.id,"home","suggestions")}><Lightbulb size={13}/>{unseen}</button>}
+    {name === null && <IconButton icon={SquarePen} className="sidebar-bot-new-chat"
+      label={t(`在 ${bot.name} 中新建聊天`, `New chat with ${bot.name}`)} disabled={bot.paused} onClick={onNewChat}/>}
     {menuAnchor && <ActionMenu variant="bot" label={bot.name + t(" 的操作", " actions")} groups={actions}
       anchor={menuAnchor} onClose={dismiss} onAction={act}/>}
   </div>;

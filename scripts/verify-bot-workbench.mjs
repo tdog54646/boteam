@@ -103,12 +103,13 @@ try {
   // Keep Robin open while acting on Cedar. Keyboard opening and focus restoration use the same row.
   await row(other).click()
   await expect(row(other)).toHaveAttribute('aria-current','page')
-  const newRobinChat = () => button(region().locator('[data-bot-id="'+other+'"]'),'新建 Bot 聊天')
+  const newRobinChat = () => button(region().locator('[data-bot-id="'+other+'"]'),'在 Robin 中新建聊天')
   const chatCount = (await snapshot()).chats.length
   await newRobinChat().dblclick()
   assert.equal((await snapshot()).chats.length,chatCount)
   await page.getByRole('textbox',{name:'新对话消息'}).fill('Unsent Robin note')
   await row(other).click()
+  await expect(page.getByRole('textbox',{name:'消息内容',exact:true})).toBeVisible()
   await row(source).focus()
   await row(source).press('Shift+F10')
   await expect(menu().getByRole('menuitem')).toHaveCount(7)

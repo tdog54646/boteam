@@ -1,9 +1,10 @@
 import { useLanguage } from "./preferences";
 import React, { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Archive, ArchiveRestore, Check, ChevronRight, Pin, PinOff } from "lucide-react";
+import { Archive, ArchiveRestore, Check, ChevronRight, MessageSquare, Pin, PinOff } from "lucide-react";
 import { IconButton } from "./ui";
 import { BotAvatar } from "./BotAvatar";
+import { BotWorkingIndicator } from "./BotWorkingIndicator";
 import { ChatRowTitle } from "./ChatRowTitle";
 
 export function shortDate(when, language = "zh-CN") {
@@ -14,9 +15,20 @@ export function shortDate(when, language = "zh-CN") {
     : date.toLocaleDateString(language, { month: "numeric", day: "numeric" });
 }
 
-export function ChatRows({ chats, bots, selected, runningIds, select, onChatMenu, onChatAction, menuChatId }) {
+export function RailTaskState({ status, decorative = false }) {
+  const tr = useLanguage();
+  if (!["running","approval","queued"].includes(status)) return null;
+  const label = status === "running" ? tr("正在回复", "Replying")
+    : status === "approval" ? tr("等待批准", "Awaiting approval") : tr("排队中", "Queued");
+  if (status === "running") return <BotWorkingIndicator label={decorative ? undefined : label}/>;
+  return <i className={`rail-task-dot rail-task-${status}`}
+    role={decorative ? undefined : "img"} aria-hidden={decorative || undefined} aria-label={decorative ? undefined : label}/>;
+}
+
+export function ChatRows({ chats, bots, botChatStatus, selected, runningIds, select, onChatMenu, onChatAction, menuChatId }) {
   const tr = useLanguage();
   return chats.map(chat => {
+    const status = botChatStatus?.get(chat.id);
     function context(event, keyboard) {
       event.preventDefault();
       const anchor = event.currentTarget.querySelector(".thread-row");
@@ -31,11 +43,15 @@ export function ChatRows({ chats, bots, selected, runningIds, select, onChatMenu
       }}>
       <button className="rail-row thread-row" aria-current={selected === chat.id ? "page" : undefined}
         title={chat.name} onClick={() => select(chat.id)}>
-        {bots && <span className="bot-group-faces" aria-hidden="true">{chat.members.slice(0, 2).map(id =>
-          <BotAvatar key={id} bot={bots.find(b => b.id === id) || {id}} size={16}/>)}</span>}
+        {botChatStatus && <span className="rail-chat-origin">
+          {bots ? <span className="bot-group-faces" aria-hidden="true">{chat.members.slice(0, 2).map(id =>
+            <BotAvatar key={id} bot={bots.find(b => b.id === id) || {id}} size={16}/>)}</span>
+            : <MessageSquare size={14} aria-hidden="true"/>}
+          <RailTaskState status={status}/>
+        </span>}
         <ChatRowTitle>{chat.name}</ChatRowTitle>
         {chat.unread && <i className="chat-unread-dot" aria-label={tr("未读", "Unread")} role="img" />}
-        {runningIds.has(chat.id) && <i className="running-dot" role="img" aria-label={tr("正在运行", "Running")} />}
+        {!botChatStatus && runningIds.has(chat.id) && <i className="running-dot" role="img" aria-label={tr("正在运行", "Running")} />}
       </button>
       <div className="chat-row-quick">
         {!chat.archived && <IconButton icon={chat.pinned ? PinOff : Pin}

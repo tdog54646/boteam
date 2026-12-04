@@ -3,17 +3,20 @@ import { SidebarBotHeading } from "./SidebarBotHeading";
 import { agentsById } from "../desktop/agent-catalog.mjs";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bot, ChevronDown, Ellipsis, Folder, FolderOpen, Plus,
+  Bot, ChevronDown, ClipboardList, Ellipsis, Folder, FolderOpen, Plus,
   FolderPlus, House, ListFilter, MessageSquare, Pin, PinOff, Search,
   Settings, SlidersHorizontal, SquarePen, UsersRound,
 } from "lucide-react";
 import { IconButton, Notice, ProviderIcon, errorText } from "./ui";
-import { ChatRows, MenuItem, SidebarPopup, SidebarSection, shortDate } from "./SidebarParts";
+import { ChatRows, MenuItem, RailTaskState, SidebarPopup, SidebarSection, shortDate } from "./SidebarParts";
 import { SidebarTitlebar } from "./WorkspaceNavigation";
 import { useLanguage, usePreferences } from "./preferences";
 import { shortcutLabel } from "./shortcuts";
 import { ProjectMenu } from "./ProjectMenu";
 import { ChatRowTitle } from "./ChatRowTitle";
+import { delegationViews, delegationWorkStatus } from "./botDelegationViews";
+import { sidebarBotActivity } from "./sidebarBotActivity";
+import { sidebarBotChats } from "./sidebarBotChats";
 import "./project-sidebar.css";
 
 const preferenceKey = "boteam.sidebar.preferences.v1";
@@ -22,9 +25,37 @@ function preferences() {
   catch { return {}; }
 }
 
+function BotChatTree({ bot, sideChats, work, activity, rowProps, openHome, openTask }) {
+  const t = useLanguage();
+  const [showAll, setShowAll] = useState(false);
+  const { rows, hasMore } = sidebarBotChats(sideChats, work, showAll);
+  return <div className="project-chats" id={"bot-chats-" + bot.id}>
+    <button className="rail-row thread-row" onClick={() => openHome(bot.id)}>
+      <span className="rail-chat-origin"><House/><RailTaskState status={activity.byChat.get(bot.homeChatId)}/></span>
+      <span>{t("主聊天", "Home chat")}</span>
+    </button>
+    {rows.map(({chat, work}) => {
+      if (chat) return <ChatRows key={chat.id} {...rowProps} chats={[chat]} botChatStatus={activity.byChat}/>;
+      const instruction = work.instruction || t("任务", "Task");
+      const type = work.mode === "review" ? t("群内审查", "Group review") : t("群内任务", "Group task");
+      return <button type="button" className="rail-row thread-row" key={work.childTaskId}
+        title={`${type} · ${work.targetChat.name} · ${instruction}`}
+        onClick={() => openTask(work.childChatId, work.childTaskId)}>
+        <span className="rail-chat-origin"><ClipboardList size={14} aria-hidden="true"/>
+          <RailTaskState status={delegationWorkStatus(work)}/></span>
+        <ChatRowTitle>{instruction}</ChatRowTitle>
+        {Boolean(work.unread) && <i className="chat-unread-dot" role="img" aria-label={t("未读", "Unread")}/>}
+      </button>;
+    })}
+    {hasMore && <button type="button" className="rail-row thread-row sidebar-bot-more"
+      aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+      <Ellipsis size={14}/><span>{showAll ? t("收起", "Show less") : t("更多", "More")}</span>
+    </button>}
+  </div>;
+}
 
 export function Sidebar({ state, page, select, open, disabled, collapse, history, onChatMenu, onChatAction,
-  menuChatId, invoke, refresh, onNewChat, installed, selectedProvider, onSelectAgent, preparing, openBotHome, openBotSideChat, onBotSettings, draftingBotId, legacyDrafts, dialogOpen }) {
+  menuChatId, invoke, refresh, onNewChat, installed, selectedProvider, onSelectAgent, preparing, openBotHome, openBotSideChat, onBotSettings, onOpenTask, draftingBotId, legacyDrafts, dialogOpen }) {
   const { t, shortcuts } = usePreferences();
   const filters = [["all", t("全部", "All")], ["unread", t("未读", "Unread")], ["running", t("进行中", "Running")]];
   const [prefs, setPrefs] = useState(preferences);
@@ -36,6 +67,8 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
   const bots = state.bots.filter(bot => !bot.archived);
   const selectedAgent = agentsById[selectedProvider];
   const chats = state.chats;
+  const delegation = useMemo(() => delegationViews(state), [state]);
+  const activity = useMemo(() => sidebarBotActivity(state,delegation), [state,delegation]);
   const runningIds = useMemo(() => new Set(state.tasks
     .filter(task => ["running", "approval", "queued"].includes(task.status))
     .map(task => task.chatId)), [state.tasks]);
@@ -188,26 +221,30 @@ export function Sidebar({ state, page, select, open, disabled, collapse, history
         <IconButton icon={Plus} label={t("添加 Bot 或群组", "Add bot or group")} aria-haspopup="menu"
           aria-expanded={popup?.type === "bot-add"} disabled={disabled} onClick={e => show(e, "bot-add")}/>
       </>}>
-        <ChatRows {...rowProps} chats={botGroups} bots={bots}/>
+        <ChatRows {...rowProps} chats={botGroups} bots={bots} botChatStatus={activity.byChat}/>
         {bots.map(bot => {
           const sideChats = visible.filter(chat => chat.sideBotId === bot.id);
+          const botWork = delegation.byBot.get(bot.id) || [];
+          const work = !disabled && onOpenTask ? botWork : botWork.filter(item => item.scope === "direct");
           const current = currentBot?.id === bot.id;
           const tree = disclosure("bot:" + bot.id, current);
           const home = chats.find(chat => chat.id === bot.homeChatId);
+          const atHome = page === bot.homeChatId;
+          const unread = Boolean(home?.unread || sideChats.some(chat => chat.unread) ||
+            work.some(item => item.scope === "group" && item.unread && item.targetChat && !item.targetChat.archived));
+          function activate() {
+            if (atHome || !tree.expanded) tree.toggle();
+            if (!atHome) openBotHome(bot.id);
+          }
           return <div className="sidebar-bot" key={bot.id} data-bot-id={bot.id}>
-            <SidebarBotHeading bot={bot} tree={tree} current={current} unread={Boolean(home?.unread || sideChats.some(chat => chat.unread))}
+            <SidebarBotHeading bot={bot} limit={activity.limits.get(bot.id)} openLimit={onOpenTask || select} status={activity.byBot.get(bot.id)} preview={activity.previews.get(bot.id)} expanded={tree.expanded}
+              atHome={atHome} current={current} unread={unread} onActivate={activate}
+              onNewChat={() => { if (!tree.expanded) tree.toggle(); openBotSideChat(bot.id); }}
               menuAnchor={popup?.type === "botMenu" && popup.botId === bot.id ? popup.anchor : null}
               showMenu={anchor => { clearTimeout(timer.current); setPopup({ type: "botMenu", botId: bot.id, anchor }); }}
               dismiss={dismiss} openHome={openBotHome} openSettings={onBotSettings} remove={id => open({ type: "removeBot", id })}
               invoke={invoke} refresh={refresh} report={setError}/>
-            {tree.expanded && <div className="project-chats">
-              <button className="rail-row thread-row" onClick={() => openBotHome(bot.id)}><House/><span>{t("主聊天", "Home chat")}</span></button>
-              <ChatRows {...rowProps} chats={sideChats}/>
-              <button className="rail-row thread-row" disabled={bot.paused} aria-current={draftingBotId === bot.id ? "page" : undefined}
-                onClick={() => openBotSideChat(bot.id)}>
-                <SquarePen/><span>{t("新建 Bot 聊天", "New bot chat")}</span></button>
-              <button className="rail-row thread-row" onClick={() => onBotSettings(bot.id)}><Settings/><span>{t("设置", "Settings")}</span></button>
-            </div>}
+            {tree.expanded && <BotChatTree {...{bot,sideChats,work,activity,rowProps}} openHome={openBotHome} openTask={onOpenTask}/>}
           </div>;
         })}
         {legacyDrafts.map(([key, d]) => <button className="rail-row thread-row" key={key} onClick={() => select(key)}>
@@ -285,10 +322,12 @@ export function ChatSearch({ state, select }) {
   const t = useLanguage();
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase();
+  const continuationInputs = useMemo(() => delegationViews(state).continuationInputs, [state]);
   const projects = state.projects || [];
   const projectNames = new Map(projects.map(p => [p.id, p.name]));
   const matchedProjects = new Set(projects.filter(p => [p.name, ...p.folders].some(value => value.toLocaleLowerCase().includes(term))).map(p => p.id));
-  const matchedMessages = new Set(term ? state.messages.filter(m => m.text?.toLocaleLowerCase().includes(term)).map(m => m.chatId) : []);
+  const matchedMessages = new Set(term ? state.messages.filter(m =>
+    !continuationInputs.has(m.id) && m.text?.toLocaleLowerCase().includes(term)).map(m => m.chatId) : []);
   const results = state.chats.filter(chat => !chat.archived && (!term || chat.name.toLocaleLowerCase().includes(term)
     || matchedProjects.has(chat.projectId) || matchedMessages.has(chat.id)));
   return (
