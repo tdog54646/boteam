@@ -164,7 +164,7 @@ if (args.includes('/usage')) {
           : (state.initialSession || { model: 'gemini-pro', effort: 'high' })
       if (method !== 'session/new') current.listedModes = state.restoredModes
       sessions.set(sessionId, current)
-      if (state.traceSessions) save({ method, sessionId })
+      if (state.traceSessions) save({ method, sessionId, cwd:params.cwd, serverCount:params.mcpServers?.length })
       if (state.traceReview) {
         const [server] = params.mcpServers || []
         save({ method, review: server?.type || null, name: server?.name, worker: args.includes('--process-per-session') })

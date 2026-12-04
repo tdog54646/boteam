@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
+import { execFile } from 'node:child_process'
 import { agentsById } from '../agent-catalog.mjs'
 import { localAgentEnv } from '../native.mjs'
 import { contextUsage, inlineImages, turnMetrics } from './usage.mjs'
@@ -8,6 +9,7 @@ import { withAcpTurn } from './acp-session-pool.mjs'
 import { acpClientRequest, piUserInteraction } from './structured-requests.mjs'
 import { commandActivity, fileActivity, toolCallActivity } from './chat-activity.mjs'
 import { openReviewBridge } from './group-review-tool.mjs'
+import { sampleSuggestion } from './text-suggestion.mjs'
 
 // Local launch contracts in Orca's ACP registry. Most CLIs use `acp`; entries below
 // capture the other command forms and the environment required for their stdio backend.
@@ -155,6 +157,21 @@ function launchFailure(error, id, init) {
   )
 }
 
+async function enableReadOnlySession(request, sessionId, session) {
+  const approved = ['read-only','readonly','plan']
+  const config = session.configOptions?.find(option => option.category === 'mode' || option.id === 'mode')
+  const modes = (config?.options || []).flatMap(option => option.options || [option])
+  const choice = approved.find(value => modes.some(mode => mode.value === value))
+  if (choice) {
+    await configureAcp(request, sessionId, session.configOptions, 'mode', choice)
+    return choice
+  }
+  const legacy = approved.find(value => session.modes?.availableModes?.some(mode => mode.id === value))
+  if (!legacy) throw new Error('当前原生会话没有只读模式。')
+  if (session.modes.currentModeId !== legacy) await request('session/set_mode', {sessionId, modeId:legacy})
+  return legacy
+}
+
 async function runAcp(task, launch, permission) {
   const { account, threadId, cwd, signal } = task,
     id = account.provider
@@ -162,7 +179,7 @@ async function runAcp(task, launch, permission) {
     ready = false,
     bridge,
     confirmedMode,
-    modeConfigId
+    modeConfigId, suggestionMode
   const tools = new Map(),
     nativeMode = nativeModes[id]?.[permission]
   const cancelFrame = () => sessionId && { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }
@@ -173,6 +190,13 @@ async function runAcp(task, launch, permission) {
       (p.sessionId === sessionId || (id === 'cursor' && !p.sessionId && msg.method?.startsWith('cursor/')))
     if (msg.method === 'session/update' && inSession) {
       const update = p.update
+      if (task.textOnly) {
+        const change = update?.sessionUpdate === 'config_option_update'
+          ? update.configOptions?.find(option => option.category === 'mode' || option.id === 'mode')?.currentValue
+          : update?.sessionUpdate === 'current_mode_update' ? update.currentModeId : undefined
+        if (['tool_call','tool_call_update'].includes(update?.sessionUpdate) || (change && change !== suggestionMode))
+          throw new Error('建议生成已停止。')
+      }
       // A provider can report a mode change mid-turn. Revoke our automatic approvals
       // unless the newly reported session still enforces the requested native mode.
       if (nativeMode && update?.sessionUpdate === 'config_option_update' && modeConfigId) {
@@ -184,6 +208,7 @@ async function runAcp(task, launch, permission) {
       acpUpdate(task, update, tools)
     }
     if (msg.id === undefined) return
+    if (task.textOnly) throw new Error('生成建议时不接受工具或交互请求。')
     const result = await acpClientRequest(task, msg.method, p, {
       ready: inSession,
       permission: nativeMode && !confirmedMode ? 'ask' : permission,
@@ -203,8 +228,8 @@ async function runAcp(task, launch, permission) {
       { ...launch, bin: account.bin, cwd, signal, cancelFrame },
       onEvent,
       async (request, lease) => {
-        const clientCapabilities = { elicitation: { form: {} } }
-        if (id === 'kiro') clientCapabilities._meta = { kiro: { hooks: { enabled: true, v2: true } } }
+        const clientCapabilities = task.textOnly ? {} : { elicitation: { form: {} } }
+        if (!task.textOnly && id === 'kiro') clientCapabilities._meta = { kiro: { hooks: { enabled: true, v2: true } } }
         if (id === 'cursor') clientCapabilities._meta = { parameterizedModelPicker: true }
         const init = (lease.init ??= await request('initialize', {
           protocolVersion: 1,
@@ -274,7 +299,9 @@ async function runAcp(task, launch, permission) {
         }
         if (task.bot?.effort)
           configs = await configureAcp(request, sessionId, configs, 'thought_level', task.bot.effort)
-        if (nativeMode) {
+        if (task.textOnly) {
+          suggestionMode = await enableReadOnlySession(request, sessionId, {...session, configOptions:configs})
+        } else if (nativeMode) {
           const nativeOption = configs?.find((o) => o.category === 'mode' || o.id === 'mode')
           const legacyMode = id === 'hermes' && legacyHermesModes[permission]
           if (
@@ -408,4 +435,31 @@ export async function runStructuredCli(task) {
   const selected = permission === 'default' ? (modes.includes('ask') ? 'ask' : 'native') : permission
   const launch = structuredCliLaunch(id, selected, task)
   return id === 'pi' ? runPi(task, launch) : runAcp(task, launch, selected)
+}
+
+export function structuredFollowupSuggestion({account, bot = {}, prompt, signal}) {
+  return sampleSuggestion(signal, async (cwd, bound) => {
+    const id = account?.provider
+    if (!supportsStructuredCli(id) || account.managed || account.identity !== 'native:' + id ||
+        account.source !== homedir() || !isAbsolute(account.bin || '')) return null
+    if (id === 'pi' || id === 'omp') {
+      const args = ['--print','--no-session','--no-tools','--no-extensions','--no-skills','--mode','text']
+      args.push(...(id === 'pi' ? ['--no-context-files','--no-mcp'] : ['--no-rules']))
+      if (bot.model) args.push('--model', bot.model)
+      if (bot.effort) args.push('--thinking', bot.effort)
+      return new Promise((resolve, reject) => {
+        const child = execFile(account.bin, args, {cwd, env:localAgentEnv(account.bin), signal:bound, maxBuffer:8192},
+          (error, stdout) => error ? reject(error) : resolve(stdout))
+        child.stdin.on('error', reject)
+        child.stdin.end(prompt)
+      })
+    }
+    let text = ''
+    await runStructuredCli({account, bot, cwd, prompt, signal:bound, textOnly:true, emit(event) {
+      if (event.type !== 'text') return
+      text += event.value
+      if (text.length > 4096) throw new Error('建议过长。')
+    }})
+    return text
+  })
 }

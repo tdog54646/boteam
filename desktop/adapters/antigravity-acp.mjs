@@ -41,7 +41,8 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
   const skipPermissions = options.skipPermissions === true
   const acpArgs = [
     'acp',
-    ...(profile.systemDefault ? [] : ['--include-default-customizations=false']),
+    ...(!profile.systemDefault || options.textOnly ? ['--include-default-customizations=false'] : []),
+    ...(options.textOnly ? ['--sandbox'] : []),
     ...(options.requestReview ? ['--settings', JSON.stringify({toolPermission:'request-review'})] : []),
     ...(options.processPerSession ? ['--process-per-session'] : []),
     '--disable-telemetry',
@@ -51,7 +52,7 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
     ...(skipPermissions ? ['--dangerously-skip-permissions'] : []),
   ]
   const [command, ...argv] = invocation(profile, acpArgs, {
-    ...(skipPermissions && !options.fullAccess && realCwd ? { workspaceWriteRoot: realCwd } : {}),
+    ...(realCwd && (options.textOnly || (skipPermissions && !options.fullAccess)) ? { workspaceWriteRoot: realCwd } : {}),
   })
   const child = spawn(command, argv, {
     cwd: profile.home,
@@ -185,7 +186,7 @@ export async function withAcp(profile, signal, handle, work, options = {}) {
     lines.close()
     child.stdin.end()
     // agy flushes the conversation archive asynchronously after the ACP client sends EOF.
-    const grace = completedTurn && !failure ? 20_000 : 250
+    const grace = completedTurn && !failure && !options.textOnly ? 20_000 : 250
     const soft = setTimeout(() => kill('SIGTERM'), grace),
       hard = setTimeout(() => kill('SIGKILL'), grace + 1000)
     await exited

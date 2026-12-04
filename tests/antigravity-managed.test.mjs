@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -41,6 +41,26 @@ async function setup(t) {
     seen: () => readFile(join(source, 'seen'), 'utf8'),
   }
 }
+
+test('Antigravity samples suggestions in a new plan-mode session and discards any attempted tool work', mac, async t => {
+  const {account, state, seen} = await setup(t)
+  Object.assign(account, await adapter.detect(account))
+  const request = {account, bot:{model:'gemini-flash', effort:'low'}, prompt:'Suggest one question.'}
+  const chunk = {sessionUpdate:'agent_message_chunk', content:{type:'text',text:'Show me the first step.'}}
+  await state({promptUpdates:[chunk], stopReason:'end_turn', recordAcpArgs:true, traceSessions:true})
+  assert.equal(await adapter.followupSuggestion(request), chunk.content.text)
+  const calls = (await seen()).trim().split('\n').map(JSON.parse)
+  const turn = calls.find(event => event.method === 'session/prompt')
+  assert.equal(turn.mode,'plan')
+  assert.equal(turn.model,'gemini-flash')
+  assert.ok(turn.acpArgs.includes('--sandbox'))
+  assert.ok(!turn.acpArgs.includes('--dangerously-skip-permissions'))
+  const created = calls.find(event => event.method === 'session/new')
+  assert.equal(created.serverCount,0)
+  await assert.rejects(realpath(created.cwd), {code:'ENOENT'})
+  await state({promptUpdates:[chunk, {sessionUpdate:'tool_call',toolCallId:'write',kind:'edit'}], stopReason:'end_turn'})
+  assert.equal(await adapter.followupSuggestion(request),null)
+})
 
 test('the isolated native store can stat its parent and persist its own SQLite without listing other accounts', mac, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'boteam-agy-store-'))

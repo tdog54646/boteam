@@ -13,6 +13,7 @@ import {
   allowsAutoReview, checkedGoal, extensionCatalog, goalFields, hasPlanMode,
   nativeFeatures, parkActiveGoal, readGoal, resolveExtensions, respondToQuestions, validateExtensionIds,
 } from './codex-composer.mjs'
+import { sampleCodexFollowup } from './codex-followup.mjs'
 import { stageFork, verifyFork } from './codex-fork.mjs'
 import { codexCommands, compactThread, installedMethods, mcpInfo } from './codex-slash.mjs'
 import { contextUsage, imageSnapshots, inclusiveTurnMetrics, quotaWindow } from './usage.mjs'
@@ -652,8 +653,8 @@ async function boundSession(rpc, cwd, auth) {
   return info
 }
 
-async function withSystemAccount(account, signal, cwd, permission, work) {
-  const rpc = new CodexRpc({source:account.source,bin:account.bin,signal,systemDefault:true,
+async function withSystemAccount(account, signal, cwd, permission, work, sampleDirectory) {
+  const rpc = new CodexRpc({source:account.source,bin:account.bin,signal,systemDefault:true,sampleDirectory,
     readNativePolicy:permission === 'native' || permission === 'auto-review'})
   try {
     await rpc.initialize()
@@ -706,6 +707,21 @@ async function withBoundAccount(account, signal, work) {
     } finally {
       await rpc.close()
     }
+  })
+}
+
+export { singleTextReply as followupSuggestion, singleTextReply as answerPeerQuestion }
+async function singleTextReply(scope) {
+  const {account,signal}=scope
+  return temporary(async dir => {
+    const sample=(rpc,hints)=>sampleCodexFollowup(rpc,hints,scope,dir)
+    if (isSystemAccount(account)) return withSystemAccount(account,signal,dir,'read-only',sample,dir)
+    const {auth,hints}=await boundCredential(account)
+    const rpc=new CodexRpc({source:dir,bin:account.bin,signal,sampleDirectory:dir})
+    try {
+      await boundSession(rpc,dir,auth)
+      return await sample(rpc,hints)
+    } finally { await rpc.close() }
   })
 }
 

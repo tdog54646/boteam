@@ -56,12 +56,18 @@ export class CodexRpc {
   #closed = false
   #exited
 
-  constructor({ bin, source, signal, managed = false, permissionMode, protectedPaths, readNativePolicy = false, systemDefault = false }) {
+  constructor({ bin, source, signal, managed = false, permissionMode, protectedPaths, readNativePolicy = false, systemDefault = false, sampleDirectory }) {
     if (signal?.aborted) throw new Error('Codex 任务已停止。')
     const args = [
       'app-server',
       '--listen',
       'stdio://',
+      ...(sampleDirectory ? [
+        '-c', 'sqlite_home=' + JSON.stringify(sampleDirectory),
+        '-c', 'log_dir=' + JSON.stringify(sampleDirectory),
+        '-c', 'features.hooks=false',
+        '-c', 'features.plugins=false',
+      ] : []),
       ...(readNativePolicy ? [] : [
         '-c', 'sandbox_workspace_write.network_access=false',
         '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
@@ -90,6 +96,7 @@ export class CodexRpc {
       CODEX_HOME: source,
       ...(permissionMode === 'full' && { CODEX_CA_CERTIFICATE: '/etc/ssl/cert.pem' }),
     })
+    if (sampleDirectory) env.CODEX_SQLITE_HOME = sampleDirectory
     delete env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE
     this.#child = spawn(command, commandArgs, {
       cwd: systemDefault ? tmpdir() : source,

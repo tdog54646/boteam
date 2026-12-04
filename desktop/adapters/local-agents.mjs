@@ -21,6 +21,10 @@ function createAdapter(agent) {
       return { ...detect(candidate), source: candidate.source }
     },
     permissionModes: ['default', ...agent.chatPermissions],
+    ...(agent.chat && {async followupSuggestion(input) {
+      const { structuredFollowupSuggestion } = await import('./structured-cli.mjs')
+      return structuredFollowupSuggestion(input)
+    }}),
     async run(task) {
       if (!agent.chat) throw new Error(agent.label + ' 使用原生 CLI，请从终端打开。')
       const { runStructuredCli } = await import('./structured-cli.mjs')

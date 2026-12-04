@@ -5,7 +5,7 @@ import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { closeChatAcpSessions, closeWorkspaceAcpSessions } from '../desktop/adapters/acp-session-pool.mjs'
 import { agentCatalog } from '../desktop/agent-catalog.mjs'
-import { runStructuredCli, structuredCliLaunch } from '../desktop/adapters/structured-cli.mjs'
+import { runStructuredCli, structuredCliLaunch, structuredFollowupSuggestion } from '../desktop/adapters/structured-cli.mjs'
 
 async function fixture(t, provider, permission, options = {}) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'boteam-structured-')))
@@ -21,20 +21,21 @@ let sessionId = 'se_123', waiting;
 const send = value => console.log(JSON.stringify(value));
 const notify = (text,id=sessionId) => send({jsonrpc:'2.0',method:'session/update',params:{sessionId:id,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}});
 readline.createInterface({input:process.stdin}).on('line', line => {
-  const m = JSON.parse(line); fs.appendFileSync('calls', JSON.stringify(m)+'\\n');
+  const m = JSON.parse(line); fs.appendFileSync(${JSON.stringify(join(cwd, 'calls'))}, JSON.stringify(m)+'\\n');
   const reply = result => pi ? send({id:m.id,type:'response',command:m.type,success:true,data:result}) : send({jsonrpc:'2.0',id:m.id,result});
   switch(m.method || m.type){
     case 'initialize': fs.writeFileSync('pid',String(process.pid));return reply({protocolVersion:1,agentCapabilities:{loadSession:!cfg.noResume}});
     case 'session/new': case 'session/load':
       if(m.method==='session/load') notify('OLD');
       if(cfg.legacy) return reply({sessionId,modes:{currentModeId:'default',availableModes:[{id:'default'},{id:'dont_ask'}]}});
-      return reply({sessionId,configOptions:[{id:'approval',category:'mode',currentValue:'default'}]});
+      return reply({sessionId,configOptions:[{id:'approval',category:'mode',currentValue:'default',options:cfg.modes?.map(value=>({value}))}]});
     case 'session/set_mode': return reply({});
     case 'session/set_config_option':return reply({configOptions:[{id:'approval',category:'mode',currentValue:cfg.refuse?'fullAccess':m.params.value}]});
     case 'session/prompt':
       if(cfg.stop) return;
       waiting=m.id;notify('A');notify('wrong','someone-else');
       if(cfg.downgrade) send({jsonrpc:'2.0',method:'session/update',params:{sessionId,update:{sessionUpdate:'current_mode_update',currentModeId:'default'}}});
+      if(cfg.textOnly) {notify('B'); return reply({stopReason:'end_turn'});}
       return send({jsonrpc:'2.0',id:'approve',method:'session/request_permission',params:{sessionId,toolCall:{title:'edit main.js'},options:[{kind:'allow_once',optionId:'yes'},{kind:'reject_once',optionId:'no'}]}});
     case 'get_state':return reply({sessionId:'acbed926-5403-4ca8-8553-e9d94ac58f6f',sessionFile:process.cwd()+'/conversation.jsonl',model:{provider:'example',id:'demo'}});
     case 'prompt':if(cfg.commandOnly)return reply({disposition:'handled'});reply({});send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'Pi text'}});return send({type:'agent_end',messages:[]});
@@ -67,6 +68,36 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     calls: async () => (await readFile(join(cwd, 'calls'), 'utf8')).trim().split('\n').map(JSON.parse),
   }
 }
+
+test('ACP suggestions use a separate workspace and a confirmed read-only mode', async t => {
+  for (const options of [
+    {modes:['plan'], textOnly:true}, {modes:[], textOnly:true}, {modes:['plan'], textOnly:true, refuse:true},
+    {modes:['plan']}, {modes:['plan'], textOnly:true, downgrade:true},
+  ]) {
+    const f = await fixture(t,'opencode','native',options)
+    const text = await structuredFollowupSuggestion(f.task)
+    assert.equal(text, options.textOnly && options.modes.length && !options.refuse && !options.downgrade ? 'AB' : null)
+    const calls = await f.calls()
+    const newSession = calls.find(c => c.method === 'session/new')
+    assert.notEqual(newSession.params.cwd, f.task.cwd)
+    assert.deepEqual(newSession.params.mcpServers, [])
+    assert.equal(calls.some(c => c.method === 'session/prompt'), Boolean(options.modes.length && !options.refuse))
+    assert.ok(!calls.some(c => c.result?.outcome?.optionId === 'yes'))
+    await assert.rejects(realpath(newSession.params.cwd), {code:'ENOENT'})
+  }
+})
+
+test('Pi and OMP suggestions pass text through stdin with tools, sessions and extensions disabled', async t => {
+  for (const provider of ['pi','omp']) {
+    const {task} = await fixture(t, provider,'native')
+    await writeFile(task.account.bin, `#!${process.execPath}
+      const args = process.argv.slice(2)
+      const text = require('node:fs').readFileSync(0, 'utf8')
+      if (['--print','--no-session','--no-tools','--no-extensions','--no-skills','selected-model'].every(flag=>args.includes(flag)))
+        process.stdout.write('next ' + text)`)
+    assert.equal(await structuredFollowupSuggestion({...task, bot:{model:'selected-model'}}), 'next Hi')
+  }
+})
 
 test('ACP loads the bound thread, drops replay and unrelated sessions, and forwards approval decisions', async (t) => {
   const f = await fixture(t, 'opencode', 'ask')

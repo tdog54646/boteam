@@ -1,0 +1,91 @@
+import { randomUUID } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+// thread/sample is a single inference, without an agent tool loop. It requires
+// a finished turn in a root rollout. An empty, disposable completed turn gives
+// even a group member who has never spoken a source, without ever opening a
+// user's thread or inheriting its tools, instructions, or private history.
+export async function sampleCodexFollowup(rpc, hints, { bot, prompt, instructions }, dir) {
+  const threadId = randomUUID(),
+    turnId = randomUUID(),
+    timestamp = new Date().toISOString()
+  const path = join(dir, 'rollout-' + threadId + '.jsonl')
+  const provider = hints.provider || 'openai'
+  const model = bot.model || hints.model
+  const frames = [
+    [
+      'session_meta',
+      {
+        id: threadId,
+        cwd: dir,
+        timestamp,
+        originator: 'boteam',
+        cli_version: '0.1',
+        source: 'exec',
+        model_provider: provider,
+      },
+    ],
+    ['event_msg', { type: 'task_started', turn_id: turnId }],
+    ['event_msg', { type: 'task_complete', turn_id: turnId }],
+  ]
+  await writeFile(
+    path,
+    frames.map(([type, payload]) => JSON.stringify({ timestamp, type, payload })).join('\n') + '\n',
+    { flag: 'wx', mode: 0o600 },
+  )
+  const { config } = await rpc.request('config/read', { cwd: dir, includeLayers: false })
+  const servers = Object.fromEntries(
+    Object.keys(config?.mcp_servers || {}).map((name) => [name, { enabled: false }]),
+  )
+  const opened = await rpc.request('thread/resume', {
+    threadId,
+    path,
+    cwd: dir,
+    modelProvider: provider,
+    ...(model && { model }),
+    sandbox: 'read-only',
+    approvalPolicy: 'never',
+    baseInstructions: instructions,
+    developerInstructions: instructions,
+    config: {
+      mcp_servers: servers,
+      web_search: 'disabled',
+      project_doc_max_bytes: 0,
+      'skills.include_instructions': false,
+      'memories.use_memories': false,
+      'memories.generate_memories': false,
+      'features.prediction_preserve_parent_tools': false,
+      'features.plugins': false,
+      'features.shell_snapshot': false,
+      'features.apps': false,
+      'features.multi_agent': false,
+      'features.hooks': false,
+    },
+  })
+  if (
+    opened.thread?.id !== threadId ||
+    opened.thread.turns?.at(-1)?.id !== turnId ||
+    opened.modelProvider !== provider ||
+    (model && opened.model !== model) ||
+    opened.sandbox?.type !== 'readOnly' ||
+    opened.approvalPolicy !== 'never'
+  )
+    return null
+  const response = await rpc.request(
+    'thread/sample',
+    {
+      threadId,
+      expectedTurnId: turnId,
+      prompt,
+      disableMcp: true,
+      ...(model && { model }),
+      effort: 'low',
+      threadSource: 'composer_predictions',
+      turnTrigger: 'composer_predictions',
+      responsesapiClientMetadata: { generation_trigger: 'composer_prediction' },
+    },
+    40_000,
+  )
+  return response?.sourceTurnId === turnId ? response.text : null
+}

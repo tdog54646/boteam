@@ -36,6 +36,7 @@ import {
 } from './antigravity-metrics.mjs'
 
 import { contextUsage, inlineImages, quotaWindow } from './usage.mjs'
+import { sampleSuggestion } from './text-suggestion.mjs'
 
 export { hasStagedLogin }
 const permissions = { default: 'default', plan: 'plan', edits: 'accept-edits', 'workspace-auto': 'auto', full:null, native:null }
@@ -425,6 +426,39 @@ async function withFreshSession(request, capabilities, profile, plan, read, cwd 
   } finally {
     if (capabilities?.sessionCapabilities?.close) await request('session/close', { sessionId: id })
   }
+}
+
+export function followupSuggestion({account, bot = {}, prompt, signal}) {
+  return sampleSuggestion(signal, async (cwd, bound) => {
+    const {profile, found} = await verify(account, bound, {allowCache:true, requireApprovalConfig:true})
+    let current, text = ''
+    function onEvent(message) {
+      if (message.id !== undefined) throw new Error('生成建议时不接受工具或交互请求。')
+      const {sessionId, update} = message.params || {}
+      if (!current || sessionId !== current || message.method !== 'session/update') return
+      if (['tool_call','tool_call_update'].includes(update?.sessionUpdate) ||
+          (update?.sessionUpdate === 'current_mode_update' && update.currentModeId !== 'plan'))
+        throw new Error('建议生成已停止。')
+      const mode = update?.sessionUpdate === 'config_option_update' && select(update.configOptions, 'mode').current
+      if (mode && mode !== 'plan') throw new Error('建议生成已退出计划模式。')
+      if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+        text += update.content.text
+        if (text.length > 4096) throw new Error('建议过长。')
+      }
+    }
+    return withAcp(profile, bound, onEvent, (request, capabilities, drain) =>
+      withFreshSession(request, capabilities, profile, found.plan, async (id, initial) => {
+        let configs = await configure(request, id, initial, 'model', bot.model || account.model)
+        configs = await configure(request, id, configs, 'thought_level', bot.effort)
+        await configure(request, id, configs, 'mode', 'plan', select(initial, 'mode').key)
+        await drain()
+        current = id
+        const reply = await request('session/prompt', {sessionId:id, prompt:[{type:'text', text:prompt}]})
+        await drain()
+        current = null
+        return reply?.stopReason === 'end_turn' && !isAntigravityLocationWarning(text) ? text : null
+      }, cwd), {cwd, textOnly:true, requestReview:true})
+  })
 }
 
 export async function composerActions({ account, cwd, signal }) {

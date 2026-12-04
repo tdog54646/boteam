@@ -548,6 +548,35 @@ export async function terminal({account,args,signal}) {
   return {command:account.bin,args,env:environment(account.source)}
 }
 
+export { singleTextReply as followupSuggestion, singleTextReply as answerPeerQuestion }
+async function singleTextReply({account,bot,instructions,transcript,signal}) {
+  const systemDefault = isSystemAccount(account)
+  if (!systemDefault) {
+    if (!account.managed) return null
+    const verified = await detect({...account,signal})
+    if (verified.status !== 'ready' || verified.identity !== account.identity) return null
+  }
+  signal.throwIfAborted()
+  const args = ['--print','--output-format','json','--safe-mode','--setting-sources',systemDefault?'user':'',
+    '--tools','','--strict-mcp-config','--disable-slash-commands','--no-session-persistence',
+    '--settings','{"disableAllHooks":true}','--permission-mode','dontAsk','--system-prompt',instructions,
+    ...(bot.model ? ['--model',bot.model] : [])]
+  const env = systemDefault ? systemEnvironment(account.bin,account.source) : environment(account.source)
+  env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = 'false'
+  return new Promise((resolve,reject) => {
+    const child = execFile(account.bin,args,{cwd:os.tmpdir(),env,signal,timeout:40_000,
+      killSignal:'SIGKILL',maxBuffer:256*1024},(error,stdout) => {
+      if (error) { reject(error); return }
+      try {
+        const result = JSON.parse(stdout)
+        resolve(result.type==='result' && !result.is_error ? result.result : null)
+      } catch { resolve(null) }
+    })
+    child.stdin.on('error',()=>{})
+    child.stdin.end(transcript)
+  })
+}
+
 export function run(task) {
   return nativeSession(task, 'run')
 }
