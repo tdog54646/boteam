@@ -13,6 +13,10 @@ function sanitizeEntry(raw) {
   const selected = Array.isArray(raw.selected)
     ? raw.selected.filter((id) => typeof id === "string" && id.length > 0).slice(0, 64)
     : [];
+  const botMentions = Array.isArray(raw.botMentions) ? raw.botMentions.filter(item =>
+    item && typeof item.id === "string" && typeof item.name === "string" && item.name.length &&
+    Number.isSafeInteger(item.start) && item.start >= 0 && text.startsWith("@" + item.name, item.start)
+  ).map(({ id, name, start }) => ({ id, name, start })) : [];
   const extensions =
     raw.extensions && typeof raw.extensions === "object" && !Array.isArray(raw.extensions)
       ? Object.fromEntries(
@@ -52,6 +56,7 @@ function sanitizeEntry(raw) {
   return {
     text,
     selected,
+    ...(botMentions.length && { botMentions }),
     extensions,
     ...(slashMember && { slashMember }),
     replyToMessageId,
