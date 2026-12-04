@@ -3,7 +3,7 @@ import {
   Activity, BookOpen, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen,
   Hourglass, Laptop, MessageSquare, Moon, Pencil, Plug, Share2, Shield, Smile, Trash2, Users, Wrench,
 } from "lucide-react";
-import { platforms } from "../desktop/channels/catalog.mjs";
+import { channelPlatforms } from "../desktop/channels/catalog.mjs";
 import { agentsById } from "../desktop/agent-catalog.mjs";
 import { BotForm } from "./Bots";
 import { BotIdentitySettings } from "./BotIdentitySettings";
@@ -134,7 +134,7 @@ function ScheduleDetails({ bot, kind, setting, configure, run, busy }) {
   </>;
 }
 
-function AccessSettings({ activeConnectors, access, configure, busy }) {
+function AccessSettings({ platforms, activeConnectors, access, configure, busy }) {
   const t = useLanguage();
   const connectors = platforms.filter(p => activeConnectors.includes(p.id));
   const [channel, setChannel] = useState(connectors[0]?.id || "");
@@ -191,6 +191,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
   const local = /Mac/i.test(navigator.platform) ? t("本地 Mac", "Local Mac") : /Win/i.test(navigator.platform)
     ? t("本地 Windows 电脑", "Local Windows PC") : t("本地电脑", "Local computer");
   const connectors = bot.connectors || [];
+  const platforms = channelPlatforms(state.channels);
   const boundChannels = (state.channels || []).filter(c => c.configured && c.botId === bot.id);
   const activeConnectors = boundChannels.filter(c => connectors.includes(c.id)).map(c => c.id);
   const patrolSupported = provider === "claude" || provider === "codex";
@@ -318,7 +319,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       </Group>
       <Button onClick={() => select("integrations-channels")}>{t("配置频道", "Configure channels")}</Button>
     </>}
-    {section === "access" && <AccessSettings activeConnectors={activeConnectors} access={access} configure={configure} busy={busy}/>}
+    {section === "access" && <AccessSettings platforms={platforms} activeConnectors={activeConnectors} access={access} configure={configure} busy={busy}/>}
     {section === "tools" && <>
       <NativeCatalog botHome page="tools" bot={bot} account={account} invoke={invoke}/>
       {provider === "codex" && <NativeCatalog botHome page="mcp" bot={bot} account={account} invoke={invoke}/>}

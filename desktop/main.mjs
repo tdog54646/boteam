@@ -316,6 +316,11 @@ else {
         return context.terminals.handle(payload.operation,JSON.stringify(['installation',payload.provider]),payload)
       }
       if (method === 'channelOpenGuide') {
+        if (payload.destination === 'slackApp') {
+          const app = workspace.db.get('SELECT appId,teamId FROM channel_slack_apps WHERE channel=?',payload.id)
+          if (!app) throw new Error('该 Slack 应用尚未连接。')
+          return shell.openExternal('https://slack.com/app_redirect?' + new URLSearchParams({app:app.appId,team:app.teamId}))
+        }
         const url = payload.id === 'feishu' && payload.region === 'lark' ? 'https://open.larksuite.com/app' : platformById(payload.id).guide
         if (!url) throw new Error('该平台没有设置指南。')
         return shell.openExternal(url)

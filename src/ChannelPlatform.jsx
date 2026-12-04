@@ -1,8 +1,11 @@
+import { Hash } from "lucide-react";
+import { platformType } from "../desktop/channels/catalog.mjs";
 import React from "react";
 
 const icons = import.meta.glob("./channel-icons/*", { eager: true, import: "default" });
 
 export function PlatformIcon({ id }) {
+  if (platformType(id) === "slack") return <Hash className="channel-icon" color="#4a154b" aria-hidden="true"/>;
   const extension = id === "discord" ? "svg" : "jpg";
   return <img className={"channel-icon " + id} alt="" draggable={false} src={icons[`./channel-icons/${id}.${extension}`]} />;
 }

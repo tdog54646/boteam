@@ -1,3 +1,4 @@
+import { platformType } from "../desktop/channels/catalog.mjs";
 import { availableBots } from "./agentAvailability";
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { RotateCw, X } from "lucide-react";
@@ -55,6 +56,15 @@ const guides = {
       ["复制 Bot Token 并粘贴到下方", "Copy the bot token and paste it below."],
     ],
   },
+  slack: {
+    link: ["打开 Slack 应用后台","Open Slack app settings"],
+    steps: [
+      ["为此工作区创建一个 Slack 应用，启用 Socket Mode，生成带 connections:write 的 App Token。","Create a Slack app for this workspace, enable Socket Mode, and generate an app token with connections:write."],
+      ["启用 App Home 的消息栏。在 OAuth & Permissions 添加 users:read、chat:write、app_mentions:read 和 im:history。","Enable the App Home Messages tab. Add users:read, chat:write, app_mentions:read and im:history under OAuth & Permissions."],
+      ["订阅 app_mention 和 message.im。要接收频道后续跟帖，订阅 message.channels 或 message.groups，并添加对应的 channels:history 或 groups:history。","Subscribe to app_mention and message.im. For channel thread replies, also subscribe to message.channels or message.groups with channels:history or groups:history."],
+      ["将应用安装到工作区，复制 Bot Token。可填写你的 Slack 成员 ID，允许该身份在“仅本人”模式提问。","Install the app to the workspace and copy its bot token. Enter your Slack member ID to allow it to ask questions in owner-only mode."],
+    ],
+  },
   discord: {
     link: ["打开开发者后台", "Open Developer Portal"],
     steps: [
@@ -74,14 +84,16 @@ const feishuPermissions = JSON.stringify({ scopes: { tenant: [
 function CredentialForm({ platform, config, invoke, action, busy, onSaved, onCancel }) {
   const t = useLanguage();
   const { id } = platform;
-  const guide = guides[id];
+  const kind = platformType(id);
+  const guide = guides[kind];
   const [fields, setFields] = useState(() => ({ ...config?.fields }));
   const [copied, setCopied] = useState(false);
   const [guideError, setGuideError] = useState("");
   const labels = {
     id: { wecom: "Bot ID", dingtalk: "Client ID (AppKey)" }[id] || "App ID",
-    secret: { wecom: "Secret", dingtalk: "Client Secret (AppSecret)" }[id] || "App Secret",
-    token: "Bot Token",
+    secret: { slack: "App Token (xapp-)", wecom: "Secret", dingtalk: "Client Secret (AppSecret)" }[kind] || "App Secret",
+    token: kind === "slack" ? "Bot Token (xoxb-)" : "Bot Token",
+    owner: t("Slack 主人成员 ID（可选）","Slack owner member ID (optional)"),
   };
 
   async function openGuide() {
@@ -111,10 +123,10 @@ function CredentialForm({ platform, config, invoke, action, busy, onSaved, onCan
           <select value={fields.region || "feishu"} onChange={e => setFields({ ...fields, region: e.target.value })}>
             <option value="feishu">Feishu</option><option value="lark">Lark</option>
           </select></label>;
-        const storedSecret = config?.configured && key !== "id";
-        return <label className="setup-field" key={key}><span>{labels[key]} <b aria-hidden="true">*</b></span>
-          <input aria-label={labels[key]} autoComplete="off" spellCheck={false} type={key === "id" ? "text" : "password"}
-            value={fields[key] || ""} required={!storedSecret} maxLength={4000}
+        const storedSecret = config?.configured && key !== "id" && key !== "owner";
+        return <label className="setup-field" key={key}><span>{labels[key]} {key !== "owner" && <b aria-hidden="true">*</b>}</span>
+          <input aria-label={labels[key]} autoComplete="off" spellCheck={false} type={["id","owner"].includes(key) ? "text" : "password"}
+            value={fields[key] || ""} required={!storedSecret && key !== "owner"} maxLength={4000}
             placeholder={storedSecret ? t("已保存，留空以保留", "Saved · leave blank to keep") : "Enter " + labels[key]}
             onChange={e => setFields({ ...fields, [key]: e.target.value })}/></label>;
       })}
@@ -274,6 +286,13 @@ function ConfiguredChannel({ platform, config, state, invoke, refreshSnapshot, a
         ? <button type="button" disabled={busy} className="btn secondary" onClick={() => action("channelDisconnect")}>{t("断开连接", "Disconnect")}</button>
         : <button type="button" disabled={busy} className="btn primary" onClick={() => action("channelSave", { fields: {} })}>{t("连接", "Connect")}</button>}
     </div>
+    {config.slack && <section className="channel-binding-section">
+      <strong>{config.slack.teamName}</strong>
+      <p>{config.slack.teamId} · {config.slack.appId} · {config.slack.botUserId}</p>
+      {config.slack.owner && <p>{t("Slack 主人","Slack owner")} · {config.slack.owner}</p>}
+      <button type="button" className="channel-guide-link" onClick={() => action("channelOpenGuide",{destination:"slackApp"})}>
+        {t("在 Slack 打开","Open in Slack")}</button>
+    </section>}
     <section className="channel-binding-section">
       <label className="setup-field"><span>{t("接收消息的 Bot", "Bot for incoming messages")}</span>
         <select value={pendingBot ?? config.botId ?? ""} disabled={busy} onChange={e => assignBot(e.target.value)}>
@@ -299,9 +318,12 @@ function ConfiguredChannel({ platform, config, state, invoke, refreshSnapshot, a
         {!platform.qr && <button type="button" className="btn secondary" onClick={edit}>{t("编辑凭据", "Edit credentials")}</button>}
         <button type="button" className="text-btn danger-text" onClick={() => setConfirmRemove(true)}>{t("移除配置", "Remove configuration")}</button>
       </> : <>
+        {config.slack && <button type="button" disabled={busy} className="btn danger" onClick={async () => {
+          if (await action("channelRemove",{revokeSlack:true})) onClose();
+        }}>{t("在 Slack 撤销 Bot Token 并移除","Revoke the bot token in Slack and remove")}</button>}
         <p>{t("移除此频道的凭据和发送者授权？", "Remove this channel’s credentials and sender access?")}</p>
         <button type="button" className="btn secondary" onClick={() => setConfirmRemove(false)}>{t("取消", "Cancel")}</button>
-        <button type="button" disabled={busy} className="btn danger" onClick={async () => { if (await action("channelRemove")) onClose(); }}>{t("移除", "Remove")}</button>
+        <button type="button" disabled={busy} className="btn danger" onClick={async () => { if (await action("channelRemove")) onClose(); }}>{config.slack ? t("仅从此电脑移除","Remove from this computer") : t("移除", "Remove")}</button>
       </>}
     </div>
   </div>;
@@ -335,6 +357,7 @@ function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onM
     setBusy(true); setError("");
     try {
       const saved = await invoke(method, { id: platform.id, ...payload,
+        ...(config?.fields?.slackRevision && {expectedSlackRevision:config.fields.slackRevision}),
         ...(method === "channelSave" && !configured && initialBotId && {initialBotId}) });
       if (mounted.current && saved?.permissionRevision && config?.permissionRevision !== saved.permissionRevision) {
         setWaitingForRevision(config.permissionRevision);

@@ -8,7 +8,7 @@ import { botFiles, saveBotFiles } from './bot-files.mjs'
 import { BotMaintenance, patrolHours } from './bot-maintenance.mjs'
 import { BotPictures } from './bot-pictures.mjs'
 import { BotItems } from './bot-items.mjs'
-import { platforms } from './channels/catalog.mjs'
+import { platforms, slackInstallation } from './channels/catalog.mjs'
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { nativeLoginMessage } from './auth-errors.mjs'
 import { readAgentSettings } from './agent-settings.mjs'
@@ -184,14 +184,14 @@ export class BotProfiles {
       config.itemsStale = p.itemsStale
     }
     if ('connectors' in p) {
-      if (!Array.isArray(p.connectors) || p.connectors.some(c=>!channelIds.includes(c))) throw invalid()
+      if (!Array.isArray(p.connectors) || p.connectors.some(c=>(!channelIds.includes(c) && !slackInstallation(c)))) throw invalid()
       config.connectors = [...new Set(p.connectors)]
     }
     if ('access' in p) {
       const access = p.access
       if (!isObject(access) || !['channel','allowlist','owner'].includes(access.mode) ||
           !Array.isArray(access.members) || access.members.length>200 ||
-          access.members.some(m=>!isObject(m) || !channelIds.includes(m.channel) || !bounded(m.sender,1024) || !m.sender.trim())) throw invalid()
+          access.members.some(m=>!isObject(m) || (!channelIds.includes(m.channel) && !slackInstallation(m.channel)) || !bounded(m.sender,1024) || !m.sender.trim())) throw invalid()
       config.access = {mode:access.mode,members:access.members.map(({channel,sender})=>({channel,sender:sender.trim()}))}
     }
     this.db.run('UPDATE bot_profiles SET config=?,patrolSince=?,tidySince=? WHERE botId=?',JSON.stringify(config),patrolSince,tidySince,p.id)

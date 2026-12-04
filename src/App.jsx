@@ -24,7 +24,7 @@ import { ProjectActionDialog, ProjectDialog } from "./ProjectDialog";
 import { Home } from "./Home";
 import { ChannelNavigation, Channels } from "./Channels";
 import { ChannelSetupDialog } from "./ChannelSetupDialog";
-import { platforms } from "../desktop/channels/catalog.mjs";
+import { platformById } from "../desktop/channels/catalog.mjs";
 import { ScheduleNavigation, SchedulesPage, scheduleCreatePages } from "./Schedules";
 import { ArchivedChats, HistoryButtons, SidebarTitlebar, WorkspaceNavigation } from "./WorkspaceNavigation";
 import { SettingsNavigation, settingsPages } from "./SettingsNavigation";
@@ -541,7 +541,7 @@ export default function App() {
   const dialogAccount =
     dialog?.id && state.accounts.find((a) => a.id === dialog.id);
   const dialogProject = dialog?.id && state.projects.find(p => p.id === dialog.id);
-  const dialogPlatform = dialog?.type === "channelSetup" && platforms.find(p => p.id === dialog.id);
+  const dialogPlatform = dialog?.type === "channelSetup" && platformById(dialog.id);
   const draftTitle = draft && !draft.legacyHome && (draft.name || (draft.kind === "group" ? t("新群聊", "New group chat") : panelMembers[0]?.name));
   const channelPage = page === "channels";
   const schedulePage = page === "schedules" || page.startsWith(schedulePrefix);

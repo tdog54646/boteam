@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ChevronRight, RotateCw, Search, SlidersHorizontal } from "lucide-react";
-import { platforms } from "../desktop/channels/catalog.mjs";
+import { channelPlatforms } from "../desktop/channels/catalog.mjs";
 import { useLanguage } from "./preferences";
 import { Button, IconButton, Notice, errorText } from "./ui";
 import { channelBotRestriction, PlatformIcon, statusLabel } from "./ChannelPlatform";
@@ -49,6 +49,7 @@ export function ChannelNavigation({ state, activeChatId, onOverview, onOpenChat,
   const [query, setQuery] = useState("");
   const [searchExpanded, setSearchExpanded] = useState({});
   const channels = state.channels || [];
+  const platforms = channelPlatforms(channels);
   const configs = new Map(channels.map(channel => [channel.id, channel]));
   const configured = channels.filter(channel => channel.configured).length;
   const activePlatformId = activeChatId && channels.find(channel => channel.chats?.some(chat => chat.id === activeChatId))?.id;
@@ -131,7 +132,7 @@ export function Channels({ open, state, invoke, refreshSnapshot, inSettings = fa
   const configs = new Map((state.channels || []).map(row => [row.id, row]));
   useChannelPermissionOptions(configs.get(focusedChannel), state, invoke);
   const needle = query.trim().toLocaleLowerCase();
-  const cards = platforms.filter(p => [p.name, ...p.description].some(text => text.toLocaleLowerCase().includes(needle)));
+  const cards = channelPlatforms(state.channels).filter(p => [p.name, ...p.description].some(text => text.toLocaleLowerCase().includes(needle)));
 
   async function refresh() {
     setBusy(true); setError("");
@@ -169,7 +170,7 @@ export function Channels({ open, state, invoke, refreshSnapshot, inSettings = fa
                 channelBotRestriction(config,bot,t), pending ? t(`${pending} 个待批准配对`, `${pending} pending`) : ""].filter(Boolean).join(" · ")}</small>}
             </div>
             <Button aria-label={t("配置 ", "Configure ") + p.name} onPointerEnter={() => setFocusedChannel(p.id)}
-              onFocus={() => setFocusedChannel(p.id)} onClick={() => open({ type: "channelSetup", id: p.id })}>
+              onFocus={() => setFocusedChannel(p.id)} onClick={() => open({ type: "channelSetup", id: p.id === "slack" && !config?.configured ? "slack:" + crypto.randomUUID() : p.id })}>
               {config?.configured ? t("管理", "Manage") : t("配置", "Configure")}</Button>
           </article>;
         })}

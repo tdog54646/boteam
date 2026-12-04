@@ -3,7 +3,7 @@ import {
   Activity, ArrowLeft, CalendarClock, ChevronRight,
   GitBranch, House, ListFilter, MessageCircle, Play, Search, Settings, SquarePen, Users,
 } from "lucide-react";
-import { platforms } from "../desktop/channels/catalog.mjs";
+import { channelPlatforms } from "../desktop/channels/catalog.mjs";
 import { BotItemsHome, BotItemDetail } from "./BotItemsPanel";
 import { BotAvatar } from "./BotAvatar";
 import { listSubagents, agentStatusLabel } from "./Subagents";
@@ -152,6 +152,7 @@ function Connectors({bot, snapshot, onConfigureChannel, onSettings, act, busy}) 
   const t = useLanguage();
   const [pending,setPending] = useState("");
   const configs = new Map((snapshot.channels || []).filter(channel => channel.configured).map(channel => [channel.id, channel]));
+  const platforms = channelPlatforms(snapshot.channels);
   const assigned = platforms.filter(platform => configs.get(platform.id)?.botId === bot.id);
   const available = platforms.filter(platform => configs.get(platform.id)?.botId !== bot.id);
   function bind(channel, botId) {

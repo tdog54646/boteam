@@ -11,13 +11,24 @@ export const platforms = [
     description: ['连接钉钉机器人用于团队协作', 'Connect a DingTalk team bot'] },
   { id: 'telegram', guide: 'https://t.me/BotFather', name: 'Telegram', fields: ['token'],
     description: ['通过 Bot API 连接 Telegram 机器人', 'Connect a Telegram bot through the Bot API'] },
+  { id: 'slack', guide: 'https://api.slack.com/apps', name: 'Slack', fields: ['token','secret','owner'],
+    description: ['连接自有 Slack 应用与工作区', 'Connect your Slack app and workspace'] },
   { id: 'discord', guide: 'https://discord.com/developers/applications', name: 'Discord', fields: ['token'],
     description: ['连接 Discord Bot，用于私信和服务器频道', 'Connect a bot for DMs and server channels'] },
   { id: 'whatsapp', name: 'WhatsApp', qr: true, fields: [],
     description: ['通过 Baileys 连接 WhatsApp（扫码登录）', 'Scan a QR code to link a WhatsApp device'] },
 ]
+export const slackInstallation = id => typeof id === 'string' && /^slack:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+export const platformType = id => slackInstallation(id) ? 'slack' : id
+
+export function channelPlatforms(channels = []) {
+  return [...platforms,...channels.filter(c => slackInstallation(c.id)).map(c => ({
+    ...platformById(c.id), name:'Slack · ' + (c.slack?.teamName || c.slack?.teamId || c.account || c.id.slice(6,14))
+  }))]
+}
+
 export function platformById(id) {
-  const platform = platforms.find(item => item.id === id)
+  const platform = platforms.find(item => item.id === platformType(id))
   if (!platform) throw new Error('请选择支持的频道。')
-  return platform
+  return platform.id === id ? platform : {...platform,id}
 }

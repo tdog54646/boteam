@@ -140,6 +140,7 @@ export class Workspace {
     this.botProfiles = new BotProfiles(this)
     this.reviews = new GroupReviews(this)
     this.reviews.recover()
+    this.channels.startConfigured()
   }
   agentPermission(provider, settings = readAgentSettings(this.db)) {
     return chatPermission(provider, settings, this.adapters[provider])

@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { platformById } from './channels/catalog.mjs'
+import { slack, revokeSlackInstallation } from './channels/slack.mjs'
+import { platformById, platformType } from './channels/catalog.mjs'
 import { ChannelAccess } from './channels/access.mjs'
 import { ChannelPermissions } from './channels/permissions.mjs'
 import { ChannelError, PairingExpired, PairingRestart, chunks } from './channels/transport.mjs'
@@ -9,7 +10,7 @@ import { wecom, feishu, whatsapp, qq } from './channels/clients.mjs'
 import { wechat } from './channels/wechat.mjs'
 import { antigravityLocationMessage } from './adapters/antigravity-errors.mjs'
 
-const adapters = { telegram, dingtalk, discord, qq, wechat, wecom, feishu, whatsapp }
+const adapters = { slack, telegram, dingtalk, discord, qq, wechat, wecom, feishu, whatsapp }
 const diagnostic = e => e instanceof ChannelError ? e.message : '请检查网络、平台凭据与机器人配置。'
 class ChannelStorageError extends ChannelError {
   constructor() { super('无法访问频道凭据。请解锁系统钥匙串或密钥环，允许 BoTeam 访问后再刷新频道。') }
@@ -37,6 +38,8 @@ export class Channels {
     this.workspace = workspace
     this.db = workspace.db
     this.safeStorage = safeStorage
+    this.revokeSlack = revokeSlackInstallation
+    this.slackRevocations = new Set()
     this.connectors = connectors
     this.sessions = new Map()
     this.setups = new Map()
@@ -44,6 +47,9 @@ export class Channels {
     this.db.db.exec(`
       CREATE TABLE IF NOT EXISTS channels(
         id TEXT PRIMARY KEY, botId TEXT NOT NULL, enabled INTEGER NOT NULL, credentials BLOB NOT NULL, generation TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS channel_slack_apps(
+        channel TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE, appId TEXT NOT NULL UNIQUE,
+        teamId TEXT NOT NULL, teamName TEXT NOT NULL, botUserId TEXT NOT NULL, owner TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS channel_identities(
         channel TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE, nativeId TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS channel_public(
@@ -70,7 +76,6 @@ export class Channels {
     // locally without automatically repeating a potentially delivered message.
     this.db.run("UPDATE channel_deliveries SET state='unconfirmed' WHERE state='pending'")
     this.db.run('DELETE FROM channel_events WHERE received < ?', Date.now() - 30 * 86400_000)
-    this.startConfigured()
   }
   startConfigured() {
     for (const row of this.db.all('SELECT id FROM channels WHERE enabled=1')) this.start(row.id)
@@ -106,7 +111,8 @@ export class Channels {
     return [...ids].map(id => {
       const config = configs.get(id), live = this.sessions.get(id), setup = this.setups.get(id)
       return {
-        id, access: this.access.read(id), ...this.permissions.read(id),
+        id, ...(platformType(id) === 'slack' && {slack:this.db.get('SELECT appId,teamId,teamName,botUserId,owner FROM channel_slack_apps WHERE channel=?',id)}),
+        access: this.access.read(id), ...this.permissions.read(id),
         configured: !!config, botId: config?.botId || '', fields: JSON.parse(config?.fields || '{}'),
         enabled: !!config?.enabled, status: live?.status || 'disconnected',
         detail: live?.detail || (live?.status === 'connected' && !config?.activeBot ? missingBot : ''),
@@ -142,7 +148,7 @@ export class Channels {
     profiles.configure({id:botId, access:{mode:'allowlist',members},
       ...(!enabled && {connectors:[...connectors,channel]})})
   }
-  action(method, p, owner) {
+  action(method, p, owner, removingManaged = false) {
     if (method === 'channelRefresh' && p.id == null) {
       for (const [id, live] of this.sessions) if (live.status === 'error') this.start(id)
       this.workspace.notify()
@@ -151,6 +157,27 @@ export class Channels {
     const platform = platformById(p.id)
     const id = platform.id
     const row = this.db.get('SELECT * FROM channels WHERE id=?', id)
+    const isSlack = platformType(id) === 'slack'
+    if (isSlack && !removingManaged && ['channelSave','channelSetBot','channelDisconnect','channelRemove','channelBeginSetup'].includes(method) && this.workspace.botServices?.slack?.channel(id))
+      throw new Error('请在 Bot 的 Slack 连接器中管理托管工作区。')
+    const fields = () => JSON.parse(this.db.get('SELECT fields FROM channel_public WHERE channel=?',id)?.fields || '{}')
+    if (isSlack && this.slackRevocations.has(id)) throw new Error('正在撤销 Slack 授权。')
+    if (isSlack && p.expectedSlackRevision !== undefined && p.expectedSlackRevision !== fields().slackRevision)
+      throw new Error('Slack 连接已更改，请重新打开配置。')
+    if (isSlack && method === 'channelRemove' && p.revokeSlack && row) {
+      const installed = this.db.get('SELECT * FROM channel_slack_apps WHERE channel=?',id)
+      if (!installed || !p.expectedSlackRevision) throw new Error('请重新确认要撤销的 Slack 工作区。')
+      const {token} = JSON.parse(this.unseal(row.credentials))
+      this.db.run('UPDATE channels SET enabled=0 WHERE id=?',id)
+      this.stop(id)
+      this.slackRevocations.add(id)
+      this.workspace.notify()
+      return this.revokeSlack(token,installed,this.workspace.lifetime.signal).then(() => {
+        this.slackRevocations.delete(id)
+        this.workspace.lifetime.signal.throwIfAborted()
+        return this.action(method,{...p,revokeSlack:false},owner)
+      }).finally(() => this.slackRevocations.delete(id))
+    }
     let initialBotId
     if (p.initialBotId !== undefined) {
       if (!['channelBeginSetup','channelSave'].includes(method) || row)
@@ -198,12 +225,18 @@ export class Channels {
       for (const key of platform.fields) {
         const input = p.fields?.[key]
         if (input != null && typeof input !== 'string') throw new Error('频道配置格式无效。')
+        if (key === 'owner') {
+          const owner = input === undefined ? (previous.owner || '') : input.trim()
+          if (owner && !/^[UW][A-Z0-9]{1,63}$/.test(owner)) throw new Error('请输入有效的 Slack 主人 ID。')
+          credentials.owner = owner
+          continue
+        }
         const value = input?.trim() || previous[key] || (key === 'region' && 'feishu')
         if (typeof value !== 'string' || !value || value.length > 4000 ||
             (key === 'region' && !['feishu', 'lark'].includes(value))) throw new Error('请填写完整的平台凭据。')
         credentials[key] = value
       }
-      const changed = !row || JSON.stringify(credentials) !== JSON.stringify(previous)
+      const changed = !row || (platformType(id) !== 'slack' && JSON.stringify(credentials) !== JSON.stringify(previous))
       const sealed = platform.qr ? row.credentials : this.seal(JSON.stringify(credentials))
       this.cancelSetup(id)
       this.stop(id)
@@ -213,7 +246,7 @@ export class Channels {
           id, botId, sealed, changed ? randomUUID() : row.generation)
         if (botId && botId !== row?.botId) this.grantConnector(botId,id)
         const { id: appId, region } = credentials
-        this.db.run('INSERT OR REPLACE INTO channel_public VALUES(?,?)', id, JSON.stringify({ id: appId, region }))
+        this.db.run('INSERT OR REPLACE INTO channel_public VALUES(?,?)', id, JSON.stringify({ id: appId, region, owner:credentials.owner, ...(isSlack && {slackRevision:randomUUID()}) }))
         if (changed) {
           if (row) this.workspace.botProfiles.forgetChannelMembers(id)
           this.db.run('DELETE FROM channel_keys WHERE channel=?', id)
@@ -373,7 +406,7 @@ export class Channels {
       }
       let qrGeneration = 0, holdSetup = false
       const ctx = {
-        signal: current, status: update, canStartPairing: !!live.keys,
+        signal: current, deliverySignal:signal, status: update, canStartPairing: !!live.keys,
         ready: (label, identity = label) => {
           if (current.aborted || !identifier(identity)) return
           if (live.keys) {
@@ -407,9 +440,29 @@ export class Channels {
           retry = 1000
           if (live.status !== 'connected') update('connected')
         },
+        checkSlackApp: app => {
+          current.throwIfAborted()
+          const previous = this.db.get('SELECT * FROM channel_slack_apps WHERE channel=?',row.id)
+          if (previous && (previous.teamId !== app.teamId || previous.appId !== app.appId || previous.botUserId !== app.botUserId))
+            throw new ChannelError('该连接已绑定其他 Slack 身份，请单独添加新工作区。')
+          if (this.db.get('SELECT 1 FROM channel_slack_apps WHERE appId=? AND channel<>?',app.appId,row.id))
+            throw new ChannelError('此 Slack 应用已绑定，请打开已有连接。')
+        },
+        recordSlackApp: app => {
+          ctx.checkSlackApp(app)
+          this.db.run('INSERT OR REPLACE INTO channel_slack_apps VALUES(?,?,?,?,?,?)',row.id,app.appId,app.teamId,app.teamName,app.botUserId,app.owner)
+          live.slackOwner = app.owner
+        },
+        hasSlackThread: room => !!live.identity && !!this.db.get(`SELECT 1 FROM channel_chats cc JOIN channels c ON c.id=cc.channel
+          LEFT JOIN chat_organization o ON o.chatId=cc.chatId WHERE cc.channel=? AND cc.identity=? AND cc.room=? AND c.botId=cc.botId AND coalesce(o.archived,0)=0`,
+          row.id,live.identity,room),
+        uninstallSlackApp: () => {
+          if (!current.aborted) this.action('channelRemove',{id:row.id})
+        },
+        recordedSlackEvent: (room,id) => !!this.db.get('SELECT 1 FROM channel_events WHERE channel=? AND identity=? AND room=? AND event=?',row.id,live.identity,room,id),
         receive: event => {
           if (current.aborted || live.status !== 'connected') return
-          return this.receive(row, live, event, current).catch(() => update('connected', '处理频道消息失败，请查看本地会话。'))
+          return this.receive(row, live, event, platformType(row.id) === 'slack' ? signal : current).catch(() => update('connected', '处理频道消息失败，请查看本地会话。'))
         },
         qr: async value => {
           if (!live.keys) throw new PairingExpired('请打开频道配置，重新扫码配对。')
@@ -457,14 +510,19 @@ export class Channels {
         transaction: callback => { if (!current.aborted) return live.keys ? callback() : this.db.transaction(callback) },
       }
       try {
-        let credentials = {}
-        if (!live.keys && !platformById(row.id).qr) {
-          credentials = JSON.parse(this.safeStorage?.decryptStringAsync
-            ? await this.unsealAsync(row.credentials)
-            : this.unseal(row.credentials))
-          if (current.aborted) return
+        const managed = platformType(row.id) === 'slack' && this.workspace.botServices?.slack?.channel(row.id)
+        if (managed) {
+          await this.workspace.botServices.slack.run(ctx,managed)
+        } else {
+          let credentials = {}
+          if (!live.keys && !platformById(row.id).qr) {
+            credentials = JSON.parse(this.safeStorage?.decryptStringAsync
+              ? await this.unsealAsync(row.credentials)
+              : this.unseal(row.credentials))
+            if (current.aborted) return
+          }
+          await this.connectors[platformType(row.id)](ctx, credentials)
         }
-        await this.connectors[row.id](ctx, credentials)
       } catch (e) {
         if (!current.aborted) {
           live.qr = ''
@@ -476,7 +534,7 @@ export class Channels {
         }
       } finally {
         attempt.abort()
-        if (!signal.aborted && !live.keys) this.db.run("UPDATE channel_deliveries SET state='unconfirmed' WHERE channel=? AND state='pending'", row.id)
+        if (!signal.aborted && !live.keys && platformType(row.id) !== 'slack') this.db.run("UPDATE channel_deliveries SET state='unconfirmed' WHERE channel=? AND state='pending'", row.id)
       }
       if (holdSetup) return
       if (!signal.aborted) {
@@ -492,7 +550,16 @@ export class Channels {
     const identity = live.identity
     const args = [row.id, identity, room, sender]
     const paired = () => !!this.db.get('SELECT id FROM channel_access WHERE channel=? AND identity=? AND room=? AND sender=?', ...args)
-    const policy = () => this.access.decision(row.id, { ...event, paired: paired() })
+    const slackOwner = () => platformType(row.id) === 'slack' && !!live.slackOwner && live.slackOwner === sender
+    const policy = () => {
+      if(event.managedSlack){
+        const profile=this.workspace.botProfiles.config(this.workspace.botProfiles.row(row.botId))
+        const listed=profile.access.mode!=='owner' && profile.access.members.some(m=>m.channel===row.id && m.sender===sender)
+        if(event.group && (slackOwner() || listed))return event.mentioned ? 'allow' : 'deny'
+        if(!event.group && listed)return 'allow'
+      }
+      return this.access.decision(row.id, { ...event, paired: paired() || (!event.group && slackOwner()) })
+    }
     const bot = this.db.get(`SELECT b.id FROM channels c JOIN bots b ON b.id=c.botId
       WHERE c.id=? AND c.enabled=1 AND b.archived=0`, row.id)
     if (this.db.get('SELECT 1 FROM channel_events WHERE channel=? AND identity=? AND room=? AND event=?', row.id, identity, room, id)) return
@@ -530,13 +597,18 @@ export class Channels {
       return
     }
     const botId = bot.id
-    if (!this.workspace.botProfiles.allows(botId,row.id,sender)) { recordEvent(); return }
+    const allowed = () => {
+      if (!slackOwner()) return this.workspace.botProfiles.allows(botId,row.id,sender)
+      const profile = this.workspace.botProfiles.config(this.workspace.botProfiles.row(botId))
+      return !profile.paused && profile.connectors.includes(row.id)
+    }
+    if (!allowed()) { recordEvent(); return }
     const { permission, permissionRevision } = this.permissions.read(row.id)
     const checkAccess = () => {
       if (signal.aborted || live.identity !== identity || !this.db.get(
         'SELECT 1 FROM channels c JOIN bots b ON b.id=c.botId WHERE c.id=? AND c.enabled=1 AND b.id=? AND b.archived=0', row.id, botId))
         throw new ChannelError('频道连接或绑定的 Bot 已更改。')
-      if (!this.workspace.botProfiles.allows(botId,row.id,sender) || policy() !== 'allow') throw new ChannelError('发送者授权已撤销。')
+      if (!allowed() || policy() !== 'allow') throw new ChannelError('发送者授权已撤销。')
     }
     if (live.pendingReplies >= 32) {
       recordEvent()
@@ -549,7 +621,7 @@ export class Channels {
     // DM authorizations are scoped to the sender. Registered group members
     // share one native thread for the room. An empty sender marks a room
     // binding and never matches old per-sender histories.
-    const binding = [row.id, identity, room, event.group ? '' : sender, botId]
+    const binding = [row.id, identity, event.conversation || room, event.group ? '' : sender, botId]
     const previous = this.db.get(`SELECT cc.chatId FROM channel_chats cc
       LEFT JOIN chat_organization o ON o.chatId=cc.chatId WHERE channel=? AND identity=? AND room=? AND sender=? AND botId=?
       AND coalesce(o.archived,0)=0 ORDER BY cc.rowid DESC LIMIT 1`, ...binding)
@@ -574,6 +646,7 @@ export class Channels {
       checkPermission: () => this.permissions.binding(row.id, botId, permissionRevision),
       onEnqueued: localId => {
         recordEvent()
+        event.onAccepted?.(chatId)
         this.db.run("INSERT INTO channel_deliveries VALUES(?,?,?,'pending')", localId, chatId, row.id)
       },
     })
