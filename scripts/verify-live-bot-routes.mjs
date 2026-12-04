@@ -1,7 +1,7 @@
 // Live desktop acceptance using the current Codex and Antigravity logins.
-// Pass --group-replies or --legacy-group-replies to exercise the group settings UI.
+// Use --ordinary-mentions for guest turns, --bot-mentions for private mentions and dispatch, or a group-replies flag.
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { access, mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -187,13 +187,132 @@ try {
   }
   assert.notEqual(members[0].dir, members[1].dir)
   const legacyProject = process.argv.includes('--legacy-group-replies')
-  if (legacyProject || process.argv.includes('--group-replies')) {
+  if (process.argv.includes('--bot-mentions')) {
+    await verifyBotMentions()
+  } else if (process.argv.includes('--ordinary-mentions')) {
+    await verifyOrdinaryMentions()
+  } else if (legacyProject || process.argv.includes('--group-replies')) {
     await verifyGroupPolicies(legacyProject)
   } else {
     await verifyHomes()
   }
 } finally {
   try { await app?.close() } finally { await rm(root, {recursive:true, force:true}) }
+}
+
+async function verifyBotMentions() {
+  const [owner, worker] = members
+  const sidebar = page.getByRole('region', { name: 'Bots', exact: true })
+  await sidebar.locator('[data-bot-id="' + owner.id + '"] .sidebar-bot-heading > .rail-row').click()
+  const input = page.getByRole('textbox', { name: '消息内容', exact: true })
+  const send = page.getByRole('button', { name: '发送消息', exact: true })
+  await input.fill('@')
+  const menu = page.getByRole('group', { name: '提及 Bot', exact: true })
+  await expect(menu.getByRole('button', { name: new RegExp(owner.name) })).toBeVisible()
+  await menu.getByRole('button', { name: new RegExp(worker.name) }).click()
+  // Exercise the same unqualified identity question as a private user would.
+  // Telling the model not to call tools would hide accidental delegation.
+  const question = '@' + worker.name + ' 你是谁'
+  await input.fill(question)
+
+  async function sendTurn(label, marker, tokens) {
+    await send.click()
+    const sent = async () => (await invoke('snapshot')).messages.find(message =>
+      message.chatId === owner.home && message.author === 'user' && message.text.includes(marker))
+    await expect.poll(async () => Boolean(await sent())).toBe(true)
+    const message = await sent()
+    assert.deepEqual(message.recipients,[owner.id])
+    const threads = await verifyReplies(label, owner.home, message.id, [owner], () => tokens)
+    if (errors.length) throw new Error(errors.at(-1))
+    return threads.get(owner.id)
+  }
+
+  const thread = await sendTurn('the owner answers a mention of another Bot',question,[])
+  const firstTurn = await invoke('snapshot')
+  assert.equal(firstTurn.botDelegations.length,0)
+  assert.ok(!firstTurn.chats.some(chat => chat.sideBotId===worker.id))
+  assert.ok(firstTurn.messages.some(message => message.chatId===owner.home && message.botId===owner.id &&
+    message.author==='bot' && message.text.trim()))
+  const self = mark('SELF')
+  await input.fill('@' + owner.name + ' Repeat ' + self + ' and your public badge. No tools.')
+  assert.equal(await sendTurn('the owner can mention itself', self, [owner.badge,self]),thread)
+
+  const job = mark('HANDOFF')
+  await input.fill('Please delegate to @' + worker.name + ' an independent task: return its own public badge and ' +
+    job + '. Use BoTeam delegation. After the worker returns, report both values here.')
+  assert.equal(await sendTurn('the owner dispatches the task',job,[]),thread)
+  const assignment = state => state.botDelegations.find(d => d.sourceChatId === owner.home && d.childBotId === worker.id)
+  await expect.poll(async () => Boolean(assignment(await invoke('snapshot'))),{timeout:15000}).toBe(true)
+  const relation = assignment(await invoke('snapshot'))
+  const work = (await invoke('snapshot')).tasks.find(t => t.id === relation.childTaskId)
+  await verifyReplies('the named Bot works in its own task chat',relation.childChatId,work.messageId,[worker],()=>[worker.badge,job])
+  await expect.poll(async () => Boolean(assignment(await invoke('snapshot')).resumeTaskId),{timeout:15000}).toBe(true)
+  const snapshot = await invoke('snapshot')
+  const receipt = snapshot.tasks.find(t => t.id === assignment(snapshot).resumeTaskId)
+  const finished = await verifyReplies('the owner reports the result in the original chat',owner.home,receipt.messageId,[owner],()=>[worker.badge,job])
+  assert.equal(finished.get(owner.id),thread)
+  assert.equal(snapshot.chats.find(c => c.id === relation.childChatId).sideBotId,worker.id)
+  assert.ok(snapshot.tasks.filter(t => t.chatId === owner.home).every(t => t.botId === owner.id))
+  if (errors.length) throw new Error(errors.at(-1))
+  const openAssignment = () => page.locator('#delegation-assignment-' + relation.childTaskId)
+  const parentTurn = () => page.locator('#turn-task-' + relation.parentTaskId)
+  await parentTurn().getByRole('button',{name:worker.name,exact:true}).click()
+  await expect(openAssignment()).toBeFocused()
+  await openAssignment().getByRole('button',{name:'回到来源'}).click()
+  await expect(parentTurn()).toBeFocused()
+  await app.close()
+  app = null
+  await launch()
+  await page.locator('[data-bot-id="' + worker.id + '"] .sidebar-bot-heading > button.rail-row').click()
+  const panel = page.getByRole('complementary',{name:worker.name + ' 的 Bot 面板'})
+  await panel.getByRole('tab',{name:'聊天',exact:true}).click()
+  await panel.getByRole('button',{name:/独立工作对话/}).click()
+  await expect(openAssignment()).toBeFocused()
+  await expect(openAssignment()).toContainText(owner.name)
+  await openAssignment().getByRole('button',{name:'回到来源'}).click()
+  await expect(parentTurn()).toBeFocused()
+  assert.equal((await invoke('snapshot')).botDelegations.length,1)
+  console.log('PASS source, worker chat list, assignment and return navigation across desktop restart')
+}
+
+async function verifyOrdinaryMentions() {
+  const project = join(root,'mention-project')
+  await mkdir(project)
+  const projectId = await invoke('createProject',{name:'Mention project',folders:[project]})
+  const agent = {id:'agent:codex',provider:'codex',accountId:members[0].accountId,dir:project}
+  const guest = members[1]
+  const ticket = mark('PROJECT')
+  const draft = {id:randomUUID(),kind:'agent',provider:agent.provider,accountId:agent.accountId,projectId,members:[]}
+  const first = await invoke('sendDraft',{draft,text:'Remember this project ticket: '+ticket+'. Repeat only the ticket. No tools.'})
+  const replies = async (label, id, actor, tokens) => {
+    const threads = await verifyReplies(label,first.chatId,id,[actor],() => tokens)
+    if (errors.length) throw new Error(errors.at(-1))
+    return threads.get(actor.id)
+  }
+  const original = await replies('ordinary project agent',first.messageId,agent,[ticket])
+  const invitation = await invoke('send',{chatId:first.chatId,recipients:[guest.id],
+    text:'@'+guest.name+' Reply with the project ticket from the conversation and your own public badge. No tools.'})
+  await replies('invited Bot with project context',invitation,guest,[ticket,guest.badge])
+  await app.close()
+  app = null
+  await launch()
+  const followup = await invoke('send',{chatId:first.chatId,text:'Repeat the public badge that our guest just gave us. No tools.'})
+  assert.equal(await replies('original agent after restart reads the guest reply',followup,agent,[guest.badge]),original)
+  const assignments = members.map(bot => '@'+bot.name+' reply with only '+bot.turn+'.')
+  const both = await invoke('send',{chatId:first.chatId,recipients:members.map(bot => bot.id),
+    text:assignments.join(' ')+' Each Bot answers only its own assignment. No tools.'})
+  await verifyReplies('two invited Bots answer their respective assignments',first.chatId,both,members,bot => [bot.turn])
+  if (errors.length) throw new Error(errors.at(-1))
+  const state = await invoke('snapshot')
+  const chat = state.chats.find(c => c.id === first.chatId)
+  assert.equal(chat.kind,'agent')
+  assert.equal(chat.projectId,projectId)
+  assert.deepEqual(chat.members,[])
+  assert.deepEqual(state.tasks.filter(t => t.chatId === chat.id).map(t => t.botId),[agent.id,guest.id,agent.id,...members.map(bot => bot.id)])
+  for (const task of state.tasks.filter(t => t.messageId === both)) {
+    const reply = state.messages.find(m => m.taskId === task.id)
+    assert.ok(!reply.text.includes(members.find(bot => bot.id !== task.botId).turn),'a guest answered another Bot’s assignment')
+  }
 }
 
 async function verifyHomes() {

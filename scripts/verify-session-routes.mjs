@@ -20,23 +20,79 @@ try {
     const win = new BrowserWindow({ show:false, width:1300, height:860, webPreferences:{
       preload:${JSON.stringify(file('../desktop/preload.cjs'))}, backgroundThrottling:false
     } })
-    const adapter = { permissionModes:['default','ask','full'], options:async()=>({models:[]}),
+    const parentDispatched = Promise.withResolvers(), startReport = Promise.withResolvers(), finishReport = Promise.withResolvers()
+    const handoffBrief = '\\n' + Array.from({length:9},(_,i)=>'第 '+(i+1)+' 项：确认负责人和交付条件。').join('\\n')
+    const handoffReport = '\\n' + Array.from({length:9},(_,i)=>'第 '+(i+1)+' 项已核验。').join('\\n')
+    const adapter = { permissionModes:['default','ask','full','read-only'], options:async()=>({models:[]}),
       inspectNative:async()=> 'signed-in',
+      followupSuggestion:async ({account,bot}) => '请列出下一步（'+bot.name+' / '+account.provider+'）',
       run:async task=>{
         task.emit({type:'identity',key:task.account.identity,value:'Local test CLI'})
         task.emit({type:'session',value:task.chatId+'/'+task.bot.id})
+        const dispatch = task.prompt.match(/Menu acceptance (task|handoff|review|question)$/)
+        if (dispatch && task.reviewDelegation?.crossChat) {
+          const mode = dispatch[1]
+          const tool = task.reviewDelegation
+          const selected = mode === 'task' ? tool.members : [tool.members.find(member => member.name==='Robin')]
+          const items = selected.map(member => ({botId:member.id,mode,task:'Check sample '+mode+' for '+member.name+(mode==='handoff' ? ' — '+'很长的派工标题'.repeat(18)+handoffBrief : '')}))
+          if (items.length>1) await tool.requestBatch(items,'menu-batch')
+          else await tool.request(items[0],'menu-single')
+          if (mode==='handoff') {
+            task.emit({type:'tool',kind:'tool',value:'Assigned to Robin'})
+            await parentDispatched.promise
+          }
+          task.emit({type:'text',value:'Dispatched '+mode})
+          return
+        }
+        const results = [...task.prompt.matchAll(/Receipt (task|handoff|review|question) from ([A-Za-z]+)/g)]
+        if (task.prompt.includes('派工已结束。') && results.length) {
+          task.emit({type:'text',value:'Delivered: '+results.map(match => match[0]).join(', ')})
+          return
+        }
+        const work = task.prompt.match(/Check sample (task|handoff|review|question) for ([A-Za-z]+)/)
+        if (work) {
+          if (work[1]==='handoff') {
+            await startReport.promise
+            task.emit({type:'text',value:'Receipt handoff'})
+            await finishReport.promise
+            task.emit({type:'text',value:' from '+task.bot.name+handoffReport})
+          } else task.emit({type:'text',value:'Receipt '+work[1]+' from '+task.bot.name})
+          return
+        }
         if (task.prompt.includes('Inspector search sample')) {
           await task.emit({type:'tool',value:'Worker finished',agent:{id:'worker-atlas',name:'Orchid worker',status:'completed'}})
           await task.emit({type:'agentTranscript',agent:{id:'worker-atlas'},entries:[{id:'reply',role:'assistant',text:'Worker transcript check'}]})
         }
-        task.emit({type:'text',value:'Reply from '+task.bot.name})
+        const recalled = task.prompt.includes('Recall the guest reply') && task.prompt.includes('Reply from Atlas')
+        task.emit({type:'text',value:recalled ? 'I saw Atlas reply' : 'Reply from '+task.bot.name})
       } }
+    let telegram
+    const channelReplies = []
+    const submittedMentions = new Map()
     const ws = new Workspace({root:app.getPath('userData'),adapters:{codex:adapter,claude:adapter},
+      safeStorage:{isEncryptionAvailable:()=>true,encryptString:text=>Buffer.from(text),decryptString:data=>Buffer.from(data).toString()},
+      channelConnectors:{telegram:async ctx=>{
+        telegram = ctx
+        ctx.ready('Fixture Telegram')
+        await new Promise(resolve=>ctx.signal.addEventListener('abort',resolve,{once:true}))
+      }},
       locate:async provider=>({ bin:['codex','claude'].includes(provider) ? '/fixture/'+provider : null, source:app.getPath('userData') }),
       notify:()=>{ if (!win.isDestroyed()) win.webContents.send('workspace:changed') }})
     await ws.handle('setAgentSettings',{defaultAgent:'codex'})
     await ws.handle('createProject',{name:'Route project',folders:[${JSON.stringify(project)}]})
-    ipcMain.handle('workspace:invoke',(_event,method,payload)=>['claimBotImport','setViewedChat'].includes(method) ? null : ws.handle(method,payload || {}))
+    ipcMain.handle('workspace:invoke',async (_event,method,payload)=>{
+      if ((method === 'send' || method === 'sendDraft') && payload?.mentionedBotIds)
+        submittedMentions.set(payload.text,payload.mentionedBotIds)
+      if (method === 'fixtureCompleteParent') { parentDispatched.resolve(); return null }
+      if (method === 'fixtureStartReport') { startReport.resolve(); return null }
+      if (method === 'fixtureFinishHandoff') { finishReport.resolve(); return null }
+      if (method === 'fixtureSubmittedMentions') return submittedMentions.get(payload.text)
+      if (method === 'fixtureChannelReceive') {
+        await telegram.receive({...payload, sender:'peer', mentioned:true, reply:async text=>channelReplies.push(text)})
+        return [...channelReplies]
+      }
+      return ['claimBotImport','setViewedChat'].includes(method) ? null : ws.handle(method,payload || {})
+    })
     await win.loadFile(${JSON.stringify(file('../dist/index.html'))})
     app.on('before-quit',()=>{void ws.close()})
     }).catch(error=>{ console.error(error); app.exit(1) })
@@ -68,6 +124,15 @@ try {
   assert.equal(ordinary.chats[0].provider,'claude')
   assert.deepEqual(ordinary.chats[0].members,[])
   assert.equal(ordinary.chats[0].projectId,ordinary.projects[0].id)
+  const followupBox = page.getByRole('textbox',{name:'消息内容',exact:true})
+  const prediction = (name,provider) => '请列出下一步（'+name+' / '+provider+'）'
+  const ordinaryHint = prediction('Claude Code','claude')
+  await expect(followupBox).toHaveAttribute('placeholder',ordinaryHint)
+  await expect(followupBox).toHaveValue('')
+  await followupBox.press('Tab')
+  await expect(followupBox).toHaveValue(ordinaryHint)
+  assert.equal((await snap()).tasks.length,ordinary.tasks.length)
+  await followupBox.fill('')
   await page.reload()
   await expect(page.getByText('Reply from Claude Code',{exact:true})).toBeVisible()
 
@@ -118,7 +183,7 @@ try {
   await expect(full.getByRole('combobox',{name:'多久算长期无活动'})).toHaveValue('7')
   await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'首页',exact:true}).click()
   await bots.getByRole('button',{name:'Atlas',exact:true}).click()
-  await bots.getByRole('button',{name:'设置',exact:true}).click()
+  await bots.getByRole('button',{name:'Bot 设置',exact:true}).click()
   await expect(botPanel.getByRole('combobox',{name:'多久算长期无活动'})).toHaveValue('7')
   for (const title of ['连接器','聊天','文件','主页']) {
     await botPanel.getByRole('tab',{name:title,exact:true}).click()
@@ -138,7 +203,8 @@ try {
   await botPanel.getByRole('button',{name:'返回文件'}).click()
   await expect(botPanel.getByRole('button',{name:'Inspector notes.md',exact:true})).toBeVisible()
   await tab('连接器')
-  await botPanel.getByRole('button',{name:/Telegram/}).click()
+  await botPanel.getByRole('button',{name:'添加连接器',exact:true}).click()
+  await page.getByRole('dialog',{name:'向 Atlas 添加应用'}).getByRole('button',{name:'打开 Telegram',exact:true}).click()
   await expect(page.getByRole('dialog').getByText('连接到 Atlas',{exact:true})).toBeVisible()
   await page.getByRole('dialog').getByRole('button',{name:'关闭',exact:true}).click()
   await page.getByRole('textbox',{name:'消息内容',exact:true}).fill('Inspector search sample')
@@ -163,7 +229,7 @@ try {
   const robin = (await snap()).bots.find(bot => bot.name === 'Robin')
   const botRow = bot => bots.locator('[data-bot-id="'+bot.id+'"]')
   const openBot = bot => botRow(bot).locator('.sidebar-bot-heading > .rail-row').click()
-  const newSideChat = bot => botRow(bot).getByRole('button',{name:'新建 Bot 聊天',exact:true})
+  const newSideChat = bot => botRow(bot).getByRole('button',{name:'在 '+bot.name+' 中新建聊天',exact:true})
   await openBot(robin)
   await openBot(atlas)
   const chatsBeforeDraft = (await snap()).chats.length
@@ -218,8 +284,298 @@ try {
   const after = await snap()
   assert.equal(after.bots.length,2)
   assert.equal(after.tasks.filter(task=>task.chatId===after.chats.find(c=>c.name==='Editorial').id).length,1)
+
+  const projectToggle = page.getByRole('button',{name:'Route project',exact:true})
+  if (await projectToggle.getAttribute('aria-expanded') === 'false') await projectToggle.click()
+  const ordinaryId = ordinary.chats[0].id
+  await page.locator('[data-chat-id="'+ordinaryId+'"] .thread-row').first().click()
+  const message = page.getByRole('textbox',{name:'消息内容',exact:true})
+  async function pickMention(box, name, {excluded, group = false} = {}) {
+    await box.fill('@')
+    const picker = page.getByRole('group',{name:/^(提及 Bot|选择接收人)$/})
+    await expect(picker).toBeVisible()
+    if (excluded) await expect(picker.getByRole('button',{name:new RegExp(excluded.name)})).toHaveCount(0)
+    for (const bot of [atlas,robin].filter(bot => bot.id !== excluded?.id))
+      await expect(picker.getByRole('button',{name:new RegExp(bot.name)})).toBeVisible()
+    if (!group) await expect(picker.getByRole('button',{name:/全体/})).toHaveCount(0)
+    await picker.getByRole('button',{name:new RegExp(name)}).click()
+    await expect(picker).toHaveCount(0)
+  }
+  await pickMention(message,'Atlas')
+  await message.press('End')
+  await message.pressSequentially(' Please help with this conversation.')
+  await click('发送消息')
+  const log = page.getByRole('log',{name:'消息记录'})
+  await expect(log.getByText('Reply from Atlas',{exact:true})).toBeVisible()
+  await expect(log.locator('.message-author').getByText('Atlas',{exact:true})).toBeVisible()
+  await page.reload()
+  await expect(log.getByText('Reply from Atlas',{exact:true})).toBeVisible()
+  // The owner generates suggestions even when a different Bot wrote the last reply.
+  await expect(message).toHaveAttribute('placeholder',ordinaryHint)
+  await message.fill('我自己正在写的草稿')
+  await expect(message).not.toHaveAttribute('data-followup','true')
+  await message.fill('Recall the guest reply')
+  await click('发送消息')
+  await expect(log.getByText('I saw Atlas reply',{exact:true})).toBeVisible()
+  const mixed = await snap()
+  assert.deepEqual(mixed.tasks.filter(t => t.chatId === ordinaryId).map(t => t.botId),['agent:claude',atlas.id,'agent:claude'])
+  assert.deepEqual(mixed.chats.find(c => c.id === ordinaryId).members,[])
+  assert.equal(mixed.chats.length,after.chats.length)
+
+  await page.locator('.sidebar-project-row').hover()
+  await click('在 Route project 中新建聊天')
+  await pickMention(input,'Robin')
+  await input.press('End')
+  await input.pressSequentially(' Start with the guest.')
+  assert.equal((await snap()).chats.length,mixed.chats.length)
+  await click('发送消息')
+  await expect(log.getByText('Reply from Robin',{exact:true})).toBeVisible()
+  const firstGuest = await snap()
+  const saved = firstGuest.chats.find(c => !mixed.chats.some(previous => previous.id === c.id))
+  assert.equal(saved.kind,'agent')
+  assert.equal(saved.projectId,ordinary.projects[0].id)
+  assert.deepEqual(saved.members,[])
+  assert.deepEqual(firstGuest.tasks.filter(t => t.chatId === saved.id).map(t => t.botId),[robin.id])
+
+  await pickMention(message,'Atlas')
+  await message.press('End')
+  await message.pressSequentially(' draft, @')
+  await page.getByRole('group',{name:'提及 Bot'}).getByRole('button',{name:/Robin/}).click()
+  await message.pressSequentially(' review')
+  await expect(message).toHaveValue(/^@Atlas\s+draft, @Robin\s+review$/)
+  await click('发送消息')
+  await expect(log.getByText('Reply from Robin',{exact:true})).toHaveCount(2)
+  await expect(log.getByText('Reply from Atlas',{exact:true})).toBeVisible()
+  const shared = (await snap()).messages.find(m => m.chatId === saved.id && m.text.includes('draft, @Robin') && m.author === 'user')
+  assert.deepEqual(shared.recipients,[atlas.id,robin.id])
+
+  async function sendPicked(box, target, marker, options, recipient = target) {
+    await pickMention(box,target.name,options)
+    await box.press('End')
+    await box.pressSequentially(' ' + marker)
+    await click('发送消息')
+    const turn = snapshot => snapshot.messages.find(m => m.author === 'user' && m.text.includes(marker))
+    await expect.poll(async () => {
+      const snapshot = await snap(), sent = turn(snapshot)
+      return sent && snapshot.tasks.filter(task => task.messageId === sent.id).map(task => [task.botId, task.status])
+    }).toEqual([[recipient.id,'done']])
+    const snapshot = await snap(), sent = turn(snapshot)
+    assert.deepEqual(sent.recipients,[recipient.id])
+    if (!options?.group) {
+      assert.ok(sent.text.startsWith('@'+target.name))
+      assert.deepEqual(await invoke('fixtureSubmittedMentions',{text:sent.text}),[target.id])
+    }
+    const task = snapshot.tasks.find(task => task.messageId === sent.id)
+    assert.ok(snapshot.messages.some(reply => reply.taskId === task.id && reply.botId === recipient.id && reply.text === 'Reply from '+recipient.name))
+    return snapshot.chats.find(chat => chat.id === sent.chatId)
+  }
+  const invoke = (method,payload) => page.evaluate(([method,payload]) => window.boteam.invoke(method,payload), [method,payload])
+  await openBot(atlas)
+  await expect(page.locator('main .window-title')).toHaveText('Atlas')
+  const homeTurn = await sendPicked(message,robin,'home reference check',undefined,atlas)
+  assert.equal(homeTurn.id,home)
+  assert.deepEqual(homeTurn.members,[atlas.id])
+  await sendPicked(message,atlas,'self reference check')
+  await newSideChat(atlas).click()
+  const newSide = await sendPicked(input,robin,'draft reference check',undefined,atlas)
+  assert.equal(newSide.sideBotId,atlas.id)
+  assert.deepEqual(newSide.members,[atlas.id])
+  await page.reload()
+  const nextSide = await sendPicked(message,robin,'existing side reference check',undefined,atlas)
+  assert.equal(nextSide.id,newSide.id)
+  await message.fill('Return to the side chat owner')
+  await click('发送消息')
+  await expect(log.getByText('Reply from Atlas',{exact:true})).toHaveCount(3)
+  assert.deepEqual((await snap()).tasks.filter(task => task.chatId === newSide.id).map(task => task.botId),
+    [atlas.id,atlas.id,atlas.id])
+  const privateHint = prediction('Atlas','codex')
+  await expect(message).toHaveAttribute('placeholder',privateHint)
+  await click('发送消息')
+  await expect.poll(async () => {
+    const state = await snap(), sent = state.messages.find(m => m.chatId === newSide.id && m.author === 'user' && m.text === privateHint)
+    return state.tasks.filter(t => t.messageId === sent?.id && t.status === 'done').map(t => t.botId)
+  }).toEqual([atlas.id])
+
+  const wrenId = await invoke('createBot',{name:'Wren',accountId:atlas.accountId})
+  const wren = (await snap()).bots.find(bot => bot.id === wrenId)
+  const groupId = after.chats.find(chat => chat.name === 'Editorial').id
+  await bots.locator('[data-chat-id="'+groupId+'"] .thread-row').click()
+  const groupTurn = await sendPicked(message,wren,'guest outside group',{group:true})
+  assert.equal(groupTurn.id,groupId)
+  assert.deepEqual(groupTurn.members.sort(),[atlas.id,robin.id].sort())
+  await sendPicked(message,robin,'member inside group',{group:true})
+  await expect(message).toHaveAttribute('placeholder',privateHint)
+  await message.press('Enter')
+  await expect.poll(async () => {
+    const state = await snap(), sent = state.messages.find(m => m.chatId === groupId && m.text === privateHint)
+    return state.tasks.filter(t => t.messageId === sent?.id && t.status === 'done').map(t => t.botId)
+  }).toEqual([atlas.id])
+  await expect(message).toHaveAttribute('data-followup','true')
+  await message.press('Escape')
+  await expect(message).not.toHaveAttribute('data-followup','true')
+  await message.fill('@全体成员 All group members only')
+  await click('发送消息')
+  await expect.poll(async () => {
+    const state = await snap()
+    const sent = state.messages.find(m => m.chatId === groupId && m.text.endsWith('All group members only'))
+    return state.tasks.filter(t => t.messageId === sent?.id && t.status === 'done').map(t => t.botId).sort()
+  }).toEqual([atlas.id,robin.id].sort())
+  await invoke('botSetGroupReply',{id:groupId,replyMode:{kind:'mentions'}})
+  await message.fill('Nobody was mentioned here')
+  await click('发送消息')
+  await expect(log.getByText('Nobody was mentioned here',{exact:true})).toBeVisible()
+  const quiet = await snap()
+  const quietMessage = quiet.messages.find(m => m.chatId === groupId && m.text === 'Nobody was mentioned here')
+  assert.deepEqual(quiet.tasks.filter(t => t.messageId === quietMessage.id),[])
+  await expect(message).not.toHaveAttribute('data-followup','true')
+  await sendPicked(message,robin,'question for the group guest',{group:true})
+  // A same-named guest must not capture or invalidate the default member's mention.
+  await invoke('editBot',{id:wren.id,name:atlas.name})
+  await expect(message).toHaveAttribute('placeholder','@Atlas '+privateHint)
+  await message.press('ArrowRight')
+  await expect(message).toHaveValue('@Atlas '+privateHint)
+  await click('发送消息')
+  await expect.poll(async () => {
+    const state = await snap(), sent = state.messages.find(m => m.chatId === groupId && m.text === '@Atlas '+privateHint)
+    return state.tasks.filter(t => t.messageId === sent?.id && t.status === 'done').map(t => t.botId)
+  }).toEqual([atlas.id])
+  await invoke('editBot',{id:wren.id,name:wren.name})
+
+  await invoke('channelSave',{id:'telegram',botId:atlas.id,fields:{token:'fixture:offline'}})
+  await invoke('botConfigure',{id:atlas.id,connectors:['telegram'],access:{mode:'allowlist',members:[{channel:'telegram',sender:'peer'}]}})
+  const channel = (await snap()).channels.find(c => c.id === 'telegram')
+  await invoke('channelSetAccess',{id:'telegram',access:{...channel.access,dmPolicy:'allowlist',allowFrom:['peer'],
+    groups:[{room:'group',allowFrom:['peer'],requireMention:true}]}})
+  await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'频道',exact:true}).click()
+  for (const [index,group] of [false,true].entries()) {
+    const room = group ? 'group' : 'peer'
+    const title = group ? 'Offline room' : 'Offline peer'
+    const responses = await invoke('fixtureChannelReceive',{
+      id:'inbound-'+room,room,group,name:'Offline peer',roomName:'Offline room',text:'@Wren inbound'
+    })
+    assert.deepEqual(responses, Array(index+1).fill('Reply from Atlas'))
+    await page.getByRole('navigation',{name:'平台会话'}).getByRole('button',{name:title,exact:true}).click()
+    const chat = await sendPicked(message,wren,'desktop channel guest '+room,{excluded:atlas,group})
+    assert.deepEqual(chat.members,[atlas.id])
+    assert.equal(chat.kind,group ? 'group' : 'direct')
+  }
+
+  // A menu choice edits the current draft. Only sending it can create work.
+  await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'首页',exact:true}).click()
+  async function dispatchFromMenu(box, mode, targets, sourceId, sourceActor, automatic = false) {
+    const marker = 'Menu acceptance '+mode
+    const before = await snap()
+    await box.fill('Source note about @Atlas. '+marker)
+    await click('添加文件或内容')
+    await page.getByRole('menuitem',{name:'派给 Bot',exact:true}).click()
+    const form = page.getByRole('dialog',{name:'派给 Bot'})
+    await expect(form.getByLabel('协作方式')).toBeFocused()
+    await form.getByLabel('协作方式').selectOption(mode)
+    if (automatic) await form.getByLabel('接单人').selectOption('auto')
+    else for (const bot of targets) await form.getByRole('button',{name:new RegExp(bot.name)}).click()
+    await form.getByRole('button',{name:'插入指令'}).press('Enter')
+    await expect(box).toBeFocused()
+    const command = await box.inputValue()
+    assert.ok(command.endsWith('Source note about @Atlas. '+marker))
+    assert.equal((await snap()).botDelegations.length,before.botDelegations.length)
+    await click('发送消息')
+    const expected = targets.map(bot => 'Receipt '+mode+' from '+bot.name)
+    if (mode === 'handoff') {
+      const receipt = log.locator('.delegation-outgoing li').filter({hasText:'Check sample handoff'})
+      await expect(receipt).toHaveAttribute('data-status','queued')
+      const elapsed = log.locator('.codex-turn').filter({hasText:'Check sample handoff'}).locator('.delegation-turn-header > button[aria-expanded]')
+      await expect(elapsed).toHaveAttribute('aria-expanded','true')
+      await elapsed.click()
+      await expect(elapsed).toHaveAttribute('aria-expanded','false')
+      const toggle = receipt.locator('.delegation-disclosure')
+      await expect(toggle).toHaveAttribute('aria-expanded','false')
+      await receipt.evaluate(el => { el.style.maxWidth = '260px' })
+      const nameFits = await receipt.locator('.delegation-target').evaluate(el => el.clientWidth >= el.scrollWidth)
+      const titleClips = await receipt.locator('.delegation-subject').evaluate(el => el.clientWidth < el.scrollWidth)
+      assert.ok(nameFits && titleClips, 'A narrow receipt must preserve the recipient and truncate the subject')
+      await toggle.press('Enter')
+      await expect(receipt.locator('.delegation-preview')).toContainText('第 9 项')
+      await invoke('fixtureCompleteParent')
+      await expect(receipt.locator('.delegation-working-ring')).toBeVisible()
+      await invoke('fixtureStartReport')
+      const runningChild = (await snap()).botDelegations.find(row=>row.mode==='handoff').childTaskId
+      await expect.poll(async ()=>(await snap()).messages.find(m=>m.taskId===runningChild)?.text).toBe('Receipt handoff')
+      await expect(receipt.locator('.delegation-preview')).toContainText('派工说明')
+      await expect(receipt.locator('.delegation-preview')).not.toContainText('Receipt handoff')
+      const worker = page.locator('[data-bot-id="'+targets[0].id+'"] .sidebar-bot-heading')
+      await expect(worker.getByText('正在回复',{exact:true})).toBeVisible()
+      assert.equal(await worker.locator('.bot-mascot').evaluate(el => el.getBoundingClientRect().width),22)
+      assert.ok(await worker.locator('.rail-row').evaluate(el => el.getBoundingClientRect().height <= 32))
+      await receipt.evaluate(el => { el.style.maxWidth = '' })
+      await invoke('fixtureFinishHandoff')
+      await expect(receipt).toHaveAttribute('data-status','done')
+      await expect(worker.getByText('正在回复',{exact:true})).toHaveCount(0)
+    }
+    await expect(log.getByText('Delivered: '+expected.join(', '),{exact:true})).toBeVisible()
+    const state = await snap()
+    const request = state.messages.find(m => m.author==='user' && m.text===command)
+    assert.deepEqual(request.recipients,[sourceActor])
+    if (sourceId) assert.equal(request.chatId,sourceId)
+    else assert.ok(!before.chats.some(chat => chat.id===request.chatId))
+    const [parent] = state.tasks.filter(task => task.messageId===request.id)
+    const rows = state.botDelegations.filter(row => row.parentTaskId===parent.id)
+    assert.deepEqual(rows.map(row => row.childBotId).sort(),targets.map(bot => bot.id).sort())
+    assert.ok(rows.every(row => row.mode===mode && row.sourceChatId===request.chatId && row.childStatus==='done'))
+    const summaries = [...new Set(rows.map(row => row.resumeTaskId))]
+    assert.equal(summaries.length,1)
+    const summary = state.tasks.find(task => task.id===summaries[0])
+    assert.deepEqual([summary.chatId,summary.botId,summary.status],[request.chatId,sourceActor,'done'])
+    const parentCard = page.locator('#turn-task-'+parent.id)
+    for (const [index,bot] of targets.entries()) {
+      const row = rows.find(row => row.childBotId===bot.id)
+      assert.equal(state.chats.find(chat => chat.id===row.childChatId).sideBotId,bot.id)
+      const result = state.messages.find(m => m.taskId===row.childTaskId && m.botId===bot.id)
+      assert.equal(result.text.split('\n')[0],expected[index])
+      const assignment = page.locator('#delegation-assignment-'+row.childTaskId)
+      const receipt = parentCard.locator('.delegation-outgoing li').filter({hasText:'Check sample '+mode+' for '+bot.name})
+      const disclosure = receipt.locator('.delegation-disclosure')
+      if (mode === 'handoff') {
+        await expect(disclosure).toHaveAttribute('aria-expanded','true')
+      } else {
+        await expect(disclosure).toHaveAttribute('aria-expanded','false')
+        await disclosure.press('Enter')
+      }
+      await expect(receipt.locator('.delegation-preview')).toContainText(expected[index])
+      if (mode === 'handoff') {
+        await receipt.getByRole('button',{name:'展开',exact:true}).click()
+        await expect(receipt.locator('.delegation-preview-clip')).toHaveAttribute('data-clipped','false')
+        await receipt.getByRole('button',{name:'收起',exact:true}).click()
+      } else await expect(receipt.locator('.delegation-preview-toggle')).toHaveCount(0)
+      await receipt.locator('.delegation-target').click()
+      await expect(assignment).toBeFocused()
+      if (mode === 'handoff') {
+        await assignment.getByRole('button',{name:'展开',exact:true}).click()
+        await expect(assignment.locator('.delegation-preview-clip')).toHaveAttribute('data-clipped','false')
+        await assignment.locator('.delegation-assignment-toggle').press('Enter')
+        await expect(assignment.locator('.delegation-preview')).toHaveCount(0)
+      }
+      await openBot(bot)
+      const panel = page.getByRole('complementary',{name:bot.name+' 的 Bot 面板'})
+      await panel.getByRole('tab',{name:'聊天',exact:true}).click()
+      await panel.getByRole('button',{name:/独立工作对话/}).filter({hasText:'Check sample '+mode+' for '+bot.name}).click()
+      await expect(assignment).toBeFocused()
+      await assignment.getByRole('button',{name:'回到来源'}).click()
+      await expect(parentCard).toBeFocused()
+    }
+    return request.chatId
+  }
+  await page.locator('.sidebar-project-row').hover()
+  await click('在 Route project 中新建聊天')
+  await click('选择会话智能体')
+  await page.getByRole('menuitemradio',{name:'Codex',exact:true}).click()
+  const dispatchChat = await dispatchFromMenu(input,'task',[atlas,robin],null,'agent:codex')
+  await dispatchFromMenu(message,'review',[robin],dispatchChat,'agent:codex')
+  await openBot(atlas)
+  await dispatchFromMenu(message,'handoff',[robin],home,atlas.id)
+  await newSideChat(atlas).click()
+  await dispatchFromMenu(input,'question',[robin],null,atlas.id,true)
   assert.deepEqual(errors,[])
-  console.log('Passed ordinary project sessions, Bot context menu, two-way settings edits, all four Bot tabs, per-Bot drafts and first-message creation, workspace navigation, and Bot-only group delivery.')
+  console.log('Passed session routing, Bot panels and drafts, named mentions, channel delivery, and four dispatch modes. Verified editable and directly sendable follow-ups in ordinary, private and group chats.')
 } finally {
   if (app) await app.close()
   await rm(root,{recursive:true,force:true})
