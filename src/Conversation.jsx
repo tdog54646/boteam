@@ -1315,6 +1315,11 @@ export function Conversation({
     () => new Map(group ? log.filter((m) => m.publishSeq > 0).map((m) => [m.id, m]) : []),
     [log, group],
   );
+  const latestVisible = group
+    ? log.reduce((latest, m) => m.publishSeq > (latest?.publishSeq ?? 0) ? m : latest, null)
+    : log.at(-1);
+  const followupAnchor = latestVisible?.author === "bot" &&
+    (latestVisible.peerAnswer || jobs.some(job => job.id === latestVisible.taskId && job.status === "done")) ? latestVisible.id : null;
   const bottom = useRef(null);
   const scroll = useRef(null);
   const follow = useRef(true);
@@ -1635,6 +1640,7 @@ export function Conversation({
           firstProject={firstProject}
           quoteControl={quoteControl}
           publicMessages={publicMessages}
+          followupAnchor={followupAnchor}
           sourceControl={sourceControl}
           onDraftFiles={onDraftFiles}
         />

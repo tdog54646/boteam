@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { Database } from './database.mjs'
 import { profileStats } from './profile-stats.mjs'
 import { beginChatTitle, applyNativeTitle, suggestChatTitle } from './chat-titles.mjs'
+import { ChatFollowupSuggestions } from './chat-followup-suggestions.mjs'
 import { WorkspacePanel } from './workspace-panel.mjs'
 import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
@@ -133,6 +134,7 @@ export class Workspace {
     this.panel = new WorkspacePanel(this)
     this.accounts = new Accounts(this, options)
     this.composer = new ComposerSettings(this)
+    this.followupSuggestions = new ChatFollowupSuggestions(this)
     this.attachments = new AttachmentStore(this.root, this.db)
     this.lifetime = new AbortController()
     this.subscriptions = new AccountSubscriptions(this)
@@ -198,6 +200,7 @@ export class Workspace {
     return { ...state, permissionModes, channels: this.channels.snapshot(), schedules: this.schedules.snapshot(), nativeThreads: this.db.all('SELECT chatId,botId,threadId,cwd FROM threads') }
   }
   invalidateCatalogs(accountId) {
+    this.followupSuggestions.forgetAccount(accountId)
     this.modelCatalogs.delete(accountId)
     this.actionCatalogs.delete(accountId)
     this.db.run('DELETE FROM quota_usage WHERE accountId=?', accountId)
@@ -683,6 +686,8 @@ export class Workspace {
         await this.revealProjectDirectory?.(directory)
         return directory
       }
+      case 'chatFollowupSuggestion':
+        return this.accountOperation(this.followupSuggestions.request(p))
       case 'setViewedChat': {
         if (!context.window) return
         context.viewedChatId = typeof p.chatId === 'string' && p.chatId.length <= 120 ? p.chatId : null
@@ -1071,6 +1076,7 @@ export class Workspace {
       options?.before?.()
       return this.prepareMessage(submission,options)
     }))
+    for (const {submission} of entries) this.followupSuggestions.forget(submission.chatId)
     for (const {tasks,delivery,orderedChatId} of prepared) {
       // All invitees of this turn can reply concurrently. The next turn reads their finished replies.
       const after = orderedChatId ? Promise.all([...this.lanes].filter(([key]) =>

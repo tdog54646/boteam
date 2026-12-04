@@ -421,6 +421,9 @@
   color: color-mix(in srgb, var(--subtle) 56%, var(--surface));
   opacity: 1;
 }
+.composer textarea[data-followup]::placeholder {
+  color: var(--subtle);
+}
 .composer-tools,
 .composer-trailing {
   display: flex;

@@ -38,6 +38,7 @@ import { GoalDialog } from "./GoalDialog";
 import { ComposerTools } from "./ComposerTools";
 import { useComposerActions } from "./useComposerActions";
 import { SlackMirrorControl } from "./BotManagedSlack";
+import { useChatFollowup } from "./useChatFollowup";
 import { permissionCapability } from "../desktop/permission-modes.mjs";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { SketchDialog } from "./SketchDialog";
@@ -64,6 +65,7 @@ export function Composer({
   sourceControl,
   onDraftFiles,
   publicMessages,
+  followupAnchor,
   firstProject,
 }) {
   const tr = useLanguage();
@@ -125,6 +127,7 @@ export function Composer({
   const sendLock = useRef(false);
   const suppressDraftSave = useRef(false);
   const pendingSlashSend = useRef(null);
+  const pendingSuggestionSend = useRef(null);
   useImperativeHandle(sourceControl, () => ({ pickFiles }));
   const canPick = filesReady && !busy && !workingFiles && members.length > 0;
   useEffect(() => {
@@ -292,8 +295,22 @@ export function Composer({
     );
   const hasCommand =
     recipients.length > 0 && recipients.every((id) => extensions[id]?.length);
-  const stopping =
-    activeTasks.length > 0 && !text.trim() && !files.length && !hasCommand;
+  const stopping = activeTasks.length > 0 && !text.trim() && !files.length && !hasCommand;
+  const followupActor = isGroup && chat?.replyMode?.kind === "bot"
+    ? members.find(bot => bot.id === chat.replyMode.botId)
+    : isGroup ? groupMembers.find(bot => accounts.some(a => a.id === bot.accountId && a.status === "ready"))
+    : members[0];
+  const followupAccount = accounts.find(account => account.id === followupActor?.accountId);
+  const followupSettings = state.composerSettings?.find(s => s.chatId === chat?.id && s.botId === followupActor?.id);
+  const followupKey = JSON.stringify([followupActor?.id, followupActor?.name, followupAccount?.id, followupAccount?.bindingRevision,
+    followupSettings?.model ?? followupActor?.model ?? followupAccount?.model,
+    followupSettings?.effort ?? followupActor?.effort, chat?.replyMode?.kind]);
+  const { suggestion, recipientBotId, dismiss } = useChatFollowup(invoke, chat?.id, followupAnchor, followupKey,
+    !text && !activeTasks.length && filesReady && !files.length && !replyToMessageId &&
+    !state.botDelegations?.some(work => work.sourceChatId === chat?.id && !work.stopped && !work.resumeTaskId) &&
+    !selected.length && !Object.keys(extensions).length && !open && !popup && !slashDialog &&
+    !dispatchDialog && !workingFiles && !busy && !dragging && snippet === null && !sketch &&
+    Boolean(followupActor && !followupActor.paused && followupAccount?.status === "ready"));
   const canSend = Boolean(
     (text.trim() || files.length || hasCommand) &&
       (recipients.length || (chat?.replyMode && members.length) || slash.match) &&
@@ -628,6 +645,27 @@ export function Composer({
     }
     sendMessage();
   }
+  function acceptSuggestion(sendNow) {
+    if (!suggestion || sendLock.current) return;
+    if (recipientBotId) {
+      const target = groupMembers.find(bot => bot.id === recipientBotId);
+      if (!target || !suggestion.startsWith("@" + target.name + " ")) return;
+      setBotMentions([{ start: 0, id: target.id, name: target.name }]);
+    }
+    if (sendNow) pendingSuggestionSend.current = { text: suggestion, anchor: followupAnchor, actorKey: followupKey };
+    dismiss();
+    setText(suggestion);
+    ref.current?.focus();
+  }
+  // Submit through the ordinary composer once mentions, routing and validation
+  // have been derived from the accepted text. An ambiguous mention stays editable.
+  useLayoutEffect(() => {
+    const pending = pendingSuggestionSend.current;
+    if (!pending) return;
+    pendingSuggestionSend.current = null;
+    if (pending.text === text && pending.anchor === followupAnchor && pending.actorKey === followupKey &&
+        !activeTasks.length && canSend) send();
+  });
   useEffect(() => {
     const pending = pendingSlashSend.current;
     if (!pending) return;
@@ -1027,13 +1065,15 @@ export function Composer({
             ref={ref}
             value={text}
             rows={1}
-            placeholder={
+            placeholder={suggestion || (
               !members.length
                 ? tr("此对话的 Bot 已归档", "The bot in this chat is archived")
                 : isGroup
                   ? tr("输入消息，使用 @ 选择接收人…", "Write a message, use @ to choose recipients…")
                   : tr(`和 ${members[0].name} 一起工作`, `Work with ${members[0].name}`)
-            }
+            )}
+            data-followup={suggestion ? "true" : undefined}
+            title={suggestion ? tr("Enter 发送建议，Tab 或 → 编辑，Esc 忽略", "Enter to send this suggestion, Tab or → to edit, Esc to dismiss") : undefined}
             disabled={!members.length}
             readOnly={busy}
             autoFocus
@@ -1053,6 +1093,13 @@ export function Composer({
             onChange={change}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (suggestion && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
+                  ["Enter", "Tab", "ArrowRight", "Escape"].includes(e.key)) {
+                e.preventDefault();
+                if (e.key === "Escape") dismiss();
+                else acceptSuggestion(e.key === "Enter");
+                return;
+              }
               if (slashOpen && !e.shiftKey) {
                 const choices = slashTarget ? slash.rows : members;
                 if (e.key === "Escape") {
@@ -1189,8 +1236,8 @@ export function Composer({
               className="send-btn"
               aria-label={stopping ? tr("停止当前对话任务", "Stop current task") : tr("发送消息", "Send message")}
               title={stopping ? tr("停止当前对话任务", "Stop current task") : tr("发送消息", "Send message")}
-              disabled={stopping ? busy : !canSend}
-              onClick={stopping ? stop : send}
+              disabled={stopping ? busy : !canSend && !suggestion}
+              onClick={stopping ? stop : suggestion ? () => acceptSuggestion(true) : send}
             >
               {busy ? (
                 <Spinner size={15} />
