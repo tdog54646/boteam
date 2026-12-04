@@ -42,6 +42,9 @@ export function saveAgentSettings(db, patch) {
         case 'enabled':
           if (!agent || typeof value !== 'boolean') throw invalid()
           break
+        case 'autoContinueUsageLimits':
+          if (agent || typeof value!=='boolean') throw invalid()
+          break
         case 'autoFallback':
           if (agent || !['native','full'].includes(value)) throw invalid()
           break

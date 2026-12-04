@@ -329,7 +329,7 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
       row.cwd = known.cwd
     }
     if (name === 'schedules') row.enabled = 0
-    if (name === 'tasks' && ['queued','running','approval'].includes(row.status)) {
+    if (name === 'tasks' && ['queued','running','approval','quota','waiting_parent'].includes(row.status)) {
       row.status = 'interrupted'; row.approval = null
     }
     if (name === 'attachments' && !safeIdentifier(row.name)) throw corrupt()

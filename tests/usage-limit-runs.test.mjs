@@ -1,0 +1,136 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {mkdtemp,rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {Workspace} from '../desktop/workspace.mjs'
+import {agyUsageStop,codexUsageStop, ClaudeUsageStop} from '../desktop/adapters/usage-limit-stop.mjs'
+import {nativeError} from '../desktop/adapters/codex-rpc.mjs'
+
+test('subscription cut requires a failed root turn, distinguish overload and all spent windows',()=>{
+  const now = Date.now(), hour=3_600_000
+  const spent = [1,2].map(h=>({remainingPercent:0,resetsAt:now+h*hour}))
+  assert.equal(codexUsageStop('usageLimitExceeded','',spent,now).resetsAt,now+2*hour)
+  assert.equal(nativeError('429','other',spent).code,undefined)
+  assert.equal(nativeError('failed','usageLimitExceeded',spent).code,'USAGE_LIMIT_REACHED')
+  assert.equal(codexUsageStop('usageLimitExceeded','',[...spent,{remainingPercent:0}],now).resetsAt,null)
+  assert.equal(agyUsageStop('⚠ Individual quota reached. Resets in 2h30m0s.',true,now).resetsAt,now+2.5*hour)
+  assert.equal(agyUsageStop('⚠ my app returned RESOURCE_EXHAUSTED',true,now),null)
+  const tracker = new ClaudeUsageStop()
+  tracker.observe({type:'rate_limit_event',rate_limit_info:{status:'allowed_warning',resetsAt:now/1000+1}})
+  assert.equal(tracker.failure({is_error:true,result:'HTTP 429',api_error_status:429}),null)
+  tracker.observe({type:'assistant',parent_tool_use_id:'agent',api_error:'usage_limit_reached'})
+  assert.equal(tracker.failure({is_error:true,result:'HTTP 429',api_error_status:429}),null)
+  tracker.observe({type:'rate_limit_event',rate_limit_info:{status:'rejected',rateLimitType:'five_hour',resetsAt:(now+hour)/1000}})
+  tracker.observe({type:'assistant',api_error:'usage_limit_reached',error:'rate_limit'})
+  assert.equal(tracker.failure({is_error:true,result:'HTTP 429'}).resetsAt,now+hour)
+  tracker.observe({type:'assistant',api_error:'server_busy',error:'rate_limit'})
+  assert.equal(tracker.failure({is_error:true,result:'HTTP 429',api_error_status:429}),null)
+})
+
+test('a quota-stopped dispatch survives restart and finishes once in its original chat and item',async t=>{
+  const root = await mkdtemp(join(tmpdir(),'boteam-quota-'))
+  let botId, thread, item, attempts=0, returns=0, ws
+  const adapter = {
+    async run(scope) {
+      scope.emit({type:'identity',key:scope.account.identity,value:'verified'})
+      const session = scope.threadId || randomUUID()
+      scope.emit({type:'session',value:session})
+      if (scope.prompt.endsWith('dispatch a fixture')) {
+        await scope.reviewDelegation.request({botId,task:'fixture worker'},'call-1')
+      } else if (scope.bot.id===botId) {
+        attempts++
+        if (attempts===1) {
+          thread=session
+          const task = ws.db.get("SELECT * FROM tasks WHERE botId=? AND status='running'",botId)
+          item = ws.botProfiles.items.create({botId,chatId:task.chatId,taskId:task.id,title:'test',status:'working'})
+          scope.emit({type:'text',value:'first part',itemId:'1'})
+          throw codexUsageStop('usageLimitExceeded','',[{remainingPercent:0,resetsAt:Date.now()+3_600_000}])
+        }
+        assert.equal(scope.threadId,thread)
+        assert.equal(scope.prompt,'Continue where you left off.')
+        scope.emit({type:'text',value:'finished',itemId:'1'})
+      } else { returns++; scope.emit({type:'text',value:'received'}) }
+    }
+  }
+  const open = ()=>new Workspace({root,adapters:{codex:adapter},locate:async()=>({bin:process.execPath,source:root})})
+  const drain = async()=>{ while(ws.lanes.size) await Promise.all([...ws.lanes.values()]) }
+  ws=open()
+  t.after(async()=>{await ws.close();await rm(root,{recursive:true,force:true})})
+  const accountId = await ws.handle('agentLaunchAccount',{provider:'codex'})
+  botId=await ws.handle('createBot',{name:'Worker',accountId})
+  const source=await ws.handle('createChat',{kind:'agent',provider:'codex'})
+  await ws.handle('send',{chatId:source,text:'dispatch a fixture'})
+  await drain()
+  const [delivery]=ws.snapshot().botDelegations
+  const id=delivery.childTaskId
+  assert.equal(delivery.childStatus,'quota')
+  assert.equal(delivery.resumeTaskId,null)
+  assert.equal(ws.botProfiles.items.get(botId,item.id).status,'waiting')
+  assert.equal(ws.botProfiles.items.get(botId,item.id).activity.at(-1).actor,'usage_limit')
+  const items = ws.botProfiles.items
+  const manual = items.create({botId,chatId:delivery.childChatId,taskId:id,title:'manual',status:'working'})
+  ws.usageLimits.refresh()
+  assert.equal(items.get(botId,manual.id).status,'waiting')
+  items.update({botId,itemId:manual.id,status:'waiting',waitNote:'等待验收',actor:'user'})
+  const mixed = items.create({botId,chatId:delivery.childChatId,taskId:id,title:'also working',status:'working'})
+  // A missing worker is unknown and may still be working.
+  ws.db.run("INSERT INTO bot_item_links VALUES(?,'dispatch','unreadable-worker')",mixed.id)
+  ws.usageLimits.refresh()
+  assert.equal(items.get(botId,mixed.id).status,'working')
+  await ws.close()
+  ws=open()
+  assert.equal(ws.usageLimits.cut(id).threadId,thread)
+  // Advance the persisted reset to a due instant without waiting an hour.
+  ws.db.run('UPDATE usage_limit_runs SET resetsAt=?,endedAt=? WHERE taskId=?',Date.now()-16_000,Date.now()-20_000,id)
+  await Promise.all([ws.usageLimits.tick(),ws.usageLimits.tick()])
+  await drain()
+  const snap=ws.snapshot()
+  assert.equal(attempts,2)
+  assert.equal(returns,1)
+  assert.deepEqual(snap.botDelegations.map(d=>d.childTaskId),[id])
+  assert.equal(snap.botDelegations[0].childStatus,'done')
+  assert.equal(snap.messages.find(m=>m.taskId===id).text,'first part\n\nfinished')
+  assert.equal(snap.messages.find(m=>m.taskId===snap.botDelegations[0].resumeTaskId).chatId,source)
+  assert.equal(ws.botProfiles.items.get(botId,item.id).status,'working')
+  assert.equal(ws.botProfiles.items.get(botId,manual.id).waitNote,'等待验收')
+})
+
+test('a limit after the sender committed a dispatch keeps the child pending and sends only once after manual resume',async t=>{
+  const root = await mkdtemp(join(tmpdir(),'boteam-limited-sender-'))
+  let botId, sends=0, workerRuns=0
+  const adapter={async run(scope){
+    scope.emit({type:'identity',value:'verified',key:scope.account.identity})
+    scope.emit({type:'session',value:scope.threadId || randomUUID()})
+    if (scope.bot.id===botId) { workerRuns++;scope.emit({type:'text',value:'worker answer'}); return }
+    if (sends++===0) {
+      await scope.reviewDelegation.request({botId,task:'only once'},'first')
+      throw codexUsageStop('usageLimitExceeded','',[{remainingPercent:0,resetsAt:Date.now()+3600_000}])
+    }
+    scope.emit({type:'text',value:'ok'})
+  }}
+  const open=()=>new Workspace({root,adapters:{codex:adapter},locate:async()=>({bin:process.execPath,source:root})})
+  let ws=open()
+  t.after(async()=>{await ws.close();await rm(root,{recursive:true,force:true})})
+  const acct=await ws.handle('agentLaunchAccount',{provider:'codex'})
+  botId=await ws.handle('createBot',{name:'Target',accountId:acct})
+  const chatId=await ws.handle('createChat',{kind:'agent',provider:'codex'})
+  await ws.handle('send',{chatId,text:'send work'})
+  const drain=async()=>{while(ws.lanes.size) await Promise.all([...ws.lanes.values()])}
+  await drain()
+  const [d]=ws.snapshot().botDelegations
+  assert.equal(d.childStatus,'waiting_parent')
+  assert.equal(workerRuns,0)
+  await ws.handle('cancelUsageLimitContinue',{taskId:d.parentTaskId})
+  await ws.close()
+  ws=open()
+  assert.equal(ws.usageLimits.enabled(ws.usageLimits.cut(d.parentTaskId)),false)
+  await ws.handle('continueUsageLimit',{taskId:d.parentTaskId})
+  await drain()
+  const [result]=ws.snapshot().botDelegations
+  assert.ok(result.resumeTaskId)
+  assert.equal(result.childTaskId,d.childTaskId)
+  assert.equal(workerRuns,1)
+  assert.equal(sends,3)
+})

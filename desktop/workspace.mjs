@@ -40,6 +40,7 @@ import { protectedNativePaths } from './codex-permissions.mjs'
 import { commandName } from './adapters/native-slash.mjs'
 import { closeWorkspaceAcpSessions } from './adapters/acp-session-pool.mjs'
 import { GroupReviews } from './group-reviews.mjs'
+import { UsageLimitRuns } from './usage-limit-runs.mjs'
 import { BotDelegations } from './bot-delegations.mjs'
 import { deliverItemCommentReply, sendItemComment } from './bot-item-turns.mjs'
 import { botDispatchIntent } from '../shared/bot-dispatch-intent.mjs'
@@ -159,8 +160,10 @@ export class Workspace {
     this.composioEvents = new BotComposioEvents(this)
     this.reviews = new GroupReviews(this)
     this.botDelegations = new BotDelegations(this)
+    this.usageLimits = new UsageLimitRuns(this)
     this.reviews.recover()
     this.botDelegations.recover()
+    this.usageLimits.refresh()
     this.channels.startConfigured()
   }
   agentPermission(provider, settings = readAgentSettings(this.db)) {
@@ -172,6 +175,7 @@ export class Workspace {
     const state = this.db.snapshot()
     this.botServices.cards.attach(state.tasks)
     this.botServices.slack.attach(state.chats)
+    this.usageLimits.snapshot(state.tasks)
     this.botProfiles.snapshot(state)
     const sharedSetup=new Map(this.db.all('SELECT botId,draft FROM bot_shared_automation').map(row=>[row.botId,JSON.parse(row.draft)]))
     for (const bot of state.bots) if (sharedSetup.has(bot.id)) bot.sharedAutomation=sharedSetup.get(bot.id)
@@ -718,6 +722,7 @@ export class Workspace {
         })))
       case 'setAgentSettings': {
         const settings = saveAgentSettings(this.db, p)
+        if ('autoContinueUsageLimits' in p) this.usageLimits.refresh()
         this.notify()
         return settings
       }
@@ -907,6 +912,10 @@ export class Workspace {
         return this.decide(p)
       case 'answerQuestions':
         return this.answerQuestions(p)
+      case 'cancelUsageLimitContinue':
+        return this.usageLimits.cancelAuto(p.taskId,p.endedAt)
+      case 'continueUsageLimit':
+        return this.usageLimits.resume(p.taskId,false,p.endedAt)
       case 'cancel':
         return this.cancel(p.taskId)
       default:
@@ -1335,7 +1344,7 @@ export class Workspace {
     this.lanes.set(key,next)
     this.taskRuns.set(task.id,next)
     const cleanup = () => {
-      this.taskRuns.delete(task.id)
+      if (this.taskRuns.get(task.id)===next) this.taskRuns.delete(task.id)
       if (this.lanes.get(key)===next) this.lanes.delete(key)
     }
     next.then(cleanup,cleanup)
@@ -1343,20 +1352,31 @@ export class Workspace {
   }
   async execute(task) {
     let { id, chatId, titleDescription, bot, account, prompt, replyId, messageId, groupCutoff, guest, sharedDirect, channelInvitation, dispatchIntent,
-    publishReview, permission, planMode, extensionIds, goalObjective, slashCommand, attachments, origin } = task
-    if (this.closed || this.db.get('SELECT status FROM tasks WHERE id=?', id)?.status !== 'queued')
+    publishReview, permission, planMode, extensionIds, goalObjective, slashCommand, attachments, origin, quotaResume } = task
+    if (this.closed || (quotaResume ? !this.usageLimits.claim(id,quotaResume) :
+      this.db.get('SELECT status FROM tasks WHERE id=?', id)?.status !== 'queued'))
       return
+    const parent = this.botDelegations.relation(id) || this.reviews.relation(id)
+    if (parent && parent.parentTaskId!==id && parent.parentStatus==='quota') {
+      this.db.run("UPDATE tasks SET status='waiting_parent' WHERE id=?",id)
+      return
+    }
+    if (!quotaResume) this.usageLimits.supersede(chatId,bot.id,id)
     const controller = new AbortController()
     const state = { controller, chatId, botId:bot.id, accountId: account.id, approval: null, verified: false }
     this.running.set(id, state)
     const started = performance.now()
-    this.db.run("UPDATE tasks SET status='running' WHERE id=?", id)
+    this.db.run("UPDATE tasks SET status='running',error='',completedAt=NULL WHERE id=?", id)
     this.notify()
     let groupDirectory, releaseNativeTurn, serviceRelay
     let rawText = '',
       flushTimer,
       sawToolSinceLastSegment = false
-    const segments = []
+    const previous = quotaResume && this.db.get('SELECT text,segments FROM messages WHERE id=?',replyId)
+    const segments = previous?.segments ? JSON.parse(previous.segments) :
+      previous?.text ? [{id:'prior',text:previous.text}] : []
+    if (previous) { rawText=previous.text; sawToolSinceLastSegment=true }
+    const segmentsFromPrior = segments.length
     const joinSegments = () => {
       if (!segments.length) return ''
       if (segments.length === 1) return segments[0].text
@@ -1431,7 +1451,7 @@ export class Workspace {
         this.db.run('DELETE FROM threads WHERE chatId=? AND botId=?',chatId,bot.id)
         boundThread = null
       }
-      const thread = !separateSession && boundThread
+      const thread = separateSession && quotaResume ? {threadId:quotaResume.threadId,cwd:quotaResume.cwd,accountId:account.id} : !separateSession && boundThread
       if (!isolatedReview && boundThread && boundThread.accountId !== account.id) throw new Error('原生会话与绑定账号不符。')
       let cwd, baseCommit, quoteIds, delegationReports
       if (relation) {
@@ -1478,6 +1498,10 @@ export class Workspace {
       }
       origin?.checkAccess()
       origin?.checkPermission()
+      if (quotaResume && (thread?.threadId!==quotaResume.threadId || cwd!==quotaResume.cwd))
+        throw new Error('原生会话或工作目录已变更，无法续跑原任务。')
+      state.cwd=cwd
+      state.threadId=thread?.threadId
       let nativeThreadId = thread?.threadId ?? null
       const seed = !goalObjective && !slashCommand && !publishReview && groupCutoff == null &&
         this.db.get(`SELECT seedMessageId FROM ${forkContextTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)?.seedMessageId
@@ -1490,7 +1514,7 @@ export class Workspace {
       const sharesDirectHistory = (bot.ordinary || guest || sharedDirect) && groupCutoff == null && !goalObjective && !slashCommand
       let turnSkills = []
       let ownServers = []
-      const recoverSession = !botContinuation && sharesDirectHistory && thread ? newId => {
+      const recoverSession = !quotaResume && !botContinuation && sharesDirectHistory && thread ? newId => {
         controller.signal.throwIfAborted()
         const through = priorReply()
         if (!through && this.db.get('SELECT 1 FROM chat_forks WHERE chatId=?',chatId))
@@ -1526,7 +1550,7 @@ export class Workspace {
       const reviewDelegation = !guest && !relation && !botDelegation && !origin && !slashCommand && !goalObjective && !linkedId
         ? groupCutoff != null ? this.reviews.tool(delegationScope) : this.botDelegations.tool(delegationScope,dispatchIntent?.targetIds,dispatchIntent?.mode)
         : undefined
-      if (dispatchIntent && (!reviewDelegation || (!dispatchIntent.chooseTargets &&
+      if (dispatchIntent && !(quotaResume && dispatch) && (!reviewDelegation || (!dispatchIntent.chooseTargets &&
           dispatchIntent.targetIds.some(target => !reviewDelegation.members.some(member => member.id===target)))))
         throw new Error('本次派工无法开始。请确认发起智能体支持派工，接单 Bot 已启用并支持所选操作。')
       if (botDelegation) {
@@ -1606,20 +1630,20 @@ export class Workspace {
         legacyBotCwd: account.provider === 'claude' && thread && !bot.ordinary &&
           thread.cwd === legacyBotFolder(this.root,bot.id) ? thread.cwd : undefined,
         threadId: thread?.threadId || null,
-        prompt,
+        prompt:quotaResume ? 'Continue where you left off.' : prompt,
         slashCommand,
         publicReview: publishReview,
         permission,
         planMode,
         extensionIds,
-        goalObjective,
+        goalObjective:quotaResume ? undefined : goalObjective,
         attachments,
         titleRequest: titleDescription ? () => !this.closed && !controller.signal.aborted &&
           this.db.get('SELECT 1 FROM chat_title_requests WHERE chatId=? AND messageId=? AND botId=?',
             chatId, messageId, bot.id) && titleDescription : undefined,
         ...this.protections(account, permission),
         recoverSession,
-        adoptFork: account.provider === 'codex' && isSystemAccount(account) && thread && !relation && !botContinuation && !goalObjective && !slashCommand && !publishReview
+        adoptFork: !quotaResume && account.provider === 'codex' && isSystemAccount(account) && thread && !relation && !botContinuation && !goalObjective && !slashCommand && !publishReview
           ? (parentId, childId) => {
             controller.signal.throwIfAborted()
             if (!state.verified || parentId !== thread.threadId || typeof childId !== 'string' ||
@@ -1651,6 +1675,8 @@ export class Workspace {
             if (!state.verified) throw new Error('原生工具尚未核验运行身份，已停止执行。')
             switch (event.type) {
               case 'session':
+                if (quotaResume && quotaResume.threadId!==val) throw new Error('原生工具没有恢复原会话。')
+                state.threadId=val
                 if (!separateSession) this.associateThread(chatId, bot.id, account.id, val, cwd)
                 nativeThreadId = val
                 break
@@ -1667,12 +1693,13 @@ export class Workspace {
                 if (chunk && !rawText) this.db.updateTurnStats(id, { ttftMs: Math.round(performance.now() - started) })
                 const itemId = typeof event.itemId === 'string' && event.itemId ? event.itemId : null
                 if (itemId) {
-                  let target = segments.at(-1)?.id === itemId ? segments.at(-1) : null
+                  const segmentId = quotaResume ? 'continue-'+quotaResume.chain+'-'+segmentsFromPrior+'-'+itemId : itemId
+                  let target = segments.at(-1)?.id === segmentId ? segments.at(-1) : null
                   if (!target) {
-                    const existing = segments.find((s) => s.id === itemId)
+                    const existing = segments.find((s) => s.id === segmentId)
                     if (existing && !sawToolSinceLastSegment) target = existing
                     else {
-                      target = { id: itemId, text: '', ...(event.phase && { phase: event.phase }) }
+                      target = { id: segmentId, text: '', ...(event.phase && { phase: event.phase }) }
                       segments.push(target)
                     }
                   } else if (event.phase && !target.phase) {
@@ -1741,16 +1768,12 @@ export class Workspace {
       }
     } catch (e) {
       if (!this.closed && !controller.signal.aborted) {
+        if (e.code==='USAGE_LIMIT_REACHED' && this.usageLimits.stop(task,state,e)) return
         const authExpired = isAuthExpiredError(e) ? 1 : 0
         const message = authExpired && isSystemAccount(account) ? nativeLoginMessage(account.provider) :
           redact(e.message || '原生工具执行失败。').slice(0, 1200)
-        this.db.run(
-          "UPDATE tasks SET status='failed',approval=NULL,error=?,authExpired=?,completedAt=? WHERE id=?",
-          message,
-          authExpired,
-          stamp(),
-          id,
-        )
+        this.db.run("UPDATE tasks SET status='failed',approval=NULL,error=?,authExpired=?,completedAt=? WHERE id=?",
+          message, authExpired, stamp(), id)
         notifyTask(this, id, 'failed')
       }
     } finally {
@@ -1763,8 +1786,13 @@ export class Workspace {
       this.reviews.takeCheckout(id)?.()
       this.running.delete(id)
       if (!this.closed) {
+        if (quotaResume && this.db.get("SELECT 1 FROM tasks WHERE id=? AND status='done'",id)) {
+          this.reviews.recover(id)
+          this.botDelegations.recover(id)
+        }
         this.reviews.advance(id)
         this.botDelegations.advance(id)
+        this.usageLimits.refresh()
         this.notify()
       }
     }
@@ -1975,11 +2003,11 @@ export class Workspace {
   interruptTask(id) {
     const state = this.running.get(id)
     const result = this.db.run(
-      `UPDATE tasks SET status='interrupted',approval=NULL,error='任务已停止。',completedAt=? WHERE id=? AND status IN ${active}`,
-      stamp(),
-      id,
+      `UPDATE tasks SET status='interrupted',approval=NULL,error='任务已停止。',completedAt=? WHERE id=? AND (status IN ${active} OR status IN ('waiting_parent','quota'))`,
+      stamp(), id,
     )
     if (!result.changes) return false
+    this.usageLimits.refresh()
     state?.controller.abort()
     if (state?.approval) {
       state.approval.resolve(false)
@@ -2005,7 +2033,7 @@ export class Workspace {
       approval?.resolve(false)
     }
     this.accounts.cancelAllLogins()
-    const pending = [...this.peerGroups.close(), this.peers.close(), this.composioEvents.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
+    const pending = [...this.peerGroups.close(), this.peers.close(), this.composioEvents.close(), ...this.usageLimits.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
     if (idleSessions) pending.push(idleSessions)
     if (pending.length) this.closing = Promise.allSettled(pending).then(() => this.db.db.close())
     else {

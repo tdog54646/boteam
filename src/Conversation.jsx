@@ -1,4 +1,5 @@
 import { isMetaTaskEvent, turnTailSegment } from "../shared/turn-final-answer.mjs";
+import { usageLimitWords } from "./usageLimitWords";
 import { useLanguage } from "./preferences";
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1154,6 +1155,13 @@ function AssistantTurnBody({
       )}
 
       {/* Errors, re-auth, & interactive approval / NativeQuestions */}
+      {task?.status === "quota" && task.usageLimit && <div className="usage-limit-notice" role="status">
+        <span>{usageLimitWords(task.usageLimit,tr)}</span>
+        <button className="text-btn" type="button" disabled={busy || task.usageLimit.queued} onClick={() => act("continueUsageLimit",{taskId:task.id,endedAt:task.usageLimit.endedAt})}>
+          {tr("现在继续","Continue now")}</button>
+        {task.usageLimit.automatic && <button className="text-btn" type="button" disabled={busy}
+          onClick={() => act("cancelUsageLimitContinue",{taskId:task.id,endedAt:task.usageLimit.endedAt})}>{tr("取消自动继续","Cancel auto-continue")}</button>}
+      </div>}
       {task?.status === "failed" && task.error && <div className="task-error">{locationFailure
         ? tr(antigravityLocationMessage, "Google rejected this Antigravity request because the region is unsupported (400 FAILED_PRECONDITION). Use the service in a supported region or select another available bot.")
         : task.error}</div>}

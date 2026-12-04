@@ -197,6 +197,9 @@ export function AgentSettings({ state, invoke, refresh, onLaunch }) {
             <PermissionPicker label={t("其他智能体的权限", "Permissions for other agents")} supported={["full","native"]}
               value={sharedFallback(settings)} busy={busy} onChange={autoFallback => save({ autoFallback })}/></div>}
         </div>
+        <label className="agents-card usage-limit-setting"><span>{t("订阅额度重置后自动继续聊天","Automatically continue chats when usage limits reset")}</span>
+          <input type="checkbox" checked={settings.autoContinueUsageLimits !== false} disabled={busy}
+            onChange={e => save({autoContinueUsageLimits:e.target.checked})}/></label>
       </section>
       <section>
         <header className="agents-list-heading"><h2 ref={installedHeading} tabIndex={-1}>{t("已安装", "Installed")}</h2>

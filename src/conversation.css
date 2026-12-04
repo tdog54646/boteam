@@ -1861,6 +1861,10 @@
 
 
 
+.usage-limit-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 0; color: var(--text-secondary, #777); font-size: .92em; }
+.usage-limit-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; margin-top: 8px; }
+.rail-limit-action { max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-secondary, #777); }
+
 .peer-group-status {
   align-self: flex-start;
   margin: 8px 0 0;
