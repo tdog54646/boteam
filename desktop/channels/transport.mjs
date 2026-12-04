@@ -7,7 +7,7 @@ export class PairingExpired extends ChannelError {}
 export class PairingRestart extends ChannelError {}
 export const quiet = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this } }
 
-export async function jsonRequest(url, { signal, body, headers, method, beforeSend, timeout = 20_000, retry429 = false } = {}) {
+export async function jsonRequest(url, { signal, body, headers, method, beforeSend, timeout = 20_000, retry429 = false, reviver } = {}) {
   for (let attempt = 0; ; attempt++) {
     beforeSend?.()
     const deadline = AbortSignal.timeout(timeout)
@@ -19,7 +19,8 @@ export async function jsonRequest(url, { signal, body, headers, method, beforeSe
     })
     if (!response.ok && response.status !== 429) throw new ChannelError('HTTP ' + response.status)
     if (response.status === 204) return null
-    const data = response.status === 429 ? await response.json().catch(() => ({})) : await response.json()
+    const data = response.status === 429 ? await response.json().catch(() => ({}))
+      : reviver ? JSON.parse(await response.text(), reviver) : await response.json()
     const limited = response.status === 429 || (retry429 && data.error_code === 429)
     if (!limited) return data
     // Only an explicit rejection can be retried safely. Timeout and network

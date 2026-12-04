@@ -6,7 +6,12 @@ const base = 'https://ilinkai.weixin.qq.com'
 const version = '3.0.1/boteam-0.1'
 const appHeaders = { 'iLink-App-Id': 'bot', 'iLink-App-ClientVersion': String(0x030001) }
 
-function weixin(ctx, host, method, body, token) {
+function preserveMessageId(key, value, context) {
+  // iLink encodes its uint64 message IDs as unquoted JSON numbers.
+  return key === 'message_id' && typeof value === 'number' ? context.source : value
+}
+
+function weixin(ctx, host, method, body, token, timeout = 48_000) {
   const headers = { ...appHeaders }
   if (body !== undefined) {
     headers.AuthorizationType = 'ilink_bot_token'
@@ -14,10 +19,12 @@ function weixin(ctx, host, method, body, token) {
   }
   if (token) headers.Authorization = 'Bearer ' + token
   return jsonRequest(new URL('/ilink/bot/' + method, verifiedUrl(host, 'weixin.qq.com')), {
-    signal: ctx.signal, timeout: 48_000, body, headers,
+    signal: ctx.signal, timeout, body, headers,
+    reviver: method === 'getupdates' ? preserveMessageId : undefined,
   }).then(data => {
     if (Number(data.ret) === -14 || Number(data.errcode) === -14) {
-      ctx.clearKeys()
+      if (method === 'sendmessage') throw new ChannelError('微信拒绝了这次回复，请让发送者再发一条消息。')
+      if (method === 'getupdates') ctx.clearKeys()
       throw new PairingExpired('微信会话已过期，请用新二维码重新配对。')
     }
     if (data.ret || data.errcode) throw new ChannelError('WeChat ' + (Number(data.errcode || data.ret) || 'API error'))
@@ -50,29 +57,42 @@ async function bind(ctx) {
 }
 
 export async function wechat(ctx) {
-  const saved = ctx.load('account')
+  const saved = await ctx.load('account')
+  if (ctx.signal.aborted) return
   if (!saved && ctx.canStartPairing === false) throw new PairingExpired('请打开频道配置，重新扫码登录微信。')
   const account = saved ? JSON.parse(saved) : await bind(ctx)
   if (!saved) ctx.ready(account.id)
-  const call = (method, body) => weixin(ctx, account.host, method, {
+  const call = (method, body, timeout) => weixin(ctx, account.host, method, {
     ...body, base_info: { channel_version: version, bot_agent: 'BoTeam/0.1' },
-  }, account.token)
-  let cursor = ctx.load('cursor') || ''
+  }, account.token, timeout)
+  let cursor = await ctx.load('cursor') || ''
+  let pollTimeout = 48_000, verified = !saved
   while (!ctx.signal.aborted) {
-    const updates = await call('getupdates', { get_updates_buf: cursor })
+    let updates
+    try { updates = await call('getupdates', { get_updates_buf: cursor }, pollTimeout) }
+    catch (error) {
+      if (ctx.signal.aborted) return
+      // An idle long poll can expire normally while a Bot is composing its reply.
+      if (verified && error?.name === 'TimeoutError') continue
+      throw error
+    }
+    if (ctx.signal.aborted) return
+    verified = true
+    const suggested = updates.longpolling_timeout_ms
+    if (Number.isSafeInteger(suggested) && suggested > 0) pollTimeout = Math.min(suggested + 5_000, 300_000)
     ctx.ready(account.id)
     for (const m of updates.msgs || []) {
-      if (m.message_type !== 1 || !m.context_token || !m.from_user_id) continue
+      if (m.message_type !== 1 || !m.from_user_id || (m.group_id && !m.context_token)) continue
       const text = m.item_list?.filter(item => item.type === 1).map(item => item.text_item?.text).join('\n')
       ctx.receive({ id: String(m.client_id || [m.message_id, m.seq, m.create_time_ms].join('/')),
         sender: m.from_user_id, room: m.group_id || m.from_user_id, group: !!m.group_id, mentioned: false, text,
         reply: content => call('sendmessage', { msg: { from_user_id: '', to_user_id: m.from_user_id,
-          client_id: randomUUID(), message_type: 2, message_state: 2, context_token: m.context_token,
+          client_id: randomUUID(), message_type: 2, message_state: 2, context_token: m.context_token || undefined,
           item_list: [{ type: 1, text_item: { text: content } }] } }) })
     }
     if (updates.get_updates_buf && cursor !== updates.get_updates_buf) {
       cursor = updates.get_updates_buf
-      ctx.store('cursor', cursor)
+      await ctx.store('cursor', cursor)
     }
   }
 }
