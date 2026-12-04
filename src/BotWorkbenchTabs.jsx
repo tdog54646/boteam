@@ -1,3 +1,4 @@
+import { BotImportedAutomations } from './BotSharedAutomations';
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Activity, ArrowLeft, CalendarClock, ChevronRight,
@@ -49,8 +50,8 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
   const account = snapshot.accounts.find(account => account.id === bot.accountId);
   const tasks = snapshot.tasks.filter(task => task.botId === bot.id).reverse();
   const messages = new Map(snapshot.messages.map(message => [message.id,message]));
-  const jobs = (snapshot.schedules || []).filter(job => job.botId === bot.id && job.enabled && job.nextRunAt)
-    .sort((a,b) => a.nextRunAt - b.nextRunAt);
+  const jobs = (snapshot.schedules || []).filter(job => job.botId === bot.id)
+    .sort((a,b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
   return <div className="bwt-scroll" hidden={hidden}>
     <div className="bwt-identity">
       <BotAvatar bot={bot} size={44}/>
@@ -83,8 +84,9 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
               onClick={() => act(method, {id:bot.id})}/>
           </div>)}
       {jobs.map(job => <ActionRow key={job.id} icon={CalendarClock} title={job.name}
-        detail={formatTime(job.nextRunAt,t)} onClick={() => onOpenSchedule(job.id)}/>)}
+        detail={job.enabled ? formatTime(job.nextRunAt,t) : t("已停用","Inactive")} onClick={() => onOpenSchedule(job.id)}/>)}
     </Section>
+    <BotImportedAutomations bot={bot} snapshot={snapshot} invoke={invoke} onSchedule={onOpenSchedule}/>
     <BotSuggestions {...{bot,hidden,reveal,invoke,onOpenChat,onOpenItemResource}}/>
     <Notice>{bot.maintenanceError}</Notice>
   </div>;

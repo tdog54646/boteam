@@ -1,7 +1,10 @@
+import { ShareAutomationChoices } from './BotSharedAutomations';
 import React, { useCallback, useEffect, useState } from "react";
 import { Copy, Download, RefreshCw } from "lucide-react";
 import { usePreferences } from "./preferences";
 import { Button, errorText, Notice, providerName } from "./ui";
+
+import { BotCloudSharing } from "./BotCloudSharing";
 
 const documents = [["soul", "SOUL.md"], ["memory", "MEMORY.md"]];
 
@@ -18,6 +21,7 @@ export function BotSharing({ bot, provider, invoke }) {
   const [source, setSource] = useState(null);
   const [includeSoul, setIncludeSoul] = useState(true);
   const [includeMemory, setIncludeMemory] = useState(false);
+  const [automationSelection,setAutomationSelection]=useState({});
   const [revision, setRevision] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
@@ -37,7 +41,7 @@ export function BotSharing({ bot, provider, invoke }) {
     setError("");
     setStatus("");
     try {
-      const saved = await invoke(method, {id:bot.id, revision:source.revision, includeSoul, includeMemory, language});
+      const saved = await invoke(method, {id:bot.id, revision:source.revision, includeSoul, includeMemory, automationSelection, language});
       if (saved) setStatus(method === "botShareCopy" ? t("已复制分享链接", "Share link copied") : t("已保存分享文件", "Share file saved"));
     } catch (err) { setError(errorText(err)); }
     finally { setExporting(false); }
@@ -55,6 +59,7 @@ export function BotSharing({ bot, provider, invoke }) {
           onChange={e => { (key === "soul" ? setIncludeSoul : setIncludeMemory)(e.target.checked); setStatus(""); }}/>
       </label>)}
     </div>
+    <ShareAutomationChoices botId={bot.id} invoke={invoke} selection={automationSelection} update={setAutomationSelection} disabled={exporting} revision={revision}/>
     {source && <TemplatePreview t={t} files={{...(includeSoul && {soul:source.soul}), ...(includeMemory && {memory:source.memory})}}/>}
     <Notice>{error}</Notice>
     <div className="bot-share-actions">
@@ -62,6 +67,7 @@ export function BotSharing({ bot, provider, invoke }) {
       <Button icon={Copy} disabled={!source || exporting} onClick={() => share("botShareCopy")}>{t("复制分享链接", "Copy share link")}</Button>
       <Button icon={Download} disabled={!source || exporting} onClick={() => share("botShareExport")}>{t("导出分享文件", "Export file")}</Button>
     </div>
+    <BotCloudSharing key={bot.id} invoke={invoke} botId={bot.id} pictureRevision={bot.avatarRevision ?? 0} selection={source && {revision:source.revision,includeSoul,includeMemory,automationSelection}}/>
     {status && <p className="bot-settings-note" role="status">{status}</p>}
   </section>;
 }

@@ -1,3 +1,5 @@
+import { initSharedAutomation, stageSharedAutomation, automationChoices, configureSharedSchedule } from './bot-shared-automations.mjs'
+import { installShareSkills,previewShareSkills } from './bot-share-skills.mjs'
 import { avatarOf as initialBotAvatar } from '../shared/bot-avatar.mjs'
 import { BotAvatarGeneration } from './bot-avatar-generation.mjs'
 import { agentActor, composerTable, forkContextTable, goalTable } from './agent-sessions.mjs'
@@ -14,6 +16,7 @@ import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
 import { BotProfiles } from './bot-profiles.mjs'
 import { botItemTool, isReadOnlyItemRun, linkedItemPrompt } from './bot-item-tool.mjs'
+import { botOwnSkills, botOwnSkillsFolder, botSkillPrompt } from './bot-own-skills.mjs'
 import { legacyBotFolder } from './bot-home-storage.mjs'
 import { saveBotFiles } from './bot-files.mjs'
 import { botTemplate } from './bot-sharing.mjs'
@@ -135,6 +138,7 @@ export class Workspace {
     this.subagentReads = new Map()
     this.closed = false
     this.schedules = new Schedules(this)
+    initSharedAutomation(this.db)
     this.channels = new Channels(this, { safeStorage: options.safeStorage, connectors: options.channelConnectors })
     this.avatarGeneration = new BotAvatarGeneration(this)
     this.botProfiles = new BotProfiles(this)
@@ -150,6 +154,8 @@ export class Workspace {
       .map(([name, adapter]) => [name, adapter.permissionModes || ['default']]))
     const state = this.db.snapshot()
     this.botProfiles.snapshot(state)
+    const sharedSetup=new Map(this.db.all('SELECT botId,draft FROM bot_shared_automation').map(row=>[row.botId,JSON.parse(row.draft)]))
+    for (const bot of state.bots) if (sharedSetup.has(bot.id)) bot.sharedAutomation=sharedSetup.get(bot.id)
     state.groupReviews = this.db.all(`SELECT r.chatId,r.parentTaskId,c.taskId AS reviewTaskId,c.detachedSession,r.resumeTaskId,r.stopped,r.mode,
       p.botId AS writerId,t.botId AS reviewerId,t.status AS childStatus FROM group_reviews r
       JOIN group_review_children c ON c.delegationId=r.id
@@ -297,6 +303,8 @@ export class Workspace {
     if (isSystemAccount(binding)) await this.accounts.current(binding)
     const scope = this.nativeContext(p)
     await this.ensureDirectory(scope.cwd, scope.bot)
+    if (!scope.bot.ordinary && (p.catalogBotHome || p.chatId && this.botProfiles.workspaceKind(p.chatId,scope.bot.id) === 'private'))
+      await botOwnSkills(this.botProfiles.home(scope.bot.id))
     if (p.draft && p.settings && (Object.hasOwn(p.settings, 'model') || Object.hasOwn(p.settings, 'effort')) &&
         (scope.bot.model || scope.bot.effort)) {
       validateSelection(await this.botOptions(scope.account.id), scope.bot.model, scope.bot.effort)
@@ -591,7 +599,11 @@ export class Workspace {
         const picture=appearance.mascot ? {avatar:'mascot:'+appearance.mascot,color:appearance.color,outfit:appearance.outfit} : {png:appearance.png}
         this.botProfiles.pictures.set({id,...picture,revision:0,expected:initialBotAvatar({id})},()=>this.botProfiles.home(id))
       }
+      if (template) {
+        stageSharedAutomation(this,id,home,template)
+      }
       if (template) saveBotFiles(home,{revision:this.botProfiles.files(id).revision,soul:'',memory:'',...template.files})
+      if (!prev && template?.skills) installShareSkills(home,template.skills)
     })
     this.notify()
     return id
@@ -614,6 +626,16 @@ export class Workspace {
       case 'botAvatarCancel': return this.avatarGeneration.cancel(p,context.window)
       case 'botItemComment':
         return sendItemComment(this,p)
+      case 'botConfigureSharedSchedule': return configureSharedSchedule(this,p)
+      case 'botShareAutomationChoices': return automationChoices(this,p.id)
+      case 'botShareSkillChoices': return previewShareSkills(this.botProfiles.home(p.id))
+      case 'botOwnSkills':
+        return botOwnSkills(this.botProfiles.home(p.id))
+      case 'botRevealSkills': {
+        const directory = await botOwnSkillsFolder(this.botProfiles.home(p.id))
+        await this.revealProjectDirectory?.(directory)
+        return directory
+      }
       case 'setViewedChat': {
         if (!context.window) return
         context.viewedChatId = typeof p.chatId === 'string' && p.chatId.length <= 120 ? p.chatId : null
@@ -1293,6 +1315,7 @@ export class Workspace {
         WHERE m.chatId=? AND t.status='done' AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
         ORDER BY m.rowid DESC LIMIT 1`,chatId,messageId)?.id
       const withHistory = through => directForkPrompt(this.db,this.attachments.dir,chatId,through,prompt,'此前的聊天记录（从旧到新）')
+      let turnSkills = []
       const recoverSession = bot.ordinary && thread && !goalObjective && !slashCommand ? newId => {
         controller.signal.throwIfAborted()
         const through = priorReply()
@@ -1327,6 +1350,12 @@ export class Workspace {
       if (!bot.ordinary) {
         if (this.botProfiles.isPaused(bot.id)) throw new Error('此 Bot 已暂停。')
         prompt = this.botProfiles.runPrompt(bot,chatId,prompt)
+        const home = this.botProfiles.home(bot.id)
+        if (!slashCommand && !goalObjective) {
+          try { turnSkills = (await botOwnSkills(home)).skills }
+          catch (error) { this.event(id,'无法加载 Bot 的本地技能：' + redact(error.message).slice(0,240)) }
+          prompt = botSkillPrompt(turnSkills,account.provider,prompt)
+        }
       }
       let itemTool
       if (!bot.ordinary && !origin && !slashCommand && !goalObjective &&

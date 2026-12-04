@@ -327,7 +327,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       {provider === "codex" && <NativeCatalog botHome page="mcp" bot={bot} account={account} invoke={invoke}/>}
     </>}
     {section === "skills" && <NativeCatalog botHome page="skills" bot={bot} account={account} invoke={invoke}/>}
-    {section === "sharing" && <BotSharing bot={bot} provider={provider} invoke={invoke}/>}
+    {section === "sharing" && <BotSharing key={bot.id} bot={bot} provider={provider} invoke={invoke}/>}
   </article></div>;
 }
 

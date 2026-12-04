@@ -17,6 +17,7 @@ import { configurePanelBrowser } from './panel-browser.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
 import { chatText, linkedChatId, requireChat } from './chat-transfer.mjs'
 import { botShareLink, prepareBotShare, readBotTemplate, templateFromLink, writeBotTemplate } from './bot-sharing.mjs'
+import { BotCloudSettings } from './bot-cloud-settings.mjs'
 import { chatOpenTargets, openChatDirectory } from './chat-open-targets.mjs'
 import { installAntigravityCli } from './antigravity-install.mjs'
 import { clearHtmlPreviews, registerPreviewScheme, setupPreviewProtocol, stageHtmlPreview } from './preview-protocol.mjs'
@@ -296,6 +297,7 @@ else {
         throw new Error(redact(error.message || '操作失败。').slice(0, 1400))
       }
     }
+    const botCloud = new BotCloudSettings(workspace)
     ipcMain.handle('workspace:invoke', localHandler(async (context, method, payload = {}) => {
       if (method === 'snapshot') return {...workspace.snapshot(), agentUpdates:updates.snapshot(), agentVersions:updates.versionSnapshot()}
       if (method === 'checkAgentVersions') return updates.checkVersions(payload)
@@ -326,6 +328,18 @@ else {
         return shell.openExternal(url)
       }
       if (method === 'stageHtmlPreview') return stageHtmlPreview(payload.html)
+      if (method === 'botCloudReceive') return botCloud.receive(payload.link,payload.serviceOrigin)
+      if (method === 'botCloudConnect') return botCloud.connect(payload)
+      if (method === 'botCloudDisconnect') return botCloud.disconnect()
+      if (method === 'botCloudStatus') return botCloud.client().status(workspace.bot(payload.id).id)
+      if (method === 'botCloudPublish') return botCloud.client().publish(workspace,payload)
+      if (method === 'botCloudStop') return botCloud.client().stop(workspace.bot(payload.id).id,payload.expected)
+      if (method === 'botCloudCopy') {
+        const {share} = await botCloud.client().status(workspace.bot(payload.id).id)
+        if (!share) throw new Error('此分享链接已停止。')
+        clipboard.writeText(share.url)
+        return
+      }
       if (method === 'claimBotImport') {
         const template = context.botImport
         context.botImport = null

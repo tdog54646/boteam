@@ -5,6 +5,7 @@ import { constants } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { botAvatarBytes } from '../shared/bot-avatar.mjs'
+import { automationParts } from './bot-shared-automations.mjs'
 import { restoredBotPicture } from './bot-pictures.mjs'
 import { recoverRecentItemClosures } from './bot-item-journal.mjs'
 import { botHomesRoot, isBotHomeFolderName, legacyBotFolder, registeredBotHome } from './bot-home-storage.mjs'
@@ -21,7 +22,7 @@ const supportedTables = new Set((
   'members messages tasks subagent_entries threads group_delivery composer_settings context_usage token_metrics ' +
   'pending_chat_goals quota_usage attachments attachment_folders fork_attachments fork_member_context ' +
   'chat_title_requests native_fork_attachments schedules schedule_runs channel_chats channel_deliveries channel_events ' +
-  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_item_events bot_item_requests bot_item_links bot_item_journal_pending bot_suggestions bot_memory_tidy_runs bot_side_chats chat_agent_permissions agent_terminal_chats ' +
+  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_item_events bot_item_requests bot_item_links bot_item_journal_pending bot_suggestions bot_shared_automation bot_memory_tidy_runs bot_side_chats chat_agent_permissions agent_terminal_chats ' +
   'agent_sessions agent_composer_settings agent_pending_goals agent_fork_context'
 ).split(' '))
 const allowedSetting = key => ['onboarded', 'scheduleLocalZone'].includes(key) || /^notification\./.test(key)
@@ -310,6 +311,10 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
       // Provider actor IDs are database keys and never used as filesystem components.
       if (key === 'botId' && typeof row[key] === 'string' && /^agent:[a-z0-9-]+$/.test(row[key])) continue
       throw corrupt()
+    }
+    if (name === 'bot_shared_automation') {
+      try { row.draft = JSON.stringify(automationParts(JSON.parse(row.draft))) }
+      catch { throw corrupt() }
     }
     if (name === 'accounts') row.info = localBindings.get(row.provider,row.identity)?.info || safeAccount(row.info, row.provider, row.identity)
     if (name === 'settings' && !allowedSetting(row.key)) throw corrupt()

@@ -1,3 +1,5 @@
+import { AutomationPreview } from './BotSharedAutomations';
+import { SharedServicesPreview } from "./BotSharedServices";
 import { agentsById } from "../desktop/agent-catalog.mjs";
 import { BotAvatarGenerator } from "./BotAvatarGenerator";
 import { MascotPicker } from "./BotIdentitySettings";
@@ -8,6 +10,7 @@ import { availableBots } from "./agentAvailability";
 import { useLanguage } from "./preferences";
 import React, { useRef, useState } from "react";
 import { Download, FolderOpen, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
+import { BotCloudImport } from "./BotCloudSharing";
 import { TemplatePreview } from "./BotSharing";
 import {
   accountLabel,
@@ -135,11 +138,19 @@ export function BotForm({
     <form onSubmit={save} className="bot-form">
       {!initial && <div className="field bot-import">
         <Button icon={Download} disabled={busy || picturePending} onClick={chooseTemplate}>{tr("导入分享文件", "Import shared file")}</Button>
+        <BotCloudImport invoke={invoke} disabled={busy || picturePending} onImport={importTemplate}/>
         {template && <>
           {template.appearance?.png && <img src={"data:image/png;base64,"+template.appearance.png} width="48" height="48" alt={tr("分享的头像","Shared avatar")}/>}
           {template.appearance?.mascot && <BotAvatar bot={{id:"template",avatar:"mascot:"+template.appearance.mascot,avatarColor:template.appearance.color,avatarOutfit:template.appearance.outfit}} size={48}/>}
           <small>{tr("分享的智能体", "Shared agent")} · {providerName(template.provider)}</small>
           <TemplatePreview files={template.files} t={tr}/>
+          <SharedServicesPreview template={template}/>
+          <AutomationPreview parts={template}/>
+          {template.skills?.map(skill=><details key={skill.name} className="bot-template-preview">
+            <summary>{tr("技能","Skill")} · {skill.name}</summary>
+            {skill.files.map(file=><details key={file.path}><summary>{file.path}</summary><pre>{file.text}</pre></details>)}
+          </details>)}
+          {template.omitted?.length > 0 && <small>{tr("此分享另含需要在目标电脑配置的项目：","Additional parts to configure on the destination computer: ")}{template.omitted.join("、")}</small>}
         </>}
       </div>}
       {!initial && <div className="field">

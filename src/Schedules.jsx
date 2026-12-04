@@ -208,7 +208,7 @@ function localDateTime(at) {
   const d = new Date(at);
   return new Date(at - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
-function ScheduleForm({ initial, state, busy, error, onSave, onClose, onAddBot }) {
+export function ScheduleForm({ initial, state, busy, error, onSave, onClose, onAddBot }) {
   const t = useLanguage();
   const [name, setName] = useState(initial?.name || "");
   const [prompt, setPrompt] = useState(initial?.prompt || "");
@@ -241,7 +241,7 @@ function ScheduleForm({ initial, state, busy, error, onSave, onClose, onAddBot }
         placeholder={t("例如，每日项目简报", "e.g. Daily project briefing")}/></Field>
       <Field label={t("任务指令", "Instructions")}><textarea rows={4} required maxLength={200000} value={prompt} onChange={e => setPrompt(e.target.value)}
         placeholder={t("告诉 Bot 需要完成什么工作…", "Describe what the bot should do…")}/></Field>
-      {!bots.length && <div className="schedule-bot-needed"><p>{t("添加已启用且支持聊天的 Bot 来运行此任务。", "Add an enabled chat bot to run this task.")}</p><Button icon={Plus} onClick={onAddBot}>{t("添加 Bot", "Add bot")}</Button></div>}
+      {!bots.length && <div className="schedule-bot-needed"><p>{t("添加已启用且支持聊天的 Bot 来运行此任务。", "Add an enabled chat bot to run this task.")}</p>{onAddBot && <Button icon={Plus} onClick={onAddBot}>{t("添加 Bot", "Add bot")}</Button>}</div>}
       <div className="schedule-fields">
         <Field label={t("执行 Bot", "Bot")}><Select value={botId} onChange={e => setBotId(e.target.value)}>
           {!hasBot && <option value={botId} disabled>{botId ? t("当前 Bot 不可用，请重新选择", "Current bot unavailable. Choose another.") : t("请选择 Bot", "Choose a bot")}</option>}
