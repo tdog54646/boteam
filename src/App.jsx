@@ -17,6 +17,7 @@ import { ChatActionDialog, useChatActions } from "./ChatActions";
 import "./chat-management.css";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { BotWorkbench } from "./BotWorkbench";
+import { BotGroupItemsPanel } from "./BotGroupItemsPanel";
 import { listSubagents } from "./Subagents";
 import { Sidebar, ChatSearch } from "./Sidebar";
 import { ProjectActionDialog, ProjectDialog } from "./ProjectDialog";
@@ -463,7 +464,9 @@ export default function App() {
   const inspectorBot = workPage && panel?.kind === "bot" && (panel.key === panelKey || panel.botId === chatBot?.id)
     ? state.bots.find(bot => bot.id === panel.botId && !bot.archived) : null;
   const workspaceVisible = Boolean(workPage && panel?.key === panelKey && panel.visible);
-  const panelVisible = Boolean(inspectorBot || workspaceVisible);
+  const groupItemsAvailable = chat?.kind === "group" && !chat.archived;
+  const groupPanelVisible = workPage && groupItemsAvailable && (panel?.key !== panelKey || panel.kind === "groupItems");
+  const panelVisible = Boolean(inspectorBot || groupPanelVisible || workspaceVisible);
   const initialProjectId = chat ? chat.projectId : draft?.projectId;
   const project = state.projects.find(p => p.id === initialProjectId);
   const panelCwd = chat ? chat.initialProjectCwd ?? null : draft?.folder || project?.folders[0] || null;
@@ -508,6 +511,14 @@ export default function App() {
   function showPanel(request, key = panelKey) {
     setPanel({ key, visible: true, expanded: false,
       request: request && { ...request, id: ++panelSequence.current } });
+  }
+  function showGroupItems(itemId = null) {
+    setPanel({kind:"groupItems",key:panelKey,itemId});
+  }
+  function showChatPanel() {
+    if (groupItemsAvailable) showGroupItems();
+    else if (chatBot) showBotTab("home");
+    else showPanel();
   }
   function showBotTab(tab, section) {
     const bot = inspectorBot || chatBot;
@@ -638,7 +649,7 @@ export default function App() {
           />
         </>
       )}
-      <main className="main" hidden={panelVisible && panel.expanded}>
+      <main className="main" hidden={workspaceVisible && panel?.expanded}>
         <header className={section === "channels" ? "topbar channel-topbar" : "topbar"}>
           {collapsed && !profilePage && (
             <IconButton
@@ -664,7 +675,7 @@ export default function App() {
             {workPage && <ChatToolbar key={panelKey} chat={chat} draftChat={draft?.legacyHome ? null : draft} members={panelMembers} state={state} agents={agents}
               invoke={draft ? invokeDraft : invoke} draft={chat?.archived ? null : sourceDraft} pickSource={() => sourceControl.current?.pickFiles()} onChatMenu={actions.showMenu} onChatAction={actions.act}
               menuOpen={actions.menu?.variant === "header"}
-              workspaceVisible={panelVisible} toggleWorkspace={() => chatBot ? showBotTab("home") : showPanel()} openWorkspace={showPanel} />}
+              workspaceVisible={panelVisible} toggleWorkspace={showChatPanel} openWorkspace={showPanel} />}
           </div>
         </header>
         {error && (
@@ -728,6 +739,8 @@ export default function App() {
           <AgentTerminal key={chat.id} chatId={chat.id} botId={chat.members[0]} invoke={invoke}/>
         ) : chat ? (
           <Conversation
+            openBotItem={(botId, itemId) => groupItemsAvailable && chat.members.includes(botId)
+              ? showGroupItems(itemId) : setPanel({ kind:"bot", key:panelKey, botId, tab:"home", section:itemId })}
             openBotSettings={id => openBotHome(id, "settings")}
             onError={setError}
             onForkTurn={(messageId, inNewWorktree = false) =>
@@ -784,7 +797,13 @@ export default function App() {
           }}
         />
       )}
+      {groupPanelVisible && <BotGroupItemsPanel key={chat.id} group={chat} snapshot={state} invoke={invoke}
+        selectedId={panel?.key === panelKey ? panel.itemId : null} onSelectItem={showGroupItems}
+        onSettings={() => setDialog({type:"group",id:chat.id})} onOpenChat={select}
+        onOpenItemResource={(chatId,request) => { select(chatId); showPanel(request,chatId); }}
+        onOpenWorkspace={() => showPanel()} onClose={() => setPanel({kind:"closed",key:panelKey})}/>}
       {inspectorBot && <BotWorkbench key={inspectorBot.id} bot={inspectorBot} tab={panel.tab} section={panel.section}
+        onOpenItemResource={(chatId, request) => { select(chatId); showPanel(request, chatId); }}
         settingsProps={botSettingsProps(inspectorBot)} onTab={showBotTab}
         onClose={() => setPanel(null)} onOpenWorkspace={() => showPanel()}
         onOpenHome={openBotHome} onOpenChat={select} onNewChat={() => startDraft({ kind:"direct", members:[inspectorBot.id] })}
@@ -796,7 +815,7 @@ export default function App() {
       {workPage && <WorkspacePanel key={panelScope} draftScope={panelScope} initialProjectCwd={panelCwd}
         chatId={chat?.id || draft?.id} botId={panelMembers[0]?.id} bots={panelMembers} agents={agents}
         visible={workspaceVisible} expanded={workspaceVisible && panel.expanded}
-        onBotHome={chatBot ? () => showBotTab("home") : undefined}
+        onBotHome={chatBot || groupItemsAvailable ? showChatPanel : undefined}
         request={panel?.key === panelKey ? panel.request : null} invoke={invokePanel}
         onClose={() => setPanel(previous => ({ ...previous, visible: false, expanded: false }))}
         onToggleExpanded={() => setPanel(previous => ({ ...previous, expanded: !previous.expanded }))} />}

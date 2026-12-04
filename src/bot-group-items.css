@@ -1,0 +1,10 @@
+.group-items-panel > .bot-workbench-bar > span, .group-items-heading, .group-items-filter label, .group-item-faces { display: flex; align-items: center; gap: 6px; }
+.group-items-panel > .bot-workbench-bar > span { flex: 1; margin-inline-start: 6px; font-size: 12px; }
+.group-items-heading { padding: 4px 7px 8px; }
+.group-items-heading strong { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
+.group-item-faces { padding-inline-end: 4px; gap: 0; }
+.group-item-faces img + img { margin-inline-start: -8px; }
+.group-items-filter { max-height: 17rem; overflow: auto; margin: 0 5px 6px; border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; background: var(--surface); }
+.group-items-filter label { min-height: 25px; font-size: 12px; }
+.group-items-filter fieldset { margin: 6px 0 0; padding: 0; border: none; }
+.group-items-filter legend { color: var(--muted); font-size: 12px; }
