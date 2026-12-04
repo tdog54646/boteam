@@ -786,6 +786,30 @@ async function withTaskSession(scope, work) {
   }
 }
 
+// Goal lookup cannot see archived threads, even though thread/read can still
+// identify their history. Restore only the thread bound to this chat and cwd.
+async function restoreArchivedThread(rpc, { threadId, cwd }, home, originalError) {
+  const { thread } = await rpc.request('thread/read', { threadId, includeTurns:false }).catch(error => {
+    if (error.rpcCode === -32600) throw originalError
+    throw error
+  })
+  if (thread?.id !== threadId || thread.ephemeral !== false || typeof thread.path !== 'string' ||
+      !thread.cwd || await fs.realpath(thread.cwd) !== await fs.realpath(cwd))
+    throw new Error('Codex 未确认原会话的历史或工作目录。')
+
+  const archive = path.join(await fs.realpath(home), 'archived_sessions')
+  const file = await fs.realpath(thread.path)
+  const name = path.basename(file)
+  if (path.dirname(file) !== archive || !name.startsWith('rollout-') || !name.endsWith('-' + threadId + '.jsonl'))
+    throw originalError
+  const restored = await rpc.request('thread/unarchive', { threadId }).catch(error => {
+    if (error.rpcCode === -32601)
+      throw new Error('原 Codex 会话已归档，当前 CLI 不支持自动恢复。请在 Codex 中取消归档后重试。')
+    throw error
+  })
+  if (restored.thread?.id !== threadId) throw new Error('Codex 未确认恢复原会话。')
+}
+
 async function openThread(rpc, hints, scope, { ephemeral = false, fork, delegation } = {}) {
   const { bot, cwd, permission = 'default' } = scope
   const threadId = ephemeral ? null : scope.threadId
@@ -1007,9 +1031,8 @@ export async function run(scope) {
     throw new Error('请在单独的消息中使用扩展或附件。')
   let activeSession, bridge, bridgeThread, bridgeTurn
   try {
-    return await withTaskSession(scope, async (rpc, hints, verified) => {
+    return await withTaskSession(scope, async (rpc, hints, verified, home) => {
       await scope.emit({ type: 'identity', value: verified.email, key: verified.identity })
-      if (threadId) await parkActiveGoal(rpc, threadId)
       if (scope.reviewDelegation && !trackGoal && !scope.slashCommand) {
         bridge = await openReviewBridge({
           ...scope.reviewDelegation,
@@ -1019,7 +1042,15 @@ export async function run(scope) {
             (meta['x-codex-turn-metadata']?.turn_id ?? meta.turnId) === bridgeTurn),
         }, scope.signal)
       }
-      const opened = await openThread(rpc, hints, scope, { delegation: bridge?.config }).catch(async error => {
+      const openCurrent = async () => {
+        if (threadId) await parkActiveGoal(rpc, threadId)
+        return openThread(rpc, hints, scope, { delegation: bridge?.config })
+      }
+      const opened = await openCurrent().catch(async error => {
+        if (!threadId || error.unavailableThreadId !== threadId) throw error
+        await restoreArchivedThread(rpc, scope, home, error)
+        return openCurrent()
+      }).catch(async error => {
         if (!threadId || error.writerThreadId !== threadId || !scope.adoptFork ||
             !isSystemAccount(scope.account) || trackGoal || scope.slashCommand) throw error
         // The CLI rejected the resume before any turn was submitted. Read the

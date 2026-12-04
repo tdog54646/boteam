@@ -314,14 +314,14 @@ const finished = (task_id, output_file) => ({
 async function observeAgents(t, frames, prepare, afterClose = [], { signal, onEvent } = {}) {
   const f = await fixture(t)
   const account = { ...f, ...await detect(f) }
-  if (prepare) await prepare(f.source)
+  const location = await prepare?.(f.source)
   await writeFile(path.join(f.source, 'stream-fixture.json'), JSON.stringify({
     frames: frames.at(-1)?.type === 'result' ? frames
       : [...frames, { type: 'result', subtype: 'success', is_error: false, result: 'Main reply' }],
     afterClose,
   }))
   const events = []
-  await run({ account, cwd: f.source, threadId: session, prompt: 'request', signal, emit(e) {
+  await run({ account, cwd: f.source, ...location, threadId: session, prompt: 'request', signal, emit(e) {
     events.push(e)
     onEvent?.(e)
   } })
@@ -414,6 +414,31 @@ test('Claude reads only the announced managed session transcript and falls back 
     ['tool-real', ['Verified persisted text']], ['tool-link', ['Verified final result']],
   ])
   assert.doesNotMatch(JSON.stringify(events), /wrong native|linked private|raw tool metadata|hidden persisted/)
+})
+
+test('resumed Claude child transcripts follow only the migrated Bot’s verified former working directory', async t => {
+  for (const correctTarget of [true, false]) {
+    const events = await observeAgents(t, [
+      nativeAssistant([agentTool('call-one', 'Review fixture')]), started('agent-one','call-one'), finished('agent-one'),
+    ], async source => {
+      const root = await realpath(source)
+      const cwd = path.join(root,'new-home'), other = path.join(root,'other-home')
+      const legacyBotCwd = path.join(root,'old-home')
+      await mkdir(cwd)
+      await mkdir(other)
+      await symlink(correctTarget ? cwd : other,legacyBotCwd,'dir')
+      const oldProject = legacyBotCwd.replace(/[^a-zA-Z0-9]/g, '-')
+      const directory = path.join(root,'projects',oldProject,session,'subagents')
+      await mkdir(directory,{recursive:true})
+      await writeFile(path.join(directory,'agent-agent-one.jsonl'),JSON.stringify({
+        isSidechain:true, type:'assistant', sessionId:session, agentId:'agent-one', uuid:'persisted-message',
+        message:{ role:'assistant', content:[nativeText('Persisted child result')] },
+      }))
+      return {cwd,legacyBotCwd}
+    })
+    const texts = events.filter(e => e.type === 'agentTranscript').flatMap(e => e.entries.map(row => row.text))
+    assert.deepEqual(texts,correctTarget ? ['Persisted child result'] : [])
+  }
 })
 
 test('Claude announces an older Task before its result when the CLI omits task_started', async t => {

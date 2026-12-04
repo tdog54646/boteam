@@ -16,6 +16,19 @@ function projectKey(cwd) {
   return slug.slice(0, 200) + '-' + Math.abs(hash).toString(36)
 }
 
+async function transcriptDirectories(source, cwd, legacyBotCwd, session) {
+  const [profile, project] = await Promise.all([realpath(source), realpath(cwd)])
+  const projects = [project]
+  // A resumed Claude session keeps writing sidechains under its original
+  // project key. Check only the Bot's registered alias and its current target.
+  if (legacyBotCwd && (await lstat(legacyBotCwd).catch(() => null))?.isSymbolicLink() &&
+      await realpath(legacyBotCwd).catch(() => null) === project) {
+    const parent = await realpath(path.dirname(legacyBotCwd))
+    projects.push(path.join(parent,path.basename(legacyBotCwd)))
+  }
+  return projects.map(cwd => path.join(profile,'projects',projectKey(cwd),session,'subagents'))
+}
+
 async function readTranscript(directory, session, agent) {
   const file = path.join(directory, 'agent-' + agent + '.jsonl')
   let handle
@@ -151,9 +164,9 @@ function visibleEntries(frame) {
   return out
 }
 
-export function claudeSubagents({ source, cwd, session, emit }) {
+export function claudeSubagents({ source, cwd, legacyBotCwd, session, emit }) {
   const calls = new Map(), tasks = new Map()
-  let directory
+  let directories
 
   async function noteCall(block) {
     if (block?.type !== 'tool_use' || !['Agent', 'Task'].includes(block.name) ||
@@ -228,13 +241,13 @@ export function claudeSubagents({ source, cwd, session, emit }) {
 
   async function saved(agent) {
     if (!agent.taskId || agent.forwardedReply) return
-    directory ||= Promise.all([realpath(source), realpath(cwd)])
-      .then(([profile, project]) => path.join(profile, 'projects', projectKey(project), session, 'subagents'))
-      .catch(() => null)
-    const folder = await directory
-    if (folder) {
+    directories ||= transcriptDirectories(source,cwd,legacyBotCwd,session).catch(() => [])
+    for (const folder of await directories) {
       const entries = (await readTranscript(folder, session, agent.taskId)).flatMap(visibleEntries)
-      await publish(agent, entries.slice(-200))
+      if (entries.length) {
+        await publish(agent, entries.slice(-200))
+        break
+      }
     }
   }
 

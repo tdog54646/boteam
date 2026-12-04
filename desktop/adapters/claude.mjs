@@ -564,6 +564,7 @@ async function nativeSession(
     extensionIds = [],
     slashCommand,
     cwd,
+    legacyBotCwd,
     signal,
     emit,
     approve,
@@ -785,7 +786,7 @@ async function nativeSession(
       parent_tool_use_id: null,
       session_id: id,
     })
-    const agents = claudeSubagents({ source: account.source, cwd, session: id, emit })
+    const agents = claudeSubagents({ source: account.source, cwd, legacyBotCwd:threadId ? legacyBotCwd : undefined, session:id, emit })
     observeAgents = agents.handle
     let segmentSeq = 0
     let turnHasTool = false

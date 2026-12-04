@@ -15,9 +15,13 @@ export function nativeError(message, codexErrorInfo) {
     return Object.assign(new Error('Codex 登录已失效，请重新授权该账号。'), { authExpired: true })
   if (/model.+(not supported|not found|unavailable)|unsupported.model/i.test(text))
     return new Error('此订阅当前无法使用配置的 Codex 模型。')
+  if (/no rollout found|rollout (?:file )?(?:not found|does not exist)|^thread not found:/i.test(text))
+    return new Error('Codex 找不到这段会话的本机历史。请检查当前原生账号与会话存储目录。')
+  if (/method not found|unknown variant|invalid params|unknown field/i.test(text))
+    return new Error('当前 Codex CLI 不支持所请求的方法或参数。')
   if (/network|connect|timeout|timed out|dns|disconnect/i.test(text))
     return new Error('Codex 连接失败，请检查网络后重试。')
-  return new Error('Codex 原生请求失败，请检查账号状态和 CLI 版本。')
+  return new Error('Codex 没有完成本次请求，也没有返回可识别的错误原因。')
 }
 
 const notifications = new Set([
@@ -140,9 +144,20 @@ export class CodexRpc {
       if (msg.error) {
         const writer = msg.error.code === -32600 && p.method === 'thread/resume' &&
           /^thread ([0-9a-f-]{36}) already has an active writer$/i.exec(msg.error.message)
-        const error = writer
-          ? Object.assign(new Error('此 Codex 会话正在另一个进程中打开。请在该进程释放会话后重试。'), { writerThreadId: writer[1] })
-          : nativeError(msg.error.message, msg.error.data?.codexErrorInfo)
+        const unavailable = msg.error.code === -32600 && ['thread/goal/get','thread/resume'].includes(p.method) &&
+          /^(?:thread not found: ([0-9a-f-]{36})$|session ([0-9a-f-]{36}) is archived\.)/i.exec(msg.error.message)
+        let error
+        if (unavailable) {
+          error = new Error('Codex 找不到可继续运行的原生会话。请检查该会话的历史是否仍然存在。')
+          error.unavailableThreadId = unavailable[1] || unavailable[2]
+        } else if (writer) {
+          error = new Error('此 Codex 会话正在另一个进程中打开。请在该进程释放会话后重试。')
+          error.writerThreadId = writer[1]
+        } else {
+          error = nativeError(msg.error.message, msg.error.data?.codexErrorInfo)
+          if (Number.isSafeInteger(msg.error.code) && /没有返回可识别|不支持所请求/.test(error.message))
+            error.message += '（'+p.method+'，RPC '+msg.error.code+'）'
+        }
         const unknown =
           msg.error.code === -32600 &&
           String(msg.error.message).startsWith(

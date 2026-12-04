@@ -88,6 +88,22 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
  if(scenario.audit) fs.appendFileSync(__dirname+'/audit',JSON.stringify({method,p})+'\\n');
  const goalFile = require('node:path').join(process.env.CODEX_HOME,'fixture-goal.json');
  const goal = () => fs.existsSync(goalFile) ? JSON.parse(fs.readFileSync(goalFile)) : null;
+ if(scenario.archived && p?.threadId === scenario.archived.id) {
+   const options = scenario.archived;
+   const archive = require('node:path').join(process.env.CODEX_HOME,'archived_sessions','rollout-fixture-'+p.threadId+'.jsonl');
+   if (fs.existsSync(archive)) {
+     if (method === 'thread/goal/get' && !scenario.legacyGoal)
+       return out({id,error:{code:-32600,message:'thread not found: '+p.threadId}});
+     if (method === 'thread/resume')
+       return out({id,error:{code:-32600,message:'session '+p.threadId+' is archived. Run codex unarchive to unarchive it first.'}});
+     const thread = {id:p.threadId,cwd:options.cwd,ephemeral:false,path:archive};
+     if (method === 'thread/read') return reply({thread});
+     if (method === 'thread/unarchive') {
+       fs.unlinkSync(archive);
+       return reply({thread});
+     }
+   }
+ }
  if(method==='thread/goal/get') {
    if(scenario.legacyGoal) return out({id,error:{code:-32600,message:'Invalid request: unknown variant '+String.fromCharCode(96)+'thread/goal/get'+String.fromCharCode(96)+', expected one of ...'}});
    return reply({goal:goal()});
@@ -976,6 +992,9 @@ test('Codex diagnoses a native context window rejection even without a prior win
   await assert.rejects(run(task), error => /输入.*窗口/.test(error.message) && !error.message.includes('private-marker'))
   assert.match(nativeError('Your input exceeds the context window of this model.').message, /输入.*窗口/)
   assert.match(nativeError('input token limit exceeded').message, /输入.*窗口/)
+  assert.match(nativeError('no rollout found').message,/本机历史/)
+  assert.match(nativeError('Invalid params: unknown field').message,/方法或参数/)
+  assert.doesNotMatch(nativeError('unclassified internal failure').message,/账号状态/)
   assert.match(nativeError('prompt exceeds the model’s context window').message, /输入.*窗口/)
   assert.match(nativeError('rate limit exceeded for input tokens per minute').message, /额度|速率/)
   assert.match(nativeError('Rate limit: input token limit exceeded for tokens per minute').message, /额度|速率/)
@@ -1131,4 +1150,39 @@ test('Codex forks an externally held thread before submitting once, and never re
   await f.scenario({system:true,audit:true,writerAt:'thread/resume',noFork:true})
   await assert.rejects(run(task),/当前 CLI 不支持从历史创建分支/)
   assert.equal(bindings.length,1)
+})
+
+
+test('Codex restores the bound archived chat before checking its goal and submitting one turn', async t => {
+  const f = await fixture(t)
+  const previous = process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY = 'fixture-only'
+  t.after(() => { if (previous == null) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = previous })
+  const threadId = '00000000-1111-7222-8333-000000000001'
+  const archive = path.join(f.source,'archived_sessions','rollout-fixture-'+threadId+'.jsonl')
+  await fs.mkdir(path.dirname(archive))
+  const account = {provider:'codex',source:f.source,bin:f.bin,managed:false,identity:'native:codex'}
+  const task = {account,cwd:f.base,bot:{},prompt:'hello',threadId,approve:()=>false,emit:()=>{}}
+  const audit = path.join(f.base,'audit')
+  const calls = async () => (await fs.readFile(audit,'utf8')).trim().split('\n').map(JSON.parse)
+  async function archived(cwd, legacyGoal = false) {
+    await fs.writeFile(archive,'fixture')
+    await fs.writeFile(audit,'')
+    await f.scenario({system:true,audit:true,archived:{id:threadId,cwd},legacyGoal})
+  }
+
+  for (const legacyGoal of [false,true]) {
+    await archived(f.base,legacyGoal)
+    await run(task)
+    const requests = await calls()
+    const restore = requests.findIndex(r => r.method === 'thread/unarchive')
+    assert.ok(restore >= 0)
+    assert.ok(requests.slice(restore+1).some(r => r.method === 'thread/goal/get'))
+    assert.deepEqual(requests.filter(r => r.method === 'turn/start').map(r => r.p.threadId),[threadId])
+    assert.ok(!requests.some(r => ['thread/start','thread/fork'].includes(r.method)))
+  }
+
+  await archived(f.source)
+  await assert.rejects(run(task),/工作目录/)
+  assert.ok(!(await calls()).some(r => ['thread/unarchive','turn/start'].includes(r.method)))
 })
