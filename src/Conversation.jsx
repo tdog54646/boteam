@@ -1326,7 +1326,7 @@ export function Conversation({
                 </p>
               )}
               {log.map((m) => {
-                const bot = bots.find((b) => b.id === m.botId);
+                const bot = bots.find((b) => b.id === m.botId) || chat.peerMembers?.find(b=>b.id===m.botId);
                 const task = m.taskId && jobs.find((t) => t.id === m.taskId);
                 const account = accounts.find((a) => a.id === (task?.accountId || bot?.accountId));
                 const waiting = task && state.groupReviews?.filter(r => r.parentTaskId === task.id && !r.stopped && !r.resumeTaskId);
@@ -1355,7 +1355,7 @@ export function Conversation({
                           {group && !itemReceipts.comments.has(m.id) && m.recipients?.length > 0 && (
                             <div className="sent-recipients">
                               {m.recipients
-                                .map((id) => "@" + (bots.find((b) => b.id === id)?.name || tr("已归档 Bot", "Archived bot")))
+                                .map((id) => "@" + (m.peerAsks?.find(a=>a.id===id)?.name || botName(id)))
                                 .join(" ")}
                             </div>
                           )}
@@ -1397,6 +1397,14 @@ export function Conversation({
                           )}
                           {linkChatText(m.text)}
                         </div>
+                        {m.peerAsks?.map(ask => <div key={ask.id} className="peer-group-status" role="status">
+                          <strong>{ask.name}</strong> · {ask.state==='done' ? tr(ask.computer+' 已回复','Replied on '+ask.computer) :
+                            ask.state==='sent' ? tr('已在 '+ask.computer+' 提问','Asked on '+ask.computer) :
+                            ask.state==='unknown' ? tr('送达状态待确认','Delivery unknown') :
+                            ask.state==='failed' ? tr('未收到 '+ask.computer+' 的回答','No answer from '+ask.computer) :
+                            tr('正在向 '+ask.computer+' 提问…','Asking on '+ask.computer+'…')}
+                          {ask.error && <small>{ask.error}</small>}
+                        </div>)}
                         {canQuote && (
                           <button
                             type="button"
@@ -1452,7 +1460,7 @@ export function Conversation({
             <div className="conversation-empty">
               <h1>{chat.name || members[0]?.name || tr("新对话", "New chat")}</h1>
               {group ? (
-                <p>{tr("群聊 ·", "Group chat ·")} {members.length} {tr("位可用成员", " available members")}</p>
+                <p>{tr("群聊 ·", "Group chat ·")} {members.length+(chat.peerMembers?.length || 0)} {tr("位可用成员", " available members")}</p>
               ) : !members.length ? (
                 <p>{tr("此 Bot 已归档", "This bot is archived")}</p>
               ) : directAccount?.note ? (
@@ -1460,10 +1468,10 @@ export function Conversation({
               ) : null}
               {group && (
                 <div className="empty-member-strip">
-                  {members.map((b) => (
+                  {[...members,...(chat.peerMembers || [])].map((b) => (
                     <span key={b.id}>
                       <ProviderIcon
-                        provider={accounts.find((a) => a.id === b.accountId)?.provider}
+                        provider={b.provider || accounts.find((a) => a.id === b.accountId)?.provider}
                         size="small"
                       />
                       {b.name}

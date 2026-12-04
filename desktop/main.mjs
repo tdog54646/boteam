@@ -18,6 +18,7 @@ import { PanelTerminals } from './panel-terminals.mjs'
 import { chatText, linkedChatId, requireChat } from './chat-transfer.mjs'
 import { botShareLink, prepareBotShare, readBotTemplate, templateFromLink, writeBotTemplate } from './bot-sharing.mjs'
 import { BotCloudSettings } from './bot-cloud-settings.mjs'
+import { BotComputers } from './bot-computers.mjs'
 import { chatOpenTargets, openChatDirectory } from './chat-open-targets.mjs'
 import { installAntigravityCli } from './antigravity-install.mjs'
 import { clearHtmlPreviews, registerPreviewScheme, setupPreviewProtocol, stageHtmlPreview } from './preview-protocol.mjs'
@@ -299,6 +300,7 @@ else {
       }
     }
     const botCloud = new BotCloudSettings(workspace)
+    const botComputers = new BotComputers(workspace.root)
     ipcMain.handle('workspace:invoke', localHandler(async (context, method, payload = {}) => {
       if (method === 'snapshot') return {...workspace.snapshot(), agentUpdates:updates.snapshot(), agentVersions:updates.versionSnapshot()}
       if (method === 'checkAgentVersions') return updates.checkVersions(payload)
@@ -329,6 +331,16 @@ else {
         return shell.openExternal(url)
       }
       if (method === 'stageHtmlPreview') return stageHtmlPreview(payload.html)
+      if (method === 'botPeerCopyOffer') {
+        const offer = workspace.peers.ticket
+        if (!offer || offer.expiresAt <= Date.now()) throw new Error('访问链接已失效，请创建新链接。')
+        clipboard.writeText(offer.link)
+        return
+      }
+      if (method === 'botComputerList') return botComputers.list()
+      if (method === 'botComputerPair') return botComputers.add(payload)
+      if (method === 'botComputerRemove') return botComputers.remove(payload.id)
+      if (method === 'botComputerRoster') return botComputers.bots(payload.id)
       if (method === 'botCloudReceive') return botCloud.receive(payload.link,payload.serviceOrigin)
       if (method === 'botCloudConnect') return botCloud.connect(payload)
       if (method === 'botCloudDisconnect') return botCloud.disconnect()

@@ -8,6 +8,7 @@ import { agentsById } from "../desktop/agent-catalog.mjs";
 import { BotForm } from "./Bots";
 import { BotIdentitySettings } from "./BotIdentitySettings";
 import { BotOwnToolsSettings } from "./BotOwnToolsSettings";
+import { BotComputers } from "./BotComputers";
 import { BotSharing } from "./BotSharing";
 import { BotTidyReview } from "./BotTidyReview";
 import { BotAvatar } from "./BotAvatar";
@@ -320,10 +321,10 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
           {permission === mode && <Check size={15}/>}
         </button></div>)}
     </Group>}
-    {section === "host" && <Group title={local}>
+    {section === "host" && <><Group title={local}>
       <Row icon={FolderOpen} label={t("Bot 专属目录", "Bot home directory")} value={bot.homePath}/>
       <Row icon={FolderOpen} label={t("原有会话的备用工作目录", "Fallback directory for existing chats")} value={bot.cwd || t("默认", "Default")} open={() => goto("agent")}/>
-    </Group>}
+    </Group><BotComputers invoke={invoke}/></>}
     {(section === "lookAround" || section === "tidyUp") && <ScheduleDetails key={section} kind={section}
       setting={section === "lookAround" ? lookAround : tidyUp} bot={bot} configure={configure} run={run} busy={busy} invoke={invoke}/>}
     {(section === "soul" || section === "memory") && <BotFile key={section} bot={bot} kind={section} invoke={invoke}/>}

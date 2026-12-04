@@ -5,6 +5,7 @@ import { constants } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { botAvatarBytes } from '../shared/bot-avatar.mjs'
+import { isPeerMemberKey } from '../shared/bot-peer-member.mjs'
 import { automationParts } from './bot-shared-automations.mjs'
 import { restoredBotPicture } from './bot-pictures.mjs'
 import { recoverRecentItemClosures } from './bot-item-journal.mjs'
@@ -310,6 +311,7 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
       if (row[key] == null || safeIdentifier(row[key])) continue
       // Provider actor IDs are database keys and never used as filesystem components.
       if (key === 'botId' && typeof row[key] === 'string' && /^agent:[a-z0-9-]+$/.test(row[key])) continue
+      if (name === 'messages' && key === 'botId' && row.author === 'bot' && isPeerMemberKey(row.botId)) continue
       throw corrupt()
     }
     if (name === 'bot_shared_automation') {

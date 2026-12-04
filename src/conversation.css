@@ -1798,3 +1798,12 @@
 .turn-fork > button:is(:hover, :focus-visible) { background: var(--hover); }
 
 
+
+.peer-group-status {
+  align-self: flex-start;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.peer-group-status small { display: block; margin-top: 4px; }

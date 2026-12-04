@@ -248,11 +248,11 @@ export function MemberList({
               )
             }
           >
-            <ProviderIcon provider={account?.provider} />
+            <ProviderIcon provider={bot.provider || account?.provider} />
             <span className="row-copy">
               <strong>{bot.name}</strong>
               <small>
-                {providerName(account?.provider)} · {accountLabel(account)}
+                {providerName(bot.provider || account?.provider)} · {bot.computer || accountLabel(account)}
                 {account?.note ? ` · ${identityLabel(account)}` : ""}
               </small>
             </span>

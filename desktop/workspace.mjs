@@ -14,7 +14,10 @@ import { beginChatTitle, applyNativeTitle, suggestChatTitle } from './chat-title
 import { WorkspacePanel } from './workspace-panel.mjs'
 import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
+import { BotPeers } from './bot-peers.mjs'
 import { BotComposioEvents } from './bot-composio-events.mjs'
+import { BotPeerGroups } from './bot-peer-groups.mjs'
+import { answerPeerQuestion } from './bot-peer-inbox.mjs'
 import { BotProfiles } from './bot-profiles.mjs'
 import { botItemTool, isReadOnlyItemRun, linkedItemPrompt } from './bot-item-tool.mjs'
 import { botOwnSkills, botOwnSkillsFolder, botSkillPrompt } from './bot-own-skills.mjs'
@@ -146,7 +149,9 @@ export class Workspace {
     initSharedAutomation(this.db)
     this.channels = new Channels(this, { safeStorage: options.safeStorage, connectors: options.channelConnectors })
     this.avatarGeneration = new BotAvatarGeneration(this)
+    this.peers = new BotPeers(this)
     this.botProfiles = new BotProfiles(this)
+    this.peerGroups = new BotPeerGroups(this)
     this.botOwnTools = new BotOwnTools(this.db)
     this.botServices = new BotServices(this,options)
     this.composioEvents = new BotComposioEvents(this)
@@ -166,6 +171,7 @@ export class Workspace {
     this.botProfiles.snapshot(state)
     const sharedSetup=new Map(this.db.all('SELECT botId,draft FROM bot_shared_automation').map(row=>[row.botId,JSON.parse(row.draft)]))
     for (const bot of state.bots) if (sharedSetup.has(bot.id)) bot.sharedAutomation=sharedSetup.get(bot.id)
+    this.peerGroups.snapshot(state)
     state.groupReviews = this.db.all(`SELECT r.chatId,r.parentTaskId,c.taskId AS reviewTaskId,c.detachedSession,r.resumeTaskId,r.stopped,r.mode,
       p.botId AS writerId,t.botId AS reviewerId,t.status AS childStatus FROM group_reviews r
       JOIN group_review_children c ON c.delegationId=r.id
@@ -569,7 +575,7 @@ export class Workspace {
     entry.options = options
     return options
   }
-  async saveBot(p, editing) {
+  async saveBot(p, editing, onCreated) {
     const prev = editing ? this.bot(p.id) : null
     const template = !editing && p.template !== undefined ? botTemplate(p.template) : null
     const accountId = p.provider !== undefined ? await this.botProfiles.accountFor(p.provider) : p.accountId ?? prev?.accountId
@@ -615,6 +621,7 @@ export class Workspace {
       }
       if (template) saveBotFiles(home,{revision:this.botProfiles.files(id).revision,soul:'',memory:'',...template.files})
       if (!prev && template?.skills) installShareSkills(home,template.skills)
+      if (!prev) onCreated?.(id)
     })
     this.notify()
     return id
@@ -626,6 +633,13 @@ export class Workspace {
         LEFT JOIN accounts a ON a.provider=s.provider AND a.identity='native:' || s.provider
         WHERE s.chatId=? AND a.id IS NULL AND NOT EXISTS(SELECT 1 FROM agent_terminal_chats t WHERE t.chatId=s.chatId)`, p.chatId)
       if (missing) await this.accountOperation(this.agentLaunchAccount(missing.provider))
+    }
+    if (method==='botCreateGroup' && p.remoteBots!==undefined) {
+      const remotes=await this.peerGroups.resolve(null,p.remoteBots,p.members)
+      this.lifetime.signal.throwIfAborted()
+      const id=this.botProfiles.group(p,remotes)
+      this.notify()
+      return id
     }
     if (['botHome','botSideChat','botReadPicture','botSetPicture','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem','botItemDetail','botStartSuggestion','botDismissSuggestion','botSuggestionsSeen','botTidyHistory','botUndoTidy'].includes(method))
       return this.botProfiles.handle(method,p)
@@ -681,6 +695,15 @@ export class Workspace {
       case 'channelPair':
         return this.channels.action(method, p, context.window)
       case 'botComposioEvents': return this.composioEvents.handle(p)
+      case 'botPeerList': return this.peers.list()
+      case 'botPeerSettings': return this.peers.view()
+      case 'botPeerOffer': return this.peers.offer(p)
+      case 'botPeerStop': return this.peers.stop()
+      case 'botPeerRevoke': return this.peers.revoke(p.id)
+      case 'botPeerPair': return this.peers.pair(p)
+      case 'botPeerRemove': return this.peers.remove(p.id)
+      case 'botPeerRoster': return this.peers.roster(p.id)
+      case 'botPeerCreate': return this.peers.create(p)
       case 'detectAgents':
         return this.accountOperation(Promise.all(agentCatalog.map(async ({id:provider}) => {
           const { bin, tmuxBin } = await this.accounts.locateSystem(provider)
@@ -829,6 +852,8 @@ export class Workspace {
       case 'editGroup': {
         if (this.db.get('SELECT kind FROM chats WHERE id=?', p.id)?.kind !== 'group')
           throw new Error('此会话不是群聊。')
+        const remotes=await this.peerGroups.resolve(p.id,p.remoteBots,p.members)
+        this.lifetime.signal.throwIfAborted()
         const members = this.members(p.members)
         for (const bot of members) this.chatBot(bot.id)
         if ([...this.threadEdits.values()].some(edit => edit.chatId === p.id) ||
@@ -847,6 +872,7 @@ export class Workspace {
           )
           this.db.run('DELETE FROM members WHERE chatId=?', p.id)
           this.addMembers(p.id, members)
+          this.peerGroups.save(p.id,remotes)
           const replyMode = this.botProfiles.groupMode(p.id)
           if (replyMode || p.replyMode !== undefined) {
             if (members.length > 32) throw new Error('每组最多 32 个 Bot。')
@@ -1026,6 +1052,7 @@ export class Workspace {
     for (const {tasks,delivery} of prepared)
       for (const task of tasks) this.queueTask(task,delivery?.after,delivery?.independentLane)
     this.notify()
+    this.peerGroups.wake()
     return prepared.map(entry => entry.messageId)
   }
   prepareMessage({ chatId, recipients, text = '', attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
@@ -1048,6 +1075,7 @@ export class Workspace {
     const members = new Set(this.db.all('SELECT botId FROM members WHERE chatId=?',chatId).map(m => m.botId))
     const owner = channel?.botId || (chat.kind === 'direct' && members.values().next().value)
     let bots
+    let peerTargets=[]
     if (session) {
       const actor = agentActor(this.db,session.provider)
       if (recipients != null && (!Array.isArray(recipients) || recipients.length !== 1 || recipients[0] !== actor.id))
@@ -1055,7 +1083,11 @@ export class Workspace {
       if (readAgentSettings(this.db).agents[session.provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
       bots = [actor]
     } else {
-      bots = this.botProfiles.groupRecipients(chatId,recipients) ?? this.members(recipients)
+      if (chat.kind==='group' && !channel && !delivery && !origin && !slash && !goalObjective && !itemComment)
+        peerTargets=this.peerGroups.targets(chatId,recipients,this.botProfiles.groupMode(chatId))
+      const localRecipients=peerTargets.length ? recipients.filter(id=>!peerTargets.some(m=>m.id===id)) : recipients
+      bots = this.botProfiles.groupRecipients(chatId,recipients) ??
+        (peerTargets.length && !localRecipients.length ? [] : this.members(localRecipients))
       const agentSettings = readAgentSettings(this.db)
       for (const bot of bots) this.chatBot(bot.id,agentSettings)
     }
@@ -1098,7 +1130,7 @@ export class Workspace {
       delivery ? (delivery.systemSender || delivery.sender?.name || 'BoTeam') : origin?.senderName || '我',
       message,
       now,
-      JSON.stringify(bots.map((b) => b.id)),
+      JSON.stringify([...bots,...peerTargets].map((b) => b.id)),
       replyToMessageId,
     )
     origin?.onEnqueued(messageId)
@@ -1107,6 +1139,8 @@ export class Workspace {
     if (ordinaryGroup) {
       groupCutoff = message && !channelInvitation ? this.db.publishGroupMessage(chatId, messageId) : this.db.groupBoundary(chatId)
     }
+    if (ordinaryGroup && !channel && !delivery && !origin && !itemComment)
+      this.peerGroups.record(chatId,messageId,peerTargets,message,attachmentIds.length)
     const attached = attachmentIds.length ? this.attachments.claim({
       chatId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
       homeBotId: chat.kind === 'direct' ? owner : null, messageId, ids: attachmentIds,
@@ -1286,6 +1320,13 @@ export class Workspace {
         throw new Error(account.reason || '此账号需要重新授权或无法隔离。')
       }
       if (await this.composioEvents.answer(task,account,controller.signal)) {
+        notifyTask(this,id,'completed')
+        return
+      }
+      const incoming=this.db.get('SELECT groupName,context FROM bot_peer_inbox WHERE taskId=?',id)
+      if (incoming) {
+        this.db.run('UPDATE tasks SET startedAt=? WHERE id=?',stamp(),id)
+        await answerPeerQuestion(this,incoming,{...task,account},controller.signal)
         notifyTask(this,id,'completed')
         return
       }
@@ -1846,7 +1887,7 @@ export class Workspace {
       approval?.resolve(false)
     }
     this.accounts.cancelAllLogins()
-    const pending = [this.composioEvents.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
+    const pending = [...this.peerGroups.close(), this.peers.close(), this.composioEvents.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
     if (idleSessions) pending.push(idleSessions)
     if (pending.length) this.closing = Promise.allSettled(pending).then(() => this.db.db.close())
     else {

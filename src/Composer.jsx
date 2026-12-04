@@ -201,9 +201,10 @@ export function Composer({
       )
     : members[0];
   const match = slashToken(text);
-  const tokens = isGroup && !match ? resolveMentions(text, members, selected) : [];
+  const groupMembers = [...members, ...((chat || draft)?.peerMembers || [])];
+  const tokens = isGroup && !match ? resolveMentions(text, groupMembers, selected) : [];
   const recipients = isGroup
-    ? [...new Set([...selected, ...tokens.flatMap(token => token.ids)])].filter(id => members.some(bot => bot.id === id))
+    ? [...new Set([...selected, ...tokens.flatMap(token => token.ids)])].filter(id => groupMembers.some(bot => bot.id === id))
     : members.slice(0, 1).map(b => b.id);
   const recipientKey = recipients.join(",");
   const [inspected, setInspected] = useState(null);
@@ -297,9 +298,9 @@ export function Composer({
   }
   const query = mention?.term?.toLowerCase() || "";
   const matchesEveryone = tr("全体成员", "Everyone").toLowerCase().includes(query);
-  const shown = members.filter((b) => {
+  const shown = groupMembers.filter((b) => {
     const a = accounts.find((x) => x.id === b.accountId);
-    return [b.name, a?.note, a?.email, a?.identity].some((s) =>
+    return [b.name, b.computer, a?.note, a?.email, a?.identity].some((s) =>
       s?.toLowerCase().includes(query),
     );
   });
@@ -732,15 +733,15 @@ export function Composer({
                 }}
               />
             </div>
-            {matchesEveryone && members.length > 0 && (
+            {matchesEveryone && groupMembers.length > 0 && (
               <button
                 type="button"
                 className="recipient-option"
-                onClick={() => select(members.map((b) => b.id))}
+                onClick={() => select(groupMembers.map((b) => b.id))}
               >
                 <UsersRound size={16} />
                 <span>{tr("全体成员", "Everyone")}</span>
-                <small>{members.length} {tr("位", " members")}</small>
+                <small>{groupMembers.length} {tr("位", " members")}</small>
               </button>
             )}
             {shown.map((b) => {
@@ -757,7 +758,7 @@ export function Composer({
                   <span>
                     {b.name}
                     <small>
-                      {accountLabel(a)}
+                      {b.computer || accountLabel(a)}
                       {a?.note ? ` · ${identityLabel(a)}` : ""}
                     </small>
                   </span>
@@ -766,7 +767,7 @@ export function Composer({
               );
             })}
             {!shown.length &&
-              (!members.length || !matchesEveryone) && (
+              (!groupMembers.length || !matchesEveryone) && (
                 <p className="menu-empty">{tr("没有匹配的群成员", "No matching members")}</p>
               )}
           </div>
@@ -918,11 +919,11 @@ export function Composer({
                 <button
                   type="button"
                   key={id}
-                  aria-label={tr(`移除接收人 ${members.find((b) => b.id === id)?.name}`, `Remove recipient ${members.find((b) => b.id === id)?.name}`)}
+                  aria-label={tr(`移除接收人 ${groupMembers.find((b) => b.id === id)?.name}`, `Remove recipient ${groupMembers.find((b) => b.id === id)?.name}`)}
                   title={tr("移除接收人", "Remove recipient")}
                   onClick={() => removeRecipient(id)}
                 >
-                  @{members.find((b) => b.id === id)?.name}
+                  @{groupMembers.find((b) => b.id === id)?.name}
                   <X size={11} />
                 </button>
               ))}

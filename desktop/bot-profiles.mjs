@@ -282,9 +282,9 @@ export class BotProfiles {
     }
     return [...parts,prompt].join('\n\n')
   }
-  group({members,name,replyMode}) {
+  group({members,name,replyMode},remotes=[]) {
     const bots = this.workspace.members(members)
-    if (bots.length < 2 || bots.length > 32 || !bounded(name,64) || !name.trim()) throw new Error('请为群组命名，并选择 2 至 32 个 Bot。')
+    if (bots.length+remotes.length < 2 || bots.length+remotes.length > 32 || !bounded(name,64) || !name.trim()) throw new Error('请为群组命名，并选择 2 至 32 个 Bot。')
     for (const bot of bots) {
       this.workspace.chatBot(bot.id)
       this.home(bot.id)
@@ -293,6 +293,7 @@ export class BotProfiles {
       const id = randomUUID()
       this.workspace.insertChat(id,{kind:'group',members:bots.map(b=>b.id),name})
       this.db.run('INSERT INTO bot_groups(chatId,replyMode) VALUES(?,?)',id,JSON.stringify({kind:'bot',botId:bots[0].id}))
+      if (remotes.length) this.workspace.peerGroups.save(id,remotes)
       if (replyMode !== undefined) this.editGroup({id,replyMode})
       return id
     })

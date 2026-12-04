@@ -1,5 +1,7 @@
 import { AutomationPreview } from './BotSharedAutomations';
+import { BotPeerSettings } from './BotPeerSettings';
 import { SharedServicesPreview } from "./BotSharedServices";
+import { PeerGroupMembers } from './PeerGroupMembers';
 import { agentsById } from "../desktop/agent-catalog.mjs";
 import { BotAvatarGenerator } from "./BotAvatarGenerator";
 import { MascotPicker } from "./BotIdentitySettings";
@@ -8,7 +10,7 @@ import { botMascot } from "../shared/bot-avatar.mjs";
 import { BotAvatar } from "./BotAvatar";
 import { availableBots } from "./agentAvailability";
 import { useLanguage } from "./preferences";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Download, FolderOpen, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
 import { BotCloudImport } from "./BotCloudSharing";
 import { TemplatePreview } from "./BotSharing";
@@ -48,7 +50,30 @@ export function BotForm({
   const { agents: installed, loading: scanning, error: scanError, retry } = useInstalledAgents(invoke, agentSettings);
   const agents = installed.filter(agent => agent.chat);
   const [selection, setSelection] = useState(initial?.accountId || "");
+  const [hosts,setHosts] = useState([]),[pairing,setPairing]=useState(false);
+  const [hostId,setHostId] = useState("");
+  const [roster,setRoster] = useState(null),[rosterRevision,reloadRoster]=useState(0);
+  const [remoteAgent,setRemoteAgent] = useState(""),[remoteCreated,setRemoteCreated]=useState(null);
   const [picturePending,setPicturePending]=useState(false);
+  const lastRequest=useRef(null);
+  useEffect(()=>{
+    if(initial) return;
+    let current=true;
+    invoke("botPeerList").then(result=>{if(current)setHosts(result.hosts);})
+      .catch(err=>{if(current)setError(errorText(err));});
+    return ()=>{current=false;};
+  },[initial,invoke]);
+  useEffect(()=>{
+    if(!hostId) return;
+    let current=true;
+    setRoster(null);setRemoteAgent("");
+    invoke("botPeerRoster",{id:hostId}).then(result=>{
+      if(!current)return;
+      setRoster(result);
+      if(result.agents.length===1)setRemoteAgent(result.agents[0].provider);
+    }).catch(err=>{if(current)setRoster({agents:[],error:errorText(err)});});
+    return ()=>{current=false;};
+  },[hostId,invoke,rosterRevision]);
   const history = accounts.filter(account => account.id === initial?.accountId || (
     agentsById[account.provider]?.chat && !account.identity?.startsWith("native:") &&
     agentSettings?.agents?.[account.provider]?.enabled !== false));
@@ -106,10 +131,18 @@ export function BotForm({
   }
   async function save(e) {
     e.preventDefault();
-    if (busy || !name.trim() || !selection) return;
+    if (busy || !name.trim() || (hostId ? !remoteAgent || picturePending : !selection)) return;
     setBusy(true);
     setError("");
     try {
+      if(hostId){
+        const request={id:hostId,name:name.trim(),provider:remoteAgent,...(template && {template}),...(picture ? {picture} : look.mascot && {mascot:look})};
+        const key=JSON.stringify(request);
+        if(lastRequest.current?.key!==key) lastRequest.current={key,requestId:crypto.randomUUID()};
+        const result=await invoke("botPeerCreate",{...request,requestId:lastRequest.current.requestId});
+        setRemoteCreated({name:result.name,host:hosts.find(h=>h.id===hostId)?.name || hostId});
+        return;
+      }
       const data = { name: name.trim(), cwd: cwd.trim(), model, effort };
       if (localProvider) data.provider = localProvider;
       else if (selection !== initial?.accountId) data.accountId = selection;
@@ -134,8 +167,25 @@ export function BotForm({
       setBusy(false);
     }
   }
+  if(remoteCreated) return <div className="bot-form">
+    <p role="status">{tr("已在","Created on")} {remoteCreated.host} · {remoteCreated.name}</p>
+    <div className="form-actions"><Button variant="primary" onClick={onCancel}>{tr("完成","Done")}</Button></div>
+  </div>;
   return (
     <form onSubmit={save} className="bot-form">
+      {!initial && <Field label={tr("计算机","Computer")}>
+        <Select aria-label={tr("计算机","Computer")} value={hostId} disabled={busy} onChange={e=>{
+          setHostId(e.target.value);setRemoteAgent("");setRoster(null);setError("");
+        }}>
+          <option value="">{tr("这台电脑","This computer")}</option>
+          {hosts.map(host=><option key={host.id} value={host.id}>{host.name}</option>)}
+        </Select>
+        <Button aria-expanded={pairing} disabled={busy} onClick={()=>setPairing(!pairing)}>{tr("配对计算机","Pair computers")}</Button>
+        {pairing && <BotPeerSettings invoke={invoke} onChange={updated=>{
+          setHosts(updated.hosts);
+          if(hostId && !updated.hosts.some(h=>h.id===hostId)){setHostId("");setRemoteAgent("");}
+        }}/>}
+      </Field>}
       {!initial && <div className="field bot-import">
         <Button icon={Download} disabled={busy || picturePending} onClick={chooseTemplate}>{tr("导入分享文件", "Import shared file")}</Button>
         <BotCloudImport invoke={invoke} disabled={busy || picturePending} onImport={importTemplate}/>
@@ -181,7 +231,13 @@ export function BotForm({
           maxLength={120}
         />
       </Field>
-      <Field label={tr("智能体", "Agent")} hint={initial ? undefined : tr("本机智能体使用该工具当前的登录和配置。", "Local agents use the CLI’s current sign-in and configuration.")}>
+      {hostId ? <Field label={tr("智能体","Agent")} hint={tr("使用这台远端电脑上的登录和配置。","Uses the selected computer’s own sign-in and configuration.")}>
+        <Select aria-label={tr("远端智能体","Remote agent")} value={remoteAgent} onChange={e=>setRemoteAgent(e.target.value)} disabled={busy || !roster?.agents.length} required>
+          <option value="">{!roster ? tr("正在检测…","Detecting…") : roster.agents.length ? tr("选择智能体","Choose an agent") : tr("没有可用的智能体","No available agents")}</option>
+          {roster?.agents.map(a=><option key={a.provider} value={a.provider}>{a.name||providerName(a.provider)}</option>)}
+        </Select>
+        {roster?.error && <><Notice>{roster.error}</Notice><Button onClick={()=>reloadRoster(n=>n+1)}>{tr("重试","Retry")}</Button></>}
+      </Field> : <Field label={tr("智能体", "Agent")} hint={initial ? undefined : tr("本机智能体使用该工具当前的登录和配置。", "Local agents use the CLI’s current sign-in and configuration.")}>
         <Select aria-label={tr("智能体", "Agent")} value={selection} onChange={event => changeAccount(event.target.value)} disabled={busy} required>
           <option value="" disabled>{scanning ? tr("正在检测…", "Detecting…") : tr("选择智能体", "Choose an agent")}</option>
             {agents.filter(agent => !history.some(a => a.identity === "native:" + agent.id)).map(agent => <option key={agent.id} value={"system:" + agent.id}>
@@ -191,11 +247,11 @@ export function BotForm({
               {providerName(a.provider)} · {accountLabel(a)}{a.note ? ` · ${identityLabel(a)}` : ""}
             </option>)}
         </Select>
-      </Field>
-      {!initial && !scanning && !agents.length && !history.length && !scanError &&
+      </Field>}
+      {!hostId && !initial && !scanning && !agents.length && !history.length && !scanError &&
         <Button onClick={manageAgents}>{tr("管理智能体", "Manage agents")}</Button>}
-      {scanError && <><Notice>{scanError}</Notice><Button onClick={retry}>{tr("重新检测", "Scan again")}</Button></>}
-      {account && account.status !== "ready" && (
+      {!hostId && scanError && <><Notice>{scanError}</Notice><Button onClick={retry}>{tr("重新检测", "Scan again")}</Button></>}
+      {!hostId && account && account.status !== "ready" && (
         <div className="info-line">
           <Status status={account.status} />
           {needsAntigravityBinding(account)
@@ -207,7 +263,7 @@ export function BotForm({
             <Button onClick={() => reauthorize(account.id)}>{tr("重新授权", "Reauthorize")}</Button>}
         </div>
       )}
-      {selection && <div className="field bot-native-options" role="group" aria-label={tr("模型与思考强度", "Model and reasoning effort")}>
+      {!hostId && selection && <div className="field bot-native-options" role="group" aria-label={tr("模型与思考强度", "Model and reasoning effort")}>
         <span className="field-label">{tr("模型与思考强度", "Model and reasoning effort")}</span>
         {nativeProvider && account?.status !== "ready" ? <>
           <p className="field-hint">{tr("默认使用 CLI 当前的模型和思考强度。", "Uses the CLI’s current model and reasoning effort by default.")}</p>
@@ -281,7 +337,7 @@ export function BotForm({
         <Button
           variant="primary"
           busy={busy}
-          disabled={!selection || !name.trim()}
+          disabled={!name.trim() || (hostId ? !remoteAgent || picturePending : !selection)}
           type="submit"
         >
           {initial ? tr("保存修改", "Save changes") : tr("创建 Bot", "Create bot")}
@@ -367,12 +423,14 @@ export function ChatDialog({
       bots.some((b) => b.id === id && !b.archived),
     ) || [],
   );
+  const [remoteBots,setRemoteBots]=useState(chat?.peerMembers || []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const active = availableBots({ bots, accounts, agentSettings }, { requireChat:true });
   const eligible = selected.filter(id => active.some(bot => bot.id === id));
   const unavailable = selected.filter(id => !eligible.includes(id)).map(id => bots.find(bot => bot.id === id)?.name).filter(Boolean);
-  const valid = eligible.length >= (chat ? 1 : 2) && eligible.length <= 32 && (!chat || name.trim());
+  const total = eligible.length + remoteBots.length;
+  const valid = eligible.length >= 1 && total >= (chat ? 1 : 2) && total <= 32 && (!chat || name.trim());
   const replyChoice = (["all", "mentions"].includes(reply) || eligible.includes(reply)) ? reply : eligible[0] || "";
   const replyMode = ["all", "mentions"].includes(replyChoice) ? { kind: replyChoice } : { kind: "bot", botId: replyChoice };
   async function save(e) {
@@ -382,15 +440,15 @@ export function ChatDialog({
     setError("");
     try {
       if (chat) {
-        const changes = { members: eligible, ...(!onEditDraft && { replyMode }), ...(name.trim() !== originalName && { name: name.trim() }) };
+        const changes = { members: eligible, ...(!onEditDraft && { replyMode,remoteBots }), ...(name.trim() !== originalName && { name: name.trim() }) };
         if (onEditDraft) onEditDraft(changes);
         else {
           await invoke("editGroup", { id: chat.id, ...changes });
           await onDone(chat.id);
         }
       } else {
-        const id = await invoke("botCreateGroup", { name: name.trim() || eligible.map(id => active.find(b => b.id === id).name).join("、").slice(0, 64),
-          members: eligible, replyMode });
+        const id = await invoke("botCreateGroup", { name: name.trim() || [...eligible.map(id => active.find(b => b.id === id).name),...remoteBots.map(b=>b.name)].join("、").slice(0, 64),
+          members: eligible, remoteBots,replyMode });
         await onDone(id);
       }
     } catch (err) {
@@ -432,7 +490,8 @@ export function ChatDialog({
             </div>
           )}
         </div>
-        {!chat && active.length < 2 && active.length > 0 && (
+        {!onEditDraft && <PeerGroupMembers invoke={invoke} existing={chat?.peerMembers || []} selected={remoteBots} onChange={setRemoteBots}/>}
+        {!chat && active.length < 2 && !remoteBots.length && active.length > 0 && (
           <Button icon={Plus} onClick={() => newBot({kind:"group"})}>{tr("再创建一个 Bot", "Create another bot")}</Button>
         )}
         {!onEditDraft && eligible.length > 0 && <Field label={tr("默认由谁回复", "Default respondent")}>
