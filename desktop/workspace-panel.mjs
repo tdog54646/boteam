@@ -18,7 +18,7 @@ export class WorkspacePanel {
     this.terminals = new PanelTerminals()
   }
 
-  chatPreviewScopes(chatId) {
+  chatPreviewScopes(chatId, actorId, guest) {
     if (!chatId) return { extraRoots: [], allowedFiles: [] }
     const db = this.workspace.db
     const lineage = []
@@ -34,22 +34,25 @@ export class WorkspacePanel {
     const allowedFileSet = new Set()
 
     for (const id of lineage) {
-      for (const item of this.workspace.chatDirectories(id)) {
-        if (item?.directory) extraRootSet.add(item.directory)
-      }
-      for (const row of db.all(
-        `SELECT pf.path FROM chat_projects cp JOIN project_folders pf ON pf.projectId=cp.projectId
-         WHERE cp.chatId=? ORDER BY pf.position`,
-        id,
-      )) {
-        if (row?.path) extraRootSet.add(row.path)
+      if (!guest) {
+        for (const item of this.workspace.chatDirectories(id)) {
+          if (item?.directory && (!actorId || item.botId === actorId)) extraRootSet.add(item.directory)
+        }
+        for (const row of db.all(
+          `SELECT pf.path FROM chat_projects cp JOIN project_folders pf ON pf.projectId=cp.projectId
+           WHERE cp.chatId=? ORDER BY pf.position`,
+          id,
+        )) {
+          if (row?.path) extraRootSet.add(row.path)
+        }
       }
 
       const threadRows = db.all(
         `SELECT t.threadId, a.provider, json_extract(a.info, '$.source') AS source
          FROM threads t JOIN accounts a ON a.id=t.accountId
-         WHERE t.chatId=?`,
-        id,
+         WHERE t.chatId=? AND (t.botId=? OR (? IS NULL AND EXISTS
+           (SELECT 1 FROM members m WHERE m.chatId=t.chatId AND m.botId=t.botId)))`,
+        id, actorId, actorId,
       )
       for (const row of threadRows) {
         if (
@@ -65,8 +68,9 @@ export class WorkspacePanel {
       const taskRows = db.all(
         `SELECT t.events, a.provider, json_extract(a.info, '$.source') AS source
          FROM tasks t LEFT JOIN accounts a ON a.id=t.accountId
-         WHERE t.chatId=?`,
-        id,
+         WHERE t.chatId=? AND (t.botId=? OR (? IS NULL AND EXISTS
+           (SELECT 1 FROM members m WHERE m.chatId=t.chatId AND m.botId=t.botId)))`,
+        id, actorId, actorId,
       )
       for (const task of taskRows) {
         const source = typeof task?.source === 'string' ? task.source : ''
@@ -116,7 +120,7 @@ export class WorkspacePanel {
     return draft && !chatId ? draftProjectCwd(this.workspace.db, draft) : chatProjectCwd(this.workspace.db, chatId)
   }
 
-  async directory({ chatId, botId, draft, fileTaskId, botWorkspace }) {
+  async directory({ chatId, botId, draft, fileTaskId, botWorkspace }, guest) {
     const app = this.workspace
     if (botWorkspace) {
       app.bot(botId)
@@ -134,6 +138,7 @@ export class WorkspacePanel {
     }
     const managed = join(app.root, 'workspaces')
     let cwd
+    if (guest) return realpath(app.botProfiles.home(guest.id))
     if (chatId && app.db.get('SELECT 1 FROM agent_sessions WHERE chatId=?',chatId)) {
       const actor = app.scopeActor({chatId,botId})
       return realpath(await app.ensureChatDirectory(chatId,actor))
@@ -165,18 +170,31 @@ export class WorkspacePanel {
     const scopeId = p.chatId || p.draft?.id
     const provider = p.chatId ? this.workspace.db.get('SELECT provider FROM agent_sessions WHERE chatId=?',p.chatId)?.provider
       : p.draft?.kind === 'agent' ? p.draft.provider : null
-    const actorId = provider ? 'agent:' + provider : p.botId
-    if (p.botId != null && actorId !== p.botId) throw new Error('所选智能体不属于当前会话。')
+    const actorId = p.botId ?? (provider ? 'agent:' + provider : null)
+    const outsideMembers = p.chatId && actorId && !provider &&
+      !this.workspace.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',p.chatId,actorId)
+    let guest
+    if (outsideMembers || (provider && actorId !== 'agent:' + provider)) {
+      // Ordinary chats predate the guestMention flag. In a Bot chat only a
+      // recorded guest turn grants read-only access to the author's output.
+      if (!p.chatId || typeof actorId !== 'string' || p.fileTaskId ||
+          !['panelRead','panelReveal','panelChanges','panelDiff'].includes(method) ||
+          !this.workspace.db.get(`SELECT 1 FROM tasks WHERE chatId=? AND botId=?
+            AND (?=1 OR json_extract(runSettings,'$.guestMention')=1) LIMIT 1`,p.chatId,actorId,provider ? 1 : 0))
+        throw new Error('所选成员不属于当前会话。')
+      guest = this.workspace.bot(actorId, true)
+    }
     const scope = JSON.stringify([scopeId || '', actorId || '', p.fileTaskId || ''])
     if (['panelTerminalRead', 'panelTerminalInput', 'panelTerminalInterrupt', 'panelTerminalStop', 'panelTerminalResize', 'panelTerminalClose'].includes(method))
       return terminals.handle(method, scope, p)
     const initialCwd = this.projectCwd(p)
     if (p.expectedProjectCwd !== undefined && p.expectedProjectCwd !== initialCwd)
       throw new Error('聊天工作目录已更改，请重新打开工作区。')
-    if (method !== 'panelSave' || !scopeId) return this.run(method,p,terminals,scope,initialCwd)
+    const previewActorId = provider || guest ? actorId : null
+    if (method !== 'panelSave' || !scopeId) return this.run(method,p,terminals,scope,initialCwd,previewActorId,guest)
     const count = this.pendingWrites.get(scopeId) || 0
     this.pendingWrites.set(scopeId,count + 1)
-    try { return await this.run(method,p,terminals,scope,initialCwd) }
+    try { return await this.run(method,p,terminals,scope,initialCwd,previewActorId,guest) }
     finally {
       const remaining = this.pendingWrites.get(scopeId) - 1
       if (remaining) this.pendingWrites.set(scopeId,remaining)
@@ -184,21 +202,23 @@ export class WorkspacePanel {
     }
   }
 
-  async run(method, p, terminals, scope, initialCwd) {
+  async run(method, p, terminals, scope, initialCwd, previewActorId, guest) {
     const generation = terminals.generation
-    const root = await this.directory(p)
+    const root = await this.directory(p, guest)
     if (this.workspace.closed) throw new Error('工作台已关闭。')
-    const { extraRoots, allowedFiles } = this.chatPreviewScopes(p.fileTaskId ? null : p.chatId)
+    const { extraRoots, allowedFiles } = this.chatPreviewScopes(p.fileTaskId ? null : p.chatId, previewActorId, guest)
     switch (method) {
       case 'panelFiles': return panelFiles(root, p, false)
       case 'panelSearch': return panelFiles(root, { query: p.query }, true)
-      case 'panelRead':
-        return panelRead(root, p, {
+      case 'panelRead': {
+        const file = await panelRead(root, p, {
           makeThumbnail: this.workspace.makeThumbnail,
           extraRoots,
           allowedFiles,
           allowWorkspaceAbsolute: p.allowWorkspaceAbsolute === true,
         })
+        return guest ? { ...file, editable: false } : file
+      }
       case 'panelReveal': {
         const { absolute } = await resolveWorkspaceFilePath(root, p.path, extraRoots, true, allowedFiles)
         const info = await stat(absolute).catch(() => null)

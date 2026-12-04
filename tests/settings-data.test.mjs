@@ -214,3 +214,39 @@ test('an older backup without a homeFolder restores its hashed Bot workspace alo
     assert.equal(readFileSync(join(external, 'original.txt'), 'utf8'), 'Personal folder')
   } finally { await restored.close() }
 })
+
+test('backup keeps paired-group replies and inactive share drafts without restoring peer authority or dispatches', async t => {
+  const {Workspace} = await import('../desktop/workspace.mjs')
+  const {randomUUID} = await import('node:crypto')
+  const temp = mkdtempSync(join(tmpdir(),'boteam-peer-archive-'))
+  const root = join(temp,'profile'), backup = join(temp,'archive.boteam')
+  let ws = new Workspace({root,adapters:{codex:{}}})
+  t.after(async () => { await ws.close(); rmSync(temp,{recursive:true,force:true}) })
+  ws.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('a','codex','test','{}')")
+  const event = {id:'alert',name:'Discuss issue',prompt:'Review the issue',source:'github',event:'issue_opened',results:'thread'}
+  const schedule = {id:'monthly',name:'Third Monday',prompt:'Check the summary',rrule:'FREQ=MONTHLY;BYDAY=3MO',results:'chat'}
+  const bot = await ws.handle('createBot',{accountId:'a',name:'Cedar',template:{version:1,format:'boteam.bot',name:'Cedar',provider:'codex',
+    files:{},eventSuggestions:[event],schedules:[schedule],setupNote:'Confirm which project to use.'}})
+  const chat = await ws.handle('botSideChat',{id:bot})
+  const actor = 'peer:'+randomUUID()+':'+randomUUID()
+  ws.db.run("INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients) VALUES('answer',?,?,'bot','Helper','Hello','2026','[]')",chat,actor)
+  await exportWorkspaceBackup(root,backup)
+  const archive = new DatabaseSync(backup)
+  assert.equal(archive.prepare("SELECT count(*) AS n FROM records WHERE name GLOB 'bot_peer_*'").get().n,0)
+  archive.close()
+  await stageWorkspaceRestore(root,backup)
+  await ws.close()
+  await applyWorkspaceRestore(root)
+  ws = new Workspace({root,adapters:{codex:{}}})
+  const snapshot = ws.snapshot()
+  assert.equal(ws.db.get("SELECT botId FROM messages WHERE id='answer'").botId,actor)
+  const drafts = snapshot.bots.find(b=>b.id===bot).sharedAutomation
+  assert.deepEqual(drafts.eventSuggestions,[event])
+  assert.deepEqual(drafts.schedules,[schedule])
+  assert.equal(drafts.setupNote,'Confirm which project to use.')
+  assert.equal(snapshot.schedules.filter(job=>job.botId===bot && job.enabled).length,0)
+  const tampered = new DatabaseSync(backup)
+  tampered.prepare("UPDATE records SET cells=json_set(cells,'$.botId',?) WHERE name='messages' AND json_extract(cells,'$.id')='answer'").run('peer:'+randomUUID()+':../escape')
+  tampered.close()
+  await assert.rejects(stageWorkspaceRestore(root,backup), /损坏/)
+})

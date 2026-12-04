@@ -168,7 +168,7 @@ function history(db, args, names, budget) {
 }
 
 /** Assemble one ordinary group request. The caller advances delivery only after native success. */
-export function groupPrompt(db, { chatId, bot, threadId, cutoff, messageId, prompt, quoteIds = [] }) {
+export function groupPrompt(db, { chatId, bot, threadId, cutoff, messageId, prompt, quoteIds = [], delegationReports }) {
   const current = db.get(`SELECT m.author,m.name,m.botId,m.recipients,m.replyToMessageId,c.kind
     FROM messages m JOIN chats c ON c.id=m.chatId WHERE m.chatId=? AND m.id=?`, chatId, messageId)
   if (current?.kind !== 'group') return prompt
@@ -186,6 +186,9 @@ export function groupPrompt(db, { chatId, bot, threadId, cutoff, messageId, prom
     const rows = db.all(`SELECT ${messageFields},m.text FROM json_each(?) q JOIN messages m ON m.id=q.value
       WHERE m.chatId=? AND m.publishSeq BETWEEN 1 AND ? ORDER BY q.key`, ids, chatId, cutoff)
     if (rows.length !== (current.replyToMessageId ? 1 : quoteIds.length)) throw new Error('引用的群消息不可用，请重新选择。')
+    for (const row of rows) {
+      if (delegationReports?.has(row.id)) row.text = delegationReports.get(row.id)
+    }
     const blocks = rows.map(row => record(row, names, '引用 ') + '\n\n')
     const budget = hardLimit - size(heading) - size(request)
     const autoBatch = current.author === 'system' && !current.replyToMessageId
@@ -197,7 +200,9 @@ export function groupPrompt(db, { chatId, bot, threadId, cutoff, messageId, prom
 
   const seen = threadId && db.get(`SELECT throughSeq FROM group_delivery
     WHERE chatId=? AND botId=? AND threadId=?`, chatId, bot.id, threadId)?.throughSeq
-  const args = [chatId, seen || 0, cutoff, messageId, ids, bot.id, threadId ?? null]
+  // A child that finished after a tool without a report may still have a published progress message.
+  const skipHistory = delegationReports ? JSON.stringify([...delegationReports.keys()]) : ids
+  const args = [chatId, seen || 0, cutoff, messageId, skipHistory, bot.id, threadId ?? null]
   const available = Math.min(historyTokenLimit, Math.floor(window / 10)) * bytesPerToken
   const historyHeading = '群聊历史\n'
   const overhead = size(historyHeading) + 2

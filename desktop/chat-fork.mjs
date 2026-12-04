@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { createChatWorktrees } from './chat-worktrees.mjs'
 import { inheritProject } from './projects.mjs'
+import { requireSettledBotDelegations } from './chat-management.mjs'
 
 function historicalCutoff(db, chatId, throughMessageId) {
   if (throughMessageId === undefined) return null
@@ -62,6 +63,7 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
   if (!source) throw new Error('原会话不存在。')
   if (db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?', sourceId))
     throw new Error('请在智能体的原生终端中管理会话历史。')
+  requireSettledBotDelegations(workspace,[sourceId])
   const cutoff = historicalCutoff(db, sourceId, throughMessageId)
   const members = workspace.conversationActors(sourceId)
   const keys = members.map(bot => sourceId + '/' + bot.id)
@@ -133,19 +135,21 @@ export async function forkConversation(workspace, sourceId, { newWorktree = fals
 // Providers without a native fork start a fresh session. Supply the frozen
 // direct-chat transcript on its first ordinary turn, bounded like group history.
 // Group members already receive their own budgeted public history via groupPrompt.
-export function directForkPrompt(db, attachmentsDirectory, chatId, throughId, prompt, heading = '分支建立前的聊天记录（从旧到新）') {
+export function directForkPrompt(db, attachmentsDirectory, chatId, throughId, prompt, heading = '分支建立前的聊天记录（从旧到新）', {seen, guest} = {}) {
   const budget = 24_000
   const rows = db.db.prepare(`WITH completed AS MATERIALIZED (
-    SELECT id,messageId FROM tasks WHERE chatId=? AND status='done')
+    SELECT id,messageId FROM tasks WHERE chatId=? AND status='done'
+    ${guest ? "AND json_extract(runSettings,'$.slashCommand') IS NULL AND json_extract(runSettings,'$.goalObjective') IS NULL" : ''})
     SELECT m.id,m.name,substr(m.text,-?) AS text,length(m.text)>? AS clipped
     FROM messages m WHERE m.chatId=? AND m.rowid<=(SELECT rowid FROM messages WHERE id=? AND chatId=?)
+    ${seen ? 'AND m.rowid>(SELECT rowid FROM messages WHERE id=?) AND m.botId IS NOT ?' : ''}
     AND (m.id IN (SELECT messageId FROM completed) OR m.taskId IN (SELECT id FROM completed))
     ORDER BY m.rowid DESC`)
   const files = db.db.prepare(`SELECT a.id,a.name FROM message_attachments ma JOIN attachments a ON a.id=ma.attachmentId
     WHERE ma.messageId=? ORDER BY a.rowid`)
   const blocks = []
   let remaining = budget, omitted = false
-  for (const m of rows.iterate(chatId, budget, budget, chatId, throughId, chatId)) {
+  for (const m of rows.iterate(chatId, budget, budget, chatId, throughId, chatId, ...(seen ? [seen.messageId,seen.botId] : []))) {
     const paths = files.all(m.id).map(file => join(attachmentsDirectory, file.id, file.name))
     if (!m.text && !paths.length) continue
     const header = m.name + (paths.length ? '（附件：' + paths.join('、') + '）' : '') + '\n'

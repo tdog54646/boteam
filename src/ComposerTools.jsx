@@ -335,6 +335,7 @@ export function ComposerTools({
   setError,
   children,
   onFiles,
+  onDispatch,
   onSnippet,
   onSketch,
   onEditor,
@@ -537,6 +538,7 @@ export function ComposerTools({
           loadError={actionCatalog.error || actions?.note}
           retry={actionCatalog.retry}
           onFiles={onFiles}
+          onDispatch={onDispatch}
           onSnippet={onSnippet}
           onSketch={onSketch}
           onEditor={onEditor}

@@ -1,8 +1,11 @@
+import { delegatedAnswer } from '../shared/turn-final-answer.mjs'
+import { isReadOnlyItemRun } from './bot-item-tool.mjs'
 import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { memberWorktree, resolveMemberWorktree } from './member-worktrees.mjs'
 import { checkoutPathsOverlap, checkoutRoot, groupRunDirectory } from './group-working-directory.mjs'
 import { redact } from './native.mjs'
+import { markUnseenBotChat } from './notifications.mjs'
 
 function delegationItems(assignments,members,batch) {
   if (!Array.isArray(assignments) ||
@@ -48,6 +51,22 @@ export class GroupReviews {
       CREATE INDEX IF NOT EXISTS messages_by_task ON messages(taskId) WHERE taskId IS NOT NULL;
       INSERT OR IGNORE INTO group_review_children(delegationId,taskId,position)
         SELECT id,reviewTaskId,0 FROM group_reviews`)
+      if (!this.db.all('PRAGMA table_info(group_review_children)').some(column => column.name === 'unread')) {
+        // Older versions recorded only the group's unread flag. Attribute it only when
+        // the group's latest task was itself a notified assignment.
+        this.db.db.exec(`ALTER TABLE group_review_children ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
+          UPDATE group_review_children SET unread=1 WHERE taskId IN (
+            SELECT t.id FROM chat_organization o JOIN tasks t ON t.id=(
+              SELECT last.id FROM tasks last WHERE last.chatId=o.chatId
+              ORDER BY coalesce(last.completedAt,last.startedAt,last.createdAt) DESC,last.rowid DESC LIMIT 1
+            ) WHERE o.unread=1 AND t.status IN ('done','failed','approval')
+          )`)
+      }
+      this.db.db.exec(`CREATE TRIGGER IF NOT EXISTS clear_group_assignment_unread
+        AFTER UPDATE OF unread ON chat_organization WHEN OLD.unread=1 AND NEW.unread=0 BEGIN
+          UPDATE group_review_children SET unread=0 WHERE unread=1 AND delegationId IN
+            (SELECT id FROM group_reviews WHERE chatId=NEW.chatId);
+        END`)
     })
   }
 
@@ -122,6 +141,9 @@ export class GroupReviews {
         if (targetAccount.provider !== peer.provider || targetAccount.status !== 'ready')
           throw new Error('接收成员的账号已变更。')
         const settings = this.ws.composer.read(chatId,target)
+        // A review isolates the checkout; explicit read-only choices by either party still cover its items.
+        if (mode === 'review' && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
+          settings.reviewItemWrites = true
         if (mode === 'review') {
           settings.permission = 'read-only'
           settings.planMode = false
@@ -144,6 +166,7 @@ export class GroupReviews {
             this.db.run(`INSERT INTO group_review_children(delegationId,taskId,position,cwd,branch,detachedSession)
               VALUES(?,?,?,?,?,?)`,delegationId,child.id,position,directory?.cwd ?? null,directory?.branch ?? null,
               directory?.detachedSession ? 1 : 0)
+            markUnseenBotChat(this.ws,chatId,child.id)
           },
         }}}
       })
@@ -163,12 +186,14 @@ export class GroupReviews {
   }
 
   children(delegationId) {
-    return this.db.all(`SELECT t.id,t.botId,t.status,t.error,a.text AS assignment,m.id AS replyId,m.name,m.publishSeq,
+    return this.db.all(`SELECT t.id,t.botId,t.status,t.error,a.text AS assignment,m.id AS replyId,m.name,m.publishSeq,t.events,m.text,m.segments,
       coalesce(j.cwd,n.cwd) AS cwd,coalesce(j.branch,w.branch) AS branch FROM group_review_children j JOIN tasks t ON t.id=j.taskId
       JOIN messages a ON a.id=t.messageId JOIN messages m ON m.taskId=t.id
       LEFT JOIN threads n ON n.chatId=t.chatId AND n.botId=t.botId AND n.accountId=t.accountId AND n.threadId=m.nativeThreadId
       LEFT JOIN member_worktrees w ON w.chatId=t.chatId AND w.botId=t.botId AND w.cwd=n.cwd
-      WHERE j.delegationId=? ORDER BY j.position`,delegationId)
+      WHERE j.delegationId=? ORDER BY j.position`,delegationId).map(child => ({
+        ...child, report:child.status==='done' ? delegatedAnswer(child,child.events) : '',
+      }))
   }
 
   async directory(row) {
@@ -192,7 +217,7 @@ export class GroupReviews {
       for (const child of children) {
         if (children.length > 1) {
           prompt += '\n成员 '+JSON.stringify(child.name)+' 的任务：'+JSON.stringify(child.assignment)
-          if (child.status === 'done' && child.publishSeq != null) {
+          if (child.report && child.publishSeq != null) {
             prompt += '\n结果见群消息 #'+child.publishSeq+'。'
             quoteIds.push(child.replyId)
           } else prompt += '\n未取得结果：'+(child.error || '成员没有返回文字结果。')
@@ -205,7 +230,8 @@ export class GroupReviews {
       prompt += '\n请在自己的原工作目录继续处理。'
     }
     const original = this.db.get('SELECT m.text FROM tasks t JOIN messages m ON m.id=t.messageId WHERE t.id=?',row.parentTaskId)
-    return {prompt:prompt+'\n原任务：'+original.text,quoteIds}
+    return {prompt:prompt+'\n原任务：'+original.text,quoteIds,
+      reports:new Map(children.map(child => [child.replyId,child.report]))}
   }
 
   finishDirectory(parentId,directory) {
@@ -234,7 +260,7 @@ export class GroupReviews {
     const children = this.children(row.id)
     if (!children.length || children.some(child => !['done','failed','interrupted'].includes(child.status))) return
     const origin = db.get('SELECT runSettings FROM tasks WHERE id=?',row.parentTaskId)
-    const success = child => child.status === 'done' && child.publishSeq != null
+    const success = child => child.report && child.publishSeq != null
     const child = children[0]
     const batch = children.length > 1
     const label = row.mode === 'review' ? '评审' : '委派任务'
@@ -258,17 +284,19 @@ export class GroupReviews {
   }
 
   // Only replay work which provably has not entered an adapter.
-  recover() {
+  recover(onlyParent) {
     const {ws,db} = this
     for (const row of db.all(`SELECT r.* FROM group_reviews r LEFT JOIN tasks t ON t.id=r.resumeTaskId
       WHERE r.stopped=0 AND (r.resumeTaskId IS NULL OR (t.status='interrupted' AND t.startedAt IS NULL))
       ORDER BY r.rowid`)) {
+      if (onlyParent && onlyParent!==row.parentTaskId) continue
       const parent = db.get('SELECT status FROM tasks WHERE id=?',row.parentTaskId)
+      if (parent.status==='quota') continue
       if (parent.status!=='done') { db.run('UPDATE group_reviews SET stopped=1 WHERE id=?',row.id); continue }
       const ids = row.resumeTaskId ? [row.resumeTaskId] : this.children(row.id).map(child => child.id)
       for (const id of ids) {
         const task = db.get(`SELECT t.*,m.text,r.id AS replyId FROM tasks t JOIN messages m ON t.messageId=m.id
-          JOIN messages r ON r.taskId=t.id WHERE t.id=? AND t.status='interrupted' AND t.startedAt IS NULL`,id)
+          JOIN messages r ON r.taskId=t.id WHERE t.id=? AND t.status IN ('interrupted','waiting_parent') AND t.startedAt IS NULL`,id)
         if (!task) continue
         db.run("UPDATE tasks SET status='queued',error='',completedAt=NULL WHERE id=?",id)
         const settings = JSON.parse(task.runSettings)
@@ -287,7 +315,7 @@ export class GroupReviews {
     if (!row) return false
     if (row.stopped) return true
     const current = db.get('SELECT status FROM tasks WHERE id=?',row.resumeTaskId || row.reviewTaskId)
-    if (row.resumeTaskId && !['queued','running','approval'].includes(current.status)) return false
+    if (row.resumeTaskId && !['queued','running','approval','quota','waiting_parent'].includes(current.status)) return false
     db.run('UPDATE group_reviews SET stopped=1 WHERE id=?',row.id)
     this.takeCheckout(row.reviewTaskId)?.()
     for (const taskId of [row.parentTaskId,...this.children(row.id).map(child => child.id),row.resumeTaskId].filter(Boolean)) ws.interruptTask(taskId)

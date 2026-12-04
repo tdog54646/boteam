@@ -64,8 +64,10 @@ async function until(predicate) {
 test('two selected identities route independently, retain scoped sessions after restart and preserve removed history', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'boteam-test-'))
   let app
+  const bothGroupMembers = Promise.withResolvers()
   t.after(async () => {
-    app?.close()
+    bothGroupMembers.resolve()
+    await app?.close()
     await rm(root, { recursive: true, force: true })
   })
   const calls = []
@@ -84,7 +86,10 @@ test('two selected identities route independently, retain scoped sessions after 
       try {
         calls.push({ identity: account.identity, threadId, prompt })
         emit({ type: 'identity', value: account.email })
-        await sleep(15)
+        if (prompt === 'team') {
+          if (active === 2) bothGroupMembers.resolve()
+          await bothGroupMembers.promise
+        }
         emit({ type: 'session', value: threadId || crypto.randomUUID() })
         if (prompt === 'permission') {
           assert.equal(await approve({ title: '执行命令', detail: '测试命令' }), false)

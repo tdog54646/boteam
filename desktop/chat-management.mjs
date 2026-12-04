@@ -13,7 +13,19 @@ function exists(db, chatId) {
     throw new Error('聊天已不存在。')
 }
 
-export function requireIdleChats(workspace, chatIds) {
+export function requireSettledBotDelegations(workspace, chatIds, {includeWorkers = false} = {}) {
+  const pending = workspace.db.get(`WITH selected(id) AS (SELECT value FROM json_each(?))
+    SELECT 1 FROM bot_delegations d WHERE d.stopped=0 AND d.resumeTaskId IS NULL AND (
+      d.sourceChatId IN (SELECT id FROM selected) OR (? AND EXISTS (
+        SELECT 1 FROM bot_delegation_children c JOIN tasks t ON t.id=c.childTaskId
+        WHERE c.delegationId=d.id AND t.chatId IN (SELECT id FROM selected)
+      ))
+    ) LIMIT 1`,JSON.stringify(chatIds),Number(includeWorkers))
+  if (pending) throw new Error('请等待派工结果送达，或先停止派工。')
+}
+
+export function requireIdleChats(workspace, chatIds, options) {
+  requireSettledBotDelegations(workspace,chatIds,options)
   const ids = new Set(chatIds)
   if (Array.from(workspace.threadEdits.values()).some(edit => ids.has(edit.chatId)) ||
       Array.from(workspace.lanes.keys()).some(lane => ids.has(lane.slice(0,lane.lastIndexOf('/')))) ||
@@ -113,7 +125,7 @@ export async function manageChat(workspace, method, p) {
       break
     }
     case 'deleteChat': {
-      requireIdleChats(workspace, [chatId])
+      requireIdleChats(workspace, [chatId], {includeWorkers:true})
       const removed = db.transaction(() => deleteRecords(db, chatId))
       workspace.notify()
       workspace.panel.terminals.closeChat(chatId)

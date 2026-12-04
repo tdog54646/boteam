@@ -1,0 +1,15 @@
+.bot-working-indicator {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border: 2px solid #efb100;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: bot-working-turn 1s steps(12, end) infinite;
+}
+@keyframes bot-working-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .bot-working-indicator { animation: none; border-top-color: #efb100; }
+}

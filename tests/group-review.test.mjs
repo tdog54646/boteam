@@ -5,6 +5,11 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Workspace } from '../desktop/workspace.mjs'
 
+function restoreLegacyGroupReadSchema(ws) {
+  ws.db.db.exec(`DROP TRIGGER clear_group_assignment_unread;
+    ALTER TABLE group_review_children DROP COLUMN unread`)
+}
+
 async function fixture(t, run, providers = ['claude','codex']) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-review-'))
   const calls = []
@@ -40,7 +45,13 @@ test('a confirmed Claude review runs once in a fresh read-only Codex session and
       const first = await s.reviewDelegation.request(request,'original-tool-use')
       assert.deepEqual(await s.reviewDelegation.request(request,'original-tool-use'),first)
       s.emit({type:'text',value:'waiting'})
-    } else s.emit({type:'text', value:s.account.provider === 'codex' ? 'review finding 4242' : 'fixed'})
+    } else {
+      if (s.account.provider === 'codex' && s.prompt.includes('check the patch')) {
+        s.emit({type:'text',value:'Reviewer is preparing to read the patch.',phase:'commentary',itemId:'progress'})
+        s.emit({type:'tool',value:'Read patch',kind:'command'})
+      }
+      s.emit({type:'text', value:s.account.provider === 'codex' ? 'review finding 4242' : 'fixed',phase:'final_answer',itemId:'answer'})
+    }
   })
   await f.send(f.codex, 'existing reviewer conversation')
   await f.drain()
@@ -55,9 +66,65 @@ test('a confirmed Claude review runs once in a fresh read-only Codex session and
   assert.equal(resume.scope.threadId,parent.session)
   assert.equal(resume.scope.cwd,parent.scope.cwd)
   assert.match(resume.scope.prompt,/review finding 4242/)
+  assert.doesNotMatch(resume.scope.prompt,/preparing to read/)
   assert.match(resume.scope.prompt,/implement original issue/)
   const dispatch = f.ws.db.get("SELECT author,botId FROM messages WHERE text='check the patch'")
   assert.deepEqual({...dispatch},{author:'bot',botId:f.claude})
+})
+
+test('a completed reviewer with only pre-tool text returns no report or quoted scratch', async t => {
+  const f = await fixture(t, async s => {
+    if (s.reviewDelegation && !s.threadId) {
+      await s.reviewDelegation.request({botId:f.codex,task:'check the index'},'only-tools')
+    } else if (s.account.provider === 'codex') {
+      s.emit({type:'text',value:'Reviewer pre-tool note'})
+      s.emit({type:'tool',value:'Look up index',kind:'command'})
+    }
+  })
+  await f.send(f.claude,'review the index')
+  await f.drain()
+  const resume = f.calls.at(-1)
+  assert.match(resume.scope.prompt,/成员没有返回文字结果/)
+  assert.doesNotMatch(resume.scope.prompt,/Reviewer pre-tool note/)
+})
+
+test('an unread group assignment survives restart and stays read after unrelated group activity', async t => {
+  let newlyAssigned
+  const f = await fixture(t, async s => {
+    if (s.reviewDelegation && s.prompt.endsWith('delegate this task')) {
+      await s.reviewDelegation.request({botId: f.codex, task: 'check the work'}, 'once')
+      const assignment = f.ws.snapshot().groupReviews.at(-1)
+      newlyAssigned = [assignment.childStatus, Boolean(assignment.unread)]
+    }
+    s.emit({type: 'text', value: 'finished'})
+  })
+  const chatId = await f.ws.handle('botCreateGroup', {members: [f.claude, f.codex], name: 'Assigned work'})
+  const send = async text => {
+    await f.ws.handle('send', {chatId, recipients: [f.claude], text})
+    await f.drain()
+  }
+  const unread = () => {
+    const snapshot = f.ws.snapshot()
+    return [snapshot.chats.find(chat => chat.id === chatId).unread, Boolean(snapshot.groupReviews[0]?.unread)]
+  }
+  await send('delegate this task')
+  assert.deepEqual(newlyAssigned, ['queued', true])
+  assert.deepEqual(unread(), [true, true])
+  await f.restart()
+  assert.deepEqual(unread(), [true, true])
+  await f.ws.handle('botSetUnread', {id: f.codex, unread: false})
+  assert.deepEqual(unread(), [true, false])
+  await send('delegate this task')
+  assert.equal(Boolean(f.ws.snapshot().groupReviews.at(-1).unread), true)
+  await f.ws.handle('setViewedChat', {chatId}, {window: {isFocused: () => true}})
+  assert.deepEqual(unread(), [false, false])
+  assert.equal(Boolean(f.ws.snapshot().groupReviews.at(-1).unread), false)
+  await send('ordinary follow-up')
+  assert.deepEqual(unread(), [true, false])
+  restoreLegacyGroupReadSchema(f.ws)
+  await f.restart()
+  assert.deepEqual(unread(), [true, false])
+  assert.equal(Boolean(f.ws.snapshot().groupReviews.at(-1).unread), false)
 })
 
 test('stopping a waiting delegation prevents late reviewer output from reviving Claude', async t => {
@@ -310,11 +377,13 @@ test('pre-upgrade pending reviews migrate and deliver a single review receipt', 
   await f.drain()
   f.ws.db.db.exec('ALTER TABLE group_reviews DROP COLUMN mode')
   f.ws.db.db.exec('ALTER TABLE group_reviews DROP COLUMN leaseRoot')
+  restoreLegacyGroupReadSchema(f.ws)
   await f.restart()
   await f.drain()
   assert.equal(f.calls.at(-1).scope.threadId,f.calls[0].session)
   assert.match(f.calls.at(-1).scope.prompt,/legacy finding/)
   assert.equal(f.ws.snapshot().groupReviews[0].mode,'review')
+  assert.equal(Boolean(f.ws.snapshot().groupReviews[0].unread), true)
   await f.restart()
   await f.drain()
   assert.equal(f.calls.length,3)

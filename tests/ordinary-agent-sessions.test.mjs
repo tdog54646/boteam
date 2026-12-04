@@ -137,6 +137,76 @@ test('an ordinary draft streams through the installed ACP CLI, resumes, branches
   assert.deepEqual(app.db.all('PRAGMA foreign_key_check'),[])
 })
 
+test('an ordinary chat invites specific Bots per turn and shares replies without sharing their native sessions', async t => {
+  const root = await temp(t), project = await realpath(await mkdtemp(join(root,'project-')))
+  const calls = []
+  const adapter = {
+    permissionModes:['default','full'],
+    composerActions:async () => ({slashCommands:[{name:'audit',action:'prompt'}]}),
+    run: async ({bot,account,prompt,threadId,cwd,permission,emit}) => {
+      calls.push({botId:bot.id,prompt,threadId,cwd,permission})
+      emit({type:'identity',key:account.identity,value:bot.name})
+      emit({type:'session',value:threadId || randomUUID()})
+      emit({type:'text',value:'Answer to '+prompt.split('\n').at(-1)+' by '+bot.name})
+    },
+  }
+  const options = {root,adapters:{codex:adapter},locate:async () => ({bin:process.execPath,source:root})}
+  let app = new Workspace(options)
+  t.after(async () => { if (!app.closed) await app.close() })
+  const accountId = await app.handle('agentLaunchAccount',{provider:'codex'})
+  const guest = await app.handle('createBot',{name:'Fern',accountId})
+  const other = await app.handle('createBot',{name:'Pine',accountId})
+  const files = await app.handle('botFiles',{id:guest})
+  await app.handle('botSaveFiles',{id:guest,revision:files.revision,soul:'Answer as Fern.',memory:'Use my favourite format.'})
+  await app.handle('setDefaultPermission',{botId:guest,permission:'default',expected:null})
+  const projectId = await app.handle('createProject',{name:'Project',folders:[project]})
+  const chatId = randomUUID(), actor = 'agent:codex'
+  const draft = {id:chatId,kind:'agent',provider:'codex',accountId,projectId,members:[]}
+  const send = (text, recipients) => app.handle('send',{chatId,text,recipients})
+  const first = {draft,recipients:[guest],text:'@Fern first'}
+  await app.handle('sendDraft',first)
+  await app.handle('sendDraft',first)
+  await send('include the answer')
+  await Promise.all(app.lanes.values())
+  assert.deepEqual(calls.map(c=>c.botId),[guest,actor])
+  assert.deepEqual(calls.map(c=>c.cwd),[files.homePath,project])
+  assert.equal(calls[0].permission,'default')
+  assert.match(calls[0].prompt,/Answer as Fern\.[\s\S]*Use my favourite format\./)
+  assert.match(calls[1].prompt,/Answer to @Fern first by Fern/)
+  assert.doesNotMatch(calls[1].prompt,/favourite format/)
+  const sendAndWait = async (text,recipients) => { await send(text,recipients); await Promise.all(app.lanes.values()) }
+  await sendAndWait('continue')
+  assert.equal(calls.at(-1).prompt,'continue')
+  await sendAndWait('@Fern @Pine join',[guest,other])
+  assert.deepEqual(new Set(calls.slice(-2).map(c=>c.botId)),new Set([guest,other]))
+  assert.ok(calls.slice(-2).every(c=>c.prompt.includes('Answer to continue by Codex')))
+  for (const call of calls.slice(-2))
+    assert.ok(call.prompt.startsWith('你是本轮受邀的 Bot ' + JSON.stringify(call.botId === guest ? 'Fern' : 'Pine')))
+  await app.handle('send',{chatId,slash:{name:'audit',arguments:'private command result',botId:actor}})
+  await Promise.all(app.lanes.values())
+  await sendAndWait('summarize the two replies')
+  assert.match(calls.at(-1).prompt,/Answer to @Fern @Pine join by Fern/)
+  assert.match(calls.at(-1).prompt,/Answer to @Fern @Pine join by Pine/)
+  const home = await app.handle('botHome',{id:guest})
+  await app.handle('send',{chatId:home,recipients:[guest],text:'home only'})
+  await Promise.all(app.lanes.values())
+  assert.equal(calls.at(-1).threadId,null)
+  const guestThread = app.db.get('SELECT threadId FROM threads WHERE chatId=? AND botId=?',chatId,guest).threadId
+  await app.close()
+  app = new Workspace(options)
+  await sendAndWait('@Fern back',[guest])
+  assert.equal(calls.at(-1).threadId,guestThread)
+  assert.doesNotMatch(calls.at(-1).prompt,/home only|private command result/)
+  assert.match(calls.at(-1).prompt,/Answer to @Fern @Pine join by Pine/)
+  assert.deepEqual(app.db.all('SELECT * FROM members WHERE chatId=?',chatId),[])
+  assert.equal(app.snapshot().chats.find(c=>c.id===chatId).kind,'agent')
+  await app.handle('botConfigure',{id:guest,paused:true})
+  const count = app.snapshot().messages.length
+  await assert.rejects(send('@Pine @Fern stale',[other,guest]),/暂停/)
+  assert.equal(app.snapshot().messages.length,count)
+  assert.deepEqual(app.db.all('PRAGMA foreign_key_check'),[])
+})
+
 test('migration classifies only standalone provider terminals as ordinary sessions',async t => {
   const root = await temp(t)
   let app = new Workspace({root,adapters:localAgentAdapters})

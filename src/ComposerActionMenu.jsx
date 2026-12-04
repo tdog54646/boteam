@@ -10,6 +10,7 @@ import {
   Paperclip,
   Spline,
   Plug,
+  Send,
   ShieldAlert,
   ShieldCheck,
   ShieldEllipsis,
@@ -252,6 +253,7 @@ export function AddMenu({
   loadError,
   retry,
   onFiles,
+  onDispatch,
   onSnippet,
   onSketch,
   onEditor,
@@ -293,6 +295,7 @@ export function AddMenu({
               label={tr("文件和文件夹", "Files and folders")}
               onClick={onFiles}
             />
+            {onDispatch && <CommandRow icon={Send} label={tr("派给 Bot", "Delegate to a bot")} onClick={onDispatch}/>}
             <CommandRow
               icon={Braces}
               label={tr("附加编辑器选区", "Attach editor selection")}

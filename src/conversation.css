@@ -1076,6 +1076,68 @@
   font-size: 13px;
 }
 
+.delegation-turn-header {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  gap: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.delegation-turn-header > :first-child {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  text-align: start;
+}
+.delegation-turn-header strong { color: var(--fg); font-weight: 500; }
+.delegation-turn-header > button:first-child:hover { color: var(--fg); }
+.delegation-turn-header .task-stop { margin-inline-start: auto; }
+.delegation-progress, .delegation-working {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.delegation-working > span {
+  width: 13px;
+  height: 13px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: delegation-thinking 1s linear infinite;
+}
+@keyframes delegation-thinking { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .delegation-working > span { animation: none; }
+  .delegation-turn-header .turn-chevron { transition: none; }
+}
+.delegation-stop-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  margin-block-end: 9px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.delegation-stop-confirm button { padding: 3px 5px; }
+.delegation-stop-confirm button:last-child { color: var(--danger); }
+.conversation [id^="delegation-assignment-"]:focus,
+.conversation [id^="turn-task-"]:focus {
+  outline: 2px solid var(--line-strong);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
 /* Codex Turn Timeline, Motion, Markdown GFM/KaTeX & Tool Activity UI */
 
 .codex-turn {

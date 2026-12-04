@@ -13,7 +13,12 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { resolveMentions } from "./mentions";
+import { editMentions, resolveMentions, shiftMentions } from "./mentions";
+import { botDispatchIntent } from "../shared/bot-dispatch-intent.mjs";
+import { botDispatchDraft, dispatchModeLabel } from "./botDispatchDraft";
+import { BotDispatchDialog } from "./BotDispatchDialog";
+import { BotAvatar } from "./BotAvatar";
+import { mentionAudience } from "./conversationActors";
 import {
   accountLabel,
   Button,
@@ -22,7 +27,6 @@ import {
   identityLabel,
   Modal,
   Notice,
-  ProviderIcon,
   Spinner,
 } from "./ui";
 import {
@@ -77,6 +81,7 @@ export function Composer({
   const [selected, setSelected] = useState(
     () => getComposerDraft(scope)?.selected || [],
   );
+  const [botMentions, setBotMentions] = useState(() => getComposerDraft(scope)?.botMentions || []);
   const [extensions, setExtensions] = useState(
     () => getComposerDraft(scope)?.extensions || {},
   );
@@ -84,16 +89,29 @@ export function Composer({
     () => getComposerDraft(scope)?.slashMember,
   );
   const [slashDialog, setSlashDialog] = useState(null);
+  const [dispatchDialog, setDispatchDialog] = useState(false);
+  const restoreDispatchFocus = useRef(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [mention, setMention] = useState(null);
   const ref = useRef(null);
+  useEffect(() => {
+    if (!dispatchDialog && restoreDispatchFocus.current) {
+      restoreDispatchFocus.current = false;
+      ref.current?.focus();
+    }
+  }, [dispatchDialog]);
+  const pendingMentionCaret = useRef(null);
   const root = useRef(null);
   const trigger = useRef(null);
   const menu = useRef(null);
   const menuId = useId();
-  const isGroup = (chat || draft)?.kind === "group";
+  const session = chat || draft;
+  // Channel rooms use the individual-Bot picker even when the external room is a group.
+  const isGroup = session.kind === "group" && !session.channelBotId;
+  const isBotDirect = session.kind === "direct" && !session.channelBotId;
+  const {owner, candidates, groupMembers} = mentionAudience(session, state);
   const [popup, setPopup] = useState(null);
   const [files, setFiles] = useState([]);
   const [filesReady, setFilesReady] = useState(false);
@@ -136,10 +154,18 @@ export function Composer({
     }
   }, [scope]);
   useLayoutEffect(() => {
+    if (pendingMentionCaret.current === null) return;
+    const caret = pendingMentionCaret.current;
+    pendingMentionCaret.current = null;
+    ref.current?.focus();
+    ref.current?.setSelectionRange(caret, caret);
+  }, [text, botMentions]);
+  useLayoutEffect(() => {
     if (suppressDraftSave.current) return;
     setComposerDraft(scope, {
       text,
       selected,
+      botMentions,
       extensions,
       slashMember,
       replyToMessageId,
@@ -147,12 +173,13 @@ export function Composer({
       pausedGoals,
       hasAttachments: filesReady && files.length > 0,
     });
-  }, [scope, text, selected, extensions, slashMember, replyToMessageId, settingsByBot, pausedGoals, filesReady, files.length]);
+  }, [scope, text, selected, botMentions, extensions, slashMember, replyToMessageId, settingsByBot, pausedGoals, filesReady, files.length]);
   useEffect(() => {
     return subscribeComposerDraft(scope, (remote) => {
       if (sendLock.current) return;
       setText(remote?.text || "");
       setSelected(remote?.selected || []);
+      setBotMentions(remote?.botMentions || []);
       setExtensions(remote?.extensions || {});
       setSlashMember(remote?.slashMember);
       setReplyToMessageId(remote?.replyToMessageId || null);
@@ -201,11 +228,32 @@ export function Composer({
       )
     : members[0];
   const match = slashToken(text);
-  const groupMembers = [...members, ...((chat || draft)?.peerMembers || [])];
-  const tokens = isGroup && !match ? resolveMentions(text, groupMembers, selected) : [];
-  const recipients = isGroup
-    ? [...new Set([...selected, ...tokens.flatMap(token => token.ids)])].filter(id => groupMembers.some(bot => bot.id === id))
+  const tokens = !match
+    ? resolveMentions(text, session.channelBotId && owner ? [...candidates,owner] : candidates, selected,
+      { allowEveryone:isGroup, everyoneMembers:groupMembers, picked:botMentions })
+    : [];
+  const addressed = [...new Set([...(isGroup ? selected : []), ...tokens.flatMap(token => token.ids)])];
+  const dispatchChat = session.kind === "agent" || isBotDirect;
+  const dispatchCandidates = dispatchChat ? state.bots.filter(bot => !bot.archived && bot.id !== owner?.id) : [];
+  const dispatchAuthor = members[0];
+  // Only mentions in the direction itself can disambiguate its recipient.
+  // The brief after a colon can refer to other bots with the same name.
+  const briefStart = text.search(/[:：]/u);
+  const commandBindings = briefStart < 0 ? addressed : tokens
+    .filter(token => token.start < briefStart).flatMap(token => token.ids);
+  const dispatch = dispatchChat && !match
+    ? botDispatchIntent(text, dispatchCandidates, commandBindings, dispatchAuthor?.name)
+    : null;
+  const dispatching = Boolean(dispatch?.targetIds.length || dispatch?.chooseTargets);
+  const sourceProvider = accounts.find(account => account.id === dispatchAuthor?.accountId)?.provider || session.provider;
+  const canOfferDispatch = dispatchChat && ["codex", "claude", "antigravity"].includes(sourceProvider);
+  const mentionsSelf = session.channelBotId && addressed.includes(session.channelBotId);
+  const unavailableMention = addressed.some(id => !candidates.some(bot => bot.id === id));
+  const recipients = !isBotDirect && !dispatching && (isGroup || addressed.length)
+    ? addressed.filter(id => candidates.some(bot => bot.id === id))
     : members.slice(0, 1).map(b => b.id);
+  const extensionRecipients = isGroup ? recipients : members.slice(0, 1).map(bot => bot.id);
+  const conflictingExtensions = !isGroup && !isBotDirect && !dispatching && addressed.length > 0 && extensionRecipients.some(id => extensions[id]?.length);
   const recipientKey = recipients.join(",");
   const [inspected, setInspected] = useState(null);
   const inspectedId = (match && slashTarget?.id) || popup?.botId ||
@@ -230,8 +278,15 @@ export function Composer({
     return () => document.removeEventListener("pointerdown", outside);
   }, [slashOpen]);
   const ambiguous = tokens.some((token) => token.ambiguous);
+  const unresolvedMentions = tokens.filter(token => token.ambiguous);
+  const query = mention?.term?.toLowerCase() || "";
+  const matchesEveryone = isGroup && groupMembers.length > 0 && tr("全体成员", "Everyone").toLowerCase().includes(query);
+  const shown = candidates.filter((b) => {
+    const a = accounts.find((x) => x.id === b.accountId);
+    return [b.name, b.computer, a?.note, a?.email, a?.identity].some((s) => s?.toLowerCase().includes(query));
+  });
   const editingMention =
-    mention &&
+    mention && (isGroup || shown.length > 0) &&
     !tokens.some(
       (token) => token.start === mention.start && token.end === mention.end,
     );
@@ -242,6 +297,9 @@ export function Composer({
   const canSend = Boolean(
     (text.trim() || files.length || hasCommand) &&
       (recipients.length || (chat?.replyMode && members.length) || slash.match) &&
+      !unavailableMention &&
+      !conflictingExtensions &&
+      !dispatch?.error &&
       !ambiguous &&
       !editingMention &&
       !checkingDraftPermission &&
@@ -280,30 +338,30 @@ export function Composer({
     ref.current?.focus();
   }
   function removeRecipient(id) {
-    setExtensions((previous) => {
-      const next = { ...previous };
-      delete next[id];
-      return next;
-    });
+    if (!isBotDirect && !dispatching) {
+      setExtensions((previous) => {
+        const next = { ...previous };
+        delete next[id];
+        return next;
+      });
+    }
     const matches = tokens.filter((token) => token.ids.includes(id));
     let nextText = text;
-    for (const token of matches.toReversed())
+    let remaining = botMentions;
+    for (const token of matches.toReversed()) {
       nextText = nextText.slice(0, token.start) + nextText.slice(token.end);
+      remaining = shiftMentions(remaining, token.start, token.end, 0);
+    }
     setText(nextText);
+    setBotMentions(remaining);
+    closeMenu();
+    if (!isGroup) return;
     setSelected(
       [
         ...new Set([...selected, ...matches.flatMap((token) => token.ids)]),
       ].filter((value) => value !== id),
     );
   }
-  const query = mention?.term?.toLowerCase() || "";
-  const matchesEveryone = tr("全体成员", "Everyone").toLowerCase().includes(query);
-  const shown = groupMembers.filter((b) => {
-    const a = accounts.find((x) => x.id === b.accountId);
-    return [b.name, b.computer, a?.note, a?.email, a?.identity].some((s) =>
-      s?.toLowerCase().includes(query),
-    );
-  });
   function closeMenu() {
     setOpen(false);
     setMention(null);
@@ -327,12 +385,26 @@ export function Composer({
     setSelected([...new Set(ids)]);
     setOpen(false);
     if (mention) {
+      setBotMentions(shiftMentions(botMentions, mention.start, mention.end, 0));
       setText((t) => t.slice(0, mention.start) + t.slice(mention.end));
       setMention(null);
     }
     ref.current?.focus();
   }
   function toggleRecipient(id) {
+    if (mention && (!isGroup || !groupMembers.some(member => member.id === id) || ambiguous)) {
+      const bot = candidates.find(member => member.id === id);
+      const { start } = mention;
+      const end = tokens.find(token => token.start === start)?.end ?? mention.end;
+      const tail = text.slice(end);
+      const token = "@" + bot.name;
+      const insertion = token + (!tail || !/^[\s，。！？、：；,.!?:;]/u.test(tail) ? " " : "");
+      pendingMentionCaret.current = start + insertion.length;
+      setText(text.slice(0, start) + insertion + tail);
+      setBotMentions([...shiftMentions(botMentions, start, end, insertion.length), { start, id, name: bot.name }]);
+      closeMenu();
+      return;
+    }
     if (!mention && recipients.includes(id)) {
       removeRecipient(id);
       closeMenu();
@@ -343,6 +415,7 @@ export function Composer({
   }
   function change(e) {
     const value = e.target.value;
+    setBotMentions(editMentions(botMentions, text, value, e.target.selectionStart));
     setText(value);
     pendingSlashSend.current = null;
     slash.reveal();
@@ -354,11 +427,8 @@ export function Composer({
       setPopup(null);
       return;
     }
-    if (!isGroup) return;
     const end = e.target.selectionStart;
-    const match = value
-      .slice(0, end)
-      .match(/(?:^|[\s，。！？])[@＠]([^\s@＠]*)$/u);
+    const match = value.slice(0, end).match(/(?<![a-z\d_.+-])[@＠]([^\s@＠]*)$/iu);
     if (match) {
       setMention({ start: end - match[1].length - 1, end, term: match[1] });
       setOpen(true);
@@ -627,7 +697,7 @@ export function Composer({
       const result = await firstMessage({ recipients: [botId], goalObjective: objective });
       suppressDraftSave.current = true;
       if (text || selected.length || Object.keys(extensions).length)
-        setComposerDraft(result.chatId, { text, selected, extensions, slashMember });
+        setComposerDraft(result.chatId, { text, selected, botMentions, extensions, slashMember });
       deleteComposerDraft(scope);
       return result.chatId;
     }
@@ -666,6 +736,7 @@ export function Composer({
           ? ("/" + command.name + " " + command.arguments).trimEnd()
           : text.trim(),
         recipients: command ? [command.botId] : recipients,
+        ...(!command && addressed.length > 0 && { mentionedBotIds:dispatching ? commandBindings : addressed }),
         attachmentIds: files.map((file) => file.id),
       };
       let chatId = chat?.id;
@@ -679,6 +750,7 @@ export function Composer({
       setText("");
       setSlashMember(null);
       setSelected([]);
+      setBotMentions([]);
       setExtensions({});
       setSettingsByBot({});
       setPausedGoals({});
@@ -713,17 +785,17 @@ export function Composer({
             onChoose={chooseSlash}
           />
         )}
-        {isGroup && open && (
+        {open && (
           <div
             className="recipient-menu"
             ref={menu}
             id={menuId}
             role="group"
-            aria-label={tr("选择接收人", "Choose recipients")}
+            aria-label={isGroup ? tr("选择接收人", "Choose recipients") : tr("提及 Bot", "Mention a bot")}
             onKeyDown={moveInMenu}
           >
             <div className="recipient-menu-header">
-              <strong>{tr("选择接收人", "Choose recipients")}</strong>
+              <strong>{isGroup ? tr("选择接收人", "Choose recipients") : tr("提及 Bot", "Mention a bot")}</strong>
               <IconButton
                 icon={X}
                 label={tr("关闭接收人列表", "Close recipients")}
@@ -733,7 +805,7 @@ export function Composer({
                 }}
               />
             </div>
-            {matchesEveryone && groupMembers.length > 0 && (
+            {matchesEveryone && (
               <button
                 type="button"
                 className="recipient-option"
@@ -751,10 +823,10 @@ export function Composer({
                   type="button"
                   key={b.id}
                   className="recipient-option"
-                  aria-pressed={recipients.includes(b.id)}
+                  aria-pressed={addressed.includes(b.id)}
                   onClick={() => toggleRecipient(b.id)}
                 >
-                  <ProviderIcon provider={a?.provider} size="small" />
+                  <BotAvatar bot={b} size={22}/>
                   <span>
                     {b.name}
                     <small>
@@ -762,13 +834,12 @@ export function Composer({
                       {a?.note ? ` · ${identityLabel(a)}` : ""}
                     </small>
                   </span>
-                  {recipients.includes(b.id) && <Check size={15} />}
+                  {addressed.includes(b.id) && <Check size={15} />}
                 </button>
               );
             })}
-            {!shown.length &&
-              (!groupMembers.length || !matchesEveryone) && (
-                <p className="menu-empty">{tr("没有匹配的群成员", "No matching members")}</p>
+            {!shown.length && !matchesEveryone && (
+                <p className="menu-empty">{tr("没有匹配的已启用 Bot", "No matching enabled bots")}</p>
               )}
           </div>
         )}
@@ -875,9 +946,9 @@ export function Composer({
               })}
             </div>
           )}
-          {recipients.some((id) => extensions[id]?.length) && (
+          {extensionRecipients.some((id) => extensions[id]?.length) && (
             <div className="attachment-chips" aria-label={tr("已选插件与技能", "Selected plugins and skills")}>
-              {recipients.flatMap((id) =>
+              {extensionRecipients.flatMap((id) =>
                 (extensions[id] || []).map((item) => (
                   <span key={id + item.id}>
                     <Plug size={13} />
@@ -913,20 +984,43 @@ export function Composer({
                 {slash.exact.argumentHint}
               </small>
             )}
-          {isGroup && !slash.match && recipients.length > 0 && (
+          {dispatch?.error && <Notice>{tr(dispatch.error, "Choose a single action and the appropriate number of bots.")}</Notice>}
+          {dispatching && <small className="slash-caption">{dispatchModeLabel(dispatch.mode, tr)} · {dispatch.chooseTargets
+            ? tr("由当前智能体选择接单人", "The current agent chooses the assignee")
+            : dispatch.targetIds.map(id => dispatchCandidates.find(bot => bot.id === id)?.name).join(tr("、", ", "))}</small>}
+          {!slash.match && (addressed.length > 0 || unresolvedMentions.length > 0) && (
             <div className="recipient-chips">
-              {recipients.map((id) => (
-                <button
-                  type="button"
-                  key={id}
-                  aria-label={tr(`移除接收人 ${groupMembers.find((b) => b.id === id)?.name}`, `Remove recipient ${groupMembers.find((b) => b.id === id)?.name}`)}
-                  title={tr("移除接收人", "Remove recipient")}
-                  onClick={() => removeRecipient(id)}
-                >
-                  @{groupMembers.find((b) => b.id === id)?.name}
-                  <X size={11} />
-                </button>
-              ))}
+              {addressed.map((id) => {
+                const name = state.bots.find(b => b.id === id)?.name || tr("已移除的 Bot", "Removed bot");
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    aria-label={isBotDirect || dispatching ? tr(`移除对 ${name} 的提及`, `Remove mention of ${name}`)
+                      : tr(`移除接收人 ${name}`, `Remove recipient ${name}`)}
+                    title={isBotDirect || dispatching ? tr("移除提及", "Remove mention") : tr("移除接收人", "Remove recipient")}
+                    onClick={() => removeRecipient(id)}
+                  >
+                    @{name}
+                    <X size={11} />
+                  </button>
+                );
+              })}
+              {unresolvedMentions.map(({ start, end }) => {
+                const name = text.slice(start + 1, end);
+                return (
+                  <button type="button" key={start}
+                    aria-label={tr(`为 @${name} 选择 Bot`, `Choose bot for @${name}`)}
+                    onClick={() => {
+                      setPopup(null);
+                      setMention({ start, end, term: name });
+                      setOpen(true);
+                      ref.current?.focus();
+                    }}>
+                    @{name} · {tr("选择 Bot", "Choose bot")}
+                  </button>
+                );
+              })}
             </div>
           )}
           <textarea
@@ -947,7 +1041,7 @@ export function Composer({
             aria-label={draft ? tr("新对话消息", "New chat message") : tr("消息内容", "Message")}
             aria-describedby={replyToMessageId ? quoteDescriptionId : undefined}
             aria-autocomplete="list"
-            aria-controls={slashOpen ? slash.listId : undefined}
+            aria-controls={open ? menuId : slashOpen ? slash.listId : undefined}
             aria-activedescendant={
               slashOpen && (slashTarget ? slash.rows.length : members.length)
                 ? slash.listId + "-" + slash.index
@@ -990,8 +1084,14 @@ export function Composer({
                 closeMenu();
                 return;
               }
-              if (e.key === "ArrowDown" && open) {
+              if (["ArrowDown", "ArrowUp"].includes(e.key) && open) {
                 moveInMenu(e);
+                return;
+              }
+              if (open && mention && shown.length === 1 && !matchesEveryone && !e.shiftKey &&
+                (e.key === "Tab" || (e.key === "Enter" && (!isGroup || !canSend)))) {
+                e.preventDefault();
+                toggleRecipient(shown[0].id);
                 return;
               }
               if (e.key === "Enter" && !e.shiftKey) {
@@ -999,7 +1099,7 @@ export function Composer({
                 if (canSend) {
                   send();
                 } else if (open && mention && shown.length === 1) {
-                  select([...selected, shown[0].id]);
+                  toggleRecipient(shown[0].id);
                 } else if (isGroup) {
                   setOpen(true);
                 }
@@ -1019,6 +1119,12 @@ export function Composer({
                 !members.length || workingFiles || !filesReady || busy
               }
               onFiles={pickFiles}
+              onDispatch={canOfferDispatch ? () => {
+                setPopup(null);
+                closeMenu();
+                restoreDispatchFocus.current = true;
+                setDispatchDialog(true);
+              } : undefined}
               onSnippet={() => {
                 setError("");
                 setPopup(null);
@@ -1096,6 +1202,18 @@ export function Composer({
             </button>
           </div>
         </div>
+        {dispatchDialog && createPortal(
+          <BotDispatchDialog candidates={candidates.filter(bot => bot.id !== owner?.id)} accounts={accounts}
+            permissionModes={state.permissionModes}
+            onClose={() => setDispatchDialog(false)}
+            onChoose={(mode, bots) => {
+              const next = botDispatchDraft(mode, bots, text, botMentions, tr);
+              setDispatchDialog(false);
+              pendingMentionCaret.current = next.text.length;
+              setText(next.text);
+              setBotMentions(next.mentions);
+            }}/>, document.body,
+        )}
         {slashDialog?.action === "goal" && createPortal(
           <GoalDialog
             bot={slashDialog.bot}
@@ -1212,7 +1330,10 @@ export function Composer({
         )}
         <Notice>
           {(snippet === null && !sketch && error) ||
-            (ambiguous ? tr("群中有同名 Bot，请从接收人列表中按账号选择。", "Multiple bots share this name. Choose a recipient by account.") : "")}
+            (mentionsSelf && tr(`这是 ${owner.name} 的聊天。请移除对它自己的提及后再发送。`, `This chat belongs to ${owner.name}. Remove the self-mention to send.`)) ||
+            (unavailableMention && tr("提及的 Bot 当前无法聊天，请先移除该接收人。", "A mentioned bot is unavailable. Remove that recipient to continue.")) ||
+            (conflictingExtensions && tr("已选插件或技能属于当前智能体。请移除它们，或移除 Bot 提及。", "The selected plugins or skills belong to the current agent. Remove them or remove the bot mention.")) ||
+            (ambiguous ? tr("有同名 Bot，请从接收人列表中按账号选择。", "Multiple bots share this name. Choose a recipient by account.") : "")}
         </Notice>
       </div>
     </div>

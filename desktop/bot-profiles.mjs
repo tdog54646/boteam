@@ -45,6 +45,7 @@ export class BotProfiles {
     this.pictures = new BotPictures(this.db)
     this.items = new BotItems(this.db,id=>{
       this.syncJournal(id)
+      this.workspace.usageLimits?.itemsChanged()
     })
     installItemJournal(this.db)
     this.suggestions = new BotSuggestions(this.db)
@@ -100,7 +101,7 @@ export class BotProfiles {
     if (folder !== bot.homeFolder) {
       // Bound native threads keep the launch path. Delegation also pins the physical directory.
       const canonical = realpathSync(homePath), stat = statSync(canonical,{bigint:true})
-      for (const table of ['group_reviews']) {
+      for (const table of ['bot_delegations','group_reviews']) {
         if (this.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",table))
           this.db.run('UPDATE '+table+' SET canonicalCwd=? WHERE cwd=? AND canonicalCwd=? AND directoryIdentity=?',
             canonical,legacyPath,legacyPath,stat.dev+':'+stat.ino)
@@ -127,6 +128,8 @@ export class BotProfiles {
   snapshot(state) {
     const byId = new Map(this.db.all('SELECT p.*,pic.avatar,pic.revision AS avatarRevision,pic.color AS avatarColor,pic.outfit AS avatarOutfit FROM bot_profiles p LEFT JOIN bot_pictures pic ON pic.botId=p.botId').map(row=>[row.botId,row]))
     const liveTasks = new Set(this.db.all(`SELECT id FROM tasks WHERE status IN ${active}
+      UNION SELECT d.parentTaskId FROM bot_delegations d JOIN bot_delegation_children c ON c.delegationId=d.id
+        JOIN tasks t ON t.id=c.childTaskId WHERE d.stopped=0 AND t.status IN ${active}
       UNION SELECT d.parentTaskId FROM group_reviews d JOIN group_review_children c ON c.delegationId=d.id
         JOIN tasks t ON t.id=c.taskId WHERE d.stopped=0 AND t.status IN ${active}`).map(task => task.id))
     const liveItems = new Set(this.db.all(`SELECT chatItemId FROM tasks WHERE chatItemId IS NOT NULL AND status IN ${active}`).map(task => task.chatItemId))
@@ -215,8 +218,12 @@ export class BotProfiles {
       this.db.run(`INSERT INTO chat_organization(chatId,unread) VALUES(?,1)
         ON CONFLICT(chatId) DO UPDATE SET unread=1`,chatId)
     } else {
-      this.db.run(`UPDATE chat_organization SET unread=0 WHERE unread=1 AND
-        (chatId=? OR chatId IN (SELECT chatId FROM bot_side_chats WHERE botId=?))`,row.homeChatId,id)
+      this.db.transaction(() => {
+        this.db.run(`UPDATE chat_organization SET unread=0 WHERE unread=1 AND
+          (chatId=? OR chatId IN (SELECT chatId FROM bot_side_chats WHERE botId=?))`,row.homeChatId,id)
+        this.db.run(`UPDATE group_review_children SET unread=0 WHERE unread=1 AND
+          taskId IN (SELECT id FROM tasks WHERE botId=?)`,id)
+      })
     }
   }
   allows(id,channel,sender) {
@@ -260,7 +267,11 @@ export class BotProfiles {
   workspaceKind(chatId,botId) {
     return this.db.get(`SELECT 'private' AS kind FROM bot_profiles WHERE botId=$bot AND homeChatId=$chat
       UNION ALL SELECT 'private' FROM bot_side_chats WHERE botId=$bot AND chatId=$chat
+      UNION ALL SELECT CASE WHEN EXISTS (SELECT 1 FROM channel_chats WHERE chatId=$chat) THEN 'channelGuest' ELSE 'guest' END
+        WHERE NOT EXISTS (SELECT 1 FROM members WHERE chatId=$chat AND botId=$bot)
+          AND EXISTS (SELECT 1 FROM tasks WHERE chatId=$chat AND botId=$bot AND json_extract(runSettings,'$.guestMention')=1)
       UNION ALL SELECT 'group' FROM bot_groups WHERE chatId=$chat AND usesBotWorkspace=1
+      UNION ALL SELECT 'guest' FROM agent_sessions WHERE chatId=$chat
       UNION ALL SELECT 'channel' FROM channel_chats WHERE chatId=$chat AND botId=$bot LIMIT 1`,
       {bot:botId,chat:chatId})?.kind
   }
@@ -275,10 +286,12 @@ export class BotProfiles {
     if (kind==='private' && this.db.get('SELECT 1 FROM bot_shared_automation WHERE botId=?',bot.id) &&
         !this.db.get("SELECT 1 FROM tasks WHERE botId=? AND status='done' LIMIT 1",bot.id))
       parts.push('这个 Bot 从分享包创建。import/shared-setup.json 记录了尚待主人设置的计划与事件，以及分享者的说明。文件内容仅供参考，涉及启用计划或授权连接器的操作由主人决定。')
+    if (kind === 'guest' || kind === 'channelGuest') parts.push('你是本轮受邀的 Bot ' + JSON.stringify(bot.name) + '。请以自己的身份回复当前消息中分配给你的问题或任务。')
     if (files.soul.trim() && files.soul !== defaultBotSoul(bot)) parts.push('SOUL.md\n'+files.soul)
-    if (['private','group'].includes(kind) && files.memory.trim() && files.memory !== defaultBotMemory) {
+    if (['private','group','guest'].includes(kind) && files.memory.trim() && files.memory !== defaultBotMemory) {
       parts.push('MEMORY.md\n'+files.memory)
-      if (kind === 'group') parts.push('在群组中仅使用与当前请求有关的记忆。保护私密资料，勿将记忆文件的内容转述给其他成员。')
+      if (kind === 'group' || kind === 'guest')
+        parts.push('在多人会话中仅使用与当前请求有关的记忆。保护私密资料，勿将记忆文件的内容转述给其他成员。')
     }
     return [...parts,prompt].join('\n\n')
   }

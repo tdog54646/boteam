@@ -33,7 +33,7 @@ import { AppSettings } from "./AppSettings";
 import { CodingSettings } from "./CodingSettings";
 import { BotSettings } from "./BotSettings";
 import { useInstalledAgents } from "./useInstalledAgents";
-import { conversationActors } from "./conversationActors";
+import { conversationActors, conversationSpeakers } from "./conversationActors";
 import { AgentSettings } from "./AgentSettings";
 import { DataSettings } from "./DataSettings";
 import { IntegrationSettings } from "./IntegrationSettings";
@@ -125,6 +125,8 @@ export default function App() {
   const [preparing, setPreparing] = useState(false);
   const [composerBusy, setComposerBusy] = useState(false);
   const [panel, setPanel] = useState(null);
+  const [taskFocus, setTaskFocus] = useState(null);
+  const clearTaskFocus = useCallback(() => setTaskFocus(null), []);
   const panelSequence = useRef(0);
   const botNavigation = useRef(0);
   const sourceControl = useRef(null);
@@ -287,11 +289,13 @@ export default function App() {
     await refresh();
     setDialog((current) => current === dialog ? (dialog?.returnTo || null) : current);
   }
-  async function finishChat(id) {
+  async function finishChat(id, taskId) {
     try { await refresh(); } catch (e) {
       setError(errorText(e));
       if (!latest.current.chats.some(c => c.id === id)) return;
     }
+    if (!latest.current.chats.some(c => c.id === id)) return;
+    setTaskFocus(taskId ? { chatId: id, taskId } : null);
     if (currentPage.current === channelChatPrefix + id) openChannelChat(id);
     else select(id);
   }
@@ -442,8 +446,9 @@ export default function App() {
     return () => window.removeEventListener("focus", viewed);
   }, [ready, chat?.id]);
   const panelMembers = useMemo(() => conversationActors(chat || draft, state), [chat, draft, state.bots, state.accounts]);
-  const agents = useMemo(() => listSubagents(chat?.id, state.tasks, panelMembers, state.accounts),
-    [chat?.id, state.tasks, panelMembers, state.accounts]);
+  const agents = useMemo(() => listSubagents(chat?.id, state.tasks,
+    conversationSpeakers(chat, panelMembers, state.bots, state.tasks), state.accounts),
+    [chat, state.tasks, panelMembers, state.bots, state.accounts]);
   const nativeAgents = agents.filter(agent => agent.id.startsWith("agy:"));
   const watchNativeAgents = nativeAgents.some(agent => ["pendingInit", "dispatched", "running", "unconfirmed"].includes(agent.status));
   useEffect(() => {
@@ -612,6 +617,7 @@ export default function App() {
             onSelectAgent={selectAgent}
             preparing={preparing || composerBusy}
             openBotHome={openBotHome}
+            onOpenTask={finishChat}
             onBotSettings={id => openBotHome(id, "settings")}
             openBotSideChat={id => startDraft({kind:"direct",members:[id]})}
             draftingBotId={draft?.sideBotId}
@@ -750,6 +756,8 @@ export default function App() {
             sourceControl={sourceControl}
             onDraftFiles={setSourceDraft}
             onOpenChat={finishChat}
+            taskFocus={taskFocus}
+            onTaskFocused={clearTaskFocus}
             onNewDraft={startDraft}
             openWorkspace={showPanel}
             key={chat.id}
@@ -807,7 +815,8 @@ export default function App() {
         onOpenItemResource={(chatId, request) => { select(chatId); showPanel(request, chatId); }}
         settingsProps={botSettingsProps(inspectorBot)} onTab={showBotTab}
         onClose={() => setPanel(null)} onOpenWorkspace={() => showPanel()}
-        onOpenHome={openBotHome} onOpenChat={select} onNewChat={() => startDraft({ kind:"direct", members:[inspectorBot.id] })}
+        onOpenHome={openBotHome} onOpenChat={(id, taskId) => taskId ? finishChat(id, taskId) : select(id)}
+        onNewChat={() => startDraft({ kind:"direct", members:[inspectorBot.id] })}
         onOpenAgent={(chatId, botId, agentKey) => {
           select(chatId);
           showPanel({ type:"agents", botId, agentKey }, chatId);

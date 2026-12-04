@@ -25,9 +25,12 @@ import { antigravityLocationMessage, isAntigravityLocationWarning } from "../des
 import { isBotImportLink, isWorkspaceLink, workspaceLinkPattern } from "../desktop/chat-transfer.mjs";
 import { classifyPreviewFile, fileBasename, parseFileReference } from "../desktop/file-preview-rules.mjs";
 import { AttachmentPreview } from "./AttachmentPreview";
-import { conversationActors } from "./conversationActors";
+import { conversationActors, conversationSpeakers } from "./conversationActors";
+import { BotAvatar } from "./BotAvatar";
 import { BotServiceCard } from "./BotServiceCard";
 import { BotItemReceipts, ItemCommentLabel, chatItemReceipts } from "./BotItemReceipts";
+import { BotDelegationAssignment, BotDelegationCards } from "./BotDelegationCards";
+import { delegationFinished, delegationViews } from "./botDelegationViews";
 import { Composer } from "./Composer";
 import { EndResourceCard } from "./FilePreviewView";
 import { MarkdownContent } from "./MarkdownContent";
@@ -798,16 +801,47 @@ function NativeQuestions({ request, busy, submit }) {
 
 function delegationProgress(rows, botName, tr) {
   if (!rows?.length) return "";
-  const pending = rows.filter(row => !["done", "failed", "interrupted"].includes(row.childStatus));
-  if (!pending.length) return tr("正在汇总结果", "Collecting results");
-  const names = pending.map(row => botName(row.reviewerId));
-  if (rows.length === 1) {
-    return rows[0].mode === "review"
-      ? tr(`等待 ${names[0]} 评审`, `Waiting for review from ${names[0]}`)
-      : tr(`等待 ${names[0]} 完成任务`, `Waiting for ${names[0]} to finish`);
+  const [first] = rows;
+  if (first.deliveryError) return first.deliveryError;
+  if (first.stopped) return tr("派工已停止", "Delegation stopped");
+  if (first.resumeTaskId) {
+    if (first.resumeStatus === "queued") return tr("接单已结束，等待来源汇总", "Assigned work ended · Summary queued");
+    if (first.resumeStatus === "running") return tr("来源正在汇总结果", "Source is summarizing results");
+    if (first.resumeStatus === "approval") return tr("来源汇总等待批准", "Summary needs approval");
+    if (first.resumeStatus === "failed" || first.resumeStatus === "interrupted") {
+      const status = first.resumeStatus === "failed" ? tr("来源汇总失败", "Summary failed") : tr("来源汇总已中断", "Summary interrupted");
+      return [status, first.resumeError].filter(Boolean).join(" · ");
+    }
+    return "";
   }
+  const pending = rows.filter(row => !delegationFinished(row.status));
+  if (!pending.length) return tr("接单已结束，等待来源汇总", "Assigned work ended · Awaiting summary");
+  if (rows.length === 1) return "";
+  const names = pending.map(row => row.targetName || botName(row.childBotId));
   const progress = `${rows.length - pending.length}/${rows.length}`;
   return tr(`已结束 ${progress} 项 · 等待 ${names.join("、")}`, `${progress} finished · Waiting for ${names.join(", ")}`);
+}
+
+function DelegationTurnHeader({task, bot, account, showName, duration, expanded, onToggle, regionId, children}) {
+  const tr = useLanguage();
+  let label;
+  switch (task.status) {
+    case "queued": label = tr("等待运行", "Queued"); break;
+    case "approval": label = task.approval?.kind === "questions" ? tr("等待回答", "Awaiting an answer") : tr("等待审批", "Awaiting approval"); break;
+    case "failed": label = tr("运行失败", "Run failed"); break;
+    case "interrupted": label = tr("已中断", "Interrupted"); break;
+    case "running": label = duration ? tr(`已工作 ${duration}`, `Working for ${duration}`) : tr("正在工作", "Working"); break;
+    default: label = duration ? tr(`工作了 ${duration}`, `Worked for ${duration}`) : tr("已完成", "Completed");
+  }
+  const identity = bot && !bot.id.startsWith("agent:")
+    ? <BotAvatar bot={bot} size={24}/> : <ProviderIcon provider={account?.provider} size="small"/>;
+  const content = <>{identity}{showName && bot && <strong>{bot.name}</strong>}<span>{label}</span></>;
+  return <div className="delegation-turn-header">
+    {onToggle ? <button type="button" aria-controls={regionId} aria-expanded={expanded} onClick={onToggle}>
+      {content}<ChevronDown aria-hidden="true" size={13} className={`turn-chevron ${expanded ? "is-open" : ""}`} />
+    </button> : <span>{content}</span>}
+    {children}
+  </div>;
 }
 
 function AssistantTurnBody({
@@ -815,7 +849,8 @@ function AssistantTurnBody({
   task,
   bot,
   account,
-  group,
+  showAuthor,
+  guest,
   canQuote,
   onQuote,
   onFork,
@@ -826,16 +861,20 @@ function AssistantTurnBody({
   openWorkspace,
   recipientNames,
   delegationStatus,
+  delegatedWork,
   itemReceipts,
   openBotItem,
+  relatedDelegation,
+  onOpenTask,
   fileBotId,
   fileTaskId,
 }) {
   const tr = useLanguage();
-  const [stepsOpen, setStepsOpen] = useState(true);
+  const [stepsOverride, setStepsOpen] = useState(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [taskActionError, setTaskActionError] = useState("");
+  const [confirmStop, setConfirmStop] = useState(false);
   const stepsRegionId = useId();
 
   const model = useMemo(() => buildTurnModel(message, task), [message, task]);
@@ -859,6 +898,11 @@ function AssistantTurnBody({
   const failed = task && ["failed", "interrupted"].includes(task.status);
   const locationFailure = task?.status === "failed" && task.error === antigravityLocationMessage;
   const botId = message?.botId || task?.botId || bot?.id;
+  const dispatch = delegatedWork?.[0] || relatedDelegation;
+  const stepsOpen = stepsOverride ?? (!dispatch || isRunning);
+  const stepsVisible = dispatch ? stepsOpen : stepsOpen || isRunning;
+  const canStopBatch = dispatch && !dispatch.stopped && (isRunning || (delegatedWork?.length && !dispatch.resumeTaskId));
+  const stopBatchLabel = tr("停止整批派工", "Stop all delegated work");
 
   const handleOpenFile = useCallback(
     (ref) => {
@@ -921,26 +965,36 @@ function AssistantTurnBody({
   }
 
   const slashSuffix = task?.runSettings?.slashCommand ? ` · /${task.runSettings.slashCommand}` : "";
+  const response = finalSegment?.text && (
+    <MarkdownContent
+      text={finalSegment.text}
+      onOpenChatLink={handleOpenChatLink}
+      onOpenFile={handleOpenFile}
+      onOpenUrl={handleOpenUrl}
+      knownFiles={knownFiles}
+    />
+  );
 
   return (
     <div className="codex-turn">
-      {group && (
+      {showAuthor && !dispatch && (
         <div className="message-author">
-          {message?.author !== "system" && <ProviderIcon provider={account?.provider} size="small" />}
+          {message?.author !== "system" && (guest && bot
+            ? <BotAvatar bot={bot} size={18} />
+            : <ProviderIcon provider={account?.provider} size="small" />)}
           <strong>{message?.name || bot?.name || "Bot"}{recipientNames?.length ? " → " + recipientNames.join("、") : ""}</strong>
           {message?.createdAt && <time dateTime={message.createdAt}>{localTime(message.createdAt, tr)}</time>}
         </div>
       )}
 
-      {delegationStatus && !isRunning && (
-        <div className="turn-live-bar">
-          <span>{delegationStatus}</span>
-          <button type="button" className="text-btn task-stop" disabled={busy}
-            onClick={() => act("cancel", { taskId: task.id })}>{tr("停止委派", "Stop delegation")}</button>
-        </div>
-      )}
-      {/* Turn elapsed / live status header */}
-      {isRunning ? (
+      {dispatch && task ? (
+        <DelegationTurnHeader task={task} bot={bot} account={account} showName={showAuthor}
+          duration={durationLabel} expanded={stepsVisible} regionId={stepsRegionId}
+          onToggle={hasIntermediateSteps ? () => setStepsOpen(!stepsOpen) : undefined}>
+          {canStopBatch && !confirmStop && <button type="button" className="text-btn task-stop" disabled={busy}
+            onClick={() => setConfirmStop(true)}>{stopBatchLabel}</button>}
+        </DelegationTurnHeader>
+      ) : isRunning ? (
         <div className="turn-live-bar">
           <span className="turn-live-status">
             <span className="codex-shimmer">
@@ -949,16 +1003,16 @@ function AssistantTurnBody({
             </span>
             {durationLabel && <span className="turn-live-timer">{durationLabel}</span>}
           </span>
-          <button
+          {!dispatch?.stopped && (!canStopBatch || !confirmStop) && <button
             type="button"
             className="text-btn task-stop"
-            onClick={() => act("cancel", { taskId: task.id })}
+            onClick={() => canStopBatch ? setConfirmStop(true) : act("cancel", { taskId: task.id })}
             disabled={busy}
-            title={tr("停止任务", "Stop task")}
+            title={canStopBatch ? stopBatchLabel : tr("停止任务", "Stop task")}
           >
             <Square size={10} />
-            {tr("停止", "Stop")}
-          </button>
+            {canStopBatch ? stopBatchLabel : tr("停止", "Stop")}
+          </button>}
         </div>
       ) : task?.status === "interrupted" ? (
         hasIntermediateSteps ? (
@@ -967,7 +1021,7 @@ function AssistantTurnBody({
             className="turn-duration-toggle is-interrupted"
             aria-expanded={stepsOpen}
             aria-controls={stepsRegionId}
-            onClick={() => setStepsOpen((v) => !v)}
+            onClick={() => setStepsOpen(!stepsOpen)}
           >
             <span>{durationLabel ? tr(`你在 ${durationLabel} 后停止了`, `You stopped this task after ${durationLabel}`) : tr("已中断", "Interrupted")}</span>
             <ChevronDown size={13} className={`turn-chevron ${stepsOpen ? "is-open" : ""}`} aria-hidden="true" />
@@ -984,7 +1038,7 @@ function AssistantTurnBody({
             className="turn-duration-toggle is-failed"
             aria-expanded={stepsOpen}
             aria-controls={stepsRegionId}
-            onClick={() => setStepsOpen((v) => !v)}
+            onClick={() => setStepsOpen(!stepsOpen)}
           >
             <CircleAlert size={13} />
             <span>{tr("运行失败", "Run failed")}{durationLabel ? ` · ${durationLabel}` : ""}</span>
@@ -1002,7 +1056,7 @@ function AssistantTurnBody({
           className="turn-duration-toggle"
           aria-expanded={stepsOpen}
           aria-controls={stepsRegionId}
-          onClick={() => setStepsOpen((v) => !v)}
+          onClick={() => setStepsOpen(!stepsOpen)}
         >
           <span>{durationLabel ? tr(`用时 ${durationLabel}`, `Took ${durationLabel}`) : tr("执行过程", "Activity")}</span>
           <ChevronDown size={13} className={`turn-chevron ${stepsOpen ? "is-open" : ""}`} aria-hidden="true" />
@@ -1011,11 +1065,20 @@ function AssistantTurnBody({
         <div className="turn-duration-static">{tr("用时", "Time")} {durationLabel}</div>
       ) : null}
 
+      {canStopBatch && confirmStop && <div className="delegation-stop-confirm" role="group" aria-label={stopBatchLabel}>
+        <span>{tr("同时停止这批派工中尚未结束的任务？", "Also stop any unfinished work in this delegation?")}</span>
+        <button type="button" className="text-btn" disabled={busy} onClick={() => setConfirmStop(false)}>{tr("取消", "Cancel")}</button>
+        <button type="button" className="text-btn" disabled={busy} onClick={async () => {
+          await act("cancel", { taskId: dispatch.parentTaskId });
+          setConfirmStop(false);
+        }}>{stopBatchLabel}</button>
+      </div>}
+
       {/* Chronological intermediate commentary, subagents, & tool activity groups */}
       {hasIntermediateSteps && (
         <div
           id={stepsRegionId}
-          className={`turn-steps-collapse ${stepsOpen || isRunning ? "is-open" : ""}`}
+          className={`turn-steps-collapse ${stepsVisible ? "is-open" : ""}`}
         >
           <div className="turn-steps-inner">
             {timelineBlocks.map((block) => {
@@ -1058,20 +1121,14 @@ function AssistantTurnBody({
         </div>
       )}
 
+      <BotDelegationCards work={delegatedWork} onOpenTask={onOpenTask} />
       <BotItemReceipts entries={itemReceipts} onOpen={openBotItem} />
       {task?.serviceCards?.map(card=><BotServiceCard key={card.id} card={card} invoke={invoke}/>)}
-      {/* Final assistant Markdown response */}
-      {finalSegment?.text && (
-        <div className="turn-final-answer">
-          <MarkdownContent
-            text={finalSegment.text}
-            onOpenChatLink={handleOpenChatLink}
-            onOpenFile={handleOpenFile}
-            onOpenUrl={handleOpenUrl}
-            knownFiles={knownFiles}
-          />
-        </div>
+      {delegationStatus && !isRunning && <div className="delegation-progress">{delegationStatus}</div>}
+      {dispatch && task?.status === "running" && !hasIntermediateSteps && !response && (
+        <div className="delegation-working"><span aria-hidden="true" />{liveTurnHeadline(task, resolvedAgents, allToolEvents, tr)}</div>
       )}
+      {response && <div className="turn-final-answer">{response}</div>}
 
       {/* Generated / modified end-resource file cards */}
       {outputFiles.length > 0 && (
@@ -1193,6 +1250,8 @@ export function Conversation({
   invoke,
   open,
   onOpenChat,
+  taskFocus,
+  onTaskFocused,
   onForkTurn,
   onNewDraft,
   openWorkspace,
@@ -1208,7 +1267,6 @@ export function Conversation({
   const { accounts, messages, tasks } = state;
   const itemReceipts = useMemo(() => chatItemReceipts(state.bots, chat.id), [state.bots, chat.id]);
   const members = conversationActors(chat, state);
-  const bots = chat.kind === "agent" ? members : state.bots;
   const channel = state.channels?.find(c => c.configured && c.chats?.some(entry => entry.id === chat.id));
   const configureChannel = channel ? () => open({ type: "channelSetup", id: channel.id }) : undefined;
   function chatLink(url, children, key) {
@@ -1233,10 +1291,16 @@ export function Conversation({
       .map((part, index) => (isWorkspaceLink(part) ? chatLink(part, isBotImportLink(part) ? tr("导入分享的 Bot", "Import shared bot") : part, index) : part));
   }
 
-  const log = useMemo(() => messages.filter((m) => m.chatId === chat.id), [messages, chat.id]);
+  const delegation = useMemo(() => delegationViews(state), [state]);
+  const log = useMemo(() => messages.filter((m) => m.chatId === chat.id && !delegation.continuationInputs.has(m.id)),
+    [messages, chat.id, delegation]);
   const jobs = useMemo(() => tasks.filter((t) => t.chatId === chat.id), [tasks, chat.id]);
+  const speakers = conversationSpeakers(chat, members, state.bots, jobs);
+  const bots = chat.kind === "agent" ? speakers : state.bots;
   const botName = id => bots.find(bot => bot.id === id)?.name || tr("已归档 Bot", "Archived bot");
   const group = chat.kind === "group";
+  const showAuthor = group || speakers.length > 1;
+  const isGuest = id => !members.some(bot => bot.id === id);
   const pausedBot = !group && members.find(member => member.paused);
   const quoteControl = useRef(null);
   const publicMessages = useMemo(
@@ -1253,11 +1317,31 @@ export function Conversation({
     if (follow.current) bottom.current?.scrollIntoView({ block: "end" });
   }, [messages, tasks]);
 
+  const focusTask = useCallback((taskId) => {
+    const turn = document.getElementById(`delegation-assignment-${taskId}`)
+      || document.getElementById(`turn-task-${taskId}`);
+    if (!turn || !scroll.current?.contains(turn)) return false;
+    follow.current = false;
+    turn.focus({ preventScroll: true });
+    turn.scrollIntoView({ block: "center" });
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (taskFocus?.chatId === chat.id && focusTask(taskFocus.taskId)) onTaskFocused?.();
+  }, [chat.id, focusTask, onTaskFocused, taskFocus]);
+
+  function openTask(chatId, taskId) {
+    if (chatId === chat.id) focusTask(taskId);
+    else onOpenChat(chatId, taskId);
+  }
+
   const renderPendingTask = (task) => {
     const bot = bots.find((b) => b.id === task.botId);
     const account = accounts.find((a) => a.id === (task.accountId || bot?.accountId));
+    const work = delegation.outgoing.get(task.id);
     return (
-      <div key={task.id} className="pending-turn">
+      <div key={task.id} id={`turn-task-${task.id}`} tabIndex={-1} className="pending-turn">
         <AssistantTurnBody
           message={null}
           itemReceipts={itemReceipts.tasks.get(task.id)}
@@ -1265,13 +1349,18 @@ export function Conversation({
           task={task}
           bot={bot}
           account={account}
-          group={group}
+          showAuthor={showAuthor}
+          guest={isGuest(task.botId)}
           canQuote={false}
           invoke={invoke}
           onLogin={(id) => open({ type: "login", id })}
           onConfigureChannel={configureChannel}
           onError={onError}
           openWorkspace={openWorkspace}
+          delegatedWork={work}
+          delegationStatus={delegationProgress(work, botName, tr)}
+          relatedDelegation={delegation.byTask.get(task.id)}
+          onOpenTask={openTask}
         />
       </div>
     );
@@ -1329,7 +1418,8 @@ export function Conversation({
                 const bot = bots.find((b) => b.id === m.botId) || chat.peerMembers?.find(b=>b.id===m.botId);
                 const task = m.taskId && jobs.find((t) => t.id === m.taskId);
                 const account = accounts.find((a) => a.id === (task?.accountId || bot?.accountId));
-                const waiting = task && state.groupReviews?.filter(r => r.parentTaskId === task.id && !r.stopped && !r.resumeTaskId);
+                const work = task && delegation.outgoing.get(task.id);
+                const assignment = delegation.incoming.get(m.id);
                 const review = task && state.groupReviews?.find(r => r.reviewTaskId === task.id);
                 const user = m.author === "user";
                 // Older agy versions reported the standalone regional warning as a completed reply.
@@ -1347,7 +1437,16 @@ export function Conversation({
                     tabIndex={-1}
                     className={`message ${user ? "user-message" : "bot-message"}`}
                   >
-                    {user ? (
+                    {assignment ? (
+                      <div id={`delegation-assignment-${assignment.childTaskId}`} tabIndex={-1}>
+                        <BotDelegationAssignment work={assignment} onOpenTask={openTask}>
+                          {linkChatText(m.text)}
+                        </BotDelegationAssignment>
+                        {canQuote && <button type="button" className="quote-action" onClick={() => quoteControl.current?.select(m.id)}>
+                          <Quote size={13} aria-hidden="true" />{tr("引用", "Quote")}
+                        </button>}
+                      </div>
+                    ) : user ? (
                       <>
                         <div className="user-bubble" aria-label={sender ? tr(sender + "的消息", "Message from " + sender) : tr("你的消息", "Your message")}>
                           {sender && <div className="channel-sender-name">{sender}</div>}
@@ -1416,24 +1515,26 @@ export function Conversation({
                             {tr("引用", "Quote")}
                           </button>
                         )}
-                        {jobs
-                          .filter((t) => t.messageId === m.id && !replied.has(t.id))
-                          .map((t) => renderPendingTask(t))}
                       </>
                     ) : (
-                      <>
+                      <div id={task ? `turn-task-${task.id}` : undefined}
+                        tabIndex={task ? -1 : undefined}>
                         <AssistantTurnBody
                           message={legacyLocationFailure ? { ...m, text: "", segments: [] } : m}
                           itemReceipts={itemReceipts.tasks.get(task?.id)}
                           openBotItem={openBotItem}
                           fileBotId={review?.mode === "review" ? review.writerId : undefined}
                           fileTaskId={review?.detachedSession ? task.id : undefined}
-                          delegationStatus={delegationProgress(waiting, botName, tr)}
+                          delegationStatus={delegationProgress(work, botName, tr)}
+                          delegatedWork={work}
+                          relatedDelegation={task && delegation.byTask.get(task.id)}
+                          onOpenTask={openTask}
                           recipientNames={m.recipients?.map(botName)}
                           task={legacyLocationFailure ? { ...task, status: "failed", error: antigravityLocationMessage } : task}
                           bot={bot}
                           account={account}
-                          group={group}
+                          showAuthor={showAuthor}
+                          guest={isGuest(m.botId)}
                           canQuote={canQuote && !legacyLocationFailure}
                           onQuote={() => quoteControl.current?.select(m.id)}
                           onFork={newWorktree => onForkTurn(m.id, newWorktree)}
@@ -1443,11 +1544,9 @@ export function Conversation({
                           onError={onError}
                           openWorkspace={openWorkspace}
                         />
-                        {jobs
-                          .filter((t) => t.messageId === m.id && !replied.has(t.id))
-                          .map((t) => renderPendingTask(t))}
-                      </>
+                      </div>
                     )}
+                    {jobs.filter((t) => t.messageId === m.id && !replied.has(t.id)).map(renderPendingTask)}
                   </article>
                 );
               })}

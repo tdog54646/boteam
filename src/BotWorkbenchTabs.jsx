@@ -2,12 +2,14 @@ import { BotImportedAutomations } from './BotSharedAutomations';
 import { BotConnectors } from "./BotConnectors";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
-  Activity, ArrowLeft, CalendarClock, ChevronRight,
-  GitBranch, House, ListFilter, MessageCircle, Play, Search, Settings, SquarePen, Users,
+  Activity, ArrowLeft, CalendarClock, ChevronRight, ClipboardList,
+  GitBranch, House, ListFilter, MessageCircle, Play, Search, Settings, ShieldCheck, SquarePen, Users,
 } from "lucide-react";
 import { BotItemsHome, BotItemDetail } from "./BotItemsPanel";
 import { BotSuggestions } from "./BotSuggestions";
 import { BotAvatar } from "./BotAvatar";
+import { delegationStatusLabel, delegationViews, delegationWorkStatus } from "./botDelegationViews";
+import { dispatchModeLabel } from "./botDispatchDraft";
 import { listSubagents, agentStatusLabel } from "./Subagents";
 import { useLanguage } from "./preferences";
 import { Button, IconButton, Notice, errorText, providerName } from "./ui";
@@ -48,6 +50,7 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
   const [taskLimit, setTaskLimit] = useState(5);
   const account = snapshot.accounts.find(account => account.id === bot.accountId);
   const tasks = snapshot.tasks.filter(task => task.botId === bot.id).reverse();
+  const continuationInputs = useMemo(() => delegationViews(snapshot).continuationInputs, [snapshot]);
   const messages = new Map(snapshot.messages.map(message => [message.id,message]));
   const jobs = (snapshot.schedules || []).filter(job => job.botId === bot.id)
     .sort((a,b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
@@ -67,7 +70,8 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
     <Section title={t("活动","Activity")}>
       {!tasks.length && <p className="bwt-empty">{t("暂无运行记录","No runs yet")}</p>}
       {tasks.slice(0,taskLimit).map(task => <ActionRow key={task.id} icon={Activity}
-        title={messages.get(task.messageId)?.text || snapshot.chats.find(chat => chat.id === task.chatId)?.name || bot.name}
+        title={continuationInputs.has(task.messageId) ? t("汇总派工结果", "Summarize delegated work") :
+          messages.get(task.messageId)?.text || snapshot.chats.find(chat => chat.id === task.chatId)?.name || bot.name}
         detail={formatTime(task.createdAt,t)} value={t(...(taskStates[task.status] || [task.status, task.status]))}
         onClick={() => onOpenChat(task.chatId)}/>)}
       {tasks.length > taskLimit && <button className="bwt-more" onClick={() => setTaskLimit(n => n+10)}>{t("更多活动","More activity")}</button>}
@@ -99,16 +103,30 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
     channel.chats.map(chat => [chat.id,channel.id]))), [snapshot.channels]);
   const owned = useMemo(() => snapshot.chats.filter(chat =>
     !chat.archived && chat.members.includes(bot.id) && chat.kind !== "agent"), [snapshot.chats,bot.id]);
+  const delegation = useMemo(() => delegationViews(snapshot), [snapshot]);
+  const assigned = useMemo(() => (delegation.byBot.get(bot.id) || [])
+    .filter(work => work.targetChat && !work.targetChat.archived)
+    .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [bot.id,delegation]);
+  const assignmentChats = new Set(assigned.filter(work => work.scope === "direct").map(work => work.childChatId));
+  const assignmentRows = assigned.map(work => {
+    const title = work.instruction || work.targetChat.name || t("派工任务", "Assigned task");
+    const type = work.scope === "direct" ? t("独立工作对话", "Separate work chat") : work.mode === "review"
+      ? t("群内审查", "Group review") : t("群内任务", "Group task");
+    const detail = [type, work.scope === "direct" && dispatchModeLabel(work.mode,t), work.sourceName, work.sourceChat?.name].filter(Boolean).join(" · ");
+    const status = delegationStatusLabel(delegationWorkStatus(work),t);
+    return { work, title, detail, status };
+  }).filter(({ work, title, detail, status }) => !needle ||
+    [title, detail, status, work.result].some(text => text?.toLocaleLowerCase().includes(needle)));
   const {hits, previews} = useMemo(() => {
     const hits = new Set(), previews = new Map();
     const ids = new Set(owned.map(chat => chat.id));
-    for (const {chatId,text} of snapshot.messages) {
-      if (!text || !ids.has(chatId)) continue;
+    for (const {id,chatId,text} of snapshot.messages) {
+      if (!text || !ids.has(chatId) || delegation.continuationInputs.has(id)) continue;
       previews.set(chatId,text);
       if (needle && text.toLocaleLowerCase().includes(needle)) hits.add(chatId);
     }
     return {hits,previews};
-  }, [snapshot.messages,owned,needle]);
+  }, [snapshot.messages,owned,needle,delegation]);
   const workers = useMemo(() => {
     const byChat = new Map();
     for (const task of snapshot.tasks) {
@@ -122,7 +140,7 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
   const homeName = t("主聊天","Main chat");
   const sideName = t("Bot 聊天","Bot chat");
   const groups = [
-    [t("聊天","Chats"), owned.filter(chat => chat.kind === "direct" && !channelByChat.has(chat.id))],
+    [t("聊天","Chats"), owned.filter(chat => chat.kind === "direct" && !channelByChat.has(chat.id) && !assignmentChats.has(chat.id))],
     [t("群组","Groups"), owned.filter(chat => chat.kind === "group")],
     [t("频道聊天","Channel chats"), owned.filter(chat => channelByChat.has(chat.id))],
   ].map(([heading,chats]) => [heading,chats.map(chat => ({chat, home:chat.homeBotId === bot.id,
@@ -138,6 +156,11 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
     <label className="bwt-search"><Search size={16}/><input type="search" value={query} onChange={event => setQuery(event.target.value)}
       aria-label={t("搜索此 Bot 的聊天","Search this bot’s chats")} placeholder={t("搜索聊天、消息或子智能体","Search chats, messages or subagents")}/></label>
     {showHome && <ActionRow icon={House} title={homeName} onClick={() => onOpenHome(bot.id)}/>}
+    {assignmentRows.length > 0 && <Section title={t("接到的任务", "Assigned work")}>
+      {assignmentRows.map(({work,title,detail,status}) => <ActionRow key={work.childTaskId}
+        icon={work.mode === "review" ? ShieldCheck : ClipboardList} title={title} detail={detail} value={status}
+        onClick={() => onOpenChat(work.childChatId,work.childTaskId)}/>)}
+    </Section>}
     {groups.map(([heading,entries]) => <Section key={heading} title={heading}>
       {entries.map(({chat,home,title}) => <ActionRow key={chat.id} icon={home ? House : chat.kind === "group" ? Users : MessageCircle}
         title={title} detail={previews.get(chat.id)} onClick={() => onOpenChat(chat.id)}/>)}
@@ -147,7 +170,7 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
         title={worker.name} detail={worker.chat.homeBotId === bot.id ? homeName : worker.chat.name}
         value={agentStatusLabel(worker.status,t)} onClick={() => onOpenAgent(worker.chat.id,bot.id,worker.key)}/>)}
     </Section>}
-    {!showHome && !groups.length && !workerHits.length && <p className="bwt-empty">{t("没有匹配的聊天","No matching chats")}</p>}
+    {!showHome && !groups.length && !workerHits.length && !assignmentRows.length && <p className="bwt-empty">{t("没有匹配的聊天","No matching chats")}</p>}
   </div>;
 }
 
