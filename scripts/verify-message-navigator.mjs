@@ -88,6 +88,9 @@ try {
 
   await openChat(chatName)
   await expect(page.getByRole('log', { name: '消息记录' })).toContainText(replies.at(-1))
+  const reply = page.locator('.markdown').filter({ hasText: replies.at(-1) })
+  await expect(reply.locator('strong')).toHaveCSS('font-weight', '700')
+  await expect(reply.locator('p').last()).toHaveCSS('font-weight', '400')
   await expect(navigation).toBeVisible()
   await expect(navigation.getByRole('button')).toHaveCount(prompts.length)
   await expect(marker(3)).toHaveAttribute('aria-current', 'location')
@@ -95,10 +98,11 @@ try {
   expect(await strokes()).toEqual([6, 6, 6, 6])
   const rail = await navigation.evaluate(element => {
     const rect = element.getBoundingClientRect()
-    const main = element.closest('.main').getBoundingClientRect()
+    const main = element.closest('.main')
+    const bounds = main.getBoundingClientRect()
     const buttons = [...element.querySelectorAll('button')].map(button => button.getBoundingClientRect())
     const tick = element.querySelector('.message-nav-tick').getBoundingClientRect()
-    return { left: rect.left - main.left, center: rect.top + rect.height / 2 - main.top - main.height / 2,
+    return { left: rect.left - bounds.left - main.clientLeft, center: rect.top + rect.height / 2 - bounds.top - bounds.height / 2,
       width: rect.width, markerWidth: buttons[0].width, markerHeight: buttons[0].height,
       pitch: buttons[1].top - buttons[0].top, tickLeft: tick.left - buttons[0].left, tickHeight: tick.height }
   })
@@ -108,7 +112,7 @@ try {
     button.addEventListener('pointerenter', () => {
       const start = performance.now()
       const observer = new MutationObserver(() => {
-        const tooltip = document.querySelector('[role="tooltip"]')
+        const tooltip = button.closest('nav').querySelector('[role="tooltip"]')
         if (!tooltip?.checkVisibility() || !tooltip.textContent.includes(prompt)) return
         window.navigatorPreviewDelay = performance.now() - start
         observer.disconnect()
@@ -119,6 +123,7 @@ try {
   await marker(1).hover()
   await expect(preview).toContainText(prompts[1])
   await expect(preview).toContainText(replies[1])
+  await expect(preview.locator('strong')).toHaveCSS('font-weight', '400')
   await expect(preview).not.toContainText(`**${replies[1]}**`)
   expect(await page.evaluate(() => window.navigatorPreviewDelay)).toBeGreaterThanOrEqual(140)
   await expect.poll(strokes).toEqual([20, 26, 20, 14])
@@ -127,11 +132,11 @@ try {
   await expect(selectedStroke).toHaveCSS('opacity', '1')
   const card = await preview.evaluate((element, label) => {
     const rect = element.getBoundingClientRect()
-    const main = element.closest('.main').getBoundingClientRect()
+    const main = element.closest('.main')
     const marker = [...element.closest('nav').querySelectorAll('button')].find(button => button.ariaLabel === label)
     const markerRect = marker.getBoundingClientRect()
     const style = getComputedStyle(element)
-    return { left: rect.left - main.left, width: rect.width, height: rect.height,
+    return { left: rect.left - main.getBoundingClientRect().left - main.clientLeft, width: rect.width, height: rect.height,
       centerDelta: rect.top + rect.height / 2 - markerRect.top - markerRect.height / 2,
       background: style.backgroundColor, border: style.borderLeftWidth, radius: style.borderRadius,
       fontSize: style.fontSize, lineHeight: style.lineHeight }

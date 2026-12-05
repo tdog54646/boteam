@@ -523,12 +523,6 @@
   font: 11px/16px var(--mono);
 }
 
-/* Include body-level dialogs while settings are open, and the settings navigation beside archived chats. */
-body:has(> #root > :is(.settings-shell, .profile-shell)) *,
-.settings-navigation *, .bot-settings-scroll.embedded * {
-  font-weight: 400 !important;
-}
-
 .quota-windows { container-type: inline-size; }
 .quota-window {
   display: grid;
