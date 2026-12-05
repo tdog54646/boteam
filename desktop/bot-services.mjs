@@ -111,11 +111,20 @@ export class BotServices {
     const scope=JSON.stringify([id,name])
     this.attempts.get(scope)?.controller.abort()
     const ctl=new AbortController()
-    this.attempts.set(scope,{controller:ctl,id,name,url})
+    const signal=AbortSignal.any([ctl.signal,this.controller.signal,AbortSignal.timeout(5*60_000)])
+    const attempt={controller:ctl,signal,id,name,url,awaiting:null}
+    this.attempts.set(scope,attempt)
+    attempt.done=this.authorizeToolAttempt(attempt)
+    try {return await attempt.done}
+    finally {if (this.attempts.get(scope)===attempt) this.attempts.delete(scope)}
+  }
+  async authorizeToolAttempt(attempt) {
+    const {id,name,url,signal}=attempt
     try {
       this.secrets.requireStorage()
-      const signal=AbortSignal.any([ctl.signal,this.controller.signal,AbortSignal.timeout(5*60_000)])
-      const record=await authorizeTool({url,open:this.open,send:this.send,signal})
+      const record=await authorizeTool({url,open:this.open,send:this.send,signal,
+        onAwaiting:awaiting=>{attempt.awaiting=awaiting},onAnswered:()=>{attempt.awaiting=null}})
+      this.checkBot(id)
       if (this.tool(id,name).url!==url) throw new Error('登录期间 MCP 服务器地址已变更。')
       signal.throwIfAborted()
       this.db.run(`INSERT INTO bot_oauth_tools VALUES(?,?,?,?,?,'connected') ON CONFLICT(botId,name)
@@ -123,8 +132,20 @@ export class BotServices {
     } catch(error) {
       if (error.code || error.constructor.name!=='Error') throw new Error('服务授权未完成，请检查服务设置后重新登录。')
       throw error
-    } finally {if (this.attempts.get(scope)?.controller===ctl) this.attempts.delete(scope)}
+    } finally {attempt.awaiting=null}
     return this.status(id)
+  }
+  async toolLoginAction(id,name,action,address) {
+    const attempt=this.attempts.get(JSON.stringify([id,name]))
+    const active=!!attempt && !attempt.signal.aborted
+    if (action==='toolLoginStatus') return {active,awaiting:active && !!attempt.awaiting}
+    if (action==='waitToolLogin') return active ? attempt.done : this.status(id)
+    this.checkBot(id)
+    if (!active || !attempt.awaiting || this.tool(id,name).url!==attempt.url)
+      throw new Error('当前没有可完成的登录，请稍候或重新登录。')
+    if (action==='toolLoginPage') return attempt.awaiting.page
+    attempt.awaiting.finish(address)
+    return attempt.done
   }
   async signOut(id,name,remove=false) {
     this.attempts.get(JSON.stringify([id,name]))?.controller.abort()
@@ -267,6 +288,8 @@ export class BotServices {
       case 'addTool': return this.addTool(id,params)
       case 'toolKey': return this.toolKey(id,name,key,headers)
       case 'login': return this.signIn(id,name)
+      case 'toolLoginStatus': case 'waitToolLogin': case 'toolLoginPage': case 'finishToolLogin':
+        return this.toolLoginAction(id,name,action,params.address)
       case 'cancel': this.attempts.get(JSON.stringify([id,name]))?.controller.abort(); return
       case 'logout': await this.signOut(id,name);return this.status(id)
       case 'projectKey': await this.setKey(key);return this.status(id)

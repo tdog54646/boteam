@@ -75,3 +75,48 @@
 .connector-no-match p { margin: 0; }
 .connector-catalog-footer { padding: 8px 24px; border-top: 1px solid var(--line); }
 .connector-catalog-footer > button { gap: 6px; color: var(--muted); font-size: 12px; padding: 4px 0; }
+.connector-logo-badge { position: relative; display: inline-flex; flex: none; }
+.connector-step .connector-back { align-items: center; }
+.modal.connector-tool-step { position: relative; border-radius: 12px; padding: 22px 24px 24px; }
+.connector-tool-step .modal-header { height: 16px; margin: 0; }
+.connector-tool-step .modal-header h2 { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.connector-tool-step .modal-header .icon-btn { position: absolute; top: 10px; right: 12px; margin: 0; }
+.connector-tool-step .connector-back { position: absolute; left: 12px; top: 17px; }
+.connector-form-heading { display: flex; align-items: center; gap: 12px; margin: 12px 0 18px; }
+.connector-outcome { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.connector-outcome h3, .connector-form-heading h3 { color: var(--fg); margin: 0; font-size: 15px; font-weight: 600; }
+.connector-outcome p, .connector-form-heading p { margin: 5px 0 0; color: var(--muted); font-size: 14px; }
+.connector-outcome p[role="status"] { display: flex; gap: 5px; align-items: center; justify-content: center; }
+.connector-outcome .connector-brand, .connector-form-heading .connector-brand { width: 44px; height: 44px; border-radius: 12px; }
+.connector-outcome-actions { display: flex; gap: 8px; justify-content: center; margin-top: 18px; }
+.connector-advanced { justify-self: start; font-size: 13px; font-weight: 500; color: var(--fg); }
+.connector-header-fields { display: grid; gap: 7px; }
+.connector-header-fields > button { justify-self: start; }
+.connector-header-pair { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 6px; }
+.connector-header-pair .field, .connector-header-pair input { min-width: 0; width: 100%; }
+.connector-header-pair > button { padding: 8px; }
+.connector-remote-link, .connector-remote-signin > button { color: var(--muted); font-size: 12px; }
+.connector-remote-link:hover, .connector-remote-signin > button:hover { color: var(--fg); text-decoration: underline; }
+.connector-remote-link { display: block; margin: 12px auto 0; }
+.connector-remote-signin { display: grid; justify-items: start; gap: 10px; margin-top: 10px; }
+.connector-remote-signin .connector-url-form { width: 100%; }
+
+.modal.connector-mcp-step { width: min(460px,100%); }
+:is(.connector-mcp-step, .connector-linear-step) .btn { height: 32px; }
+:is(.connector-mcp-step, .connector-linear-step) .btn.ghost { color: var(--fg); }
+:is(.connector-mcp-step, .connector-linear-step) .btn.ghost:hover { background: var(--hover); }
+:is(.connector-mcp-step, .connector-linear-step) .connector-form-heading > div,
+.connector-mcp-step .connector-outcome > div { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+:is(.connector-mcp-step, .connector-linear-step) .connector-brand > img { width: 26px; height: 26px; }
+.connector-outcome-badge {
+  position: absolute; right: -6px; bottom: -6px; width: 20px; height: 20px;
+  border-radius: 50%; background: var(--surface); display: grid; place-items: center;
+}
+.connector-outcome-badge svg:not(.spin) { padding: 3px; color: var(--surface); background: var(--fg); border-radius: 50%; }
+.connector-mcp-step .connector-outcome { gap: 14px; padding-top: 12px; }
+.connector-mcp-step .connector-outcome p { margin: 6px auto 0; max-width: 340px; }
+.connector-mcp-step .connector-outcome-actions { flex-wrap: wrap; }
+.connector-mcp-step .connector-advanced { display: inline-flex; align-items: center; gap: 5px; }
+.connector-mcp-step .connector-advanced[aria-expanded=true] svg { rotate: 180deg; }
+.connector-mcp-step .connector-url-form select { width: min(192px,100%); }
+.connector-mcp-step .connector-advanced + .field input { width: min(256px,100%); }

@@ -8,37 +8,49 @@ import { serviceUrl } from './bot-service-network.mjs'
 function deadline(tokens) {
   return tokens.expires_in === undefined ? null : Date.now()+tokens.expires_in*1000
 }
-export async function openAuthCallback(signal) {
+export async function openAuthCallback(signal,port=0) {
   const server=createServer()
-  server.listen(0,'127.0.0.1')
-  const close=()=>{server.close();server.closeAllConnections()}
+  server.listen(port,'127.0.0.1')
+  let accept=null
+  const close=()=>{accept=null;server.close();server.closeAllConnections()}
   try {await once(server,'listening',{signal})} catch(error) {close();throw error}
-  const redirectUri='http://127.0.0.1:'+server.address().port+'/oauth/callback'
-  const read=(state,issuer)=>{
-    let spent=false
-    return new Promise((resolve,reject)=>{
-      const abort=()=>reject(new Error('登录已取消或超时。'))
-      if (signal.aborted) return abort()
-      signal.addEventListener('abort',abort,{once:true})
-      server.once('close',()=>signal.removeEventListener('abort',abort))
-      server.on('request',(req,res)=>{
-        let hit
-        try {hit=new URL(req.url,redirectUri)} catch {res.writeHead(400).end(); return}
-        const query=hit.searchParams
-        const valid=req.method==='GET' && req.headers.host===new URL(redirectUri).host && hit.origin+hit.pathname===redirectUri &&
-          !spent && !signal.aborted && query.get('state')===state && Boolean(query.get('code'))!==Boolean(query.get('error')) &&
-          [...query.keys()].every(key=>query.getAll(key).length===1) && (!query.has('iss') || query.get('iss')===issuer)
-        if (!valid) {res.writeHead(400).end();return}
-        spent=true
-        res.writeHead(200,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}).end('可以返回 BoTeam 查看登录结果。')
-        if (query.has('error')) reject(new Error('未授予此 Bot 访问权限。'))
-        else resolve(query.get('code'))
-      })
-    })
+  const host='127.0.0.1:'+server.address().port
+  const redirectUri='http://'+host+'/oauth/callback'
+  function finish(raw) {
+    if (!accept || signal.aborted) throw new Error('此次登录已结束，请重新登录。')
+    const address=typeof raw==='string' ? raw.trim() : ''
+    if (address.length>16384 || !address.startsWith(redirectUri+'?') || /[#\s\x00-\x1f\x7f]/u.test(address))
+      throw new Error('回调地址与本次登录不匹配，请复制浏览器地址栏中的完整地址。')
+    const query=new URL(address).searchParams
+    if (!accept(query)) throw new Error('回调地址与本次登录不匹配，请检查地址后重试。')
   }
-  return {redirectUri,read,close}
+  const read=(state,issuer,onAnswered,requireIssuer=false)=>new Promise((resolve,reject)=>{
+    const abort=()=>{accept=null;reject(new Error('登录已取消或超时。'))}
+    if (signal.aborted) return abort()
+    signal.addEventListener('abort',abort,{once:true})
+    server.once('close',()=>signal.removeEventListener('abort',abort))
+    accept=query=>{
+      if (query.get('state')!==state || query.has('code')===query.has('error') ||
+          !(query.get('code') || query.get('error')) || new Set(query.keys()).size!==query.size ||
+          (requireIssuer && query.has('code') && !query.has('iss')) ||
+          (query.has('iss') && query.get('iss')!==issuer)) return false
+      accept=null
+      onAnswered?.()
+      if (query.has('error')) reject(new Error('未授予此 Bot 访问权限。'))
+      else resolve(query.get('code'))
+      return true
+    }
+    server.on('request',(req,res)=>{
+      try {
+        if (req.method!=='GET' || req.headers.host!==host || !req.url.startsWith('/')) throw new Error()
+        finish('http://'+host+req.url)
+      } catch {res.writeHead(400).end();return}
+      res.writeHead(200,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}).end('可以返回 BoTeam 查看登录结果。')
+    })
+  })
+  return {redirectUri,read,finish,close}
 }
-export async function authorizeTool({url,open,send,signal}) {
+export async function authorizeTool({url,open,send,signal,onAnswered,onAwaiting}) {
   const {auth,issuer,metadata,resource,scope}=await discoverToolAuth(url,send,signal)
   if (auth!=='browser') throw new Error(auth==='none' ? '此 MCP 可直接使用，无需 OAuth 登录。' : '该服务器需要应用密钥，请填写认证信息。')
   const fetchFn=authFetch(url,send,signal)
@@ -56,7 +68,8 @@ export async function authorizeTool({url,open,send,signal}) {
       authorizationUrl.searchParams.set('access_type','offline')
       if (!authorizationUrl.searchParams.has('prompt')) authorizationUrl.searchParams.set('prompt','consent')
     }
-    const answer=callback.read(state,issuer)
+    const answer=callback.read(state,issuer,onAnswered,metadata.authorization_response_iss_parameter_supported===true)
+    onAwaiting?.({page:authorizationUrl.href,finish:callback.finish})
     const [,authorizationCode]=await Promise.all([open(authorizationUrl.href),answer])
     const tokens=await exchangeAuthorization(issuer,{metadata,clientInformation:client,authorizationCode,codeVerifier,redirectUri,resource,fetchFn})
     signal.throwIfAborted()

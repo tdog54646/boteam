@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Field, Notice, errorText } from "./ui";
+import { ToolKeyForm, ToolRemoteSignIn } from "./BotConnectorTool";
 import { useLanguage } from "./preferences";
 
 const services = {slack:"Slack",gmail:"Gmail",googlecalendar:"Google Calendar",googledrive:"Google Drive",github:"GitHub",linear:"Linear"};
@@ -110,16 +111,36 @@ export function BotServiceConnections({bot,invoke,initialApp="",onOpenGoogle,onC
 }
 export function BotToolSignIn({bot,invoke,row,connected,onChange}) {
   const t=useLanguage();
-  const [pending,setPending]=useState(false),[error,setError]=useState("");
+  const [pending,setPending]=useState(""),[error,setError]=useState(""),[paste,setPaste]=useState(false);
+  const onChangeRef=useRef(onChange);
+  onChangeRef.current=onChange;
   const action=name=>invoke("botServices",{id:bot.id,name:row.name,action:name});
+  useEffect(()=>{
+    let current=true;
+    const watch=async()=>{
+      const {active}=await action("toolLoginStatus");
+      if (!current || !active) return;
+      setPending("login");setError("");
+      try {await action("waitToolLogin");if (current) await onChangeRef.current();}
+      catch(e) {if (current) setError(errorText(e));}
+      finally {if (current) {setPending("");setPaste(false);}}
+    };
+    void watch().catch(e=>{if (current) setError(errorText(e));});
+    return ()=>{current=false;};
+  },[bot.id,row.name,invoke]);
   async function run(name) {
-    setPending(true);setError("");
+    setPending(name);setError("");setPaste(false);
     try {await action(name);await onChange();}
-    catch(e){setError(errorText(e));} finally {setPending(false);}
+    catch(e){setError(errorText(e));} finally {setPending("");setPaste(false);}
   }
+  if (connected === "public") return <p className="bot-settings-note">{t("此应用无需登录。","This app is available without sign-in.")}</p>;
+  if (connected === "key-required") return <ToolKeyForm {...{bot,invoke}} name={row.name} onSaved={onChange}/>;
   return <><div className="form-actions">
     {["connected","headers"].includes(connected) ? <Button disabled={pending} onClick={()=>run("logout")}>{t("退出登录","Sign out")}</Button> :
       <Button disabled={pending || bot.paused} onClick={()=>run("login")}>{connected==="expired" ? t("重新登录","Sign in again") : t("使用 OAuth 登录","Sign in with OAuth")}</Button>}
-    {pending && <Button onClick={()=>action("cancel").catch(e=>setError(errorText(e)))}>{t("取消","Cancel")}</Button>}
-  </div><Notice>{error}</Notice></>;
+    {pending==="login" && <Button onClick={()=>action("cancel").catch(e=>setError(errorText(e)))}>{t("取消","Cancel")}</Button>}
+  </div>
+    {pending==="login" && <button type="button" className="connector-link" aria-expanded={paste} onClick={()=>setPaste(!paste)}>{t("在另一台电脑上登录","Sign in on another computer")}</button>}
+    {pending==="login" && paste && <ToolRemoteSignIn {...{bot,invoke}} name={row.name}/>}
+    <Notice>{error}</Notice></>;
 }
