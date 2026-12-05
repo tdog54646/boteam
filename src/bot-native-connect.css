@@ -3,6 +3,11 @@
 .bot-native-connect p, .bot-native-connect li, .bot-native-connect [role=status] { font-size: 13px; line-height: 1.5; color: var(--muted); }
 .bot-native-account { display: grid; gap: 8px; }
 .bot-native-account ul { padding-inline-start: 18px; margin: 0; }
+.native-people { font-size: 13px; }
+.native-people summary { cursor: pointer; padding-block: 5px; }
+.native-people > div, .native-people form > div { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-block: 6px; }
+.native-people form { display: grid; gap: 6px; padding-block: 8px; }
+.native-people small { color: var(--muted); }
 .bot-provider-event-settings { font-size: 13px; }
 .bot-provider-event-settings summary { cursor: pointer; padding-block: 5px; }
 .bot-provider-event-settings[open] > * + * { margin-top: 8px; }

@@ -1,3 +1,4 @@
+import { BotNativePeople } from "./BotNativePeople";
 import { BotLinearSetup } from "./BotLinearSetup";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
@@ -76,6 +77,8 @@ export function BotNativeConnector({bot,invoke,provider,accountId,onChange,onClo
         {!!row.installations.length && <ul>{row.installations.map(org=><li key={org.id}>{org.login} · {org.all ? t("所有仓库","All repositories") : t("选定的仓库","Selected repositories")}{" "}
           <Button icon={ExternalLink} disabled={blocked} onClick={()=>perform("manageInstall",{accountId:row.id,installationId:org.id})}>
             {t("管理仓库访问权限","Manage repository access")}</Button></li>)}</ul>}
+        {row.state==="connected" && (provider==="github" ? row.installations : [null]).map(org=>
+          <BotNativePeople key={org?.id || row.id} {...{bot,invoke,provider}} account={row} installation={org}/>)}
         {row.state==="connected" && <BotNativeEventSettings provider={provider} accountId={row.id} accountLabel={row.label} request={request} paused={bot.paused}/>}
         <div className="form-actions">
           {provider==="github" && <Button disabled={blocked || bot.paused} icon={ExternalLink} onClick={()=>perform("install")}>

@@ -326,6 +326,7 @@ export class BotServices {
     switch(action) {
       case 'slackManaged': return this.slack.action(params)
       case 'webhooks': return this.webhooks.action(params)
+      case 'nativePeople': return this.nativePeople.action(params)
       case 'nativeStatus': return this.nativeConnectors.status(id)
       case 'nativeConnector': return this.nativeConnectors.action(params)
       case 'googleClientPage': return this.google.clientPage(params.step,choices)

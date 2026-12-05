@@ -48,6 +48,7 @@ test('GitHub registration, consent, repository installation and runtime access a
         assert.equal(createHash('sha256').update(params.get('code_verifier')).digest('base64url'),challenge)
         return Response.json({access_token:'user-token',token_type:'bearer'})
       }
+      if(url.pathname==='/users/member') return Response.json({id:33,login:'member',type:'User'})
       if(url.pathname==='/user') return Response.json({id:21,login:'example-owner'})
       if(url.pathname==='/user/installations') return Response.json({installations:installed?[{id:37,account:{login:'example-org'},repository_selection:'selected'}]:[]})
       if(url.hostname==='api.githubcopilot.com'){grants.push(new Headers(init.headers).get('authorization'));return Response.json({ok:true})}
@@ -71,6 +72,14 @@ test('GitHub registration, consent, repository installation and runtime access a
   await action(a,'check')
   assert.equal((await status(a)).github[0].label,'example-owner')
   assert.deepEqual((await status(b)).github,[])
+  const people=(operation,extra={})=>ws.handle('botServices',{id:a,provider:'github',accountId:'21',installationId:'37',action:'nativePeople',operation,...extra})
+  await people('add',{query:'member'})
+  assert.deepEqual(await people('list'),[{id:'33',name:'member'}])
+  assert.ok(ws.botServices.nativePeople.allows(a,'github','21','33','37'))
+  assert.equal(ws.botServices.nativePeople.allows(a,'github','21','33','40'),false)
+  assert.equal(ws.botServices.nativePeople.allows(b,'github','21','33','37'),false)
+  await people('remove',{userId:'33'})
+  assert.equal(ws.botServices.nativePeople.allows(a,'github','21','33','37'),false)
   const relay=await ws.botServices.native(a,[],new AbortController().signal)
   t.after(()=>relay.close())
   assert.equal(relay.servers[0].name,'github')
