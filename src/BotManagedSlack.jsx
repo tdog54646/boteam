@@ -145,7 +145,7 @@ export function BotManagedSlack({bot,invoke,onChange,teamId}) {
       <details><summary>{t("请工作区管理员协助安装","Get help from a workspace admin")}</summary><div className="slack-setup-fields">
         <Field label={t("Slack 工作区 ID","Slack workspace ID")}><input placeholder="T…" value={assistTeam} onChange={e=>setAssistTeam(e.target.value.trim())}/></Field>
         <Button disabled={!!busy || !(assistTeam||selected)} onClick={async()=>{const r=await perform("handoff",{teamId:assistTeam||selected});if(r){setOffer({...r,teamId:assistTeam||selected});setCopied(false);}}}>{t("生成安装协助码","Create setup code")}</Button>
-        {offer && <div className="slack-handoff"><code>{offer.code}</code><Button icon={Copy} onClick={async()=>{try{await navigator.clipboard.writeText(offer.code);setCopied(true);}catch(e){setError(errorText(e));}}}>{copied?t("已复制","Copied"):t("复制","Copy")}</Button>
+        {offer && <div className="slack-handoff"><code>{offer.code}</code><Button icon={Copy} onClick={async()=>{try{await invoke("copyConnectorSecret",{text:offer.code});setCopied(true);}catch(e){setError(errorText(e));}}}>{copied?t("已复制","Copied"):t("复制","Copy")}</Button>
           <Button disabled={!!busy} onClick={async()=>{if(await perform("cancelHandoff",{teamId:offer.teamId}))setOffer(null);}}>{t("撤回协助码","Cancel setup code")}</Button>
           <small>{t("有效至","Expires at")} {new Date(offer.expiresAt).toLocaleTimeString()}</small></div>}
         <Field label={t("收到的安装协助码","Setup code from another owner")}><input value={code} onChange={e=>setCode(e.target.value)}/></Field>

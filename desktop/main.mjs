@@ -30,6 +30,15 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   registerPreviewScheme()
   let workspace, refresh
+  let secretTimer, copiedSecret
+  let clipboardWork=Promise.resolve()
+  async function clearCopiedSecret() {
+    clearTimeout(secretTimer)
+    const previous=copiedSecret
+    if(!previous)return
+    if(await clipboard.readText()===previous && copiedSecret===previous)clipboard.clear()
+    if(copiedSecret===previous)copiedSecret=null
+  }
   const windows = new Map()
   const pendingLinks = []
   const currentWindow = () => BrowserWindow.getFocusedWindow() || windows.values().next().value?.window
@@ -331,6 +340,17 @@ else {
         return shell.openExternal(url)
       }
       if (method === 'stageHtmlPreview') return stageHtmlPreview(payload.html)
+      if (method === 'copyConnectorSecret') {
+        if(typeof payload.text!=='string' || !payload.text || payload.text.length>16384)throw new Error('复制内容无效。')
+        clipboardWork=clipboardWork.catch(()=>{}).then(async()=>{
+          clearTimeout(secretTimer)
+          await clipboard.writeText(payload.text)
+          copiedSecret=payload.text
+          secretTimer=setTimeout(()=>{clipboardWork=clipboardWork.then(clearCopiedSecret).catch(()=>{})},60_000)
+        })
+        await clipboardWork
+        return true
+      }
       if (method === 'botPeerCopyOffer') {
         const offer = workspace.peers.ticket
         if (!offer || offer.expiresAt <= Date.now()) throw new Error('访问链接已失效，请创建新链接。')
@@ -462,7 +482,7 @@ else {
       clearHtmlPreviews()
       for (const context of windows.values()) context.terminals.close()
       if (!workspace.closed)
-        Promise.allSettled([updates.close(), workspace.close()]).finally(() => {
+        Promise.allSettled([clipboardWork.then(clearCopiedSecret), updates.close(), workspace.close()]).finally(() => {
           readyToQuit = true
           app.quit()
         })
