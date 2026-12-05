@@ -21,7 +21,7 @@ async function request(send, url, init) {
   return body.length ? JSON.parse(body) : {}
 }
 
-export async function registerGitHubApp(host, signal, {organization=''}={}) {
+export async function registerGitHubApp(host, signal, {organization='',eventUrl}={}) {
   if (typeof organization!=='string' || (organization && !/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(organization)))
     throw new Error('GitHub 组织名称无效。')
   const owner=organization ? '/organizations/'+organization : ''
@@ -31,6 +31,8 @@ export async function registerGitHubApp(host, signal, {organization=''}={}) {
     name:'BoTeam-'+randomBytes(5).toString('hex'), url:'https://github.com/tdog54646/boteam',
     description:'Connect issues and pull requests from selected repositories to your bot in BoTeam.',
     public:false, redirect_url:callback.redirectUri, callback_urls:[callback.redirectUri],
+    // GitHub requires a URL whenever hook_attributes is provided, even for inactive hooks.
+    ...(eventUrl ? {hook_attributes:{active:true,url:eventUrl},default_events:['issues','issue_comment','pull_request','pull_request_review_comment']} : {}),
     default_permissions:{issues:'write',pull_requests:'write',metadata:'read'},
   }
   // The GitHub manifest endpoint accepts a browser POST. Only this short-lived local page serves the form.
@@ -53,8 +55,9 @@ export async function registerGitHubApp(host, signal, {organization=''}={}) {
     const result=await request(host.send,api+'/app-manifests/'+encodeURIComponent(code)+'/conversions',{method:'POST',signal})
     if (!result.client_id || !result.client_secret || !/^[a-z0-9-]+$/i.test(result.slug || ''))
       throw new Error('GitHub 未返回可用的应用注册信息。')
+    if(eventUrl && (typeof result.webhook_secret!=='string' || !result.webhook_secret))throw new Error('GitHub 未返回 Webhook 签名密钥。')
     return {client_id:result.client_id,client_secret:result.client_secret,slug:result.slug,organization,
-      callbackPort:Number(new URL(callback.redirectUri).port)}
+      ...(eventUrl ? {webhookSecret:result.webhook_secret} : {}),callbackPort:Number(new URL(callback.redirectUri).port)}
   } finally {callback.close();bridge.close();bridge.closeAllConnections()}
 }
 

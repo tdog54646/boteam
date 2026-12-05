@@ -41,8 +41,10 @@ export class BotNativeConnectors {
   async action(params) {
     const {id,provider,operation,accountId,installationId,organization}=params
     if (!Object.hasOwn(endpoints,provider)) throw new Error('未知的连接器。')
+    if (['eventStatus','eventSettingsPage','configureEvents','enableEvents','disableEvents','syncEventLabel','toggleEventReplies'].includes(operation))
+      return this.host.webhooks.providerEvents.action(params)
     const scope=id+':'+provider
-    const view=()=>({accounts:this.rows(id,provider),registered:provider==='github' && !!this.db.get('SELECT 1 FROM bot_github_registration WHERE botId=?',id),
+    const view=()=>({eventsAvailable:!!process.env.BOTEAM_WEBHOOK_ORIGIN,accounts:this.rows(id,provider),registered:provider==='github' && !!this.db.get('SELECT 1 FROM bot_github_registration WHERE botId=?',id),
       pending:this.pending.get(scope)?.operation || null,canReopen:!!this.pending.get(scope)?.url,failed:this.failed.has(scope)})
     if (operation==='status') return view()
     if (operation==='cancel') {
@@ -71,7 +73,10 @@ export class BotNativeConnectors {
     if (operation==='disconnect') {
       this.pending.get(scope)?.controller.abort()
       if (!row) return view()
-      this.db.run('DELETE FROM bot_native_grants WHERE revision=?',row.revision)
+      this.db.transaction(()=>{
+        this.host.webhooks.providerEvents.forget(id,provider,account)
+        this.db.run('DELETE FROM bot_native_grants WHERE revision=?',row.revision)
+      })
       if(row.secret) {
         const record=this.open(row.secret)
         const revoke=provider==='github' ? revokeGitHub(this.host.send,this.registration(id),record) : revokeTool(endpoints.linear,record,this.host.send)
@@ -96,10 +101,14 @@ export class BotNativeConnectors {
       this.host.secrets.requireStorage()
       const registration=provider==='github' && this.registration(id)
       if (provider==='github' && operation==='register' && !registration) {
-        const client=await registerGitHubApp(browser,signal,{organization})
+        const endpoint=await this.host.webhooks.providerEvents.endpoint(id,provider,'')
+        const {webhookSecret,...client}=await registerGitHubApp(browser,signal,{organization,eventUrl:endpoint?.url})
         signal.throwIfAborted()
         this.host.checkBot(id)
-        this.db.run('INSERT INTO bot_github_registration VALUES(?,?)',id,this.seal(client))
+        this.db.transaction(()=>{
+          this.db.run('INSERT INTO bot_github_registration VALUES(?,?)',id,this.seal(client))
+          if(webhookSecret)this.host.webhooks.providerEvents.setGitHubSecret(id,webhookSecret)
+        })
       } else if (provider==='github' && !registration) throw new Error('请先在 GitHub 创建此 Bot 的应用。')
       else if(operation==='login') {
         let result

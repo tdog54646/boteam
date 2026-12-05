@@ -295,9 +295,13 @@ export class BotComposioEvents {
     signal.throwIfAborted()
     if(event.allowed===1 && !webhook()?.allowed)return stop()
     if(typeof answer!=='string' || !answer.trim()) throw new Error('智能体未返回事件结果。')
+    const local=redact(answer.trim())
+    const deliveryNote=event.allowed===1 ? await this.ws.botServices.webhooks.providerEvents.replies.post(task.id,task.bot.id,local,signal) : ''
+    signal.throwIfAborted()
+    if(event.allowed===1 && !webhook()?.allowed)return stop()
     const now=new Date().toISOString()
     this.db.transaction(()=>{
-      this.db.run('UPDATE messages SET text=? WHERE id=?',redact(answer.trim()),task.replyId)
+      this.db.run('UPDATE messages SET text=? WHERE id=?',deliveryNote ? local+'\n\n'+deliveryNote : local,task.replyId)
       this.db.run("UPDATE tasks SET status='done',startedAt=COALESCE(startedAt,?),completedAt=? WHERE id=?",now,now,task.id)
     })
     return true

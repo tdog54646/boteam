@@ -5,6 +5,7 @@ import { proxyOrigin } from './bot-event-webhook.mjs'
 import { verifyWebhookRequest, webhookSigningSecret } from './bot-webhook-signatures.mjs'
 import { limitedBytes } from './bot-service-network.mjs'
 import { redact } from './native.mjs'
+import { ProviderEvents } from './bot-provider-events.mjs'
 import { z } from 'zod'
 import { WEBHOOK_WHERE_OPS, matchesWebhookCall, webhookBodyFits, webhookCallSubject, webhookFiltersProblem, webhookPicks } from './bot-webhook-filters.mjs'
 
@@ -65,7 +66,8 @@ export class BotWebhooks {
     const columns=this.db.all('PRAGMA table_info(bot_webhooks)')
     if (!columns.some(row=>row.name==='adapter')) this.db.db.exec('ALTER TABLE bot_webhooks ADD COLUMN adapter TEXT')
     if (!columns.some(row=>row.name==='signingSecret')) this.db.db.exec('ALTER TABLE bot_webhooks ADD COLUMN signingSecret BLOB')
-    if(this.db.get('SELECT 1 FROM bot_webhooks LIMIT 1')) void this.listen().catch(()=>{})
+    this.providerEvents=new ProviderEvents(this)
+    if(this.db.get('SELECT 1 FROM bot_webhooks UNION ALL SELECT 1 FROM bot_provider_hooks WHERE enabled=1 LIMIT 1')) void this.listen().catch(()=>{})
   }
   async listen() {
     if(this.ws.closed) throw missing()
@@ -169,11 +171,17 @@ export class BotWebhooks {
       (h.id IS NOT NULL AND h.enabled=1 AND h.generation=c.generation AND h.botId=? AND b.archived=0
        AND COALESCE(json_extract(p.config,'$.paused'),0)=0) AS allowed
       FROM bot_webhook_calls c LEFT JOIN bot_webhooks h ON c.hook=h.id
-      LEFT JOIN bots b ON h.botId=b.id LEFT JOIN bot_profiles p ON b.id=p.botId WHERE c.taskId=?`,botId,taskId)
+      LEFT JOIN bots b ON h.botId=b.id LEFT JOIN bot_profiles p ON b.id=p.botId WHERE c.taskId=?`,botId,taskId) || this.providerEvents.receipt(taskId,botId)
   }
   async receive(req,res) {
     try {
       if(req.method!=='POST')throw fail(405,'请使用 POST。')
+      const provider=/^\/hooks\/(github|linear)\/([0-9a-f-]{36})$/.exec(req.url)
+      if(provider){
+        await this.providerEvents.receive(req,provider[1],provider[2])
+        res.writeHead(202,{'cache-control':'no-store'}).end()
+        return
+      }
       const parts=/^\/hooks\/([a-f0-9-]{36})(?:\/([\w-]{43}))?$/.exec(req.url)
       const token=parts?.[2] || /^Bearer ([\w-]{43})$/.exec(req.headers.authorization || '')?.[1]
       const load=()=>{

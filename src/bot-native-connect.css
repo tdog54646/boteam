@@ -3,4 +3,9 @@
 .bot-native-connect p, .bot-native-connect li, .bot-native-connect [role=status] { font-size: 13px; line-height: 1.5; color: var(--muted); }
 .bot-native-account { display: grid; gap: 8px; }
 .bot-native-account ul { padding-inline-start: 18px; margin: 0; }
+.bot-provider-event-settings { font-size: 13px; }
+.bot-provider-event-settings summary { cursor: pointer; padding-block: 5px; }
+.bot-provider-event-settings[open] > * + * { margin-top: 8px; }
 .bot-native-connect label { display: grid; gap: 4px; font-size: 13px; }
+
+.bot-native-connect .provider-reply-option { display: flex; align-items: center; gap: 8px; }

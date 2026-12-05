@@ -4,6 +4,7 @@ import { ExternalLink } from "lucide-react";
 import { Button, Notice, errorText } from "./ui";
 import { useLanguage } from "./preferences";
 
+import { BotNativeEventSettings } from "./BotNativeEventSettings";
 import "./bot-native-connect.css";
 export function BotNativeConnector({bot,invoke,provider,accountId,onChange,onClose,onBack}) {
   const t=useLanguage();
@@ -75,6 +76,7 @@ export function BotNativeConnector({bot,invoke,provider,accountId,onChange,onClo
         {!!row.installations.length && <ul>{row.installations.map(org=><li key={org.id}>{org.login} · {org.all ? t("所有仓库","All repositories") : t("选定的仓库","Selected repositories")}{" "}
           <Button icon={ExternalLink} disabled={blocked} onClick={()=>perform("manageInstall",{accountId:row.id,installationId:org.id})}>
             {t("管理仓库访问权限","Manage repository access")}</Button></li>)}</ul>}
+        {row.state==="connected" && <BotNativeEventSettings provider={provider} accountId={row.id} accountLabel={row.label} request={request} paused={bot.paused}/>}
         <div className="form-actions">
           {provider==="github" && <Button disabled={blocked || bot.paused} icon={ExternalLink} onClick={()=>perform("install")}>
             {row.state==="install" ? t("在 GitHub 安装","Install on GitHub") : t("添加组织","Add organization")}</Button>}
@@ -86,6 +88,7 @@ export function BotNativeConnector({bot,invoke,provider,accountId,onChange,onClo
         ? (view.registered ? t("登录 GitHub，然后选择此 Bot 可以访问的仓库。","Sign in to GitHub and choose the repositories this bot can access.") :
           t("首次连接将在 GitHub 为此 Bot 注册专属应用。登录后，你可以选择允许访问的仓库。","For the first connection, register this bot’s app on GitHub. Then sign in and choose which repositories it can access."))
         : t("在 Linear 中选择工作区，并授权此 Bot 访问议题和项目。","Choose your workspace in Linear and authorize this bot to access its issues and projects.")}</p>}
+      {provider==="github" && !view.registered && view.eventsAvailable && <p>{t("此应用会接收提及，并以绑定的 GitHub 账号回复原议题。可在事件设置中关闭回帖。","The app receives mentions and replies to the originating issue as the connected GitHub user. You can turn replies off in event settings.")}</p>}
       {provider==="github" && !view.registered && !waiting && <label>{t("GitHub 组织（可选）","GitHub organization (optional)")}
         <input value={organization} onChange={e=>setOrganization(e.target.value)} placeholder={t("留空将在个人账号创建私有应用","Leave blank to register a private app on your account")}/></label>}
       {waiting ? <div className="form-actions"><span role="status">{t("请在浏览器中完成授权…","Finish authorization in your browser…")}</span>

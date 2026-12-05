@@ -1,3 +1,4 @@
+import { BotNativePeople } from './bot-native-people.mjs'
 import { BotWebhooks } from './bot-webhooks.mjs'
 import { BotNativeConnectors } from './bot-native-connectors.mjs'
 import { ManagedSlack } from './bot-managed-slack.mjs'
@@ -42,6 +43,7 @@ export class BotServices {
     this.cards=new BotServiceCards(this)
     this.webhooks=new BotWebhooks(this)
     this.nativeConnectors=new BotNativeConnectors(this)
+    this.nativePeople=new BotNativePeople(this)
     this.google=new BotGoogle(this)
     this.slack=new ManagedSlack(this)
   }
