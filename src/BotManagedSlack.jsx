@@ -67,7 +67,7 @@ function SlackPeople({team,request,perform}) {
     </div>}</section>;
 }
 
-export function BotManagedSlack({bot,invoke,onChange,teamId}) {
+export function BotManagedSlack({bot,invoke,onChange,teamId,onSocketSetup}) {
   const t=useLanguage();
   const [view,setView]=useState(null), [active,setActive]=useState(teamId||""), [busy,setBusy]=useState(""), [error,setError]=useState("");
   const [origin,setOrigin]=useState(""), [token,setToken]=useState(""), [refreshToken,setRefreshToken]=useState("");
@@ -114,11 +114,18 @@ export function BotManagedSlack({bot,invoke,onChange,teamId}) {
   return <section className="managed-slack" data-managed-slack aria-busy={!!busy}>
     <Notice>{error}</Notice>
     {!view && !error && <p>{t("正在读取工作区…","Loading workspaces…")}</p>}
-    {(!view || !view.configured) && <div className="slack-setup-fields">
+    {view && !view.configured && <>
+      <p>{t(`选择工作区，在 Slack 中创建并安装 ${bot.name}。返回填写 Bot Token（xoxb-）和带 connections:write 权限的 App Token（xapp-）。`,
+        `Choose a workspace, create and install ${bot.name} in Slack, then enter the Bot Token (xoxb-) and an App Token (xapp-) with connections:write here.`)}</p>
+      <Button variant="primary" icon={ExternalLink} disabled={!!busy || bot.paused} onClick={async()=>{
+        if(await perform("socketAppPage"))onSocketSetup();
+      }}>{t("添加到 Slack","Add to Slack")}</Button>
+      <details><summary>{t("使用托管服务安装","Install through a Slack host")}</summary><div className="slack-setup-fields">
       <Field label={t("Slack 托管服务地址","Slack host URL")}><input type="url" placeholder="https://" value={origin} onChange={e=>setOrigin(e.target.value)}/></Field>
       <Field label={t("服务访问令牌","Host access token")}><input type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)}/></Field>
       <Button variant="primary" disabled={!!busy || !origin || !token} onClick={async()=>{if(await perform("configure",{origin,token}))setToken("");}}>{t("连接托管服务","Connect host")}</Button>
-    </div>}
+      </div></details>
+    </>}
     {view?.configured && <>
       {!!options.size && <Field label={t("工作区","Workspace")}><select value={selected} onChange={e=>setActive(e.target.value)}>
         {[...options].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></Field>}

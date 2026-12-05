@@ -185,6 +185,21 @@ export class ManagedSlack {
       this.forgetSettings();return this.sync(id)
     }
     if(operation==='status')return this.sync(id)
+    if(operation==='socketAppPage'){
+      this.host.checkBot(id)
+      const name=Array.from(this.ws.bot(id).name.trim()).slice(0,35).join('') || 'BoTeam'
+      const manifest={
+        display_information:{name},
+        features:{bot_user:{display_name:name,always_online:true},app_home:{messages_tab_enabled:true,messages_tab_read_only_enabled:false}},
+        oauth_config:{scopes:{bot:['app_mentions:read','chat:write','users:read','im:history','mpim:history','channels:history','groups:history']}},
+        settings:{socket_mode_enabled:true,event_subscriptions:{bot_events:['app_mention','message.im','message.mpim','message.channels','message.groups','app_uninstalled']}}
+      }
+      const url=new URL('https://api.slack.com/apps')
+      url.searchParams.set('new_app','1')
+      url.searchParams.set('manifest_json',JSON.stringify(manifest))
+      await this.host.open(url.href)
+      return
+    }
     if(operation==='mirror' || operation==='openThread'){
       const row=this.binding(p.chatId)
       if(!row || row.botId!==id)throw Error('该聊天没有关联此 Bot 的 Slack 线程。')

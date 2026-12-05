@@ -501,3 +501,28 @@ test('custom URL headers verify before save and are only available to the Bot re
   try {assert.deepEqual(await (await fetch(relay.servers[0].url,{method:'POST',body:'{}'})).json(),initialized)}
   finally {relay.close()}
 })
+
+test('first-time Slack and Google setup open official configuration pages before any account is connected',async t=>{
+  const opened=[]
+  const {a,ws,call}=await fixture(t,{openServiceUrl:async href=>opened.push(new URL(href))})
+  await call(a,'slackManaged',{operation:'socketAppPage'})
+  await call(a,'googleClientPage')
+  const [slack,google]=opened
+  assert.equal(slack.origin+slack.pathname,'https://api.slack.com/apps')
+  assert.equal(slack.searchParams.get('new_app'),'1')
+  const manifest=JSON.parse(slack.searchParams.get('manifest_json'))
+  assert.equal(manifest.settings.socket_mode_enabled,true)
+  assert.equal(manifest.display_information.name,ws.bot(a).name)
+  assert.ok(manifest.settings.event_subscriptions.bot_events.includes('app_mention'))
+  assert.ok(manifest.oauth_config.scopes.bot.includes('users:read'))
+  assert.equal(google.origin,'https://console.cloud.google.com')
+  assert.equal(google.pathname,'/auth/clients/create')
+  await call(a,'googleClientPage',{step:'signIn'})
+  assert.equal(opened.at(-1).origin+opened.at(-1).pathname,'https://accounts.google.com/AccountChooser')
+  assert.equal(opened.at(-1).searchParams.get('continue'),google.href)
+  await call(a,'googleClientPage',{step:'apis',choices:['calendar','files']})
+  assert.equal(opened.at(-1).pathname,'/apis/enableflow')
+  assert.equal(opened.at(-1).searchParams.get('apiid'),'calendar-json.googleapis.com,drive.googleapis.com,docs.googleapis.com,sheets.googleapis.com')
+  assert.equal((await call(a,'googleStatus')).project,'')
+  assert.deepEqual((await call(a,'slackManaged',{operation:'status'})).teams,[])
+})

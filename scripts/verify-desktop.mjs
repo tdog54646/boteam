@@ -876,7 +876,7 @@ async function verifyDesktop() {
     await expect(configLink).toBeVisible()
 
     const cards = page.locator('.channel-card')
-    const platformNames = ['WeChat', 'WeCom', 'QQ', 'Feishu / Lark', 'DingTalk', 'Telegram', 'Discord', 'WhatsApp']
+    const platformNames = ['WeChat', 'WeCom', 'QQ', 'Feishu / Lark', 'DingTalk', 'Telegram', 'Slack', 'Discord', 'WhatsApp']
     await expect(cards).toHaveCount(platformNames.length)
     await expect(page.locator('.window-title')).toHaveCSS('font-weight', '400')
     await expect(page.getByRole('heading', { name: '平台配置' })).toHaveCSS('font-weight', '400')

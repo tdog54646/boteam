@@ -166,14 +166,18 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
     setStep(item);
   }
   function backFromPage() {setPage(null);refresh();}
+  function configureSlack() {
+    close();
+    onConfigureChannel("slack:"+crypto.randomUUID());
+  }
   function content(item) {
     switch (item.route) {
-      case "slack": return <><BotManagedSlack {...{bot,invoke}} teamId={item.teamId} onChange={refresh}/>
+      case "slack": return <><BotManagedSlack {...{bot,invoke}} onSocketSetup={configureSlack} teamId={item.teamId} onChange={refresh}/>
         <details className="connector-manual"><summary>{t("使用自有 Slack 应用","Use your own Slack app")}</summary>
           {configured.filter(c => platformType(c.id) === "slack" && !c.fields?.managed).map(c => <button type="button" className="connector-link" key={c.id}
             onClick={() => {setCatalog(false);setStep(null);setPage({name:"Slack",brand:"slack",route:"channel",channel:c.id});}}>
             {c.slack?.teamName || c.account || c.id}</button>)}
-          <Button onClick={() => {close();onConfigureChannel("slack:"+crypto.randomUUID());}}>{t("配置 Bot Token 和 App Token","Configure Bot Token and App Token")}</Button></details></>;
+          <Button onClick={configureSlack}>{t("配置 Bot Token 和 App Token","Configure Bot Token and App Token")}</Button></details></>;
       case "google": return <BotGoogleSettings {...{bot,invoke}} onChange={refresh}/>;
       case "service": return <BotServiceConnections {...{bot,invoke}} initialApp={item.slug} onChange={refresh}
         onOpenGoogle={() => {const google=apps.find(a=>a.key==="google");if(catalog)setStep(google);else setPage(google);}}/>;
