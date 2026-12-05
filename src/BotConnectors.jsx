@@ -5,6 +5,7 @@ import { channelPlatforms, platformType } from "../desktop/channels/catalog.mjs"
 import { connectorApps, curatedComposioApps, connectorCategories as categoryLabels, matchMcpApp, mcpAppTag } from "../shared/bot-connector-catalog.mjs";
 import { BotConnectorTool } from "./BotConnectorTool";
 import { BotComposioConnect } from "./BotComposioConnect";
+import { BotConnectorWebhooks } from "./BotConnectorWebhooks";
 import { BotNativeConnector } from "./BotNativeConnector";
 import { BotGoogleSettings } from "./BotGoogleSettings";
 import { BotManagedSlack } from "./BotManagedSlack";
@@ -27,6 +28,7 @@ function useInventory(botId, invoke) {
     let valid = true;
     const action = (action,extra) => invoke("botServices",{id:botId,action,...extra});
     const fetchers = {
+      webhooks:() => action("webhooks",{operation:"list"}),
       native:() => action("nativeStatus"),
       google:() => action("googleStatus"),
       slack:() => action("slackManaged",{operation:"status"}),
@@ -125,7 +127,7 @@ function ToolSetup({bot,invoke,tool,config,grant,preset,refresh,onDone}) {
     <Button disabled={!config?.active || busy} onClick={remove}>{t("移除应用","Remove app")}</Button><Notice>{error}</Notice></div>;
 }
 
-export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings,act,busy}) {
+export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings,onOpenChat,act,busy}) {
   const t = useLanguage();
   const [inventory,refresh] = useInventory(bot.id,invoke);
   const [page,setPage] = useState(null), [catalog,setCatalog] = useState(false), [step,setStep] = useState(null);
@@ -153,7 +155,9 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
     entries.push({key:"account:"+a.id,catalogKey:"composio:"+a.app,brand:a.app,accountId:a.id,
       name:serviceNames[a.app] || a.app,slug:a.app,detail:a.label || "Composio",tag:t("通过 Composio","via Composio"),route:"service"});
   }
-  if (inventory.events?.rules?.length) entries.push({key:"events",catalogKey:"events",brand:"events",name:t("事件接收","Webhooks"),route:"events"});
+  if (inventory.webhooks?.length) entries.push({key:"webhooks",catalogKey:"webhooks",brand:"events",name:t("Webhook","Webhooks"),route:"webhooks",
+    detail:t(`${inventory.webhooks.length} 个 Webhook`,`${inventory.webhooks.length} webhooks`)});
+  if (inventory.events?.rules?.length) entries.push({key:"events",catalogKey:"events",brand:"events",name:t("Composio 项目事件","Composio project events"),route:"events"});
   for (const tool of inventory.tools?.servers || []) {
     if (!tool.url) continue;
     const preset=matchMcpApp(tool), key="tool:"+tool.name;
@@ -166,7 +170,8 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
     name:p.name,detail:t(...p.description),category:"chat"});
   const custom = {key:"custom",route:"custom",brand:"custom",category:"custom",name:t("通过 URL 添加","Add by URL"),detail:t("使用 HTTP MCP 服务器连接应用","Connect an app using an HTTP MCP server")};
   apps.push({key:"composio",route:"service",brand:"composio",name:"Composio",category:"composio",detail:t("浏览并连接应用账号","Browse apps and connect accounts")},
-    {key:"events",route:"events",brand:"events",name:t("事件接收","Webhooks"),category:"custom",detail:t("使用项目事件启动 Bot 工作","Start bot work from project events")},custom);
+    {key:"events",route:"events",brand:"events",category:"custom",name:t("Composio 项目事件","Composio project events"),detail:t("使用项目事件启动 Bot 工作","Start bot work from project events")},
+    {key:"webhooks",route:"webhooks",brand:"events",category:"custom",name:t("Webhook","Webhooks"),detail:t("来自任何工具或脚本的事件","Events from any tool or script")},custom);
   function close() {setStep(null);setCatalog(false);refresh();}
   function choose(item) {
     const c = configured.find(c => c.id === item.channel);
@@ -195,6 +200,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
       case "service-settings":
       case "service": return <BotServiceConnections {...{bot,invoke}} initialApp={item.slug} accountId={item.accountId} onRemoved={backFromPage} onChange={refresh}
         onOpenGoogle={() => {const google=apps.find(a=>a.key==="google");if(catalog)setStep(google);else setPage(google);}}/>;
+      case "webhooks": return <BotConnectorWebhooks {...{bot,invoke}} setup={catalog} onChat={onOpenChat} onClose={close} onChange={refresh}/>;
       case "events": return <>{!inventory.composio?.hasKey && <Button onClick={() => {
         const app=apps.find(a=>a.key==="composio");if(catalog)setStep(app);else setPage(app);
       }}>{t("设置 Composio 项目","Set up Composio project")}</Button>}<BotComposioEvents botId={bot.id} invoke={invoke}/></>;

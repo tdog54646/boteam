@@ -1,3 +1,4 @@
+import { BotWebhooks } from './bot-webhooks.mjs'
 import { BotNativeConnectors } from './bot-native-connectors.mjs'
 import { ManagedSlack } from './bot-managed-slack.mjs'
 import { initSharedServices, selectShareServices, installSharedTool, sharedSetup, normalizeToolHeaders } from './bot-shared-services.mjs'
@@ -39,11 +40,12 @@ export class BotServices {
       this.db.db.exec('ALTER TABLE bot_composio_waits ADD COLUMN link BLOB')
     initSharedServices(this.db)
     this.cards=new BotServiceCards(this)
+    this.webhooks=new BotWebhooks(this)
     this.nativeConnectors=new BotNativeConnectors(this)
     this.google=new BotGoogle(this)
     this.slack=new ManagedSlack(this)
   }
-  close() {this.cards.close();this.slack.close();this.controller.abort()}
+  close() {this.cards.close();this.slack.close();this.controller.abort();this.webhooks.close()}
   config(id) {
     this.workspace.botProfiles.row(id)
     return this.workspace.botOwnTools.read(id,this.workspace.botProfiles.home(id))
@@ -321,6 +323,7 @@ export class BotServices {
     this.workspace.botProfiles.row(id)
     switch(action) {
       case 'slackManaged': return this.slack.action(params)
+      case 'webhooks': return this.webhooks.action(params)
       case 'nativeStatus': return this.nativeConnectors.status(id)
       case 'nativeConnector': return this.nativeConnectors.action(params)
       case 'googleClientPage': return this.google.clientPage(params.step,choices)

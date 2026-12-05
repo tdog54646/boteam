@@ -247,7 +247,7 @@ export default function BotWorkbenchTabs({tab, section, onTab, bot, snapshot, in
       walkIds={itemWalk.current?.id === section && itemWalk.current.botId === bot.id ? itemWalk.current.ids : undefined}
       onOpenItem={openItem} {...{bot,snapshot,invoke,onOpenChat,onOpenItemResource,act,busy}}/>}
     {tab === "chats" && <ChatList {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onOpenAgent}}/>}
-    {tab === "connectors" && <BotConnectors key={bot.id} {...{bot,invoke,snapshot,onConfigureChannel,onSettings,act,busy}}/>}
+    {tab === "connectors" && <BotConnectors key={bot.id} {...{bot,invoke,snapshot,onConfigureChannel,onSettings,onOpenChat,act,busy}}/>}
     {tab === "files" && <BotFiles key={bot.id} {...{bot,invoke}}/>}
   </div>;
 }

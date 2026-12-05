@@ -1424,8 +1424,9 @@ export class Workspace {
         }
         throw new Error(account.reason || '此账号需要重新授权或无法隔离。')
       }
-      if (await this.composioEvents.answer(task,account,controller.signal)) {
-        notifyTask(this,id,'completed')
+      const eventAnswer=await this.composioEvents.answer(task,account,controller.signal)
+      if (eventAnswer) {
+        if(eventAnswer!=='interrupted') notifyTask(this,id,'completed')
         return
       }
       const incoming=this.db.get('SELECT groupName,context FROM bot_peer_inbox WHERE taskId=?',id)
@@ -1621,6 +1622,8 @@ export class Workspace {
           }
           itemTool.companions=this.botServices.google.tool(bot.id,verify,controller.signal,{readOnly})
           if (ownerPrivate && !readOnly) {
+            if(this.adapters[account.provider]?.answerPeerQuestion)
+              itemTool.companions.push(this.botServices.webhooks.tool(bot.id,verify))
             itemTool.companions.push(this.botServices.cards.tool({id,botId:bot.id,chatId,accountId:account.id,verify}))
             itemTool.instructions += '\n' + serviceCardInstructions
           }

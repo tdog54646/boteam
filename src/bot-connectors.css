@@ -90,6 +90,13 @@
 .connector-outcome .connector-brand, .connector-form-heading .connector-brand { width: 44px; height: 44px; border-radius: 12px; }
 .connector-outcome-actions { display: flex; gap: 8px; justify-content: center; margin-top: 18px; }
 .connector-advanced { justify-self: start; font-size: 13px; font-weight: 500; color: var(--fg); }
+.connector-webhooks { font-size: 13px; }
+.connector-webhooks p, .connector-webhooks dt { color: var(--muted); line-height: 1.5; }
+.connector-webhooks p { margin: 8px 0 12px; }
+.connector-webhooks article { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 14px; }
+.connector-webhooks dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; }
+.connector-webhooks dd { margin: 0; overflow-wrap: anywhere; }
+.connector-webhooks details { margin-top: 12px; }
 .connector-header-fields { display: grid; gap: 7px; }
 .connector-header-fields > button { justify-self: start; }
 .connector-header-pair { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 6px; }
