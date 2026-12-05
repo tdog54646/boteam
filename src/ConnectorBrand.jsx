@@ -3,14 +3,26 @@ import { Cable, Boxes, Webhook } from "lucide-react";
 import { PlatformIcon } from "./ChannelPlatform";
 import { platforms, platformType } from "../desktop/channels/catalog.mjs";
 
-const logos = import.meta.glob("./connector-brands/*.svg", { eager: true, import: "default" });
+const logos = import.meta.glob("./connector-brands/*.{svg,png}", { eager: true, import: "default" });
+
+const tileColors = {
+  linear: "#0b0b0c", vercel: "#0b0b0c", intercom: "#0b0b0c",
+  sentry: "#362d59", context7: "#007a55", neon: "#000", supabase: "#1c1c1c", granola: "#b2c248",
+};
+
+// These marks from Composio fill their entire tile, including transparent areas.
+const fullTiles = {
+  box: "#0061d5", dropbox: "#0061fe", figma: "#000", hubspot: "#ff4800",
+  miro: "#ffdd33", trello: "#fff", zendesk: "#12130e", zoom: "#0b5cff",
+};
 
 export function ConnectorBrand({ brand }) {
   const key = platformType(brand);
-  const asset = logos[`./connector-brands/${key}.svg`];
+  const asset = logos[`./connector-brands/${key}.svg`] || logos[`./connector-brands/${key}.png`];
   const Icon = key === "events" ? Webhook : key === "composio" ? Boxes : Cable;
-  return <span className="connector-brand" data-brand={key} aria-hidden="true">
-    {asset ? <img src={asset} alt="" draggable="false"/> :
+  return <span className="connector-brand" data-brand={key} aria-hidden="true"
+    style={{backgroundColor: tileColors[key] || fullTiles[key]}}>
+    {asset ? <img src={asset} alt="" draggable="false" style={fullTiles[key] ? {width:"100%",height:"100%"} : undefined}/> :
       platforms.some(p => p.id === key) ? <PlatformIcon id={key}/> : <Icon size={19}/>}
   </span>;
 }
