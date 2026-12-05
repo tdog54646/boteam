@@ -99,7 +99,7 @@ try {
   await page.getByRole('tab',{name:/^连接器$|^Connectors$/}).click()
   const dialog=page.getByRole('dialog')
   await page.getByRole('button',{name:/^(添加连接器|Add a connector)$/}).click()
-  await dialog.getByRole('button',{name:/^(打开|Open) Slack$/}).click()
+  await dialog.getByRole('button',{name:/^(添加|Add) Slack$/}).click()
   await dialog.locator('summary').filter({hasText:/使用自有 Slack 应用|Use your own Slack app/}).click()
   await dialog.getByRole('button',{name:/配置 Bot Token 和 App Token|Configure Bot Token and App Token/}).click()
   await dialog.getByLabel('Bot Token (xoxb-)',{exact:true}).fill('xoxb-fixture')

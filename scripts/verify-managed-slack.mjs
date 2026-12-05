@@ -92,10 +92,11 @@ async function openConfiguration(name){
   await page.getByRole('button',{name:new RegExp(name)}).first().click()
   await page.getByRole('tab',{name:/^连接器$|^Connectors$/}).click()
   await page.getByRole('button',{name:/^添加连接器$|^Add a connector$/i}).click()
-  await page.getByRole('button',{name:/^(打开|Open) Slack$/}).click()
+  await page.getByRole('button',{name:/^(添加|Add) Slack$/}).click()
   return {panel:page.locator('[data-managed-slack]'),bot}
 }
 async function configure(panel,bearer){
+  await panel.locator('summary').filter({hasText:/使用托管服务安装|Install through a Slack host/}).click()
   await panel.getByLabel(/托管服务地址|host URL/i).fill(site)
   await panel.getByLabel(/服务访问令牌|host access token/i).fill(bearer)
   await panel.getByRole('button',{name:/连接托管服务|connect host/i}).click()

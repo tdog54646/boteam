@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ChevronRight, Link2, Plus, Search, Settings } from "lucide-react";
+import { ArrowLeft, ChevronRight, Plus } from "lucide-react";
 import { channelPlatforms, platformType } from "../desktop/channels/catalog.mjs";
-import { connectorApps, curatedComposioApps, connectorCategories as categoryLabels, matchMcpApp, mcpAppTag } from "../shared/bot-connector-catalog.mjs";
+import { connectorApps, curatedComposioApps, matchMcpApp, mcpAppTag } from "../shared/bot-connector-catalog.mjs";
+import { BotAppsCatalog } from "./BotAppsCatalog";
 import { BotConnectorTool } from "./BotConnectorTool";
 import { BotComposioConnect } from "./BotComposioConnect";
 import { BotConnectorWebhooks } from "./BotConnectorWebhooks";
@@ -71,46 +72,6 @@ function ConnectorRow({item,onOpen}) {
   </button>;
 }
 
-function AppCatalog({bot,apps,entries,onChoose,onOpenEntry,onClose,onCustom,manage}) {
-  const t = useLanguage();
-  const [query,setQuery] = useState(""), [view,setView] = useState("all");
-  const q = query.trim().toLocaleLowerCase();
-  const owned = entry => entries.some(item => item.catalogKey === entry.key);
-  const matches = item => [item.name,item.detail,item.brand].some(term => term?.toLocaleLowerCase().includes(q));
-  const filtered = view === "mine" ? entries.filter(matches) :
-    apps.filter(item => (view === "all" || view === item.category) && matches(item));
-  return <Modal title={t(`向 ${bot.name} 添加应用`,`Add apps to ${bot.name}`)} wide className="connector-catalog" onClose={onClose}>
-    <div className="connector-catalog-tools">
-      <div className="connector-search-line"><label className="connector-search"><Search size={16}/>
-        <input data-autofocus type="search" aria-label={t("搜索应用","Search apps")} placeholder={t("搜索应用","Search apps")}
-          value={query} onChange={e => setQuery(e.target.value)}/></label>
-        <Button icon={Link2} onClick={onCustom}>{t("通过 URL 添加","Add by URL")}</Button></div>
-      <div className="connector-filters" aria-label={t("筛选应用","Filter apps")}>
-        {Object.entries(categoryLabels).map(([key,label]) => <button key={key} aria-pressed={key === view}
-          onClick={() => setView(key)}>{t(...label)}</button>)}
-        {!!entries.length && <button aria-pressed={view === "mine"} onClick={() => setView("mine")}>{t("已添加","Added")} {entries.length}</button>}
-      </div>
-    </div>
-    <div className="connector-catalog-body">
-      {view === "mine" && filtered.length > 0 && <section><h3>{t("已添加","Added")} <span>{filtered.length}</span></h3>
-        <ul>{filtered.map(item => <li key={item.key}><ConnectorRow item={item} onOpen={onOpenEntry}/></li>)}</ul></section>}
-      {view !== "mine" && Object.entries(categoryLabels).map(([key,label]) => {
-        const rows = filtered.filter(item => item.category === key);
-        if (!rows.length) return null;
-        return <section key={key}><h3>{t(...label)} <span>{rows.length}</span></h3>
-          <ul>{rows.map(item => <li key={item.key}>
-            <ConnectorBrand brand={item.brand}/><div className="connector-copy"><strong>{item.name}</strong><small title={item.detail}>{item.detail}</small></div>
-            <button type="button" className="connector-pill" aria-label={t("打开","Open")+" "+item.name}
-              onClick={() => onChoose(item)}>{owned(item) ? t("管理","Manage") : t("添加","Add")}</button>
-          </li>)}</ul></section>;
-      })}
-      {!filtered.length && <div className="connector-no-match"><Search size={22}/><p>{t("没有匹配的应用","No matching apps")}</p>
-        <Button onClick={() => {setQuery("");setView("all");}}>{t("查看全部应用","See all apps")}</Button></div>}
-    </div>
-    <div className="connector-catalog-footer"><button type="button" onClick={manage}><Settings size={14}/>{t("管理连接器权限","Manage connector permissions")}</button></div>
-  </Modal>;
-}
-
 function ToolSetup({bot,invoke,tool,config,grant,preset,refresh,onDone}) {
   const t = useLanguage();
   const [busy,setBusy] = useState(false), [error,setError] = useState("");
@@ -127,7 +88,7 @@ function ToolSetup({bot,invoke,tool,config,grant,preset,refresh,onDone}) {
     <Button disabled={!config?.active || busy} onClick={remove}>{t("移除应用","Remove app")}</Button><Notice>{error}</Notice></div>;
 }
 
-export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings,onOpenChat,act,busy}) {
+export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onOpenChat,act,busy}) {
   const t = useLanguage();
   const [inventory,refresh] = useInventory(bot.id,invoke);
   const [page,setPage] = useState(null), [catalog,setCatalog] = useState(false), [step,setStep] = useState(null);
@@ -136,6 +97,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
   const configured = (snapshot.channels || []).filter(c => c.configured);
   const platforms = channelPlatforms(snapshot.channels);
   const entries = [];
+  const apps = connectorApps.map(a=>({...a,detail:t(...a.description)}));
   for (const key of ["github","linear"]) for (const account of inventory.native?.[key] || []) {
     entries.push({key:key+":"+account.id,catalogKey:key,brand:key,route:key,accountId:account.id,name:serviceNames[key],detail:account.label});
   }
@@ -145,7 +107,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
   for (const c of configured.filter(c => c.botId === bot.id)) {
     if (platformType(c.id) === "slack" && managed.some(team => team.teamId === c.slack?.teamId)) continue;
     const p = platforms.find(p => p.id === c.id);
-    if (p) entries.push({key:"channel:"+c.id,catalogKey:platformType(c.id),brand:platformType(c.id),route:"channel",
+    if (p) entries.push({key:"channel:"+c.id,catalogKey:platformType(c.id) === "slack" ? "slack" : c.id,brand:platformType(c.id),route:"channel",
       name:platformType(c.id) === "slack" ? "Slack" : p.name,channel:c.id,detail:c.account || statusLabel(c.status,t)});
   }
   const selectedGoogle = (inventory.google?.accounts || []).filter(account => account.selected);
@@ -165,21 +127,18 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
       detail:tool.url,tool,preset,tag:preset && mcpAppTag(preset,tool.url)};
     entries.push(added);
   }
-  const apps = connectorApps.map(a=>({...a,detail:t(...a.description)}));
-  for (const p of platforms.filter(p => platformType(p.id) !== "slack")) apps.push({key:p.id,brand:p.id,route:"channel",channel:p.id,
-    name:p.name,detail:t(...p.description),category:"chat"});
-  const custom = {key:"custom",route:"custom",brand:"custom",category:"custom",name:t("通过 URL 添加","Add by URL"),detail:t("使用 HTTP MCP 服务器连接应用","Connect an app using an HTTP MCP server")};
-  apps.push({key:"composio",route:"service",brand:"composio",name:"Composio",category:"composio",detail:t("浏览并连接应用账号","Browse apps and connect accounts")},
-    {key:"events",route:"events",brand:"events",category:"custom",name:t("Composio 项目事件","Composio project events"),detail:t("使用项目事件启动 Bot 工作","Start bot work from project events")},
-    {key:"webhooks",route:"webhooks",brand:"events",category:"custom",name:t("Webhook","Webhooks"),detail:t("来自任何工具或脚本的事件","Events from any tool or script")},custom);
-  function close() {setStep(null);setCatalog(false);refresh();}
+  const channels = platforms.filter(p => platformType(p.id)!=="slack").map(p => ({
+    key:p.id,brand:p.id,route:"channel",channel:p.id,name:p.name,detail:t(...p.description),
+  }));
+  const custom = [
+    {key:"custom",route:"custom",brand:"custom",name:t("通过 URL 添加","Add by URL"),detail:t("任何 MCP 服务器","Any MCP server")},
+    {key:"webhooks",route:"webhooks",brand:"events",name:t("Webhook","Webhooks"),detail:t("来自任何工具或脚本的事件","Events from any tool or script")},
+  ];
+  const events = {key:"events",route:"events",brand:"events",name:t("Composio 项目事件","Composio project events"),detail:t("使用项目事件启动 Bot 工作","Start bot work from project events")};
+  function close() {setStep(null);setCatalog(false);setPage(null);refresh();}
   function choose(item) {
-    const c = configured.find(c => c.id === item.channel);
-    if (item.route === "channel" && !c) {close();onConfigureChannel(item.channel);return;}
-    if (item.key === "custom") {setStep(item);return;}
-    const added = entries.find(e => e.catalogKey === item.key);
-    if (added && !["slack","service","github","linear"].includes(added.route)) {close();setPage(added);return;}
-    setStep(item);
+    if (item?.route === "channel" && !configured.some(c=>c.id===item.channel)) {close();onConfigureChannel(item.channel);return;}
+    setStep(item?.route==="google" ? {...item,adding:true} : item);
   }
   function backFromPage() {setPage(null);refresh();}
   function configureSlack() {
@@ -202,7 +161,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
         onOpenGoogle={() => {const google=apps.find(a=>a.key==="google");if(catalog)setStep(google);else setPage(google);}}/>;
       case "webhooks": return <BotConnectorWebhooks {...{bot,invoke}} setup={catalog} onChat={onOpenChat} onClose={close} onChange={refresh}/>;
       case "events": return <>{!inventory.composio?.hasKey && <Button onClick={() => {
-        const app=apps.find(a=>a.key==="composio");if(catalog)setStep(app);else setPage(app);
+        setCatalog(true);setStep({key:"composio-key",route:"composio-key",name:"Composio",brand:"composio",returnTo:events});
       }}>{t("设置 Composio 项目","Set up Composio project")}</Button>}<BotComposioEvents botId={bot.id} invoke={invoke}/></>;
       case "tool": return <ToolSetup {...{bot,invoke,refresh}} tool={item.tool} config={inventory.tools} preset={item.preset} grant={inventory.composio?.tools?.find(g=>g.name===item.tool?.name && g.url===item.tool?.url)?.state}
         onDone={() => {close();setPage(null);}}/>;
@@ -222,18 +181,6 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
       }
     }
   }
-  function renderStep() {
-    const back = () => setStep(null);
-    if (["mcp","custom"].includes(step.route)) return <BotConnectorTool key={step.key} {...{bot,invoke}} item={step} onBack={back} onClose={close} onChange={refresh}/>;
-    if (step.route==="google") return <BotGoogleSettings key={step.key} {...{bot,invoke}} onBack={back} onClose={close} onChange={refresh}/>;
-    if (step.route==="linear") return <BotNativeConnector key={step.key} {...{bot,invoke}} provider="linear" onBack={back} onClose={close} onChange={refresh}/>;
-    if (step.route==="service" && step.slug) return <BotComposioConnect key={step.key} {...{bot,invoke}} item={step} onBack={back} onBrowse={back} onClose={close} onChange={refresh}/>;
-    return <Modal key={step.key} title={step.name} className="connector-step" onClose={close}>
-      <button className="connector-back" onClick={back}><ArrowLeft size={14}/>{t("返回","Back")}</button>
-      <div className="connector-step-brand"><ConnectorBrand brand={step.brand}/></div>
-      <div className="connector-setup bot-settings">{content(step)}</div>
-    </Modal>;
-  }
   const panel = page && (entries.find(e=>e.key===page.key) || page);
   const empty = !entries.length;
   return <div className="bwt-scroll bot-connector-surface" onKeyDown={e => {
@@ -252,7 +199,17 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
       <div className="connector-setup bot-settings" key={panel.key || panel.route}>{content(panel)}</div>
     </>}
     {inventory.error && <Notice>{inventory.error}</Notice>}
-    {catalog && createPortal(step ? renderStep() : <AppCatalog {...{bot,apps,entries}} onChoose={choose} onOpenEntry={item => {close();setPage(item);}} onClose={close} onCustom={() => setStep(custom)}
-      manage={() => {close();onSettings("connectors");}}/>,document.body)}
+    {catalog && createPortal(<BotAppsCatalog {...{bot,invoke,apps,custom,events,channels,entries,step}} composio={inventory.composio} onChoose={choose} onClose={close}
+      renderStep={({back,browse})=>{
+        if (["mcp","custom"].includes(step.route)) return <BotConnectorTool key={step.key} {...{bot,invoke}} item={step} onBack={back} onClose={close} onChange={refresh}/>;
+        if (step.route==="google" && step.adding) return <BotGoogleSettings key={step.key} {...{bot,invoke}} onBack={back} onClose={close} onChange={refresh}/>;
+        if (step.route==="linear") return <BotNativeConnector key={step.key} {...{bot,invoke}} provider="linear" onBack={back} onClose={close} onChange={refresh}/>;
+        if (["service","composio-key"].includes(step.route)) return <BotComposioConnect key={step.key} {...{bot,invoke}} item={step} onBack={back} onBrowse={step.returnTo ? ()=>setStep(step.returnTo) : browse} onClose={close} onChange={refresh}/>;
+        return <Modal key={step.key} title={step.name} className="connector-step" onClose={close}>
+          <button className="connector-back" onClick={back}><ArrowLeft size={14}/>{t("返回","Back")}</button>
+          <div className="connector-step-brand"><ConnectorBrand brand={step.brand}/></div>
+          <div className="connector-setup bot-settings">{content(step)}</div>
+        </Modal>;
+      }}/>,document.body)}
   </div>;
 }
