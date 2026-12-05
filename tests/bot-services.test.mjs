@@ -389,3 +389,14 @@ test('Files consent exposes scoped Docs and Sheets tools and older Drive-only gr
   assert.ok(partial.includes('bot_google_docs_replace'))
   assert.ok(!partial.includes('bot_google_sheets_write') && !partial.includes('bot_google_docs_create'))
 })
+
+test('a desktop DNS proxy may resolve catalog HTTPS hosts to synthetic addresses without admitting private or custom targets',async()=>{
+  const {allowedServiceAddress}=await import('../desktop/bot-service-network.mjs')
+  assert.equal(allowedServiceAddress('mcp.vercel.com','198.18.0.42'),true)
+  assert.equal(allowedServiceAddress('app.datadoghq.eu','198.19.1.5'),true)
+  assert.equal(allowedServiceAddress('mcp.vercel.com','127.0.0.1'),false)
+  assert.equal(allowedServiceAddress('mcp.vercel.com','192.168.1.2'),false)
+  assert.equal(allowedServiceAddress('custom.example','198.18.0.42'),false)
+  assert.equal(allowedServiceAddress('mcp.vercel.com:8080','198.18.0.42'),false)
+  assert.equal(allowedServiceAddress('custom.example','1.1.1.1'),true)
+})
