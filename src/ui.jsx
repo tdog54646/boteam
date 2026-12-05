@@ -134,7 +134,7 @@ export function Notice({ children }) {
     </div>
   ) : null;
 }
-export function Modal({ title, subtitle, children, onClose, wide = false, className = "" }) {
+export function Modal({ title, subtitle, headerAction, children, onClose, wide = false, className = "" }) {
   const tr = useLanguage();
   const ref = useRef(null);
   const closeRef = useRef(onClose);
@@ -167,9 +167,21 @@ export function Modal({ title, subtitle, children, onClose, wide = false, classN
         }
       }
     }
+    function onLostFocusKey(event) {
+      // A step may replace the focused submit button while this dialog stays mounted.
+      if (event.target !== document.body || [...document.querySelectorAll('[aria-modal="true"]')].at(-1) !== node) return;
+      if (event.key === "Escape") onKey(event);
+      else if (event.key === "Tab") {
+        event.preventDefault();
+        const items = [...node.querySelectorAll(selector)].filter(el=>el.offsetParent !== null);
+        (event.shiftKey ? items.at(-1) : items[0])?.focus();
+      }
+    }
     node.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onLostFocusKey);
     return () => {
       node.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onLostFocusKey);
       previous?.focus();
     };
   }, []);
@@ -192,6 +204,7 @@ export function Modal({ title, subtitle, children, onClose, wide = false, classN
             <h2>{title}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
+          {headerAction}
           <IconButton icon={X} label={tr("关闭", "Close")} onClick={onClose} />
         </header>
         {children}
