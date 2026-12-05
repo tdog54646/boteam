@@ -1,7 +1,9 @@
 import { ManagedSlack } from './bot-managed-slack.mjs'
-import { initSharedServices, selectShareServices, installSharedTool, sharedSetup } from './bot-shared-services.mjs'
+import { initSharedServices, selectShareServices, installSharedTool, sharedSetup, normalizeToolHeaders } from './bot-shared-services.mjs'
 import { BotServiceCards } from './bot-service-cards.mjs'
 import { BotGoogle } from './bot-google.mjs'
+import { discoverToolAuth, probeTool } from './bot-service-discovery.mjs'
+import { normalizeOwnTool } from './bot-own-tools.mjs'
 import { randomUUID } from 'node:crypto'
 import { authorizeTool, renewTool, revokeTool } from './bot-service-oauth.mjs'
 import { Composio } from './bot-service-composio.mjs'
@@ -59,6 +61,50 @@ export class BotServices {
     const waits=this.db.all('SELECT app,accountId FROM bot_composio_waits WHERE botId=? ORDER BY startedAt,rowid',id)
     return {tools,hasKey:!!this.db.get('SELECT 1 FROM bot_composio_key'),hasSession:!!session,pending:waits[0]?.app || null,waits}
   }
+  async addTool(id,{name,url,headers}) {
+    this.checkBot(id)
+    const tool=normalizeOwnTool({name,url})
+    const initial=this.config(id)
+    if (!initial.active) throw new Error('请先在 Bot 设置中核对工具文件。')
+    const existing=initial.servers.find(row=>row.name.toLowerCase()===name.toLowerCase())
+    if (existing && (existing.name!==name || existing.url!==tool.url)) throw new Error('该名称已用于其他地址。请先管理已添加的应用。')
+    const binding=()=>this.db.get('SELECT state FROM bot_oauth_tools WHERE botId=? AND name=? AND url=?',id,name,tool.url)
+    const previous=existing && binding()
+    if (previous) {
+      const knownAuth={connected:'connected',headers:'connected','key-required':'key',public:'none'}
+      return {...tool,auth:knownAuth[previous.state] || 'browser'}
+    }
+    const sealed=headers===undefined ? null : await this.checkToolHeaders(tool.url,headers)
+    const auth=sealed ? 'connected' : (await discoverToolAuth(tool.url,this.send,this.controller.signal)).auth
+    this.checkBot(id)
+    const current=this.config(id)
+    if (current.revision!==initial.revision || !current.active) throw new Error('Bot 工具已更新，请刷新列表后重试。')
+    this.db.transaction(()=>{
+      if (!binding()) this.db.run('INSERT INTO bot_oauth_tools VALUES(?,?,?,?,?,?)',
+        id,name,tool.url,randomUUID(),sealed,{browser:'disconnected',key:'key-required',none:'public',connected:'headers'}[auth])
+      if (!existing) this.workspace.botOwnTools.save(id,this.workspace.botProfiles.home(id),{revision:current.revision,tool})
+    })
+    return {...tool,auth}
+  }
+  async checkToolHeaders(url,values) {
+    this.secrets.requireStorage()
+    const headers=normalizeToolHeaders(values)
+    const {open}=await probeTool(url,this.send,this.controller.signal,headers)
+    if (!open) throw new Error('MCP 服务器没有接受认证信息，请核对后重试。')
+    return this.secrets.seal(JSON.stringify({headers}))
+  }
+  async toolKey(id,name,key,headers) {
+    this.checkBot(id)
+    const {url}=this.tool(id,name)
+    const before=this.db.get('SELECT grant,state FROM bot_oauth_tools WHERE botId=? AND name=? AND url=?',id,name,url)
+    if (!before || !['key-required','headers'].includes(before.state)) throw new Error('此应用没有请求密钥。')
+    if (!headers && (typeof key!=='string' || !key.trim())) throw new Error('请填写有效的应用密钥。')
+    const sealed=await this.checkToolHeaders(url,headers ?? {authorization:'Bearer '+key.trim()})
+    this.checkBot(id)
+    if (this.tool(id,name).url!==url || !this.db.run("UPDATE bot_oauth_tools SET state='headers',grant=?,secret=? WHERE grant=?",
+      randomUUID(),sealed,before.grant).changes) throw new Error('此应用的绑定已更改。')
+    return this.status(id)
+  }
   async signIn(id,name) {
     this.checkBot(id)
     const {url}=this.tool(id,name)
@@ -85,7 +131,7 @@ export class BotServices {
     const row=this.db.get('SELECT * FROM bot_oauth_tools WHERE botId=? AND name=?',id,name)
     if (!row) return
     if (remove) this.db.run('DELETE FROM bot_oauth_tools WHERE botId=? AND name=?',id,name)
-    else this.db.run("UPDATE bot_oauth_tools SET grant=?,secret=NULL,state='disconnected' WHERE botId=? AND name=?",randomUUID(),id,name)
+    else this.db.run("UPDATE bot_oauth_tools SET grant=?,secret=NULL,state=? WHERE botId=? AND name=?",randomUUID(),['key-required','headers'].includes(row.state) ? 'key-required' : 'disconnected',id,name)
     if (row.secret && row.state!=='headers') {
       try {await revokeTool(row.url,JSON.parse(this.secrets.unseal(row.secret)),this.send)} catch { /* Local access is removed even when the issuer cannot revoke. */ }
     }
@@ -218,6 +264,8 @@ export class BotServices {
       case 'sharedSetup': return sharedSetup(this,id)
       case 'installShared': return installSharedTool(this,id,setupId,headers)
       case 'dismissShared': this.db.run('DELETE FROM bot_shared_services WHERE botId=? AND id=?',id,setupId);return
+      case 'addTool': return this.addTool(id,params)
+      case 'toolKey': return this.toolKey(id,name,key,headers)
       case 'login': return this.signIn(id,name)
       case 'cancel': this.attempts.get(JSON.stringify([id,name]))?.controller.abort(); return
       case 'logout': await this.signOut(id,name);return this.status(id)
@@ -241,7 +289,7 @@ export class BotServices {
     const protectedEntries=[]
     for (const server of servers) {
       const row=rows.find(r=>r.name===server.name && r.url===server.url)
-      if (!row) direct.push(server)
+      if (!row || row.state==='public') direct.push(server)
       else if (['connected','headers'].includes(row.state)) protectedEntries.push({...row,botId:id})
     }
     const session=this.db.get('SELECT s.id,s.url,k.revision FROM bot_composio_sessions s CROSS JOIN bot_composio_key k WHERE s.botId=?',id)

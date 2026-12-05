@@ -7,7 +7,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const empty = Buffer.from('{"servers":[]}')
 const maxFile = 256 * 1024
 
-function server(value) {
+export function normalizeOwnTool(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       !text(value.name,64) || !/^[a-zA-Z0-9_-]+$/.test(value.name) ||
       ['boteam','__proto__','prototype','constructor'].includes(value.name.toLowerCase()))
@@ -52,7 +52,7 @@ function snapshot(home) {
   catch { throw new Error('Bot 工具文件不是有效的 JSON。') }
   if (!parsed || Object.keys(parsed).some(key=>key!=='servers') || !Array.isArray(parsed.servers) || parsed.servers.length>64)
     throw new Error('Bot 工具配置格式无效或超过 64 个服务器。')
-  const servers=parsed.servers.map(server)
+  const servers=parsed.servers.map(normalizeOwnTool)
   if (new Set(servers.map(row=>row.name.toLowerCase())).size!==servers.length) throw new Error('MCP 服务器名称重复。')
   return {file,revision:digest(bytes),servers}
 }
@@ -80,7 +80,7 @@ export class BotOwnTools {
       const index=previous===undefined ? -1 : servers.findIndex(row=>row.name===previous)
       if (previous!==undefined && index<0) throw new Error('找不到要修改的 MCP 服务器。')
       if (tool) {
-        const entry=server(tool)
+        const entry=normalizeOwnTool(tool)
         if (servers.some((row,i)=>i!==index && row.name.toLowerCase()===entry.name.toLowerCase())) throw new Error('MCP 服务器名称已存在。')
         if (index<0) servers.push(entry)
         else servers[index]=entry

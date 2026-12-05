@@ -3,6 +3,17 @@ import { scanBotText } from './bot-share-text.mjs'
 
 const connectorKinds=new Set(['github','slack','linear','google','composio'])
 const forbiddenHeader=/^(?:host|cookie|set-cookie|content-length|connection|proxy-.*|forwarded|x-forwarded-.*|transfer-encoding|origin|referer|upgrade|accept|content-type|mcp-.*)$/i
+const validHeaderName=name=>typeof name==='string' && /^[A-Za-z][\w-]{0,63}$/.test(name) && !forbiddenHeader.test(name)
+export function normalizeToolHeaders(values) {
+  if (!values || typeof values!=='object' || Array.isArray(values)) throw new Error('认证请求头格式无效。')
+  const entries=Object.entries(values)
+  if (!entries.length || entries.length>16 || entries.some(([name,value])=>!validHeaderName(name) ||
+      typeof value!=='string' || !value.trim() || value.length>4096 || /[\r\n\0]/.test(value)))
+    throw new Error('请填写有效的认证请求头名称和值。')
+  const normalized=Object.fromEntries(entries.map(([name,value])=>[name.toLowerCase(),value.trim()]))
+  if (Object.keys(normalized).length!==entries.length) throw new Error('认证请求头名称重复。')
+  return normalized
+}
 function toolEntry(tool) {
   if (!tool || typeof tool.name!=='string' || !/^[A-Za-z0-9_-]{1,64}$/.test(tool.name) ||
       ['boteam','__proto__','constructor','prototype'].includes(tool.name.toLowerCase()) ||
@@ -13,8 +24,7 @@ function toolEntry(tool) {
   if (scanBotText(decodeURIComponent(url.href)).some(f=>f.kind==='secret') || /\b[A-Za-z0-9_-]{32,}\b/.test(url.pathname) || /\/tool_router\/[^/]+\/mcp$/.test(url.pathname))
     throw new Error('工具地址含有私有令牌或会话标识。')
   const headerNames=tool.headerNames ?? []
-  if (!Array.isArray(headerNames) || headerNames.length>16 || headerNames.some(name=>typeof name!=='string' ||
-    !/^[A-Za-z][\w-]{0,63}$/.test(name) || forbiddenHeader.test(name))) throw new Error('分享中的工具认证字段无效。')
+  if (!Array.isArray(headerNames) || headerNames.length>16 || headerNames.some(name=>!validHeaderName(name))) throw new Error('分享中的工具认证字段无效。')
   return {name:tool.name,url:url.href,headerNames:[...new Set(headerNames.map(name=>name.toLowerCase()))].sort()}
 }
 export function serviceDescriptors(value) {

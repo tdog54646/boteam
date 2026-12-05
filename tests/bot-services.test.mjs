@@ -390,6 +390,74 @@ test('Files consent exposes scoped Docs and Sheets tools and older Drive-only gr
   assert.ok(!partial.includes('bot_google_sheets_write') && !partial.includes('bot_google_docs_create'))
 })
 
+const initialized = {jsonrpc:'2.0',id:1,result:{protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'catalog',version:'1'}}}
+
+test('a catalog app that initializes publicly still opens its advertised OAuth browser flow',async t=>{
+  const issuer='https://login.catalog.example', url='https://tools.catalog.example/mcp'
+  let opened
+  const {ws,a,b,call}=await fixture(t,{
+    openServiceUrl:async href=>{
+      opened=new URL(href)
+      const callback=new URL(opened.searchParams.get('redirect_uri'))
+      callback.search=new URLSearchParams({code:'accepted',state:opened.searchParams.get('state')})
+      assert.equal((await fetch(callback)).status,200)
+    },
+    serviceRequest:async(target,init)=>{
+      if(target.href===url)return json(initialized)
+      if(target.pathname.startsWith('/.well-known/oauth-protected-resource'))
+        return json({resource:url,authorization_servers:[issuer]})
+      if(target.pathname==='/.well-known/oauth-authorization-server')return json({issuer,authorization_endpoint:issuer+'/approve',
+        token_endpoint:issuer+'/token',registration_endpoint:issuer+'/register',response_types_supported:['code'],
+        code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:['client_secret_post']})
+      if(target.pathname==='/register'){
+        const meta=JSON.parse(init.body)
+        assert.equal(meta.token_endpoint_auth_method,'client_secret_post')
+        return json({...meta,client_id:'local-client',client_secret:'client-secret'})
+      }
+      if(target.pathname==='/token')return json({access_token:'authorized',token_type:'Bearer'})
+      throw Error('Unexpected '+target)
+    }
+  })
+  const tool={name:'provider',url}
+  assert.deepEqual(await call(a,'addTool',tool),{...tool,auth:'browser'})
+  assert.deepEqual(Array.from((await call(a,'status')).tools,row=>({...row})),[{...tool,state:'disconnected'}])
+  assert.deepEqual((await ws.botServices.native(a,[tool],new AbortController().signal)).servers,[])
+  await call(a,'login',{name:tool.name})
+  assert.equal(opened.origin+opened.pathname,issuer+'/approve')
+  assert.equal((await call(a,'addTool',tool)).auth,'connected')
+  assert.deepEqual((await call(b,'status')).tools,[])
+})
+
+test('add by URL validates public MCP replies, refuses collisions and only exposes a keyed tool after verification',async t=>{
+  const base='https://apps.example', stream=base+'/stream', locked=base+'/private'
+  const {ws,a,call}=await fixture(t,{serviceRequest:async(url,init)=>{
+    if(url.href===stream)return new Response(new ReadableStream({start(c){
+      c.enqueue(Buffer.from('event: message\r\ndata: '+JSON.stringify(initialized)+'\r\n\r\n'))
+    }}),{headers:{'content-type':'text/event-stream'}})
+    if(url.href===locked)return new Headers(init.headers).get('authorization')==='Bearer owner-key' ? json(initialized) : new Response(null,{status:401})
+    if(url.pathname==='/broken')return new Response('Not a service')
+    if(url.pathname==='/down')return new Response(null,{status:503})
+    return new Response(null,{status:404})
+  }})
+  const read=()=>ws.handle('botOwnTools',{id:a})
+  const name='custom'
+  for(const suffix of ['/down','/broken'])await assert.rejects(call(a,'addTool',{name,url:base+suffix}))
+  assert.deepEqual((await read()).servers,[])
+  assert.equal((await call(a,'addTool',{name,url:stream})).auth,'none')
+  await assert.rejects(call(a,'addTool',{name,url:locked}),/名称|地址/)
+  const protectedTool={name:'keys',url:locked}
+  assert.equal((await call(a,'addTool',protectedTool)).auth,'key')
+  await assert.rejects(call(a,'toolKey',{name:'keys',key:'wrong'}))
+  assert.deepEqual((await ws.botServices.native(a,[protectedTool],new AbortController().signal)).servers,[])
+  await call(a,'toolKey',{name:'keys',key:'owner-key'})
+  assert.deepEqual((await call(a,'status')).tools.map(row=>[row.name,row.state]),[['custom','public'],['keys','headers']])
+  assert.deepEqual((await ws.botServices.native(a,[{name,url:stream}],new AbortController().signal)).servers,[{name,url:stream}])
+  assert.ok(!JSON.stringify(await read()).includes('owner-key'))
+  const native=await ws.botServices.native(a,[protectedTool],new AbortController().signal)
+  try {assert.deepEqual(await (await fetch(native.servers[0].url,{method:'POST',body:'{}'})).json(),initialized)}
+  finally {native.close()}
+})
+
 test('a desktop DNS proxy may resolve catalog HTTPS hosts to synthetic addresses without admitting private or custom targets',async()=>{
   const {allowedServiceAddress}=await import('../desktop/bot-service-network.mjs')
   assert.equal(allowedServiceAddress('mcp.vercel.com','198.18.0.42'),true)
@@ -399,4 +467,30 @@ test('a desktop DNS proxy may resolve catalog HTTPS hosts to synthetic addresses
   assert.equal(allowedServiceAddress('custom.example','198.18.0.42'),false)
   assert.equal(allowedServiceAddress('mcp.vercel.com:8080','198.18.0.42'),false)
   assert.equal(allowedServiceAddress('custom.example','1.1.1.1'),true)
+})
+
+test('custom URL headers verify before save and are only available to the Bot relay',async t=>{
+  const name='catalog-keyed', url='https://custom.example/mcp'
+  const sent=[]
+  const {ws,a,call}=await fixture(t,{serviceRequest:async(target,init)=>{
+    assert.equal(target.href,url)
+    const key=new Headers(init.headers).get('x-api-key')
+    sent.push(key)
+    return key==='only-for-this-tool' ? json(initialized) : new Response(null,{status:401})
+  }})
+  const add=headers=>call(a,'addTool',{name,url,headers})
+  await assert.rejects(add({host:'custom.example'}))
+  assert.deepEqual(sent,[])
+  await assert.rejects(add({'x-api-key':'wrong'}))
+  assert.deepEqual((await ws.handle('botOwnTools',{id:a})).servers,[])
+  assert.equal((await add({'X-Api-Key':'only-for-this-tool'})).auth,'connected')
+  assert.deepEqual((await call(a,'shareChoices')).tools,[{name,url,headerNames:['x-api-key']}])
+  await call(a,'logout',{name})
+  assert.equal((await call(a,'status')).tools[0].state,'key-required')
+  await call(a,'toolKey',{name,headers:{'x-api-key':'only-for-this-tool'}})
+  const config=await ws.handle('botOwnTools',{id:a})
+  assert.deepEqual(config.servers,[{name,url}])
+  const relay=await ws.botServices.native(a,config.servers,new AbortController().signal)
+  try {assert.deepEqual(await (await fetch(relay.servers[0].url,{method:'POST',body:'{}'})).json(),initialized)}
+  finally {relay.close()}
 })
