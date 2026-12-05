@@ -285,21 +285,28 @@ test('sharing publishes reviewed HTTP descriptors; the destination owner adds it
 
 test('an owner desktop Google client signs in on loopback, grants only selected Bots, reconnects after provider revocation and signs out across Bots',async t=>{
   const email='fixture@example.test',clientId='fixture.apps.googleusercontent.com',scope='https://www.googleapis.com/auth/gmail.readonly'
-  let phase='initial',challenge,reads=0,revocations=0
+  let phase='initial',challenge,reads=0,revocations=0,reopening
   const {ws,a,b,call}=await fixture(t,{
     openServiceUrl:async raw=>{
+      if(reopening){assert.equal(raw,reopening);return}
       const login=new URL(raw)
       assert.equal(login.origin,'https://accounts.google.com')
       assert.equal(login.searchParams.get('client_id'),clientId)
       assert.ok(login.searchParams.get('scope').includes(scope))
       assert.equal(login.searchParams.get('code_challenge_method'),'S256')
       challenge=login.searchParams.get('code_challenge')
+      const owner=phase==='reconnect' ? b : a
+      assert.equal((await call(owner,'googleStatus')).canReopen,true)
+      reopening=raw
+      await call(owner,'googleReopen')
+      reopening=undefined
       if(phase==='reconnect') assert.equal(login.searchParams.get('login_hint'),email)
       const callback=new URL(login.searchParams.get('redirect_uri'))
       callback.search=new URLSearchParams({code:'local',state:'wrong'}).toString()
       assert.equal((await fetch(callback)).status,400)
       callback.searchParams.set('state',login.searchParams.get('state'))
       assert.equal((await fetch(callback)).status,200)
+      await assert.rejects(call(owner,'googleReopen'),/重新打开/)
     },
     serviceRequest:async(raw,init)=>{
       const url=new URL(raw)

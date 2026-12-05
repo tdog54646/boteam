@@ -6,6 +6,7 @@ import {openAuthCallback} from './bot-service-oauth.mjs'
 import {googleFileTools,hasGoogleScope} from './google/google-file-tools.mjs'
 
 const scopes={gmail:['gmail.readonly'],calendar:['calendar.readonly'],files:['drive','documents','spreadsheets']}
+const apis={gmail:['gmail.googleapis.com'],calendar:['calendar-json.googleapis.com'],files:['drive.googleapis.com','docs.googleapis.com','sheets.googleapis.com']}
 const baseScope='https://www.googleapis.com/auth/'
 function accountScopes(row) {
   return row.grantedScopes ? JSON.parse(row.grantedScopes) : JSON.parse(row.choices).flatMap(c=>c==='files' ? ['drive.readonly'] : scopes[c] || [])
@@ -64,11 +65,35 @@ export class BotGoogle {
   status(id) {
     const c=this.db.get('SELECT secret FROM bot_google_client')
     const accounts=this.db.all('SELECT a.email,a.choices,a.grantedScopes,a.state,b.botId IS NOT NULL AS selected FROM bot_google_accounts a LEFT JOIN bot_google_bindings b ON b.email=a.email AND b.botId=? ORDER BY a.email',id)
-    return {project:c ? this.open(c).project_id : '',accounts:accounts.map(r=>{
+    const trip=this.pending.get(id)
+    return {pending:!!trip,...(trip && {pendingChoices:trip.choices}),canReopen:!!trip?.url && !trip.signal.aborted,project:c ? this.open(c).project_id : '',accounts:accounts.map(r=>{
       const choices=JSON.parse(r.choices), granted=accountScopes(r)
       const filesAccess=scopes.files.every(s=>granted.includes(s)) ? 'write' : scopes.files.some(s=>granted.includes(s)) ? 'partial' : 'read'
       return {email:r.email,state:r.state,choices,selected:!!r.selected,...(choices.includes('files') && {filesAccess})}
     })}
+  }
+  clientPage(step='client',choices=[]) {
+    const paths={project:'/projectcreate',apis:'/apis/enableflow',branding:'/auth/overview',audience:'/auth/audience',client:'/auth/clients/create'}
+    if(step==='signIn') {
+      const login=new URL('https://accounts.google.com/AccountChooser')
+      login.searchParams.set('continue','https://console.cloud.google.com'+paths.client)
+      return this.host.open(login.href)
+    }
+    if(!Object.hasOwn(paths,step))throw new Error('未知的 Google Cloud 设置步骤。')
+    const url=new URL(paths[step],'https://console.cloud.google.com')
+    if(step==='apis') {
+      if(!Array.isArray(choices) || !choices.length || choices.some(c=>!Object.hasOwn(apis,c)))throw new Error('请选择需要启用的 Google 服务。')
+      url.searchParams.set('apiid',[...new Set(choices.flatMap(c=>apis[c]))].join(','))
+    }
+    const client=this.db.get('SELECT secret FROM bot_google_client')
+    if(client && step!=='project')url.searchParams.set('project',this.open(client).project_id)
+    return this.host.open(url.href)
+  }
+  reopen(id) {
+    this.host.checkBot(id)
+    const trip=this.pending.get(id)
+    if(!trip?.url || trip.signal.aborted)throw new Error('没有可重新打开的 Google 授权页。')
+    return this.host.open(trip.url)
   }
   setClient(json) {
     if (typeof json!=='string' || json.length>32768) throw new Error('请选择 Google Cloud 的桌面应用 OAuth 客户端 JSON。')
@@ -87,10 +112,11 @@ export class BotGoogle {
     const requested=[...new Set([...choices.flatMap(k=>scopes[k]),...(previous ? accountScopes(previous) : [])])]
     choices=[...new Set([...choices,...(previous ? JSON.parse(previous.choices) : [])])]
     this.secrets.requireStorage()
-    this.pending.get(id)?.abort()
+    this.pending.get(id)?.controller.abort()
     const ctl=new AbortController()
-    this.pending.set(id,ctl)
     const signal=AbortSignal.any([this.host.controller.signal,ctl.signal,AbortSignal.timeout(5*60_000)])
+    const trip={controller:ctl,signal,choices,url:null}
+    this.pending.set(id,trip)
     let callback
     try {
       callback=await openAuthCallback(signal)
@@ -100,7 +126,9 @@ export class BotGoogle {
         scope:['openid','email',...requested.map(s=>baseScope+s)].join(' '),include_granted_scopes:'true',state,
         code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256',
         access_type:'offline',prompt:'select_account consent',...(hint && {login_hint:hint})}).toString()
-      const [code]=await Promise.all([callback.read(state,'https://accounts.google.com'),this.host.open(url.href)])
+      signal.throwIfAborted()
+      trip.url=url.href
+      const [code]=await Promise.all([callback.read(state,'https://accounts.google.com',()=>{trip.url=null}),this.host.open(url.href)])
       const grant=await this.form('token',{client_id:client.client_id,client_secret:client.client_secret,code,code_verifier:verifier,redirect_uri:callback.redirectUri,grant_type:'authorization_code'},signal)
       if (!grant.refresh_token || !grant.access_token) throw new Error('Google 未返回可持续使用的授权。')
       const who=await this.json('https://openidconnect.googleapis.com/v1/userinfo',{headers:{authorization:'Bearer '+grant.access_token},signal})
@@ -121,7 +149,7 @@ export class BotGoogle {
           revision=excluded.revision,choices=excluded.choices,secret=excluded.secret,state='connected',grantedScopes=excluded.grantedScopes`,email,who.sub,randomUUID(),JSON.stringify(choices),secret,JSON.stringify(grantedScopes))
         this.bind(id,email,true)
       })
-    } finally {callback?.close();if(this.pending.get(id)===ctl)this.pending.delete(id)}
+    } finally {callback?.close();if(this.pending.get(id)===trip)this.pending.delete(id)}
   }
   bind(id,email,enabled) {
     if (enabled) {

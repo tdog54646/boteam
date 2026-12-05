@@ -274,10 +274,12 @@ export class BotServices {
     this.workspace.botProfiles.row(id)
     switch(action) {
       case 'slackManaged': return this.slack.action(params)
+      case 'googleClientPage': return this.google.clientPage(params.step,choices)
       case 'googleStatus': return this.google.status(id)
       case 'googleClient': return this.google.setClient(clientFile)
       case 'googleLogin': return this.google.signIn(id,choices,email)
-      case 'googleCancel': return this.google.pending.get(id)?.abort()
+      case 'googleReopen': return this.google.reopen(id)
+      case 'googleCancel': return this.google.pending.get(id)?.controller.abort()
       case 'googleBind': return this.google.bind(id,email,enabled===true)
       case 'googleLogout': return this.google.signOut(email)
       case 'status': return this.status(id)

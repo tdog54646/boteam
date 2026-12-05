@@ -137,7 +137,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
     if (p) entries.push({key:"channel:"+c.id,catalogKey:platformType(c.id),brand:platformType(c.id),route:"channel",
       name:platformType(c.id) === "slack" ? "Slack" : p.name,channel:c.id,detail:c.account || statusLabel(c.status,t)});
   }
-  const selectedGoogle = (inventory.google?.accounts || []).filter(account => account.selected && account.state === "connected");
+  const selectedGoogle = (inventory.google?.accounts || []).filter(account => account.selected);
   if (selectedGoogle.length) entries.push({key:"google",catalogKey:"google",route:"google",brand:"google",name:"Google",detail:selectedGoogle.map(a => a.email).join(", ")});
   for (const a of inventory.composio?.accounts || []) entries.push({key:"app:"+a.id,catalogKey:appNames[a.app] ? a.app : "composio",brand:appBrand(a.app),
     name:serviceName(a.app),slug:a.app,detail:a.label || "Composio",route:"service"});
@@ -201,6 +201,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
   function renderStep() {
     const back = () => setStep(null);
     if (["mcp","custom"].includes(step.route)) return <BotConnectorTool key={step.key} {...{bot,invoke}} item={step} onBack={back} onClose={close} onChange={refresh}/>;
+    if (step.route==="google") return <BotGoogleSettings key={step.key} {...{bot,invoke}} onBack={back} onClose={close} onChange={refresh}/>;
     return <Modal key={step.key} title={step.name} className="connector-step" onClose={close}>
       <button className="connector-back" onClick={back}><ArrowLeft size={14}/>{t("返回","Back")}</button>
       <div className="connector-step-brand"><ConnectorBrand brand={step.brand}/></div>

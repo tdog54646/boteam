@@ -1,8 +1,8 @@
 .google-setup { display: grid; gap: 14px; color: var(--fg); font-size: 13px; }
 .google-client, .google-account { padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
-.google-client, .google-account label, .google-service { display: flex; align-items: center; gap: 12px; }
-.google-client > div, .google-account label > span, .google-service-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.google-client > button { flex: none; }
+.google-client, .google-account-entry, .google-service { display: flex; align-items: center; gap: 12px; }
+.google-client > div, .google-account-entry > span, .google-service-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.google-client > .google-client-actions { flex: none; display: grid; justify-items: end; gap: 6px; }
 .google-setup p, .google-setup small { display: block; color: var(--muted); font-size: 12px; line-height: 1.5; margin: 2px 0 0; }
 .google-account p { margin: 8px 0; }
 .google-service { cursor: pointer; padding: 7px 8px; border-radius: 6px; }
@@ -13,3 +13,16 @@
 .google-product-logos span + span { margin-inline-start: -5px; }
 .google-product-logos img { width: 16px; height: 16px; }
 .google-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.google-project-steps { margin-top: 12px; }
+.google-project-steps summary { cursor: pointer; }
+.google-project-steps p { margin-top: 8px; }
+.modal.connector-google-step { width: min(512px,100%); }
+.connector-google-step .connector-form-heading p { overflow-wrap: anywhere; }
+.connector-google-step .google-setup h3 { margin: 0; font-size: 13px; font-weight: 550; }
+.connector-google-step .google-actions { justify-content: flex-end; }
+.google-setup p[role="status"] { display: flex; align-items: center; gap: 6px; margin: 10px 0 4px; font-size: 13px; }
+.google-setup p[role="status"] svg { flex: none; }
+@media (max-width: 520px) {
+  .google-client { flex-direction: column; align-items: stretch; }
+  .google-client > .google-client-actions { display: flex; flex-wrap: wrap; }
+}
