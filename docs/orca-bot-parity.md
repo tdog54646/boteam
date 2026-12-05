@@ -33,6 +33,70 @@
 | Composio 事件 | 每个项目配置一个签名入口。收到事件后先验签并去重，再按 Bot 身份和触发器选择明确启用的规则。同一事件只启动一次，具体触发器优先于通配规则。 | `tests/bot-composio-events.test.mjs` |
 | 订阅额度中止和续跑 | Codex 与 cc 的原生终止信号触发等待。关联 worker 全部因额度中止时，同一事项才转为等待。重试可关闭、手动触发或按复位时间继续，保留原任务、原线程及一次汇总。普通网络限速按原有错误处理。 | `tests/usage-limit-runs.test.mjs`、`tests/bot-delegation-lifecycle.test.mjs` |
 
+### 签名版逐项访问官网（2026-12-05）
+
+从本机 arm64 签名版的 Bot 连接器目录逐个点击 23 项，23 项都进入服务商官网。6 项显示了 BoTeam 的访问请求或权限，15 项停在登录或注册入口，Slack 和 PostHog 分别要求选择工作区和区域。此次测试停在授予账号权限之前。
+
+下表的应用名链接到官网截图。测试在独立的 BoTeam 资料库中发起真实的授权请求，把应用交给系统的完整链接转到干净的 Chrome 或 Edge 窗口。每项都核对最终网址、页面内容和 HTTP 状态。Google 还用本机钥匙串和默认浏览器验证了账号选择、权限选择及取消后的回调。[签名版](../release/2026-12-05-live/BoTeam-darwin-arm64/BoTeam.app) · [应用内截图和跳转记录](../release/2026-12-05-live/verification/verified/)
+
+| 应用 | 官网落点 | 实测页面 |
+| --- | --- | --- |
+| [GitHub](../release/2026-12-05-live/verification/verified/github.png) | `github.com` | 提交私有应用清单后进入 GitHub 登录页。 |
+| [Vercel](../release/2026-12-05-live/verification/verified/vercel.png) | `vercel.com` | 在授权入口选择 Vercel 登录方式。 |
+| [Cloudflare](../release/2026-12-05-live/verification/verified/cloudflare.png) | `mcp.cloudflare.com` | 显示 BoTeam 请求访问 Cloudflare API 和本机回调地址。 |
+| [Supabase](../release/2026-12-05-live/verification/verified/supabase.png) | `supabase.com` | 跳转到控制台登录页。 |
+| [Neon](../release/2026-12-05-live/verification/verified/neon.png) | `mcp.neon.tech` | 显示「Connect BoTeam to Neon」和本机回调地址。 |
+| [Netlify](../release/2026-12-05-live/verification/verified/netlify.png) | `app.netlify.com` | 在授权入口选择登录方式。 |
+| [GitLab](../release/2026-12-05-live/verification/verified/gitlab.png) | `gitlab.com` | 默认实例经过站点安全检查后显示账号登录表单。 |
+| [Context7](../release/2026-12-05-live/verification/verified/context7.png) | `accounts.context7.com` | 服务端要求 OAuth，跳转到 Context7 登录页。 |
+| [Slack](../release/2026-12-05-live/verification/verified/slack.png) | `api.slack.com` | 自建应用流程要求先选工作区，再创建和安装应用。 |
+| [Sentry](../release/2026-12-05-live/verification/verified/sentry.png) | `mcp.sentry.dev` | 显示 BoTeam 请求访问的 Sentry 权限。 |
+| [Datadog](../release/2026-12-05-live/verification/verified/datadog.png) | `app.datadoghq.com` | 默认 US1 站点显示登录页。 |
+| [PostHog](../release/2026-12-05-live/verification/verified/posthog.png) | `oauth.posthog.com` | 要求先选择项目的数据区域。 |
+| [Linear](../release/2026-12-05-live/verification/verified/linear.png) | `mcp.linear.app` | 显示 BoTeam 申请读写权限和本机回调地址。 |
+| [Atlassian](../release/2026-12-05-live/verification/verified/atlassian.png) | `id.atlassian.com` | 跳转到 Atlassian 账号登录页。 |
+| [Notion](../release/2026-12-05-live/verification/verified/notion.png) | `app.notion.com` | 跳转到 Notion 登录页。 |
+| [ClickUp](../release/2026-12-05-live/verification/verified/clickup.png) | `app.clickup.com` | 显示连接 ClickUp MCP 的登录方式。 |
+| [Airtable](../release/2026-12-05-live/verification/verified/airtable.png) | `airtable.com` | 跳转到 Airtable 登录页。 |
+| [Todoist](../release/2026-12-05-live/verification/verified/todoist.png) | `app.todoist.com` | 跳转到 Todoist 登录页。 |
+| [Zapier](../release/2026-12-05-live/verification/verified/zapier.png) | `zapier.com` | 显示注册页和已有账号的登录入口。 |
+| [Google](../release/2026-12-05-live/verification/verified/google.png) | `accounts.google.com` | 登录页显示「继续前往 BoTeam」。另用已登录的 Edge 打开五项权限选择页，取消后返回本机。 |
+| [Granola](../release/2026-12-05-live/verification/verified/granola.png) | `mcp-auth.granola.ai` | 显示 Granola 的邮箱、SSO 及第三方登录方式。 |
+| [Stripe](../release/2026-12-05-live/verification/verified/stripe.png) | `dashboard.stripe.com` | 跳转到 Stripe 控制台登录页。 |
+| [Intercom](../release/2026-12-05-live/verification/verified/intercom.png) | `mcp.intercom.com` | 默认美国区域显示 BoTeam 请求访问工作区。 |
+
+GitHub 旧包提交空的 Webhook 配置，官网返回 HTTP 200，但页面显示清单缺少接收地址。新包只在配置了公网接收地址时提交该字段。复测时 GitHub 接受清单并跳转到登录页。[旧包错误页](../release/2026-12-05-live/verification/initial/github.png) · [新包跳转记录](../release/2026-12-05-live/verification/verified/native.json)
+
+按 Orca 的流程，MCP 在授权请求中传递服务端指定的权限范围，处理服务方重定向，并按声明校验回调的签发方。等待页支持重新打开、取消和重试。Linear 单独显示工作区连接流程。[Orca 工具登录实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/tool-oauth/bot-tool-oauth-sign-in.ts)
+
+按单击登录的要求，本机配好桌面客户端后，点击「添加 Google」直接打开账号选择页。实测经 Google 的测试应用提示，进入 `/signin/oauth/v3/consent`。Gmail 和日历申请只读权限，Drive、Docs 和 Sheets 申请读写及删除权限。五项均可单独选择。点击「取消」后，`127.0.0.1/oauth/callback` 显示「可以返回 BoTeam 查看登录结果」。本机客户端凭据以 macOS 钥匙串加密保存。项目处于外部测试模式，测试用户为项目所有者，这组权限的刷新令牌有效期为 7 天。[Google 刷新令牌说明](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+601 项自动化测试通过。另在签名版中以隔离服务验证账号绑定、拒绝与重试、跨设备回调、重新打开登录和按 Bot 管理。产物通过 macOS 严格签名检查，316 个桌面端、共享模块与前端构建文件逐字节匹配。[测试日志](../release/2026-12-05-live/verification/tests.log) · [目录交互验收](../release/2026-12-05-live/verification/catalog.log) · [签名](../release/2026-12-05-live/verification/signature.txt) · [构建内容比对](../release/2026-12-05-live/verification/packaged-files.json)
+
+### 连接器逐项对照（2026-12-05）
+
+从 Bot 的「连接器 → 添加」打开目录。内置列表随 Orca 1.4.285 排列。下表中的进入、授权和管理都可以从这个窗口操作。[Orca 应用目录](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/renderer/src/components/bots/apps/BotAppsCatalog.tsx) · [Orca 内置应用定义](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/shared/bots/bot-mcp-apps.ts)
+
+| 入口 | 选择后会发生什么 | 验证入口 |
+| --- | --- | --- |
+| 添加应用 | 23 项内置应用分两列。支持分类、收起窄窗口中放不下的分类、键盘导航、中英文搜索、按 URL 添加，以及查看和管理当前 Bot 已添加的应用。右上角数量和图标随当前 Bot 的连接变化。 | [目录定义测试](../tests/bot-connector-catalog.test.mjs) · [Electron 交互验收](../scripts/verify-bot-connectors.mjs) |
+| Vercel、Cloudflare、Supabase、Neon、Netlify、Context7、Sentry、PostHog、Atlassian、Notion、ClickUp、Airtable、Todoist、Zapier、Granola、Stripe | 添加时读取 MCP 的认证要求，需要登录时在系统浏览器打开服务方的 OAuth 页面。完成授权后当前 Bot 可使用工具。拒绝授权可重试，也可在另一台电脑登录并粘贴回调地址，后续可从连接器管理登录或移除工具。 | [MCP 服务测试](../tests/bot-services.test.mjs) · [浏览器回环验收](../scripts/verify-bot-service-signin.mjs) |
+| GitLab、Datadog、Intercom | GitLab 可直接使用默认地址，也可在「高级」填自建实例。Datadog 提供七个站点，Intercom 提供美国和欧洲区域。确认后进入所选端点返回的授权流程。 | [端点和地区测试](../tests/bot-connector-catalog.test.mjs) |
+| GitHub | 首次在 GitHub 创建此 Bot 的私有 GitHub App，可选择组织。随后登录 GitHub，安装应用并选择仓库。管理页可继续添加组织、打开安装设置、配置允许提问的成员或断开账号。 | [GitHub 授权与成员测试](../tests/bot-native-connectors.test.mjs) |
+| Linear | 打开 Linear 授权页，回调后从 Linear 读取当前身份。可添加工作区、管理允许提问的成员、重新登录或断开。 | [Linear 授权与工作区测试](../tests/bot-linear-connector.test.mjs) |
+| GitHub 与 Linear 事件 | 接收已配置来源签名的提及、分配，以及 Linear 的 Bot 标签。相同议题沿用同一 Bot 工作会话。允许提问者的结果默认由所连账号发回原议题或评论线程，主人可在管理页关闭回帖。其他成员明确点名时可收到限频的权限提示。 | [事件、线程、成员权限和回帖测试](../tests/bot-provider-events.test.mjs) |
+| Slack | 可使用托管安装，或打开 Slack 的官方应用创建页，用预填配置创建自己的应用并授权工作区。支持管理员协助安装和已有工作区管理。 | [Slack 托管安装验收](../scripts/verify-managed-slack.mjs) · [Slack 频道验收](../scripts/verify-slack-channel.mjs) |
+| Google | 点击「添加」直接打开 Google 网页授权。默认申请邮件、日历和文件权限，可取消后改选服务，也可复用本机已有账号。首次在新电脑上使用时，登录 Google Cloud 并导入桌面 OAuth 客户端后自动继续授权。管理页可查看各账号和服务的权限。 | [Google 授权测试](../tests/bot-services.test.mjs) · [文档和表格实测](../scripts/verify-google-files.mjs) |
+| Composio | 展开精选应用、搜索或浏览项目的完整目录。根据工具包进入免登录、托管授权或自有认证配置，等候时可重新打开授权页或取消。账号和工具可按 Bot 管理和移除。 | [Composio 登录与移除测试](../tests/bot-services.test.mjs) · [Electron 交互验收](../scripts/verify-bot-connectors.mjs) |
+| 通过 URL 添加 | 输入 MCP 地址，确认应用名称。公开端点直接可用，OAuth 端点使用浏览器，密钥端点可填写 Bearer 密钥或自定义认证请求头。验证成功的凭据仅供该 Bot 使用。 | [自定义 MCP 和凭据测试](../tests/bot-services.test.mjs) |
+| Webhooks | 通过「在聊天中设置」把草稿交给主人确认。在管理页可以复制调用地址、发送示例、查看最近调用与结果聊天、暂停、轮换密钥及移除。规则可按字段过滤、选取字段、将相同主题并入仍在运行的任务。可配置 Standard Webhooks、GitHub、Sentry、Linear、PagerDuty 或 Stripe 签名。 | [Webhook 投递测试](../tests/bot-webhooks.test.mjs) |
+
+本机对 19 个默认官方 MCP 地址执行了初始化与授权发现，分别记录了实际返回的授权地址。Context7 的当前服务器也声明了 OAuth。服务商对具体账号的同意、组织审批和套餐权限，需要账号持有人在官方页面完成。桌面回调、拒绝、重试及按 Bot 隔离使用独立测试账号数据验收。[官方端点发现结果](../release/2026-12-05-connectors/verification/official-discovery.json)
+
+GitHub、Slack、Google 和 Composio 使用主人控制的应用注册、托管服务或项目密钥。GitHub、Linear 或自定义 Webhook 若需从公网主动投递，还需让 HTTPS 反向代理将 `BOTEAM_WEBHOOK_ORIGIN` 转发到管理页所示的本机监听端口。Linear 工作区管理员还需创建 Webhook 并保存签名密钥。桌面关闭期间的投递依赖发送方重试或自行部署的队列。桌面 OAuth 回调使用本机回环地址。
+
+官网复测前的签名包通过了 596 项自动化测试。签名版使用隔离资料库逐个点击了 23 个应用入口，覆盖目录搜索、拒绝与重试、跨设备回调以及 Webhook 管理。在另一次签名版实测中，系统浏览器打开本机测试授权服务，完成了一次授权码交换，查询第二个 Bot 的授权数为零，随后撤销了第一个 Bot 的访问令牌和刷新令牌。打包内的 316 个桌面、共享模块和界面构建文件逐字节匹配当时的工作区。[全量测试](../release/2026-12-05-connectors/verification/unit-tests-final.log) · [交互验收](../release/2026-12-05-connectors/verification/catalog.log) · [系统浏览器回调](../release/2026-12-05-connectors/verification/signed-browser-oauth.log) · [签名](../release/2026-12-05-connectors/verification/signature.txt) · [打包内容比对](../release/2026-12-05-connectors/verification/packaged-files.json)
+
 源码参照包括 [分享包和导入计划](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/shared/bots/bot-package.ts)、[公开分享请求](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/sharing/bot-share-client.ts)、[独立头像生成](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/avatar-generation/avatar-image-agent-run.ts)和[额度恢复调度](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-schedule.ts)。
 
 巡视的范围和历史处理可对照 [Orca 巡视规则](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/bot-look-around-prompt.ts)。事项的版本检查与状态变更可对照 [Orca 事项写入实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/bot-items-edits.ts)。
@@ -46,7 +110,7 @@ Codex 的续问在回复结束后按需生成，只有用户明确表示结束�
 - 桌面 Google OAuth 使用主人导入的 Desktop 客户端。Gmail 与 Calendar 提供查询；Drive、Docs 和 Sheets 文件工具依据此 Bot 对所选账号的授权开放。[Orca Docs 实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/google/google-docs.ts) · [Orca Sheets 实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/google/google-sheets.ts)
 - BoTeam 提供可独立部署的 Slack 托管服务，也支持继续使用自有应用的 Socket Mode 连接。公网安装需要可访问的托管域名与该工作区授权。[部署说明](../services/README.md) · [Orca 回复身份交互](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/renderer/src/components/bots/slack/BotSlackPostAs.tsx)
 - Composio 的最后一条本机规则移除后，会核对同项目其他 Bot 与授权失效通知是否仍需订阅。仅自动撤销本机创建且远端 ID、地址仍一致的闲置订阅。历史或外部创建的订阅由主人在界面确认。
-- 本轮公网服务使用隔离测试端。生产 Slack、Linear、Google、Composio 或 Orca Cloud 账号的权限、配额和公网连通性须在对应账号下验证。
+- 官网跳转和 Google 取消回调使用真实服务。授权成功后的工具调用及事件投递使用隔离测试端。各生产账号的权限与配额取决于服务商和组织设置。
 
 ### 2026-12-04 首版签名实测（Bot 工作台）
 
