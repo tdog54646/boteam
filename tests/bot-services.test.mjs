@@ -95,7 +95,7 @@ test('Composio connects the owner in a browser, scopes accounts, routes native c
       assert.equal(new Headers(init.headers).get('x-api-key'),'mock-project-key')
       const path=u.pathname.replace('/api/v3.1','')
       if (path==='/toolkits') return json({items:[{slug:'slack',name:'Slack'}]})
-      if (path==='/toolkits/slack') return json({slug:'slack'})
+      if (path==='/toolkits/slack') return json({slug:'slack',composio_managed_auth_schemes:['OAUTH2']})
       if (path==='/auth_configs') return json({items:[]})
       if (path==='/tool_router/session') {
         const body=JSON.parse(init.body)
@@ -155,11 +155,11 @@ test('Composio connects the owner in a browser, scopes accounts, routes native c
 })
 test('Slack reconnect and Google OAuth waits stay within their app and Bot until the owner finishes or cancels',async t=>{
   let owner
-  const remote=new Map()
-  const {a,b,call}=await fixture(t,{openServiceUrl:async()=>{},serviceRequest:async(target,init)=>{
+  const remote=new Map(),opened=[]
+  const {a,b,call}=await fixture(t,{openServiceUrl:async url=>{opened.push(url)},serviceRequest:async(target,init)=>{
     const url=new URL(target),method=init.method,path=url.pathname.replace('/api/v3.1','')
     if (path==='/toolkits') return json({items:[]})
-    if (path.startsWith('/toolkits/')) return json({slug:path.split('/').at(-1)})
+    if (path.startsWith('/toolkits/')) return json({slug:path.split('/').at(-1),composio_managed_auth_schemes:['OAUTH2']})
     if (path==='/auth_configs') return json({items:[]})
     if (path==='/tool_router/session') return json({session_id:'s',mcp:{url:'https://backend.composio.dev/tool_router/s/mcp'}})
     if (path==='/tool_router/session/s' && method==='PATCH') return json({})
@@ -181,6 +181,9 @@ test('Slack reconnect and Google OAuth waits stay within their app and Bot until
   await call(a,'connect',{slug:'gmail'})
   assert.deepEqual((await call(a,'status')).waits.map(w=>w.app),['slack','gmail'])
   assert.deepEqual((await call(b,'status')).waits,[])
+  await call(a,'reopenConnect',{accountId:'gmail-new'})
+  assert.deepEqual(opened,Array(3).fill('https://connect.example.org/owner'))
+  await assert.rejects(call(b,'reopenConnect',{accountId:'gmail-new'}))
   await call(b,'cancelConnect',{accountId:'gmail-new'})
   assert.ok(remote.has('gmail-new'))
   remote.get('slack-new').status='ACTIVE'
@@ -525,4 +528,58 @@ test('first-time Slack and Google setup open official configuration pages before
   assert.equal(opened.at(-1).searchParams.get('apiid'),'calendar-json.googleapis.com,drive.googleapis.com,docs.googleapis.com,sheets.googleapis.com')
   assert.equal((await call(a,'googleStatus')).project,'')
   assert.deepEqual((await call(a,'slackManaged',{operation:'status'})).teams,[])
+})
+
+test('Composio resolves managed, owner-configured, form and anonymous toolkits before creating a Bot session',async t=>{
+  const toolkits=[
+    {slug:'anonymous',auth_config_details:[{mode:'no_auth'}]},
+    {slug:'public',auth_schemes:['NO_AUTH']},
+    {slug:'manual',auth_schemes:['OAUTH2']},
+    {slug:'api-key',auth_schemes:['API_KEY']},
+    {slug:'managed',composio_managed_auth_schemes:['OAUTH2']},
+  ]
+  let configs=[], links=0, sessions=0, accountRows=[]
+  const opened=[], configured=[]
+  const {a,b,ws,call}=await fixture(t,{
+    openServiceUrl:async href=>{opened.push(href)},
+    serviceRequest:async (target,init)=>{
+      const path=new URL(target).pathname.replace('/api/v3.1','')
+      if (path==='/toolkits') return json({items:toolkits})
+      if (path.startsWith('/toolkits/')) return json(toolkits.find(row=>row.slug===path.slice(10)))
+      if (path==='/auth_configs') return json({items:configs})
+      if (path==='/tool_router/session') {sessions++;return json({session_id:'demo',mcp:{url:'https://backend.composio.dev/tool_router/demo/mcp'}})}
+      if (path==='/tool_router/session/demo') {
+        if(init.method==='PATCH' && JSON.parse(init.body).auth_configs) configured.push(JSON.parse(init.body).auth_configs)
+        return json({config:{auth_configs:{existing:'keep'}}})
+      }
+      if (path.endsWith('/link')) {links++;return json({redirect_url:'https://connect.example.test/owner',connected_account_id:'owner-id'})}
+      if (path==='/connected_accounts') return json({items:accountRows})
+      throw Error('Unexpected '+path)
+    },
+  })
+  await call(a,'projectKey',{key:'fixture'})
+  assert.deepEqual((await call(a,'apps')).apps.map(row=>row.signIn),['none','none','own','key','composio'])
+  assert.deepEqual(await call(a,'connect',{slug:'manual'}),{setup:true})
+  assert.deepEqual(opened,['https://dashboard.composio.dev/~/project/auth-configs'])
+  assert.equal(sessions,0)
+  assert.deepEqual(await call(a,'connect',{slug:'anonymous'}),{ready:true})
+  assert.equal(sessions,1)
+  assert.equal(links,0)
+  const bridge=await ws.botServices.native(a,[],new AbortController().signal)
+  t.after(()=>bridge.close())
+  assert.deepEqual(bridge.servers.map(row=>row.name),['composio'])
+  assert.equal((await call(b,'status')).hasSession,false)
+  await call(a,'removeSession')
+  assert.equal((await call(a,'status')).hasSession,false)
+  assert.equal((await call(a,'status')).hasKey,true)
+  configs=[{id:'own-config',status:'ENABLED',toolkit:{slug:'manual'}}]
+  assert.equal((await call(a,'apps')).apps.find(row=>row.slug==='manual').signIn,'composio')
+  await call(a,'connect',{slug:'manual'})
+  assert.equal(opened.at(-1),'https://connect.example.test/owner')
+  assert.equal(links,1)
+  assert.deepEqual(configured,[{existing:'keep',manual:'own-config'}])
+  await assert.rejects(call(a,'removeSession'),/登录|连接/)
+  accountRows=[{id:'owner-id',toolkit:{slug:'manual'},status:'ACTIVE'}]
+  await call(a,'accounts')
+  await assert.rejects(call(a,'removeSession'),/账号/)
 })

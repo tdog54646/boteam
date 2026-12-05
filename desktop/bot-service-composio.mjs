@@ -1,8 +1,18 @@
 import { limitedBytes, serviceFetch } from './bot-service-network.mjs'
 
 const base='https://backend.composio.dev/api/v3.1'
+export const composioAuthConfigsUrl='https://dashboard.composio.dev/~/project/auth-configs'
 const settings={manage_connections:{enable:false},workbench:{enable:false}}
 export const composioUser=botId=>'boteam-bot-'+botId
+export function toolkitSignIn(toolkit) {
+  // A toolkit list describes schemes in upper case; the detail endpoint can return lower-case modes.
+  const listed=toolkit.auth_schemes?.length ? toolkit.auth_schemes : (toolkit.auth_config_details || []).map(row=>row.mode)
+  const schemes=listed.map(value=>String(value).toUpperCase())
+  if (toolkit.no_auth || schemes.length && schemes.every(value=>value==='NO_AUTH')) return 'none'
+  if (toolkit.composio_managed_auth_schemes?.length) return 'composio'
+  if (schemes.some(value=>['API_KEY','BEARER_TOKEN','BASIC','BASIC_WITH_JWT'].includes(value))) return 'key'
+  return 'own'
+}
 export function accountState(status,reason) {
   if (/before authorization/i.test(reason || '')) return 'failed'
   switch (String(status).toUpperCase()) {
@@ -26,6 +36,7 @@ export class Composio {
         ({401:'Composio 拒绝了项目密钥。请在项目设置中更新。',403:'项目密钥缺少此操作的权限。',429:'Composio 项目达到使用上限，请稍后重试。'})[response.status]
       const error=new Error(message || 'Composio 请求失败（HTTP '+response.status+'）。')
       error.status=response.status
+      error.slug=slug
       throw error
     }
     const bytes=await limitedBytes(response.body,2*1024*1024)
@@ -49,7 +60,15 @@ export class Composio {
     if (search?.trim()) query.set('search',search.trim().slice(0,150))
     if (cursor) query.set('cursor',cursor)
     const data=await this.request('/toolkits?'+query)
-    return {apps:data.items.filter(a=>a.slug!=='composio').map(a=>({slug:a.slug,name:a.name,description:a.meta?.description?.split('\n')[0]?.slice(0,160),noAuth:a.no_auth===true})),cursor:data.next_cursor || null}
+    const apps=data.items.filter(a=>a.slug!=='composio').map(a=>{
+      const signIn=toolkitSignIn(a)
+      return {slug:a.slug,name:a.name,description:a.meta?.description?.split('\n')[0]?.slice(0,160),signIn,noAuth:signIn==='none'}
+    })
+    if (apps.some(row=>row.signIn==='own')) {
+      const configs=await this.authConfigs().catch(()=>new Map())
+      for (const row of apps) if (row.signIn==='own' && configs.has(row.slug)) row.signIn='composio'
+    }
+    return {apps,cursor:data.next_cursor || null}
   }
   async accounts(botId) {
     const user=composioUser(botId)
@@ -67,14 +86,18 @@ export class Composio {
       throw new Error('Composio 会话返回了不可验证的工具地址。')
     return {id,url:result.mcp.url}
   }
-  async link(session,slug) {
-    if (!/^[a-z0-9_-]{1,100}$/.test(slug)) throw new Error('无效的 Composio 应用。')
-    const configs=await this.page('/auth_configs')
-    const owned=configs.find(c=>c.toolkit?.slug===slug && c.status!=='DISABLED')
+  async authConfigs() {
+    const byApp=new Map()
+    for (const row of await this.page('/auth_configs')) {
+      if (row.toolkit?.slug && row.id && row.status!=='DISABLED' && !byApp.has(row.toolkit.slug)) byApp.set(row.toolkit.slug,row.id)
+    }
+    return byApp
+  }
+  async link(session,slug,configId) {
     const path='/tool_router/session/'+encodeURIComponent(session.id)
-    if (owned) {
+    if (configId) {
       const previous=await this.request(path)
-      await this.request(path,'PATCH',{auth_configs:{...previous.config?.auth_configs,[slug]:owned.id}})
+      await this.request(path,'PATCH',{auth_configs:{...previous.config?.auth_configs,[slug]:configId}})
     }
     const data=await this.request(path+'/link','POST',{toolkit:slug})
     const url=new URL(data.redirect_url)

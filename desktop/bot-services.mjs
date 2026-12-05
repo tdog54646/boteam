@@ -6,7 +6,7 @@ import { discoverToolAuth, probeTool } from './bot-service-discovery.mjs'
 import { normalizeOwnTool } from './bot-own-tools.mjs'
 import { randomUUID } from 'node:crypto'
 import { authorizeTool, renewTool, revokeTool } from './bot-service-oauth.mjs'
-import { Composio } from './bot-service-composio.mjs'
+import { Composio, composioAuthConfigsUrl, toolkitSignIn } from './bot-service-composio.mjs'
 import { openServiceRelay } from './bot-service-relay.mjs'
 import { serviceFetch } from './bot-service-network.mjs'
 import { readBotServicePatrol } from './bot-service-patrol.mjs'
@@ -30,10 +30,12 @@ export class BotServices {
         id TEXT NOT NULL,url TEXT NOT NULL,pending TEXT);
       CREATE TABLE IF NOT EXISTS bot_composio_waits(botId TEXT NOT NULL REFERENCES bot_composio_sessions(botId) ON DELETE CASCADE,
         app TEXT NOT NULL,accountId TEXT NOT NULL,startedAt INTEGER NOT NULL,PRIMARY KEY(botId,app));
-      INSERT OR IGNORE INTO bot_composio_waits SELECT botId,json_extract(pending,'$.app'),json_extract(pending,'$.id'),json_extract(pending,'$.at')
+      INSERT OR IGNORE INTO bot_composio_waits(botId,app,accountId,startedAt) SELECT botId,json_extract(pending,'$.app'),json_extract(pending,'$.id'),json_extract(pending,'$.at')
         FROM bot_composio_sessions WHERE pending IS NOT NULL AND json_valid(pending);
       UPDATE bot_composio_sessions SET pending=NULL WHERE pending IS NOT NULL;
     `)
+    if (!this.db.all('PRAGMA table_info(bot_composio_waits)').some(c=>c.name==='link'))
+      this.db.db.exec('ALTER TABLE bot_composio_waits ADD COLUMN link BLOB')
     initSharedServices(this.db)
     this.cards=new BotServiceCards(this)
     this.google=new BotGoogle(this)
@@ -216,29 +218,66 @@ export class BotServices {
     if(events && !sameEvents) await events.closeServer()
   }
   async ensureSession(id,api,revision) {
-    const key=JSON.stringify([id,revision])
-    if (this.sessions.has(key)) return this.sessions.get(key)
-    const work=(async()=>{
-      const saved=this.db.get('SELECT id,url FROM bot_composio_sessions WHERE botId=?',id)
-      const session=await api.session(id,saved)
-      if (this.db.get('SELECT revision FROM bot_composio_key')?.revision!==revision) throw new Error('项目密钥已更改。')
-      this.db.run(`INSERT INTO bot_composio_sessions(botId,id,url) VALUES(?,?,?) ON CONFLICT(botId)
-        DO UPDATE SET id=excluded.id,url=excluded.url`,id,session.id,session.url)
-      return session
-    })()
+    const saved=this.db.get('SELECT id,url FROM bot_composio_sessions WHERE botId=?',id)
+    const session=await api.session(id,saved)
+    if (this.db.get('SELECT revision FROM bot_composio_key')?.revision!==revision) throw new Error('项目密钥已更改。')
+    this.db.run(`INSERT INTO bot_composio_sessions(botId,id,url) VALUES(?,?,?) ON CONFLICT(botId)
+      DO UPDATE SET id=excluded.id,url=excluded.url`,id,session.id,session.url)
+    return session
+  }
+  async updateSession(id,update) {
+    // Session auth_configs are patched as a whole. Order concurrent per-app changes and removal for this Bot.
+    const key='session:'+id
+    const work=(this.sessions.get(key) || Promise.resolve()).catch(()=>{}).then(update)
     this.sessions.set(key,work)
-    try {return await work} finally {this.sessions.delete(key)}
+    try {return await work} finally {if (this.sessions.get(key)===work) this.sessions.delete(key)}
+  }
+  async removeSession(id) {
+    return this.updateSession(id,async()=>{
+      const state=this.status(id)
+      if (!state.hasSession) return state
+      if (state.pending) throw new Error('请先完成或取消此 Bot 的待处理登录。')
+      const {api,revision}=this.api(this.controller.signal)
+      if ((await api.accounts(id)).length) throw new Error('请先断开此 Bot 的 Composio 应用账号。')
+      this.db.run('DELETE FROM bot_composio_sessions WHERE botId=? AND EXISTS (SELECT 1 FROM bot_composio_key WHERE revision=?)',id,revision)
+      return this.status(id)
+    })
   }
   async connect(id,slug) {
     this.checkBot(id)
+    if (typeof slug!=='string' || !/^[a-z0-9_-]{1,100}$/.test(slug)) throw new Error('无效的 Composio 应用。')
+    const wait=this.db.get('SELECT accountId,startedAt,link FROM bot_composio_waits WHERE botId=? AND app=?',id,slug)
+    if (wait?.link && Date.now()-wait.startedAt<10*60_000) {
+      await this.reopenConnection(id,wait.accountId)
+      return {pending:slug,accountId:wait.accountId}
+    }
+    const pendingKey='link:'+JSON.stringify([id,slug])
+    if (this.sessions.has(pendingKey)) return this.sessions.get(pendingKey)
+    const attempt=this.updateSession(id,()=>this.startConnection(id,slug))
+    this.sessions.set(pendingKey,attempt)
+    try {return await attempt} finally {this.sessions.delete(pendingKey)}
+  }
+  async startConnection(id,slug) {
     const {api,revision}=this.api(this.controller.signal)
-    const session=await this.ensureSession(id,api,revision)
     const app=await api.request('/toolkits/'+encodeURIComponent(slug))
     if (app.slug!==slug) throw new Error('找不到该 Composio 应用。')
-    if (app.no_auth) return {ready:true}
-    const link=await api.link(session,slug)
-    if (!this.db.run(`INSERT OR REPLACE INTO bot_composio_waits(botId,app,accountId,startedAt) SELECT botId,?,?,? FROM bot_composio_sessions
-        WHERE botId=? AND id=?`,slug,link.id,Date.now(),id,session.id).changes)
+    const signIn=toolkitSignIn(app)
+    const ownerConfig=async()=>(await api.authConfigs().catch(()=>new Map())).get(slug)
+    const setup=async()=>{await this.open(composioAuthConfigsUrl);return {setup:true}}
+    const configId=signIn==='own' ? await ownerConfig() : undefined
+    if (signIn==='own' && !configId) return setup()
+    const session=await this.ensureSession(id,api,revision)
+    if (signIn==='none') return {ready:true}
+    let link
+    try {link=await api.link(session,slug,configId)}
+    catch (error) {
+      if (error.slug!=='ToolRouterV2_NoManagedAuth' || configId) throw error
+      const fallback=await ownerConfig()
+      if (!fallback) return setup()
+      link=await api.link(session,slug,fallback)
+    }
+    if (!this.db.run(`INSERT OR REPLACE INTO bot_composio_waits(botId,app,accountId,startedAt,link) SELECT botId,?,?,?,? FROM bot_composio_sessions
+        WHERE botId=? AND id=?`,slug,link.id,Date.now(),this.secrets.seal(link.url),id,session.id).changes)
       throw new Error('Composio 会话已更改。')
     try {await this.open(link.url)}
     catch(error) {
@@ -246,6 +285,12 @@ export class BotServices {
       throw error
     }
     return {pending:slug,accountId:link.id}
+  }
+  async reopenConnection(id,accountId) {
+    this.checkBot(id)
+    const wait=this.db.get('SELECT link,startedAt FROM bot_composio_waits WHERE botId=? AND accountId=?',id,accountId)
+    if (!wait?.link || Date.now()-wait.startedAt>=10*60_000) throw new Error('此登录链接已失效，请重新连接。')
+    await this.open(this.secrets.unseal(wait.link))
   }
   async cancelConnection(id,accountId) {
     const {api}=this.api(this.controller.signal)
@@ -295,9 +340,11 @@ export class BotServices {
       case 'cancel': this.attempts.get(JSON.stringify([id,name]))?.controller.abort(); return
       case 'logout': await this.signOut(id,name);return this.status(id)
       case 'projectKey': await this.setKey(key);return this.status(id)
+      case 'removeSession': return this.removeSession(id)
       case 'apps': return this.api(this.controller.signal).api.catalog(search,cursor)
       case 'accounts': return this.accounts(id)
       case 'connect': return this.connect(id,slug)
+      case 'reopenConnect': return this.reopenConnection(id,accountId)
       case 'cancelConnect': return this.cancelConnection(id,accountId)
       case 'disconnect': {
         const {api}=this.api(this.controller.signal)

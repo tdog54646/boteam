@@ -5,7 +5,7 @@ import { useLanguage } from "./preferences";
 
 const services = {slack:"Slack",gmail:"Gmail",googlecalendar:"Google Calendar",googledrive:"Google Drive",github:"GitHub",linear:"Linear"};
 
-export function BotServiceConnections({bot,invoke,initialApp="",onOpenGoogle,onChange}) {
+export function BotServiceConnections({bot,invoke,initialApp="",accountId,onRemoved,onOpenGoogle,onChange}) {
   const t=useLanguage();
   const [status,setStatus]=useState(null), [accounts,setAccounts]=useState([]);
   const [suggested,setSuggested]=useState([]);
@@ -45,6 +45,21 @@ export function BotServiceConnections({bot,invoke,initialApp="",onOpenGoogle,onC
   async function apps(more=false) {
     const next=await action("apps",{search,cursor:more ? catalog?.cursor : undefined});
     setCatalog(more ? {...next,apps:[...catalog.apps,...next.apps]} : next);
+  }
+  if (accountId) {
+    const row=accounts.find(a=>a.id===accountId);
+    const wait=status?.waits.find(w=>w.app===initialApp);
+    return <section className="connector-tool-detail">
+      {row && <p>{({active:t("已连接","Connected"),expired:t("需要重新登录","Sign in again"),failed:t("授权未完成","Sign-in unfinished")})[row.status]} · {row.label || initialApp}</p>}
+      {wait ? <div className="form-actions"><Button disabled={busy} onClick={()=>run(()=>action("reopenConnect",{accountId:wait.accountId}))}>{t("重新打开页面","Open page again")}</Button>
+        <Button disabled={busy} onClick={()=>run(()=>action("cancelConnect",{accountId:wait.accountId}))}>{t("取消登录","Cancel sign-in")}</Button></div> :
+        row && row.status!=="active" && <Button disabled={busy || bot.paused} onClick={()=>run(()=>action("connect",{slug:initialApp}))}>{t("重新登录","Sign in again")}</Button>}
+      {row && <Button disabled={busy} onClick={()=>{
+        if(window.confirm(t("断开此 Bot 的应用账号？","Disconnect this bot’s app account?")))
+          void run(async()=>{await action("disconnect",{accountId});onChange?.();onRemoved?.();});
+      }}>{t("断开连接","Disconnect")}</Button>}
+      <Notice>{error}</Notice>
+    </section>;
   }
   return <section className="bot-settings-group" data-bot-services={bot.id}>
     <div className="bot-inset">
@@ -90,6 +105,10 @@ export function BotServiceConnections({bot,invoke,initialApp="",onOpenGoogle,onC
           <Button type="submit" disabled={busy || bot.paused || !setupApp || status.waits.some(w=>w.app===setupApp)}>
             {status.hasKey ? t("连接应用账号","Connect app account") : t("设置项目密钥","Set up project key")}</Button>
         </form>
+        {status.hasSession && !accounts.length && !status.waits.length && <div className="bot-option"><div className="bot-option-content">
+          <strong className="bot-option-label">{t("此 Bot 的 Composio 工具","Composio tools on this bot")}</strong>
+          <Button disabled={busy} onClick={()=>run(()=>action("removeSession"))}>{t("移除工具","Remove tools")}</Button>
+        </div></div>}
         {status.hasKey && <>
           <div className="form-actions"><Button disabled={busy} onClick={()=>run(refresh)}>{t("刷新","Refresh")}</Button>
             <Button disabled={busy} onClick={()=>catalog ? setCatalog(null) : run(()=>apps())}>{catalog ? t("收起","Collapse") : t("添加应用","Add app")}</Button></div>
@@ -98,8 +117,10 @@ export function BotServiceConnections({bot,invoke,initialApp="",onOpenGoogle,onC
               <input aria-label={t("搜索应用","Search apps")} placeholder={t("搜索应用","Search apps")} value={search} onChange={e=>setSearch(e.target.value)}/><Button type="submit" disabled={busy}>{t("搜索","Search")}</Button>
             </form>
             {catalog.apps.map(app=><div className="bot-option" key={app.slug}><div className="bot-option-content">
-              <strong className="bot-option-label">{app.name}</strong><Button disabled={busy || bot.paused}
-                onClick={()=>run(()=>action("connect",{slug:app.slug}))}>{app.noAuth ? t("启用","Enable") : t("连接","Connect")}</Button>
+              <strong className="bot-option-label">{app.name}</strong>
+              {app.noAuth && status.hasSession ? <span className="bot-option-value">{t("可用 · 无需登录","Available · No sign-in")}</span> :
+                <Button disabled={busy || bot.paused} onClick={()=>run(()=>action("connect",{slug:app.slug}))}>
+                  {app.signIn==="own" ? t("在 Composio 中设置","Set up in Composio") : app.noAuth ? t("启用","Enable") : t("连接","Connect")}</Button>}
             </div>{app.description && <p className="bot-settings-note">{app.description}</p>}</div>)}
             {catalog.cursor && <Button disabled={busy} onClick={()=>run(()=>apps(true))}>{t("更多应用","More apps")}</Button>}
           </div>}

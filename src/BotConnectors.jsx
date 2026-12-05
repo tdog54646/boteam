@@ -2,8 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ChevronRight, Link2, Plus, Search, Settings } from "lucide-react";
 import { channelPlatforms, platformType } from "../desktop/channels/catalog.mjs";
-import { connectorApps, connectorCategories as categoryLabels, matchMcpApp, mcpAppTag } from "../shared/bot-connector-catalog.mjs";
+import { connectorApps, curatedComposioApps, connectorCategories as categoryLabels, matchMcpApp, mcpAppTag } from "../shared/bot-connector-catalog.mjs";
 import { BotConnectorTool } from "./BotConnectorTool";
+import { BotComposioConnect } from "./BotComposioConnect";
 import { BotGoogleSettings } from "./BotGoogleSettings";
 import { BotManagedSlack } from "./BotManagedSlack";
 import { BotServiceConnections, BotToolSignIn } from "./BotServiceConnections";
@@ -21,8 +22,8 @@ const coreApps = [
   {key:"linear", brand:"linear", category:"docs", route:"service", description:["通过 Composio 连接议题、项目和团队","Issues, projects and teams via Composio"]},
   {key:"google", brand:"google", category:"mail", route:"google", description:["Gmail、日历、云端硬盘及文档","Gmail, Calendar, Drive and documents"]},
 ];
-const serviceName = (slug) => ({gmail:"Gmail", googledrive:"Google Drive", googlecalendar:"Google Calendar"}[slug] || appNames[slug] || slug);
-const appBrand = slug => ["gmail","googledrive","googlecalendar","googledocs","googlesheets"].includes(slug) ? "google" : appNames[slug] ? slug : "composio";
+const serviceNames = Object.fromEntries([...connectorApps.map(a=>[a.key,a.name]), ...curatedComposioApps.map(a=>[a.slug,a.name]),
+  ["gmail","Gmail"], ["googledrive","Google Drive"], ["googlecalendar","Google Calendar"]]);
 
 function useInventory(botId, invoke) {
   const [data,setData] = useState({});
@@ -37,8 +38,9 @@ function useInventory(botId, invoke) {
       tools:() => invoke("botOwnTools",{id:botId}),
       composio:async () => {
         const status = await action("status");
+        if (valid) setData(previous=>({...previous,composio:{...status,accounts:status.hasSession ? previous.composio?.accounts : []}}));
         const accounts = status.hasKey && status.hasSession ? await action("accounts") : [];
-        return {...status, accounts};
+        return {...(status.pending ? await action("status") : status), accounts};
       },
       events:() => invoke("botComposioEvents",{id:botId,action:"state"}),
     };
@@ -53,6 +55,15 @@ function useInventory(botId, invoke) {
     });
     return () => {valid = false;};
   },[botId,invoke,revision]);
+  useEffect(() => {
+    if (!data.composio?.pending) return;
+    const timer=setTimeout(refresh,4000);
+    return ()=>clearTimeout(timer);
+  },[data.composio,refresh]);
+  useEffect(()=>{
+    window.addEventListener("focus",refresh);
+    return ()=>window.removeEventListener("focus",refresh);
+  },[refresh]);
   return [data,refresh];
 }
 
@@ -139,8 +150,11 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
   }
   const selectedGoogle = (inventory.google?.accounts || []).filter(account => account.selected);
   if (selectedGoogle.length) entries.push({key:"google",catalogKey:"google",route:"google",brand:"google",name:"Google",detail:selectedGoogle.map(a => a.email).join(", ")});
-  for (const a of inventory.composio?.accounts || []) entries.push({key:"app:"+a.id,catalogKey:appNames[a.app] ? a.app : "composio",brand:appBrand(a.app),
-    name:serviceName(a.app),slug:a.app,detail:a.label || "Composio",route:"service"});
+  for (const a of inventory.composio?.accounts || []) {
+    if (a.status === "pending") continue;
+    entries.push({key:"account:"+a.id,catalogKey:"composio:"+a.app,brand:a.app,accountId:a.id,
+      name:serviceNames[a.app] || a.app,slug:a.app,detail:a.label || "Composio",tag:t("通过 Composio","via Composio"),route:"service"});
+  }
   if (inventory.events?.rules?.length) entries.push({key:"events",catalogKey:"events",brand:"events",name:t("事件接收","Webhooks"),route:"events"});
   for (const tool of inventory.tools?.servers || []) {
     if (!tool.url) continue;
@@ -179,7 +193,8 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
             {c.slack?.teamName || c.account || c.id}</button>)}
           <Button onClick={configureSlack}>{t("配置 Bot Token 和 App Token","Configure Bot Token and App Token")}</Button></details></>;
       case "google": return <BotGoogleSettings {...{bot,invoke}} onChange={refresh}/>;
-      case "service": return <BotServiceConnections {...{bot,invoke}} initialApp={item.slug} onChange={refresh}
+      case "service-settings":
+      case "service": return <BotServiceConnections {...{bot,invoke}} initialApp={item.slug} accountId={item.accountId} onRemoved={backFromPage} onChange={refresh}
         onOpenGoogle={() => {const google=apps.find(a=>a.key==="google");if(catalog)setStep(google);else setPage(google);}}/>;
       case "events": return <>{!inventory.composio?.hasKey && <Button onClick={() => {
         const app=apps.find(a=>a.key==="composio");if(catalog)setStep(app);else setPage(app);
@@ -206,6 +221,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
     const back = () => setStep(null);
     if (["mcp","custom"].includes(step.route)) return <BotConnectorTool key={step.key} {...{bot,invoke}} item={step} onBack={back} onClose={close} onChange={refresh}/>;
     if (step.route==="google") return <BotGoogleSettings key={step.key} {...{bot,invoke}} onBack={back} onClose={close} onChange={refresh}/>;
+    if (step.route==="service" && step.slug) return <BotComposioConnect key={step.key} {...{bot,invoke}} item={step} onBack={back} onBrowse={back} onClose={close} onChange={refresh}/>;
     return <Modal key={step.key} title={step.name} className="connector-step" onClose={close}>
       <button className="connector-back" onClick={back}><ArrowLeft size={14}/>{t("返回","Back")}</button>
       <div className="connector-step-brand"><ConnectorBrand brand={step.brand}/></div>
