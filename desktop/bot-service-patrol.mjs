@@ -73,6 +73,10 @@ export async function readBotServicePatrol(services,id,{signal=services.controll
     if (!signal.aborted) failures.push({source,message:'该来源的巡视查询未完成。'})
   }))
   const own=services.connected(id).filter(x=>x.state==='connected')
+  for (const entry of services.nativeConnectors.entries(id)) {
+    const source=nativeSources.get(new URL(entry.url).hostname)
+    add(source,()=>nativeFacts(services,entry,source,bounded()))
+  }
   if (own.length) {
     const config=services.config(id)
     for (const row of own.slice(0,12)) {

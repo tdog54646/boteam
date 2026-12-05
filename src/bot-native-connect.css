@@ -1,0 +1,6 @@
+.bot-native-connect { display: grid; gap: 14px; }
+.bot-native-connect > .btn { justify-self: end; }
+.bot-native-connect p, .bot-native-connect li, .bot-native-connect [role=status] { font-size: 13px; line-height: 1.5; color: var(--muted); }
+.bot-native-account { display: grid; gap: 8px; }
+.bot-native-account ul { padding-inline-start: 18px; margin: 0; }
+.bot-native-connect label { display: grid; gap: 4px; font-size: 13px; }

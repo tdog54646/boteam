@@ -5,6 +5,7 @@ import { channelPlatforms, platformType } from "../desktop/channels/catalog.mjs"
 import { connectorApps, curatedComposioApps, connectorCategories as categoryLabels, matchMcpApp, mcpAppTag } from "../shared/bot-connector-catalog.mjs";
 import { BotConnectorTool } from "./BotConnectorTool";
 import { BotComposioConnect } from "./BotComposioConnect";
+import { BotNativeConnector } from "./BotNativeConnector";
 import { BotGoogleSettings } from "./BotGoogleSettings";
 import { BotManagedSlack } from "./BotManagedSlack";
 import { BotServiceConnections, BotToolSignIn } from "./BotServiceConnections";
@@ -15,13 +16,6 @@ import { Button, Modal, Notice, errorText } from "./ui";
 import { useLanguage } from "./preferences";
 import "./bot-connectors.css";
 
-const appNames = {github:"GitHub", slack:"Slack", linear:"Linear", google:"Google", composio:"Composio"};
-const coreApps = [
-  {key:"github", brand:"github", category:"coding", route:"service", description:["通过 Composio 连接议题、拉取请求与代码仓库","Issues, pull requests and repositories via Composio"]},
-  {key:"slack", brand:"slack", category:"chat", route:"slack", description:["消息、私信和提及","Messages, DMs and mentions"]},
-  {key:"linear", brand:"linear", category:"docs", route:"service", description:["通过 Composio 连接议题、项目和团队","Issues, projects and teams via Composio"]},
-  {key:"google", brand:"google", category:"mail", route:"google", description:["Gmail、日历、云端硬盘及文档","Gmail, Calendar, Drive and documents"]},
-];
 const serviceNames = Object.fromEntries([...connectorApps.map(a=>[a.key,a.name]), ...curatedComposioApps.map(a=>[a.slug,a.name]),
   ["gmail","Gmail"], ["googledrive","Google Drive"], ["googlecalendar","Google Calendar"]]);
 
@@ -33,6 +27,7 @@ function useInventory(botId, invoke) {
     let valid = true;
     const action = (action,extra) => invoke("botServices",{id:botId,action,...extra});
     const fetchers = {
+      native:() => action("nativeStatus"),
       google:() => action("googleStatus"),
       slack:() => action("slackManaged",{operation:"status"}),
       tools:() => invoke("botOwnTools",{id:botId}),
@@ -139,6 +134,9 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
   const configured = (snapshot.channels || []).filter(c => c.configured);
   const platforms = channelPlatforms(snapshot.channels);
   const entries = [];
+  for (const key of ["github","linear"]) for (const account of inventory.native?.[key] || []) {
+    entries.push({key:key+":"+account.id,catalogKey:key,brand:key,route:key,accountId:account.id,name:serviceNames[key],detail:account.label});
+  }
   const managed = (inventory.slack?.teams || []).filter(team => team.state === "installed");
   for (const team of managed) entries.push({key:"managed:"+team.teamId,catalogKey:"slack",route:"slack",name:"Slack",
     detail:team.teamName || team.teamId,brand:"slack",teamId:team.teamId});
@@ -163,8 +161,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
       detail:tool.url,tool,preset,tag:preset && mcpAppTag(preset,tool.url)};
     entries.push(added);
   }
-  const apps = coreApps.map(a => ({...a,name:appNames[a.brand],detail:t(...a.description),slug:a.brand}));
-  apps.push(...connectorApps.filter(a=>a.route==="mcp").map(a=>({...a,detail:t(...a.description)})));
+  const apps = connectorApps.map(a=>({...a,detail:t(...a.description)}));
   for (const p of platforms.filter(p => platformType(p.id) !== "slack")) apps.push({key:p.id,brand:p.id,route:"channel",channel:p.id,
     name:p.name,detail:t(...p.description),category:"chat"});
   const custom = {key:"custom",route:"custom",brand:"custom",category:"custom",name:t("通过 URL 添加","Add by URL"),detail:t("使用 HTTP MCP 服务器连接应用","Connect an app using an HTTP MCP server")};
@@ -176,7 +173,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
     if (item.route === "channel" && !c) {close();onConfigureChannel(item.channel);return;}
     if (item.key === "custom") {setStep(item);return;}
     const added = entries.find(e => e.catalogKey === item.key);
-    if (added && !["slack","service"].includes(added.route)) {close();setPage(added);return;}
+    if (added && !["slack","service","github","linear"].includes(added.route)) {close();setPage(added);return;}
     setStep(item);
   }
   function backFromPage() {setPage(null);refresh();}
@@ -186,6 +183,8 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
   }
   function content(item) {
     switch (item.route) {
+      case "github":
+      case "linear": return <BotNativeConnector {...{bot,invoke}} provider={item.brand} accountId={item.accountId} onChange={refresh}/>;
       case "slack": return <><BotManagedSlack {...{bot,invoke}} onSocketSetup={configureSlack} teamId={item.teamId} onChange={refresh}/>
         <details className="connector-manual"><summary>{t("使用自有 Slack 应用","Use your own Slack app")}</summary>
           {configured.filter(c => platformType(c.id) === "slack" && !c.fields?.managed).map(c => <button type="button" className="connector-link" key={c.id}
@@ -221,6 +220,7 @@ export function BotConnectors({bot,invoke,snapshot,onConfigureChannel,onSettings
     const back = () => setStep(null);
     if (["mcp","custom"].includes(step.route)) return <BotConnectorTool key={step.key} {...{bot,invoke}} item={step} onBack={back} onClose={close} onChange={refresh}/>;
     if (step.route==="google") return <BotGoogleSettings key={step.key} {...{bot,invoke}} onBack={back} onClose={close} onChange={refresh}/>;
+    if (step.route==="linear") return <BotNativeConnector key={step.key} {...{bot,invoke}} provider="linear" onBack={back} onClose={close} onChange={refresh}/>;
     if (step.route==="service" && step.slug) return <BotComposioConnect key={step.key} {...{bot,invoke}} item={step} onBack={back} onBrowse={back} onClose={close} onChange={refresh}/>;
     return <Modal key={step.key} title={step.name} className="connector-step" onClose={close}>
       <button className="connector-back" onClick={back}><ArrowLeft size={14}/>{t("返回","Back")}</button>

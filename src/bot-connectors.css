@@ -102,6 +102,7 @@
 .connector-remote-signin .connector-url-form { width: 100%; }
 
 .modal.connector-mcp-step { width: min(460px,100%); }
+.modal.connector-linear-step { width: min(512px,100%); }
 :is(.connector-mcp-step, .connector-linear-step) .btn { height: 32px; }
 :is(.connector-mcp-step, .connector-linear-step) .btn.ghost { color: var(--fg); }
 :is(.connector-mcp-step, .connector-linear-step) .btn.ghost:hover { background: var(--hover); }
@@ -120,3 +121,9 @@
 .connector-mcp-step .connector-advanced[aria-expanded=true] svg { rotate: 180deg; }
 .connector-mcp-step .connector-url-form select { width: min(192px,100%); }
 .connector-mcp-step .connector-advanced + .field input { width: min(256px,100%); }
+.connector-linear-step p { margin: 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.connector-linear-step [role="alert"] { margin-top: 12px; color: var(--danger); }
+.connector-linear-progress, .connector-linear-step [role="status"] { display: flex; gap: 8px; align-items: center; }
+.connector-linear-step [role="status"] { flex: 1; color: var(--muted); }
+.connector-linear-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+.connector-linear-actions .btn { height: 36px; }

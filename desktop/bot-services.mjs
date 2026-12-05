@@ -1,3 +1,4 @@
+import { BotNativeConnectors } from './bot-native-connectors.mjs'
 import { ManagedSlack } from './bot-managed-slack.mjs'
 import { initSharedServices, selectShareServices, installSharedTool, sharedSetup, normalizeToolHeaders } from './bot-shared-services.mjs'
 import { BotServiceCards } from './bot-service-cards.mjs'
@@ -38,6 +39,7 @@ export class BotServices {
       this.db.db.exec('ALTER TABLE bot_composio_waits ADD COLUMN link BLOB')
     initSharedServices(this.db)
     this.cards=new BotServiceCards(this)
+    this.nativeConnectors=new BotNativeConnectors(this)
     this.google=new BotGoogle(this)
     this.slack=new ManagedSlack(this)
   }
@@ -319,6 +321,8 @@ export class BotServices {
     this.workspace.botProfiles.row(id)
     switch(action) {
       case 'slackManaged': return this.slack.action(params)
+      case 'nativeStatus': return this.nativeConnectors.status(id)
+      case 'nativeConnector': return this.nativeConnectors.action(params)
       case 'googleClientPage': return this.google.clientPage(params.step,choices)
       case 'googleStatus': return this.google.status(id)
       case 'googleClient': return this.google.setClient(clientFile)
@@ -370,12 +374,20 @@ export class BotServices {
       while (servers.some(server=>server.name.toLowerCase()===name)) name='composio_'+(++counter)
       protectedEntries.push({...session,name,botId:id,kind:'composio'})
     }
+    const names=new Set([...servers,...protectedEntries].map(server=>server.name.toLowerCase()))
+    for(const entry of this.nativeConnectors.entries(id)) {
+      let suffix=1
+      while(names.has(entry.name.toLowerCase())) entry.name=entry.provider+'_'+(++suffix)
+      names.add(entry.name.toLowerCase())
+      protectedEntries.push(entry)
+    }
     if (!protectedEntries.length) return {servers:direct}
     const relay=await openServiceRelay(protectedEntries,(entry,init)=>this.forward(entry,init),signal)
     return {servers:[...direct,...relay.servers],close:relay.close}
   }
   async forward(entry,init) {
     this.checkBot(entry.botId)
+    if (entry.kind==='nativeConnector') return this.nativeConnectors.forward(entry,init)
     const request=serviceFetch(entry.url,this.send,0)
     if (entry.kind==='composio') {
       const session=this.db.get('SELECT s.url,k.secret FROM bot_composio_sessions s CROSS JOIN bot_composio_key k WHERE s.botId=? AND s.id=? AND k.revision=?',entry.botId,entry.id,entry.revision)

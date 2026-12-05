@@ -38,6 +38,7 @@ export function selectShareServices(ws,id,selection) {
   const config=ws.botOwnTools.read(id,ws.botProfiles.home(id))
   const tools=[]
   const hints=new Set()
+  for(const entry of ws.botServices.nativeConnectors.entries(id)) hints.add(entry.provider)
   if (ws.db.get('SELECT 1 FROM bot_google_bindings WHERE botId=?',id)) hints.add('google')
   if (ws.db.get('SELECT 1 FROM bot_composio_sessions WHERE botId=?',id)) hints.add('composio')
   for (const row of ws.db.all("SELECT url FROM bot_oauth_tools WHERE botId=?",id)) {
