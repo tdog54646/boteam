@@ -21,6 +21,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { isClaudeGateway, isSystemAccount } from '../auth-errors.mjs'
+import { claudeCustomizations } from './claude-customizations.mjs'
 import { openClaudeGatewayRelay } from './claude-gateway-relay.mjs'
 import { localAgentEnv, nativeEnv, redact } from '../native.mjs'
 
@@ -30,7 +31,7 @@ import {
   inlineImages,
   inputWindowError,
 } from './usage.mjs'
-import { nativeSlashCatalog, slashPrompt } from './native-slash.mjs'
+import { commandName, nativeSlashCatalog, slashPrompt } from './native-slash.mjs'
 
 const permissions = { default:'default', plan:'plan', edits:'acceptEdits', auto:'auto', full:'bypassPermissions', native:null }
 export const permissionModes = Object.keys(permissions)
@@ -484,9 +485,12 @@ export function quota({ account, model, signal }) {
 const taskCommands = new Set(['deep-research', 'design-sync', 'dataviz', 'verify', 'debug',
   'code-review', 'simplify', 'claude-api', 'run-skill-generator', 'review', 'recap', 'design'])
 
-function commandCatalog(init) {
+function commandCatalog(init, activePlugins = []) {
+  const pluginNames = new Set(activePlugins.map(plugin => plugin.id.split('@')[0]))
   return (Array.isArray(init.commands) ? init.commands : [])
-    .filter(command => taskCommands.has(command?.name))
+    .filter(command => commandName.test(command?.name ?? '') &&
+      (taskCommands.has(command.name) || /\((?:project|user)\)$/.test(command.description || '') ||
+        command.name.includes(':') && pluginNames.has(command.name.split(':')[0])))
     .map(({ name, description }) => ({ id: 'claude:/' + name, kind: 'skill', label: '/' + name,
       description: typeof description === 'string' ? redact(description).slice(0, 300) : '' }))
 }
@@ -659,7 +663,10 @@ async function nativeProcess(
     const base = path.basename(abs)
     return !/^(?:\.env(?:\..+)?|.*(?:credential|secret|token|private[_-]?key).*)$/i.test(base)
   }
+  const customizations = relay && operation !== 'options'
+    ? await claudeCustomizations(account,cwd,signal) : {args:[],activePlugins:[]}
   const args = [
+    ...customizations.args,
     ...(relay ? ['--model',relay.model,'--setting-sources', operation === 'options' ? '' : 'user,project,local',
       '--settings',JSON.stringify({availableModels:operation === 'options'
         ? account.gateway.models.map(entry => entry.id) : [relay.model]})]
@@ -685,7 +692,7 @@ async function nativeProcess(
     args.push('--append-system-prompt', 'Use ' + claudeReviewTool + purpose +
       ' If the tool offers assignments, use a single call with that array to assign parallel tasks to different members. After the queued receipt, end this turn. BoTeam resumes this conversation when all results are ready.')
   }
-  if (operation !== 'actions' && !extensionIds.length && !slashCommand) args.push('--disable-slash-commands')
+  if (operation !== 'actions' && !(relay && operation === 'run') && !extensionIds.length && !slashCommand) args.push('--disable-slash-commands')
   if (operation !== 'run') args.push('--no-session-persistence')
   else args.push(threadId ? '--resume' : '--session-id', id)
   if (bot?.effort) {
@@ -766,11 +773,12 @@ async function nativeProcess(
     ))
       throw new Error('运行中的 Claude 进程无法核验绑定的订阅账号身份。')
     if (operation === 'actions') {
-      return { plan: true, goal: false, autoReview: false, extensions: commandCatalog(init),
+      return { plan: true, goal: false, autoReview: false, extensions: commandCatalog(init,customizations.activePlugins),
+        ...(relay && {activePlugins:customizations.activePlugins}),
         slashCommands: slashCatalog(init), maxExtensions: 1 }
     }
-    if (slashCommand) prompt = slashPrompt(slashCatalog(init), slashCommand, prompt, 'Claude')
-    const command = extensionIds.length && commandCatalog(init).find(item => item.id === extensionIds[0])
+    const slash = slashCommand && slashPrompt(slashCatalog(init), slashCommand, '', 'Claude')
+    const command = extensionIds.length && commandCatalog(init,customizations.activePlugins).find(item => item.id === extensionIds[0])
     if (extensionIds.length && !command) throw new Error('当前 Claude 进程未提供所选技能，请重新选择。')
     const catalog = modelCatalog(init.models, verified.model)
     if (relay) {
@@ -819,7 +827,6 @@ async function nativeProcess(
     await emit({ type: 'identity', value: relay ? account.name + ' · 远程 Claude 网关' : systemDefault ? (emailOf(info?.email) || 'Claude · 本机 CLI') : verified.email, key: verified.identity })
     if (slashCommand) await emit({ type: 'tool', kind: 'meta', value: 'Claude 原生命令 · /' + slashCommand })
     if (command) {
-      prompt = [command.label, prompt].filter(Boolean).join(' ')
       await emit({ type: 'tool', kind: 'loadedTool', status: 'completed', label: '加载了工具', detail: command.label, value: 'Claude 原生技能 · ' + command.label })
     }
     if (relay || bot?.model || bot?.effort) {
@@ -873,6 +880,9 @@ async function nativeProcess(
         prompt = await dispatchUnavailable(prompt, emit, Boolean(reviewDelegation), Boolean(itemTool))
       } else if (itemTool?.instructions) prompt = itemTool.instructions + '\n\n' + prompt
     }
+    // Claude resolves a skill only when its slash command starts the user turn.
+    // Bot tools can prepend task instructions while they register above.
+    if (command || slash) prompt = [command?.label || slash, prompt].filter(Boolean).join(' ')
     clearTimeout(timer)
     const images = (await inlineImages(attachments, {provider:'claude'})).map(({ data, mimeType }) => ({
       type: 'image',

@@ -28,7 +28,8 @@ export function NativeCatalog({ page, bot, account, folder, invoke, botHome = fa
     return mcp ? invoke("slashInfo", { ...scope, name: "mcp" }) : invoke("composerActions", { ...scope, refresh: force });
   }, [invoke, mcp, bot.id, projectId, explicitFolder, botHome]);
   const { data, pending, error, retry } = useNativeCatalog({ id: binding, binding, enabled, query, refreshOnEntry: true });
-  const items = (data?.extensions || []).filter(item => page === "skills" ? item.kind === "skill" : page !== "tools" || item.kind !== "skill");
+  const catalog = [...(data?.extensions || []), ...(data?.activePlugins || [])];
+  const items = catalog.filter(item => page === "skills" ? item.kind === "skill" : page !== "tools" || item.kind !== "skill");
   const titles = {mcp:t("服务器状态","Server status"), tools:t("可用插件与应用","Available plugins and apps"),
     skills:t("可用技能","Available skills"), extensions:t("可用插件与技能","Available plugins and skills")};
   return <section>
