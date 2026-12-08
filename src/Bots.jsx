@@ -10,8 +10,8 @@ import { botMascot } from "../shared/bot-avatar.mjs";
 import { BotAvatar } from "./BotAvatar";
 import { availableBots } from "./agentAvailability";
 import { useLanguage } from "./preferences";
-import React, { useEffect, useRef, useState } from "react";
-import { Download, FolderOpen, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { ChevronRight, Download, FolderOpen, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
 import { BotCloudImport } from "./BotCloudSharing";
 import { TemplatePreview } from "./BotSharing";
 import {
@@ -52,6 +52,8 @@ export function BotForm({
   const agents = installed.filter(agent => agent.chat);
   const [selection, setSelection] = useState(initial?.accountId || "");
   const [hosts,setHosts] = useState([]),[pairing,setPairing]=useState(false);
+  const [advanced, setAdvanced] = useState(Boolean(importedTemplate));
+  const advancedId = useId();
   const [hostId,setHostId] = useState("");
   const [roster,setRoster] = useState(null),[rosterRevision,reloadRoster]=useState(0);
   const [remoteAgent,setRemoteAgent] = useState(""),[remoteCreated,setRemoteCreated]=useState(null);
@@ -177,53 +179,25 @@ export function BotForm({
   </div>;
   return (
     <form onSubmit={save} className="bot-form">
-      {!initial && <Field label={tr("计算机","Computer")}>
-        <Select aria-label={tr("计算机","Computer")} value={hostId} disabled={busy} onChange={e=>{
-          setHostId(e.target.value);setRemoteAgent("");setRoster(null);setError("");
-        }}>
-          <option value="">{tr("这台电脑","This computer")}</option>
-          {hosts.map(host=><option key={host.id} value={host.id}>{host.name}</option>)}
-        </Select>
-        <Button aria-expanded={pairing} disabled={busy} onClick={()=>setPairing(!pairing)}>{tr("配对计算机","Pair computers")}</Button>
-        {pairing && <BotPeerSettings invoke={invoke} onChange={updated=>{
-          setHosts(updated.hosts);
-          if(hostId && !updated.hosts.some(h=>h.id===hostId)){setHostId("");setRemoteAgent("");}
-        }}/>}
-      </Field>}
-      {!initial && <div className="field bot-import">
-        <Button icon={Download} disabled={busy || picturePending} onClick={chooseTemplate}>{tr("导入分享文件", "Import shared file")}</Button>
-        <BotCloudImport invoke={invoke} disabled={busy || picturePending} onImport={importTemplate}/>
-        {template && <>
-          {template.appearance?.png && <img src={"data:image/png;base64,"+template.appearance.png} width="48" height="48" alt={tr("分享的头像","Shared avatar")}/>}
-          {template.appearance?.mascot && <BotAvatar bot={{id:"template",avatar:"mascot:"+template.appearance.mascot,avatarColor:template.appearance.color,avatarOutfit:template.appearance.outfit}} size={48}/>}
-          <small>{tr("分享的智能体", "Shared agent")} · {providerName(template.provider)}</small>
-          <TemplatePreview files={template.files} t={tr}/>
-          <SharedServicesPreview template={template}/>
-          <AutomationPreview parts={template}/>
-          {template.skills?.map(skill=><details key={skill.name} className="bot-template-preview">
-            <summary>{tr("技能","Skill")} · {skill.name}</summary>
-            {skill.files.map(file=><details key={file.path}><summary>{file.path}</summary><pre>{file.text}</pre></details>)}
-          </details>)}
-          {template.omitted?.length > 0 && <small>{tr("此分享另含需要在目标电脑配置的项目：","Additional parts to configure on the destination computer: ")}{template.omitted.join("、")}</small>}
-        </>}
-      </div>}
       {!initial && <div className="field">
         <div className="bot-picture-tools">
           {picture || look.png ? <img src={"data:image/png;base64,"+(picture || look.png)} width="64" height="64" alt={tr("Bot 头像","Bot picture")}/>
             : <BotAvatar bot={draftAvatar} size={64}/>}
           <Button aria-expanded={pickMascot} disabled={busy || picturePending} onClick={()=>setPickMascot(!pickMascot)}>{tr("选择头像","Choose picture")}</Button>
-          <Button disabled={busy || picturePending} onClick={()=>uploadPicture.current?.click()}>{tr("上传图片","Upload picture")}</Button>
+          {pickMascot && <Button disabled={busy || picturePending} onClick={()=>uploadPicture.current?.click()}>{tr("上传图片","Upload picture")}</Button>}
         </div>
-        <input type="file" hidden accept={botPictureAccept} ref={uploadPicture} onChange={async e=>{
-          const file=e.target.files[0];e.target.value="";if(!file)return;
-          setBusy(true);try{await applyPicture(await cropBotPicture(file,tr));}catch(err){setError(errorText(err));}finally{setBusy(false);}
-        }}/>
-        {pickMascot && <MascotPicker bot={draftAvatar} disabled={busy || picturePending} change={next=>{
-          const {color,outfit}=look;
-          setMascot({color:next.color===undefined ? color : next.color,outfit:next.outfit===undefined ? outfit : next.outfit,mascot:next.avatar.slice(7)});
-          setPicture(null);draftPicture.current.png=null;
-        }}/>}
-        <BotAvatarGenerator owner={draftKey} disabled={busy} onRunningChange={setPicturePending} apply={applyPicture}/>
+        <div hidden={!pickMascot}>
+          <input type="file" hidden accept={botPictureAccept} ref={uploadPicture} onChange={async e=>{
+            const file=e.target.files[0];e.target.value="";if(!file)return;
+            setBusy(true);try{await applyPicture(await cropBotPicture(file,tr));}catch(err){setError(errorText(err));}finally{setBusy(false);}
+          }}/>
+          {pickMascot && <MascotPicker bot={draftAvatar} disabled={busy || picturePending} change={next=>{
+            const {color,outfit}=look;
+            setMascot({color:next.color===undefined ? color : next.color,outfit:next.outfit===undefined ? outfit : next.outfit,mascot:next.avatar.slice(7)});
+            setPicture(null);draftPicture.current.png=null;
+          }}/>}
+          <BotAvatarGenerator owner={draftKey} disabled={busy} onRunningChange={setPicturePending} apply={applyPicture}/>
+        </div>
       </div>}
       <Field label={tr("Bot 名称", "Bot name")}>
         <input
@@ -269,34 +243,73 @@ export function BotForm({
             <Button onClick={() => reauthorize(account.id)}>{tr("重新授权", "Reauthorize")}</Button>}
         </div>
       )}
-      {!hostId && selection && <div className="field bot-native-options" role="group" aria-label={tr("模型与思考强度", "Model and reasoning effort")}>
-        <span className="field-label">{tr("模型与思考强度", "Model and reasoning effort")}</span>
-        {nativeProvider && account?.status !== "ready" ? <>
-          <p className="field-hint">{tr("默认使用 CLI 当前的模型和思考强度。", "Uses the CLI’s current model and reasoning effort by default.")}</p>
-          <Button disabled={busy} busy={loaded?.loading} onClick={loadModels}>{tr("读取原生模型", "Load CLI models")}</Button>
-          <Notice>{loaded?.error}</Notice>
-        </> : <NativeModelPicker
-          key={selection}
-          provider={localProvider || account?.provider}
-          catalog={catalog}
-          model={model}
-          effort={effort}
-          loading={loading}
-          busy={busy || !account}
-          refresh={refresh}
-          onChange={(patch) => {
-            if (patch.model !== undefined) setModel(patch.model);
-            if (patch.effort !== undefined) setEffort(patch.effort);
-          }}
-          resetLabel={gateway ? tr("恢复连接默认设置", "Restore connection defaults") : tr("恢复原生默认设置", "Restore CLI defaults")}
-          resetDisabled={!model && !effort}
-          onReset={() => { setModel(""); setEffort(""); }}
-        />}
-        {gateway && missingGatewayModel(catalog, model || account.model) &&
-          <span className="field-hint" role="status">{tr("网关已不再提供这个模型。请选择其他模型，或在「代理」中更新连接的默认模型。",
-            "This model is no longer listed. Choose another model, or update the connection default in Agents.")}</span>}
-        {gateway && refresh && <Button disabled={busy || loading} onClick={refresh}>{tr("刷新网关模型","Refresh gateway models")}</Button>}
-      </div>}
+      {!initial && !hostId && !advanced && gatewayUnavailable && account.status === "ready" && !loading && (
+        <p className="field-hint" role="status">{tr("请展开「高级」检查网关模型设置。", "Open Advanced to check the gateway model settings.")}</p>
+      )}
+      {!initial && <button type="button" className="bot-advanced-toggle" aria-expanded={advanced}
+        aria-controls={advancedId} onClick={() => setAdvanced(open => !open)}>
+        <ChevronRight size={15} aria-hidden="true"/>{tr("高级", "Advanced")}
+      </button>}
+      <div id={advancedId} hidden={!initial && !advanced}>
+        {!initial && <Field label={tr("计算机","Computer")}>
+          <Select aria-label={tr("计算机","Computer")} value={hostId} disabled={busy} onChange={e=>{
+            setHostId(e.target.value);setRemoteAgent("");setRoster(null);setError("");
+          }}>
+            <option value="">{tr("这台电脑","This computer")}</option>
+            {hosts.map(host=><option key={host.id} value={host.id}>{host.name}</option>)}
+          </Select>
+          <Button aria-expanded={pairing} disabled={busy} onClick={()=>setPairing(!pairing)}>{tr("配对计算机","Pair computers")}</Button>
+          {pairing && <BotPeerSettings invoke={invoke} onChange={updated=>{
+            setHosts(updated.hosts);
+            if(hostId && !updated.hosts.some(h=>h.id===hostId)){setHostId("");setRemoteAgent("");}
+          }}/>}
+        </Field>}
+        {!initial && <div className="field bot-import">
+          <Button icon={Download} disabled={busy || picturePending} onClick={chooseTemplate}>{tr("导入分享文件", "Import shared file")}</Button>
+          <BotCloudImport invoke={invoke} disabled={busy || picturePending} onImport={importTemplate}/>
+          {template && <>
+            {template.appearance?.png && <img src={"data:image/png;base64,"+template.appearance.png} width="48" height="48" alt={tr("分享的头像","Shared avatar")}/>}
+            {template.appearance?.mascot && <BotAvatar bot={{id:"template",avatar:"mascot:"+template.appearance.mascot,avatarColor:template.appearance.color,avatarOutfit:template.appearance.outfit}} size={48}/>}
+            <small>{tr("分享的智能体", "Shared agent")} · {providerName(template.provider)}</small>
+            <TemplatePreview files={template.files} t={tr}/>
+            <SharedServicesPreview template={template}/>
+            <AutomationPreview parts={template}/>
+            {template.skills?.map(skill=><details key={skill.name} className="bot-template-preview">
+              <summary>{tr("技能","Skill")} · {skill.name}</summary>
+              {skill.files.map(file=><details key={file.path}><summary>{file.path}</summary><pre>{file.text}</pre></details>)}
+            </details>)}
+            {template.omitted?.length > 0 && <small>{tr("此分享另含需要在目标电脑配置的项目：","Additional parts to configure on the destination computer: ")}{template.omitted.join("、")}</small>}
+          </>}
+        </div>}
+        {!hostId && selection && <div className="field bot-native-options" role="group" aria-label={tr("模型与思考强度", "Model and reasoning effort")}>
+          <span className="field-label">{tr("模型与思考强度", "Model and reasoning effort")}</span>
+          {nativeProvider && account?.status !== "ready" ? <>
+            <p className="field-hint">{tr("默认使用 CLI 当前的模型和思考强度。", "Uses the CLI’s current model and reasoning effort by default.")}</p>
+            <Button disabled={busy} busy={loaded?.loading} onClick={loadModels}>{tr("读取原生模型", "Load CLI models")}</Button>
+            <Notice>{loaded?.error}</Notice>
+          </> : <NativeModelPicker
+            key={selection}
+            provider={localProvider || account?.provider}
+            catalog={catalog}
+            model={model}
+            effort={effort}
+            loading={loading}
+            busy={busy || !account}
+            refresh={refresh}
+            onChange={(patch) => {
+              if (patch.model !== undefined) setModel(patch.model);
+              if (patch.effort !== undefined) setEffort(patch.effort);
+            }}
+            resetLabel={gateway ? tr("恢复连接默认设置", "Restore connection defaults") : tr("恢复原生默认设置", "Restore CLI defaults")}
+            resetDisabled={!model && !effort}
+            onReset={() => { setModel(""); setEffort(""); }}
+          />}
+          {gateway && missingGatewayModel(catalog, model || account.model) &&
+            <span className="field-hint" role="status">{tr("网关已不再提供这个模型。请选择其他模型，或在「代理」中更新连接的默认模型。",
+              "This model is no longer listed. Choose another model, or update the connection default in Agents.")}</span>}
+          {gateway && refresh && <Button disabled={busy || loading} onClick={refresh}>{tr("刷新网关模型","Refresh gateway models")}</Button>}
+        </div>}
+      </div>
       {initial && <div className="field">
         <label htmlFor="bot-cwd" className="field-label">
           {tr("原有会话的备用工作目录", "Fallback directory for existing chats")} <span>{tr("可选", "Optional")}</span>

@@ -73,6 +73,7 @@ async function action(id,label) {
 async function importPreview(window,name,includesMemory) {
   const form = window.getByRole('dialog',{name:'创建 Bot'})
   await expect(form.getByRole('textbox',{name:'Bot 名称'})).toHaveValue('Cedar renamed')
+  await expect(button(form,'高级')).toHaveAttribute('aria-expanded','true')
   const doc = form.locator('details').filter({hasText:'SOUL.md'})
   await doc.locator('summary').click()
   await expect(doc.locator('pre')).toHaveText(soul)
@@ -179,6 +180,7 @@ try {
   await preview.close()
   await button(region(),'添加 Bot 或群组').click()
   await menu().getByRole('menuitem',{name:'新建 Bot',exact:true}).click()
+  await button(page.getByRole('dialog'),'高级').click()
   await button(page.getByRole('dialog'),'导入分享文件').click()
   const imported = await importPreview(page,'File copy',true)
   await action(imported,'删除 Bot')

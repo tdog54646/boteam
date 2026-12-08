@@ -830,6 +830,7 @@ async function verifyDesktop() {
     const provider = form.getByRole('combobox', {name:/智能体/})
     await provider.selectOption('system:codex')
     await form.getByPlaceholder('例如，代码助手').fill(botName)
+    await form.getByRole('button', {name:'高级',exact:true}).click()
     const settings = await selectNativeSettings(page)
     await form.getByRole('button', {name:'创建 Bot'}).click()
     await expect(form).toHaveCount(0)

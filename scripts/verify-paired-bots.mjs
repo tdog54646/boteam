@@ -41,6 +41,7 @@ async function openPairing(page,invoke) {
   await page.getByRole('button',{name:/^(添加 Bot 或群组|Add bot or group)$/i}).click()
   await page.getByRole('menuitem',{name:/^(新建 Bot|New bot)$/i}).click()
   const form=page.getByRole('dialog',{name:/^(创建 Bot|Create bot)$/i})
+  await form.getByRole('button',{name:/^(高级|Advanced)$/i}).click()
   await form.getByRole('button',{name:/^(配对计算机|Pair computers)$/i}).click()
   return form
 }

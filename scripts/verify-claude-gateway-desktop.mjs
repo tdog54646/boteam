@@ -91,6 +91,8 @@ async function createBot(account) {
   await form.getByLabel('Bot 名称').fill(botName)
   await form.getByRole('combobox',{name:'智能体',exact:true}).selectOption(account.id)
   if (verifyEffort) {
+    const advanced = button('高级',form)
+    if (!previousExecutable || await advanced.count()) await advanced.click()
     const slider = form.getByRole('slider',{name:'思考强度'})
     await expect(slider).toHaveAttribute('aria-disabled','false')
     await slider.press('Home')

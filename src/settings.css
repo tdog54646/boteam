@@ -410,6 +410,34 @@
   font-weight: 520;
 }
 
+.bot-form input[type="file"][hidden] {
+  display: none;
+}
+
+.bot-advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.bot-advanced-toggle:hover {
+  color: var(--fg);
+}
+
+.bot-advanced-toggle[aria-expanded="true"] svg {
+  rotate: 90deg;
+}
+
+.bot-advanced-toggle + div:not([hidden]) {
+  padding-top: 6px;
+}
+
 .bot-form .bot-native-options .native-model-picker {
   width: min(100%, 260px);
   border: 1px solid var(--line);
