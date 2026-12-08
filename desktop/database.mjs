@@ -288,6 +288,13 @@ export class Database {
       if (!messageColumns.includes('segments')) {
         this.db.exec('ALTER TABLE messages ADD COLUMN segments TEXT')
       }
+      for (const column of ['terminalParts','terminalBefore'])
+        if (!messageColumns.includes(column)) this.db.exec('ALTER TABLE messages ADD COLUMN '+column+' TEXT')
+      // A terminal exchange recovered after an upgrade belongs before the next
+      // desktop message. Keep physical rowids stable for existing activity cursors.
+      this.db.exec(`CREATE VIEW IF NOT EXISTS message_timeline AS
+        SELECT m.*,m.rowid AS arrival,coalesce(a.rowid,m.rowid) AS position,a.id IS NULL AS atPosition
+        FROM messages m LEFT JOIN messages a ON a.id=m.terminalBefore AND a.chatId=m.chatId`)
       if (!this.all('PRAGMA table_info(subagent_entries)').some(c => c.name === 'meta')) {
         this.db.exec('ALTER TABLE subagent_entries ADD COLUMN meta TEXT')
       }
@@ -430,7 +437,9 @@ export class Database {
           actorId:'agent:' + sessions.get(c.id).provider }),
         members: byChat.get(c.id) || [],
       })),
-      messages: this.all('SELECT * FROM messages ORDER BY rowid').map((m) => ({
+      messages: this.all(`SELECT id,chatId,botId,author,name,text,createdAt,recipients,taskId,
+        publishSeq,replyToMessageId,nativeThreadId,segments FROM message_timeline
+        ORDER BY position,atPosition,arrival`).map(m => ({
         ...m,
         attachments: byMessage.get(m.id) || [],
         recipients: JSON.parse(m.recipients),

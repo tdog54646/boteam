@@ -355,3 +355,18 @@ test('a group with a non-Git member cannot leave a partial worktree or chat', as
   await assert.rejects(f.ws.handle('forkChatInWorktree',{chatId:group}),/Git/)
   assert.equal(f.ws.snapshot().chats.length,1)
 })
+
+test('a fork at a backfilled terminal reply carries its visible context and excludes later desktop turns', async t => {
+  const f = await fixture(t), bot = f.bots.claude
+  const parent = await f.ws.handle('createChat',{kind:'direct',members:[bot]})
+  const later = await f.send(parent,[bot],'later desktop input')
+  const db = f.ws.db
+  db.run(`INSERT INTO messages(id,chatId,author,name,botId,text,createdAt,recipients,terminalParts,terminalBefore)
+    VALUES('term-user',?,'user','我',NULL,'terminal input','2026-01-01','[]','[]',?),
+          ('term-bot',?,'bot','claude',?,'terminal answer','2026-01-01','[]','[]',?)`,parent,later,parent,bot,later)
+  const branch = await f.ws.handle('forkChat',{chatId:parent,throughMessageId:'term-bot'})
+  assert.deepEqual(f.messages(branch).map(m=>m.text),['terminal input','terminal answer'])
+  await f.send(branch,[bot],'continue')
+  assert.match(f.calls.at(-1).prompt,/terminal input[\s\S]*terminal answer/)
+  assert.doesNotMatch(f.calls.at(-1).prompt,/later desktop input/)
+})

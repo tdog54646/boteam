@@ -7,29 +7,32 @@ import { requireSettledBotDelegations } from './chat-management.mjs'
 
 function historicalCutoff(db, chatId, throughMessageId) {
   if (throughMessageId === undefined) return null
-  const reply = typeof throughMessageId === 'string' && db.get(`SELECT rowid FROM messages
+  const reply = typeof throughMessageId === 'string' && db.get(`SELECT position,atPosition,arrival FROM message_timeline
     WHERE id=? AND chatId=? AND author='bot'`, throughMessageId, chatId)
   if (!reply) throw new Error('找不到所选聊天中的这条回复。')
-  const later = db.get('SELECT 1 FROM messages WHERE chatId=? AND rowid>? LIMIT 1', chatId, reply.rowid)
-  return later ? reply.rowid : null
+  const cutoff = [reply.position,reply.atPosition,reply.arrival]
+  const later = db.get('SELECT 1 FROM message_timeline WHERE chatId=? AND (position,atPosition,arrival)>(?,?,?) LIMIT 1',chatId,...cutoff)
+  return later ? cutoff : null
 }
 
 function copyTimeline(db, sourceId, chatId, nativeForks, cutoff) {
-  const messages = db.all(`SELECT id,botId,taskId,replyToMessageId,nativeThreadId FROM messages
-    WHERE chatId=? AND (? IS NULL OR rowid<=?) ORDER BY rowid`, sourceId, cutoff, cutoff)
+  const messages = db.all(`SELECT id,botId,taskId,replyToMessageId,nativeThreadId FROM message_timeline
+    WHERE chatId=? ${cutoff ? 'AND (position,atPosition,arrival)<=(?,?,?)' : ''}
+    ORDER BY position,atPosition,arrival`,sourceId,...(cutoff || []))
   // Several group replies can share a request. Omit only tasks whose reply or
   // request is beyond the boundary, keeping legacy tasks without a reply row.
   const tasks = cutoff === null
     ? db.all('SELECT id,messageId FROM tasks WHERE chatId=? ORDER BY rowid', sourceId)
-    : db.all(`SELECT t.id,t.messageId FROM tasks t JOIN messages request ON request.id=t.messageId
-        WHERE t.chatId=? AND request.rowid<=? AND t.id NOT IN (
-          SELECT taskId FROM messages WHERE chatId=? AND rowid>? AND taskId IS NOT NULL)
-        ORDER BY t.rowid`, sourceId, cutoff, sourceId, cutoff)
+    : db.all(`SELECT t.id,t.messageId FROM tasks t JOIN message_timeline request ON request.id=t.messageId
+        WHERE t.chatId=? AND (request.position,request.atPosition,request.arrival)<=(?,?,?) AND t.id NOT IN (
+          SELECT taskId FROM message_timeline WHERE chatId=? AND (position,atPosition,arrival)>(?,?,?) AND taskId IS NOT NULL)
+        ORDER BY t.rowid`,sourceId,...cutoff,sourceId,...cutoff)
   const messageIds = new Map(messages.map(m => [m.id, randomUUID()]))
   const taskIds = new Map(tasks.map(t => [t.id, randomUUID()]))
   const copyMessage = db.db.prepare(`INSERT INTO messages
-    (id,chatId,botId,author,name,text,createdAt,recipients,taskId,publishSeq,nativeThreadId,segments)
-    SELECT ?,?,botId,author,name,text,createdAt,recipients,?,publishSeq,?,segments FROM messages WHERE id=?`)
+    (id,chatId,botId,author,name,text,createdAt,recipients,taskId,publishSeq,nativeThreadId,segments,terminalParts)
+    SELECT ?,?,botId,author,name,text,createdAt,recipients,?,publishSeq,?,segments,
+      CASE WHEN terminalParts IS NOT NULL THEN '[]' END FROM messages WHERE id=?`)
   const linkAttachments = db.db.prepare(`INSERT INTO fork_attachments(messageId,attachmentId)
     SELECT ?,attachmentId FROM message_attachments WHERE messageId=?`)
   for (const m of messages) {
@@ -143,7 +146,7 @@ export function directForkPrompt(db, attachmentsDirectory, chatId, throughId, pr
     SELECT m.id,m.name,substr(m.text,-?) AS text,length(m.text)>? AS clipped
     FROM messages m WHERE m.chatId=? AND m.rowid<=(SELECT rowid FROM messages WHERE id=? AND chatId=?)
     ${seen ? 'AND m.rowid>(SELECT rowid FROM messages WHERE id=?) AND m.botId IS NOT ?' : ''}
-    AND (m.id IN (SELECT messageId FROM completed) OR m.taskId IN (SELECT id FROM completed))
+    AND (m.terminalParts IS NOT NULL OR m.id IN (SELECT messageId FROM completed) OR m.taskId IN (SELECT id FROM completed))
     ORDER BY m.rowid DESC`)
   const files = db.db.prepare(`SELECT a.id,a.name FROM message_attachments ma JOIN attachments a ON a.id=ma.attachmentId
     WHERE ma.messageId=? ORDER BY a.rowid`)

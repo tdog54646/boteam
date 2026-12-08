@@ -28,7 +28,7 @@ export function chatText(db, chat, format) {
   }
   const parts = ['# ' + chat.name.replaceAll(/\s+/g, ' ')]
   const messages = db.all(
-    'SELECT id,author,name,text,recipients,replyToMessageId FROM messages WHERE chatId=? ORDER BY rowid', chat.id)
+    'SELECT id,author,name,text,recipients,replyToMessageId FROM message_timeline WHERE chatId=? ORDER BY position,atPosition,arrival', chat.id)
   const byId = new Map(messages.map(m => [m.id, m]))
   const recipientNames = new Map(chat.kind === 'group' ? db.all(
     `SELECT DISTINCT b.id,b.name FROM messages m JOIN json_each(m.recipients) r JOIN bots b ON b.id=r.value
