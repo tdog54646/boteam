@@ -3,9 +3,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { agentsById } from './agent-catalog.mjs'
 import { readAgentSettings } from './agent-settings.mjs'
-import { botTemplate,maxBotTemplateBytes } from './bot-sharing.mjs'
+import { botTemplate } from './bot-sharing.mjs'
 import { scanBotText } from './bot-share-text.mjs'
-import { addresses, invitation, newTlsIdentity, peerRequest, readJsonBody, token, validId, validLabel, validToken } from './bot-peer-transport.mjs'
+import { addresses, invitation, newTlsIdentity, peerRequest, peerBodyLimit, readJsonBody, token, validId, validLabel, validToken } from './bot-peer-transport.mjs'
 
 const hash = text => createHash('sha256').update(text).digest('hex')
 const forbidden = () => Object.assign(new Error('配对授权已失效，请重新配对。'),{status:403})
@@ -127,7 +127,20 @@ export class BotPeers {
   }
   roster(hostId) {return this.outgoing(hostId,'/v1/roster',{})}
   create({id,...payload}) {return this.outgoing(id,'/v1/bots',payload)}
-  ask({hostId,...payload}) {return this.outgoing(hostId,'/v1/questions',payload)}
+  async ask({hostId,...payload}) {
+    if (!payload.images?.length) return this.outgoing(hostId,'/v1/questions',payload)
+    let roster
+    try {
+      roster = await this.roster(hostId)
+    } catch (error) {
+      error.beforeQuestion = true
+      throw error
+    }
+    if (!roster.groupCrops) {
+      throw Object.assign(new Error('请更新配对电脑上的 BoTeam 以接收框选裁图。'),{status:400})
+    }
+    return this.outgoing(hostId,'/v2/questions',payload)
+  }
   answer({hostId,requestId}) {return this.outgoing(hostId,'/v1/answers',{requestId})}
 
   async serve(req,res) {
@@ -149,7 +162,7 @@ export class BotPeers {
       const credential=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]
       const client=credential && this.db.get('SELECT id FROM bot_peer_clients WHERE tokenHash=?',hash(credential))
       if (!client) throw forbidden()
-      const body=await readJsonBody(req,path==='/v1/bots' ? maxBotTemplateBytes : undefined)
+      const body=await readJsonBody(req,peerBodyLimit(path))
       if (!this.db.get('SELECT id FROM bot_peer_clients WHERE id=?',client.id)) throw forbidden()
       const work = this.handleIncoming(path,client.id,body)
       const op=Symbol()
@@ -166,7 +179,7 @@ export class BotPeers {
       .map(({provider})=>({provider,name:agentsById[provider].label}))
     const bots=this.db.all(`SELECT b.id,b.name,a.provider,json_extract(p.config,'$.paused') AS paused FROM bots b JOIN accounts a ON b.accountId=a.id
       LEFT JOIN bot_profiles p ON b.id=p.botId WHERE b.archived=0 ORDER BY b.name,b.id`)
-    return {agents,bots:bots.map(bot=>({...bot,paused:Boolean(bot.paused),canAnswer:['codex','claude'].includes(bot.provider)}))}
+    return {agents,groupCrops:true,bots:bots.map(bot=>({...bot,paused:Boolean(bot.paused),canAnswer:['codex','claude'].includes(bot.provider)}))}
   }
   async handleIncoming(path,clientId,body) {
     if (path === '/v1/roster') return this.localRoster()
@@ -174,13 +187,14 @@ export class BotPeers {
     if (path === '/v1/bots') return this.createReceived(clientId,body)
     const {receivePeerQuestion,readPeerAnswer}=await import('./bot-peer-inbox.mjs')
     if (path === '/v1/answers') return readPeerAnswer(this.ws,{hostId:clientId,requestId:body.requestId})
-    if (path === '/v1/questions') {
-      if (!validId(body.botId) || (body.roomId != null && !validId(body.roomId)) ||
+    if (path === '/v1/questions' || path === '/v2/questions') {
+      if ((path === '/v2/questions' && !Array.isArray(body.images)) || !validId(body.botId) || (body.roomId != null && !validId(body.roomId)) ||
           !validLabel(body.groupName) || typeof body.text !== 'string' || !body.text.trim() ||
           body.text.length > 100000 || (body.context != null && (typeof body.context !== 'string' || body.context.length > 100000)))
         throw new Error('群聊提问格式无效。')
       return receivePeerQuestion(this.ws,{hostId:clientId,requestId:body.requestId,botId:body.botId,
-        roomId:body.roomId,groupName:body.groupName,text:body.text,context:body.context || ''})
+        roomId:body.roomId,groupName:body.groupName,text:body.text,context:body.context || '',
+        ...(path === '/v2/questions' && {images:body.images})})
     }
     throw forbidden()
   }

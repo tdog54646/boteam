@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { peerMemberKey } from '../shared/bot-peer-member.mjs'
-import { validId } from './bot-peer-transport.mjs'
+import { join } from 'node:path'
+import { inlineImages } from './adapters/usage.mjs'
+import { maxPeerCropBytes, validId } from './bot-peer-transport.mjs'
 import { redact } from './native.mjs'
 
 function publicText(text) {
@@ -32,6 +34,8 @@ export class BotPeerGroups {
       CREATE INDEX IF NOT EXISTS peer_group_due ON bot_peer_group_asks(state,nextAt);
       CREATE TABLE IF NOT EXISTS bot_peer_inbox(hostId TEXT NOT NULL,requestId TEXT NOT NULL,fingerprint TEXT NOT NULL,
         groupName TEXT NOT NULL,context TEXT NOT NULL,taskId TEXT UNIQUE, PRIMARY KEY(hostId,requestId));`)
+    if (!this.db.all('PRAGMA table_info(bot_peer_group_asks)').some(column=>column.name==='cropIds'))
+      this.db.run("ALTER TABLE bot_peer_group_asks ADD COLUMN cropIds TEXT NOT NULL DEFAULT '[]'")
     // A crash after handing the request to HTTPS cannot tell us whether the peer accepted it.
     // The mailbox may still answer. A replay of the owner’s post must never send a second ask.
     this.db.run("UPDATE bot_peer_group_asks SET state='unknown' WHERE state='sending'")
@@ -83,12 +87,16 @@ export class BotPeerGroups {
     if (explicit.some(id=>!members.some(m=>m.id===id))) throw new Error('该远端 Bot 不是本群成员。')
     return explicit.length ? members.filter(m=>explicit.includes(m.id)) : !recipients.length && mode?.kind==='all' ? members : []
   }
-  record(chatId,messageId,targets,text,attachmentCount) {
+  record(chatId,messageId,targets,text,attachmentCount,cropIds=[]) {
     if (!this.db.get('SELECT 1 FROM bot_peer_group_members WHERE chatId=? LIMIT 1',chatId)) return
     this.db.run('INSERT INTO bot_peer_group_posts VALUES(?)',messageId)
     const groupName=this.db.get('SELECT name FROM chats WHERE id=?',chatId).name
     const question=[publicText(text),attachmentCount ? `（本条消息的 ${attachmentCount} 个附件未传至远端。）` : ''].filter(Boolean).join('\n')
     if (targets.length && question.length>100000) throw new Error('发送到另一台电脑的群消息最多 100000 个字符。')
+    if (targets.length && cropIds.length) {
+      const { bytes } = this.db.get('SELECT sum(size) AS bytes FROM attachments WHERE id IN (SELECT value FROM json_each(?))',JSON.stringify(cropIds))
+      if (bytes > maxPeerCropBytes) throw new Error('发送到配对电脑的裁图合计最多 32 MiB，请分开发送。')
+    }
     for (const m of targets) {
       const previous=this.db.get(`SELECT max(p.publishSeq) AS seq FROM bot_peer_group_asks a JOIN messages p ON p.id=a.messageId
         WHERE p.chatId=? AND a.hostId=? AND a.botId=? AND a.state IN ('sent','done')`,chatId,m.hostId,m.botId)?.seq || 0
@@ -103,8 +111,8 @@ export class BotPeerGroups {
         context=line+context
       }
       this.db.run(`INSERT INTO bot_peer_group_asks
-        (requestId,messageId,hostId,botId,name,computer,groupName,question,context,state) VALUES(?,?,?,?,?,?,?,?,?,'sending')`,
-        randomUUID(),messageId,m.hostId,m.botId,m.name,m.computer,groupName,question,context)
+        (requestId,messageId,hostId,botId,name,computer,groupName,question,context,cropIds,state) VALUES(?,?,?,?,?,?,?,?,?,?,'sending')`,
+        randomUUID(),messageId,m.hostId,m.botId,m.name,m.computer,groupName,question,context,JSON.stringify(cropIds))
     }
   }
   snapshot(state) {
@@ -136,13 +144,33 @@ export class BotPeerGroups {
       AND requestId NOT IN (SELECT value FROM json_each(?))`,JSON.stringify([...this.active.keys()])).at
     if (next!=null) this.timer=setTimeout(()=>this.wake(),Math.max(10,next-Date.now())).unref()
   }
+  async questionImages(messageId,ids) {
+    // Only snapshots explicitly selected for this message may leave the source computer.
+    const rows=this.db.all(`SELECT a.id,a.name FROM json_each(?) i
+      JOIN message_attachments m ON m.attachmentId=i.value AND m.messageId=?
+      JOIN attachments a ON a.id=m.attachmentId WHERE a.scope LIKE 'crop:%' ORDER BY i.key`,JSON.stringify(ids),messageId)
+    try {
+      if (rows.length !== ids.length) throw new Error()
+      const files=rows.map(row=>({
+        path:join(this.ws.attachments.dir,row.id,row.name),
+        mimeType:row.name.endsWith('.png') ? 'image/png' : 'image/jpeg',
+      }))
+      const images=await inlineImages(files,{provider:'claude'})
+      if (images.length !== ids.length) throw new Error()
+      return images.map(({mimeType,data})=>'data:'+mimeType+';base64,'+data)
+    } catch {
+      throw Object.assign(new Error('本条消息的框选裁图已不可读取，请重新框选。'),{status:400})
+    }
+  }
   async deliver(row) {
     const {requestId,hostId,botId,groupName,question:text,context}=row
     try {
       if (row.state==='sending') {
         const roomId=this.db.get('SELECT chatId FROM messages WHERE id=?',row.messageId)?.chatId
         if (!roomId) return
-        await this.ws.peers.ask({hostId,botId,requestId,roomId,groupName,text,context})
+        const cropIds=JSON.parse(row.cropIds)
+        const images=cropIds.length ? await this.questionImages(row.messageId,cropIds) : undefined
+        await this.ws.peers.ask({hostId,botId,requestId,roomId,groupName,text,context,...(images && {images})})
         if (this.ws.closed) return
         this.db.run("UPDATE bot_peer_group_asks SET state='sent',error='',attempts=0,nextAt=0 WHERE requestId=?",requestId)
         this.ws.notify()
@@ -172,7 +200,10 @@ export class BotPeerGroups {
       const missing=error.status===404 && row.state==='unknown'
       const refusedConnection=row.state==='sending' && ['ECONNREFUSED','ENETUNREACH','EHOSTUNREACH'].some(code=>error.message?.includes(code))
       const terminal=!missing && error.status>=400 && error.status<500 || refusedConnection
-      const state=terminal ? 'failed' : row.state==='sent' ? 'sent' : 'unknown'
+      // V2 peers fingerprint the image bytes, so a definitive missing receipt can safely
+      // be retried with the same requestId, including a restart before the initial POST.
+      const retrySend=error.beforeQuestion || (missing && row.cropIds!=='[]')
+      const state=terminal ? 'failed' : retrySend ? 'sending' : row.state==='sent' ? 'sent' : 'unknown'
       const delay=Math.min(60000,2000 * 2**Math.min(row.attempts,5))
       this.db.run('UPDATE bot_peer_group_asks SET state=?,error=?,attempts=attempts+1,nextAt=? WHERE requestId=?',
         state,redact(error.message || '无法连接已配对的电脑。').slice(0,300),Date.now()+delay,requestId)

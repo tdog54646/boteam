@@ -17,6 +17,12 @@ export const validToken = value => typeof value === 'string' && /^[\w-]{43}$/.te
 export {validId}
 export const validLabel = value => typeof value === 'string' && value.trim() && value.length <= 120 && !/[\u0000-\u001f]/u.test(value)
 const maxBody = 4 * 1024 * 1024
+export const maxPeerCropBytes = 32 * 1024 * 1024
+export function peerBodyLimit(path) {
+  if (path === '/v1/bots') return maxBotTemplateBytes
+  if (path === '/v2/questions') return maxBody + Math.ceil(maxPeerCropBytes * 4 / 3)
+  return maxBody
+}
 export const addresses = () => [...new Set(Object.values(networkInterfaces()).flat().filter(row =>
   row?.family === 'IPv4' && !row.internal).map(row => row.address).concat('127.0.0.1'))]
 
@@ -60,7 +66,7 @@ export async function readJsonBody(stream,limit=maxBody) {
 
 export async function peerRequest(host, path, body, credential) {
   const payload = JSON.stringify(body)
-  if (Buffer.byteLength(payload) > (path==='/v1/bots' ? maxBotTemplateBytes : maxBody)) throw new Error('请求内容超过限制。')
+  if (Buffer.byteLength(payload) > peerBodyLimit(path)) throw new Error('请求内容超过限制。')
   const pinned=new X509Certificate(host.cert)
   return new Promise((resolve,reject) => {
     const req = request({hostname:host.address,port:host.port,servername:serverName,ca:host.cert,

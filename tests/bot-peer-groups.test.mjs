@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {mkdtemp,rm} from 'node:fs/promises'
+import {mkdtemp,rm,readFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
@@ -48,19 +48,59 @@ test('paired member only answers its group audience, receives quoted history and
   assert.deepEqual(mentionAudience(room,source.snapshot()).groupMembers.map(b=>b.id),[localId,key])
   await source.handle('send',{chatId,recipients:[],text:'Visible earlier note /Users/example/hidden/attachment.txt'})
   assert.equal(calls,0)
+  // A transient roster error proves we have not posted the question yet.
+  source.peers.roster=async()=>{throw new Error('connection reset before admission')}
+  const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOYkNABAAL8AXmZYPM0AAAAAElFTkSuQmCC'
+  const crop=await source.handle('stageAnnotationImage',{scope:chatId,dataUrl:png})
+  const [ordinaryFile]=await source.attachments.add(chatId,[{name:'private-notes.txt',text:'Local attachment only'}])
+  const annotation={id:'selection',source:'report.pdf',text:'',locator:'第 2 页',comment:'Focus here',imageId:crop.id,region:{x:0.2,y:0.3,width:0.1,height:0.1}}
+  const messageId=await source.handle('send',{chatId,recipients:[key],mentionedBotIds:[key],text:'@Remote answer in the group',
+    attachmentIds:[ordinaryFile.id],annotations:[annotation]})
+  await until(()=>source.db.get("SELECT 1 FROM bot_peer_group_asks WHERE state='sending' AND attempts=1"))
+  assert.equal(calls,0)
+  await source.close()
+  source=make('source')
   const original=source.peers.ask.bind(source.peers)
-  source.peers.ask=async p=>{await original(p);throw new Error('reply to admission lost')}
-  const messageId=await source.handle('send',{chatId,recipients:[key],mentionedBotIds:[key],text:'@Remote answer in the group'})
+  source.peers.ask=async p=>{
+    await Promise.all([original(p),original(p)])
+    throw new Error('reply to admission lost')
+  }
+  source.db.run('UPDATE bot_peer_group_asks SET nextAt=0')
+  source.peerGroups.wake()
+  // On restart the sender first checks the mailbox; a reliable V2 missing receipt
+  // can be resubmitted with byte-identical crops and the original request id.
+  await until(()=>source.db.get("SELECT 1 FROM bot_peer_group_asks WHERE state='sending' AND attempts=2"))
+  source.db.run('UPDATE bot_peer_group_asks SET nextAt=0')
+  source.peerGroups.wake()
   await until(()=>calls===1 && source.db.get("SELECT 1 FROM bot_peer_group_asks WHERE state='unknown'"))
+  assert.equal(source.snapshot().tasks.filter(task=>task.messageId===messageId).length,0)
+  assert.deepEqual(received.images,[{type:'image',mimeType:'image/png',data:png.split(',')[1]}])
+  assert.match(received.transcript,/Focus here/)
+  assert.match(received.transcript,/1 个附件未传至远端/)
+  assert.doesNotMatch(received.transcript,/private-notes|Local attachment only|attachments\//)
+  const accepted=remote.snapshot().messages.find(message=>message.text.includes('Focus here'))
+  assert.equal(accepted.attachments.length,1)
+  const saved=accepted.attachments[0]
+  assert.equal((await readFile(join(remote.attachments.dir,saved.id,saved.name))).toString('base64'),png.split(',')[1])
   assert.match(received.transcript,/Visible earlier note/)
   assert.doesNotMatch(received.transcript,/Users\/example/)
   assert.doesNotMatch(received.transcript,/SOUL\.md|MEMORY\.md/)
   assert.equal(remote.snapshot().chats.filter(c=>c.sideBotId===botId).length,1)
   assert.equal(remote.snapshot().tasks.filter(t=>t.botId===botId).length,1)
   const request=source.db.get('SELECT * FROM bot_peer_group_asks WHERE messageId=?',messageId)
+  const replay={hostId,botId,requestId:request.requestId,groupName:request.groupName,roomId:chatId,
+    text:request.question,context:request.context,images:[png]}
+  assert.deepEqual(await original(replay),{state:'accepted'})
+  await assert.rejects(original({...replay,images:[png,png]}),/标识/)
+  const roster=source.peers.roster.bind(source.peers)
+  source.peers.roster=async()=>({bots:[]})
+  await assert.rejects(original(replay),/更新配对电脑/)
+  source.peers.roster=roster
   await assert.rejects(original({...request,text:'changed',context:request.context}),/标识/)
   await source.close()
   source=make('source')
+  source.db.run('UPDATE bot_peer_group_asks SET nextAt=0')
+  source.peerGroups.wake()
   allowed.resolve()
   await until(()=>source.db.get("SELECT 1 FROM bot_peer_group_asks WHERE state='done'"))
   const snapshot=source.snapshot()
@@ -78,6 +118,8 @@ test('paired member only answers its group audience, receives quoted history and
   const second=await source.handle('send',{chatId,recipients:[],text:'Can you clarify the last answer?'})
   await until(()=>source.snapshot().messages.find(m=>m.id===second)?.peerAsks?.[0].state==='done')
   assert.equal(calls,2)
+  assert.equal(source.snapshot().tasks.filter(task=>task.messageId===messageId).length,0)
+  assert.deepEqual(received.images,[])
   assert.match(received.transcript,/The remote answer/)
   assert.doesNotMatch(received.transcript,/private owner feedback/)
   assert.equal(remote.snapshot().chats.filter(c=>c.sideBotId===botId).length,1)

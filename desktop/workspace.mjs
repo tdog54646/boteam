@@ -1267,7 +1267,7 @@ export class Workspace {
     }
     const imageIds = [...new Set((annotations || []).map(item => item.imageId).filter(Boolean))]
     if (ordinaryGroup && !channel && !delivery && !origin && !itemComment)
-      this.peerGroups.record(chatId,messageId,peerTargets,message,attachmentIds.length)
+      this.peerGroups.record(chatId,messageId,peerTargets,message,attachmentIds.length,imageIds)
     const attached = attachmentIds.length || imageIds.length ? this.attachments.claim({
       chatId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
       homeBotId: chat.kind === 'direct' ? owner : null, messageId, ids: attachmentIds, imageIds,
