@@ -632,7 +632,14 @@ async function verifySlash(page, expect, screenshots, commandFixture) {
 
   await page.getByTitle('工程助手',{exact:true}).click()
   await field.fill('/')
+  await expect(list).toBeVisible()
+  await page.reload()
+  await expect(field).toHaveValue('/')
   await expect(list.getByRole('option',{name:/MCP/})).toBeVisible()
+  const restoredMenu = await menu.boundingBox()
+  const composer = await page.locator('.composer').boundingBox()
+  assert.ok(restoredMenu.y >= 0 && restoredMenu.y + restoredMenu.height <= composer.y,
+    'The restored slash menu must fit above the composer')
   await expect(chooseMember).toHaveCount(0)
   await capture('slash-codex.png')
   await field.press('ArrowDown')

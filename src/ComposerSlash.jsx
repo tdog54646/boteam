@@ -130,13 +130,12 @@ export function ComposerSlashMenu({
   isGroup,
   onTarget,
   onChoose,
-  root,
 }) {
   const tr = useLanguage();
   const box = useRef(null);
   const [placement, setPlacement] = useState({});
   useLayoutEffect(() => {
-    const wrap = root.current;
+    const wrap = box.current.closest(".composer-wrap");
     const composer = wrap.querySelector(".composer");
     const area = wrap.closest(".home, .conversation");
     function measure() {
@@ -167,7 +166,7 @@ export function ComposerSlashMenu({
       area?.removeEventListener("scroll", measure);
       window.removeEventListener("resize", measure);
     };
-  }, [root]);
+  }, []);
   useLayoutEffect(() => {
     box.current
       ?.querySelector('[aria-selected="true"]')

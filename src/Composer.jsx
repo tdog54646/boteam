@@ -818,7 +818,6 @@ export function Composer({
             accounts={accounts}
             target={slashTarget}
             isGroup={isGroup}
-            root={root}
             onTarget={selectSlashMember}
             onChoose={chooseSlash}
           />
