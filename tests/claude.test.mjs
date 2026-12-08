@@ -776,7 +776,7 @@ test('native plan, scoped context and verified subscription usage use controls o
   await assert.rejects(run({ ...task, permission: 'invalid' }), /权限/)
 })
 
-test('a group reply and an old quote reach the Claude CLI as one user message per request', async t => {
+test('a group reply and its follow-up reach the Claude CLI as one user message per request', async t => {
   const f = await fixture(t)
   const claude = { ...f, ...await detect(f) }
   const options = { root: path.join(f.source, 'workspace'), adapters: {
@@ -794,8 +794,8 @@ test('a group reply and an old quote reach the Claude CLI as one user message pe
   const writer = await ws.handle('createBot', { accountId: 'codex', name: '作者' })
   const reviewer = await ws.handle('createBot', { accountId: 'claude', name: '评审员' })
   const chatId = await ws.handle('createChat', { kind: 'group', name: '验收群', members: [writer, reviewer] })
-  async function send(recipient, text, replyToMessageId) {
-    const id = await ws.handle('send', { chatId, recipients: [recipient], text, replyToMessageId })
+  async function send(recipient, text) {
+    const id = await ws.handle('send', { chatId, recipients: [recipient], text })
     await Promise.all(ws.lanes.values())
     const task = ws.db.get('SELECT id,status,error FROM tasks WHERE messageId=?', id)
     assert.equal(task.status, 'done', task.error)
@@ -805,11 +805,11 @@ test('a group reply and an old quote reach the Claude CLI as one user message pe
   await send(reviewer, '评审这条规则')
   await ws.close()
   ws = new Workspace(options)
-  await send(reviewer, '将引用的阈值降低一半', original.id)
+  await send(reviewer, '将阈值降低一半')
   const frames = (await readFile(path.join(f.source, 'submitted'), 'utf8')).trim().split('\n').map(JSON.parse)
   assert.equal(frames.length, 2)
   assert.ok(frames[0].text.includes(original.text) && frames[0].text.includes('作者'))
-  assert.ok(frames[1].text.includes(original.text) && frames[1].text.endsWith('将引用的阈值降低一半'))
+  assert.ok(frames[1].text.endsWith('将阈值降低一半'))
   assert.equal(frames[1].args[frames[1].args.indexOf('--resume') + 1], frames[0].args[frames[0].args.indexOf('--session-id') + 1])
 })
 

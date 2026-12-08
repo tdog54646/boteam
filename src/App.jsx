@@ -15,6 +15,7 @@ import { ChatToolbar } from "./ChatToolbar";
 import { ChatActionMenu } from "./ChatActionMenu";
 import { ChatActionDialog, useChatActions } from "./ChatActions";
 import "./chat-management.css";
+import { SelectionActions } from "./SelectionActions";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { BotWorkbench } from "./BotWorkbench";
 import { BotGroupItemsPanel } from "./BotGroupItemsPanel";
@@ -40,7 +41,7 @@ import { IntegrationSettings } from "./IntegrationSettings";
 import { useAccountTokenUsage } from "./accountTokenUsage";
 import { useLanguage, usePreferences } from "./preferences";
 import { shortcutFromEvent } from "./shortcuts";
-import { hasComposerDraft, pruneComposerDrafts } from "./composerDrafts";
+import { composerScope, hasComposerDraft, pruneComposerDrafts } from "./composerDrafts";
 import {
   PANEL_MAX_WIDTH,
   PANEL_MIN_WIDTH,
@@ -476,6 +477,10 @@ export default function App() {
   const initialProjectId = chat ? chat.projectId : draft?.projectId;
   const project = state.projects.find(p => p.id === initialProjectId);
   const panelCwd = chat ? chat.initialProjectCwd ?? null : draft?.folder || project?.folders[0] || null;
+  const annotationScope = composerScope(chat, draft);
+  const activePanelMember = panelMembers.some(member => !member.paused);
+  const canAnnotate = workPage && annotationScope && !dialog && !chat?.archived && chat?.openMode !== "terminal" &&
+    ((chat || draft).kind === "group" ? panelMembers.length > 0 : activePanelMember);
   const panelScope = JSON.stringify([panelKey, panelCwd]);
   const invokeDraft = useCallback((method, payload) => invokeWithDraft(draft, method, payload), [draft]);
   // Keep the terminal transport stable when a draft's UUID becomes the saved chat ID.
@@ -601,7 +606,8 @@ export default function App() {
     };
   };
   return (
-    <div ref={shellRef} className={shellClasses} style={shellStyle}>
+    <div ref={shellRef} className={shellClasses} style={shellStyle}
+      data-can-select-region={canAnnotate || undefined}>
       <WorkspaceNavigation section={section} select={select} settingsPage={section === "settings" && !profilePage ? settingsPage : lastSettingsPage.current}
         disabled={!ready} accounts={state.accounts} quotas={state.quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}/>
       {hasSecondary && (
@@ -789,6 +795,8 @@ export default function App() {
           />
         )}
       </main>
+      {canAnnotate &&
+        <SelectionActions key={annotationScope} scope={annotationScope} onError={setError} />}
       {workPage && panelVisible && !panel?.expanded && (
         <PaneResizer
           side="right"

@@ -14,7 +14,6 @@ import {
   KeyRound,
   Paperclip,
   Plug,
-  Quote,
   Search,
   ShieldCheck,
   Square,
@@ -825,8 +824,7 @@ function AssistantTurnBody({
   account,
   showAuthor,
   guest,
-  canQuote,
-  onQuote,
+  annotationSource,
   onFork,
   invoke,
   onLogin,
@@ -1058,7 +1056,8 @@ function AssistantTurnBody({
             {timelineBlocks.map((block) => {
               if (block.type === "commentary") {
                 return (
-                  <div className="turn-commentary" key={block.key}>
+                  <div className="turn-commentary" key={block.key} {...annotationSource}
+                    data-annotation-source-id={annotationSource ? message.id + ":" + block.key : undefined}>
                     <MarkdownContent
                       text={block.text}
                       onOpenChatLink={handleOpenChatLink}
@@ -1102,7 +1101,7 @@ function AssistantTurnBody({
       {dispatch && task?.status === "running" && !hasIntermediateSteps && !response && (
         <div className="delegation-working"><span aria-hidden="true" />{liveTurnHeadline(task, resolvedAgents, allToolEvents, tr)}</div>
       )}
-      {response && <div className="turn-final-answer">{response}</div>}
+      {response && <div className="turn-final-answer" {...annotationSource}>{response}</div>}
 
       {/* Generated / modified end-resource file cards */}
       {outputFiles.length > 0 && (
@@ -1193,7 +1192,7 @@ function AssistantTurnBody({
       <Notice>{taskActionError}</Notice>
 
       {/* Codex-style subtle message action bar */}
-      {(message?.text || canQuote || !isRunning) && (
+      {(message?.text || !isRunning) && (
         <div className="codex-msg-actions">
           {message?.text && (
             <button
@@ -1207,17 +1206,7 @@ function AssistantTurnBody({
             </button>
           )}
           {!isRunning && message?.author !== "system" && <TurnActions task={task} onFork={onFork} />}
-          {canQuote && (
-            <button
-              type="button"
-              className="quote-action"
-              aria-description={tr(`${message.name}的消息`, `Message from ${message.name}`)}
-              onClick={onQuote}
-            >
-              <Quote size={13} aria-hidden="true" />
-              {tr("引用", "Quote")}
-            </button>
-          )}
+
         </div>
       )}
 
@@ -1285,7 +1274,6 @@ export function Conversation({
   const showAuthor = group || speakers.length > 1;
   const isGuest = id => !members.some(bot => bot.id === id);
   const pausedBot = !group && members.find(member => member.paused);
-  const quoteControl = useRef(null);
   const publicMessages = useMemo(
     () => new Map(group ? log.filter((m) => m.publishSeq > 0).map((m) => [m.id, m]) : []),
     [log, group],
@@ -1340,7 +1328,6 @@ export function Conversation({
           account={account}
           showAuthor={showAuthor}
           guest={isGuest(task.botId)}
-          canQuote={false}
           invoke={invoke}
           onLogin={(id) => open({ type: "login", id })}
           onConfigureChannel={configureChannel}
@@ -1417,7 +1404,11 @@ export function Conversation({
                   && !(Array.isArray(m.segments) && m.segments.some(segment => segment?.phase === "final_answer"));
                 const sender = user && m.name && m.name !== "我" ? m.name : null;
                 const quoted = publicMessages.get(m.replyToMessageId);
-                const canQuote = !chat.archived && publicMessages.has(m.id);
+                const annotationSource = !chat.archived && !pausedBot && m.author !== "system" ? {
+                  "data-annotation-source": sender || (user ? tr("你的消息", "Your message") : m.name || bot?.name || "Bot"),
+                  "data-annotation-source-id": m.id,
+                  "data-annotation-bot-id": m.author === "bot" ? m.botId : undefined,
+                } : undefined;
 
                 return (
                   <article
@@ -1431,9 +1422,7 @@ export function Conversation({
                         <BotDelegationAssignment work={assignment} onOpenTask={openTask}>
                           {linkChatText(m.text)}
                         </BotDelegationAssignment>
-                        {canQuote && <button type="button" className="quote-action" onClick={() => quoteControl.current?.select(m.id)}>
-                          <Quote size={13} aria-hidden="true" />{tr("引用", "Quote")}
-                        </button>}
+
                       </div>
                     ) : user ? (
                       <>
@@ -1483,7 +1472,7 @@ export function Conversation({
                               ))}
                             </div>
                           )}
-                          {linkChatText(m.text)}
+                          <div {...annotationSource}>{linkChatText(m.text)}</div>
                         </div>
                         {m.peerAsks?.map(ask => <div key={ask.id} className="peer-group-status" role="status">
                           <strong>{ask.name}</strong> · {ask.state==='done' ? tr(ask.computer+' 已回复','Replied on '+ask.computer) :
@@ -1493,17 +1482,7 @@ export function Conversation({
                             tr('正在向 '+ask.computer+' 提问…','Asking on '+ask.computer+'…')}
                           {ask.error && <small>{ask.error}</small>}
                         </div>)}
-                        {canQuote && (
-                          <button
-                            type="button"
-                            className="quote-action"
-                            aria-description={tr(`${m.name}的消息`, `Message from ${m.name}`)}
-                            onClick={() => quoteControl.current?.select(m.id)}
-                          >
-                            <Quote size={13} aria-hidden="true" />
-                            {tr("引用", "Quote")}
-                          </button>
-                        )}
+
                       </>
                     ) : (
                       <div id={task ? `turn-task-${task.id}` : undefined}
@@ -1525,8 +1504,7 @@ export function Conversation({
                           account={account}
                           showAuthor={showAuthor}
                           guest={isGuest(m.botId)}
-                          canQuote={canQuote && !legacyLocationFailure}
-                          onQuote={() => quoteControl.current?.select(m.id)}
+                          annotationSource={annotationSource}
                           onFork={newWorktree => onForkTurn(m.id, newWorktree)}
                           invoke={invoke}
                           onLogin={(id) => open({ type: "login", id })}
@@ -1615,8 +1593,6 @@ export function Conversation({
           state={state}
           invoke={invoke}
           firstProject={firstProject}
-          quoteControl={quoteControl}
-          publicMessages={publicMessages}
           followupAnchor={followupAnchor}
           sourceControl={sourceControl}
           onDraftFiles={onDraftFiles}

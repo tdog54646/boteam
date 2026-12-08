@@ -35,7 +35,7 @@ async function groupFixture(t, respond) {
   }
 }
 
-test('members resume their native threads, receive peer replies and can quote across compaction and restart', async t => {
+test('members resume their native threads and receive peer replies across compaction and restart', async t => {
   const f = await groupFixture(t, ({ bot, slashCommand, emit }) => {
     emit({ type: 'tool', value: 'internal-tool-marker' })
     emit({ type: 'text', value: slashCommand === 'compact' ? 'internal-compact-receipt' : bot.name + ' 发布的回滚阈值 2% / 5 分钟' })
@@ -60,14 +60,14 @@ test('members resume their native threads, receive peer replies and can quote ac
   await f.done()
   assert.equal(f.calls.at(-1).prompt, '')
   await f.restart()
-  const quoted = await f.send([b], '把阈值改成 1%，时间不变', { replyToMessageId: source.id })
+  await assert.rejects(f.send([b], '把阈值改成 1%', { replyToMessageId: source.id }), /引用/)
+  const followup = await f.send([b], '把阈值改成 1%，时间不变')
   await f.done()
   const last = f.calls.at(-1)
   assert.equal(last.threadId, f.group + '-' + b)
-  assert.ok(last.prompt.includes(source.text))
-  assert.equal(last.prompt.split(source.text).length, 2)
+  assert.ok(last.prompt.endsWith('把阈值改成 1%，时间不变'))
   assert.doesNotMatch(last.prompt, /internal-compact-receipt|internal-tool-marker/)
-  assert.equal(f.ws.snapshot().messages.find(m => m.id === quoted).replyToMessageId, source.id)
+  assert.equal(f.ws.snapshot().messages.find(m => m.id === followup).replyToMessageId, null)
   const review = await f.send([a], '', { slash: { name: 'review', arguments: '', botId: a } })
   await f.done()
   assert.equal(f.calls.at(-1).prompt, '')
@@ -151,7 +151,7 @@ test('a queued turn keeps the send-time cutoff and the next turn catches a late 
   assert.match(f.calls.at(-1).prompt, /late publication/)
 })
 
-test('one member failing a large quote leaves its cursor untouched while peers publish', async t => {
+test('an internal quoted delivery that exceeds one member’s limit leaves its cursor untouched while peers publish', async t => {
   const f = await groupFixture(t)
   const [a,b,c] = f.bots
   await f.send([b], 'establish thread')
@@ -163,7 +163,7 @@ test('one member failing a large quote leaves its cursor untouched while peers p
   f.ws.db.run("UPDATE accounts SET info=json_set(info,'$.model','model-b') WHERE id='claude'")
   // A native usage notification from a previous turn reports a known, small window.
   f.ws.composer.recordContext(f.group, b, { used: 80, limit: 1024, model: 'model-b' })
-  const id = await f.send([b,c], '引用一次', { replyToMessageId: source })
+  const id = f.ws.send({ chatId: f.group, recipients: [b,c], text: '引用一次', replyToMessageId: source })
   await f.done()
   const tasks = f.ws.db.all('SELECT botId,status,error FROM tasks WHERE messageId=?', id)
   assert.match(tasks.find(task => task.botId === b).error, /窗口|缩短/)

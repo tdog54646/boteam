@@ -50,26 +50,6 @@
   outline-offset: 4px;
   border-radius: 6px;
 }
-.quote-action {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  margin-top: 3px;
-  padding-inline: 5px;
-  color: var(--muted);
-  border-radius: 5px;
-  font-size: 12px;
-}
-.user-message > .quote-action {
-  margin-inline-start: auto;
-}
-@media (hover: hover) {
-  .message:not(:hover, :focus-within) .quote-action {
-    opacity: 0;
-  }
-}
-.quote-action:hover,
 .sent-quote:hover {
   background: var(--hover);
 }
@@ -86,9 +66,6 @@
   background: var(--hover);
   text-align: start;
   white-space: normal;
-}
-.draft-quote {
-  margin: 0 5px 10px;
 }
 .quote-summary {
   display: grid;
@@ -1803,10 +1780,6 @@
   .bot-message:not(:hover, :focus-within) .codex-action-icon {
     opacity: 0;
   }
-}
-
-.codex-msg-actions .quote-action {
-  margin-top: 0;
 }
 
 .turn-action { display: flex; }

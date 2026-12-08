@@ -77,7 +77,9 @@ test('a group fork remaps quotes, transfers native delivery and starts independe
   const parent = await f.ws.handle('createChat', { kind: 'group', name: '评审', members })
   await f.send(parent, [codex], 'prior marker')
   const reply = f.messages(parent).at(-1)
-  await f.send(parent, [claude], 'review', { replyToMessageId: reply.id })
+  const review = await f.send(parent, [claude], 'review')
+  // Simulate a history row written by a version with user-initiated group quotes.
+  f.ws.db.run('UPDATE messages SET replyToMessageId=? WHERE id=?', reply.id, review)
   const child = await f.fork(parent)
   const chat = f.ws.snapshot().chats.find(c => c.id === child)
   assert.equal(chat.sourceChatId, parent)
@@ -90,10 +92,10 @@ test('a group fork remaps quotes, transfers native delivery and starts independe
   assert.equal(f.calls.at(-1).threadId, `${child}/${codex}`)
   assert.match(f.calls.at(-1).prompt, /reply from claude/)
   assert.doesNotMatch(f.calls.at(-1).prompt, /prior marker|reply from codex/)
-  await f.send(child, [claude], 'new review', { replyToMessageId: copied[1].id })
+  await f.send(child, [claude], 'new review')
   assert.equal(f.calls.at(-1).threadId, null)
   assert.match(f.calls.at(-1).prompt, /prior marker/)
-  assert.match(f.calls.at(-1).prompt, /引用 #2/)
+  assert.match(f.calls.at(-1).prompt, /new review/)
 })
 
 test('forking at an earlier reply replays only that prefix, including after a restart', async t => {

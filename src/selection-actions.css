@@ -1,0 +1,35 @@
+::highlight(boteam-annotations) {
+  background-color: color-mix(in srgb, var(--accent) 23%, transparent);
+}
+.selection-popup, .selection-marker {
+  position: fixed;
+  z-index: 82;
+}
+.selection-popup {
+  max-width: calc(100vw - 16px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: var(--popover-shadow);
+}
+.selection-options, .selection-comment { display: flex; align-items: center; gap: 2px; padding: 4px; }
+.selection-options button { padding: 5px 9px; border-radius: 8px; font-size: 13px; }
+.selection-options button:hover { background: var(--hover); }
+.selection-comment { gap: 8px; padding: 6px; }
+.selection-comment textarea {
+  width: min(260px, calc(100vw - 80px)); max-height: 7em; min-height: 24px;
+  field-sizing: content; resize: none; line-height: 20px; padding: 2px 6px;
+  border: 0; outline: none; background: transparent;
+}
+.selection-comment button, .selection-marker { display: grid; place-items: center; border-radius: 50%; }
+.selection-comment button { width: 26px; height: 26px; background: var(--solid); color: var(--on-solid); }
+.selection-marker {
+  min-width: 19px; height: 19px; padding: 0 4px; z-index: 44; font-size: 11px;
+  background: var(--accent); color: var(--canvas); border: 1px solid var(--surface);
+}
+.selection-region-outline {
+  position: fixed; z-index: 42; pointer-events: none;
+  border: 2px solid var(--accent); border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}

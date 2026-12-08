@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { editMentions, resolveMentions } from '../src/mentions.js'
 import { conversationActors, conversationSpeakers, mentionAudience } from '../src/conversationActors.js'
-import { getComposerDraft, setComposerDraft, deleteComposerDraft } from '../src/composerDrafts.js'
+import { addComposerAnnotation, getComposerDraft, setComposerDraft, deleteComposerDraft, subscribeComposerAnnotations } from '../src/composerDrafts.js'
 
 const members = [
   { id: 'a', name: '小白' },
@@ -100,4 +100,25 @@ test('group mentions can select an outside Bot, while everyone only addresses av
   assert.deepEqual(tokens.map(t=>t.ids),[['c','a'],['d']])
   const tasks = [{chatId:'chat',botId:'a'},{chatId:'chat',botId:'d'},{chatId:'elsewhere',botId:'b'}]
   assert.deepEqual(conversationSpeakers(session,conversationActors(session,state),bots,tasks).map(b => b.id),['c','a','d'])
+})
+
+test('annotation-only drafts keep source offsets, update existing notes and drop obsolete group quote drafts', () => {
+  const scope = 'annotations-test'
+  const first = { id: 'one', source: 'readme.md', text: '部署', comment: '', startOffset: 4, endOffset: 6 }
+  const second = { id: 'two', source: 'readme.md', text: '测试', comment: '' }
+  const changes = []
+  const unsubscribe = subscribeComposerAnnotations(scope, items => changes.push(items))
+  try {
+    setComposerDraft(scope, { replyToMessageId: 'old' })
+    assert.equal(getComposerDraft(scope), undefined)
+    addComposerAnnotation(scope, first)
+    addComposerAnnotation(scope, second)
+    const edited = { ...first, comment: '说明步骤' }
+    addComposerAnnotation(scope, edited)
+    setComposerDraft(scope, { ...getComposerDraft(scope), text: '请解释' })
+    assert.equal(changes.length, 3)
+    assert.deepEqual(getComposerDraft(scope).annotations, [edited, second])
+    deleteComposerDraft(scope)
+    assert.deepEqual(changes.at(-1), [])
+  } finally { unsubscribe(); deleteComposerDraft(scope) }
 })

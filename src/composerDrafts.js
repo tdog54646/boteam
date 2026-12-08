@@ -1,3 +1,5 @@
+import { validAnnotation } from "../shared/chat-annotations.mjs";
+
 export const composerDraftStorageKey = "boteam:composer-inputs";
 
 const maxStoredDrafts = 200;
@@ -30,8 +32,7 @@ function sanitizeEntry(raw) {
         )
       : {};
   const slashMember = typeof raw.slashMember === "string" && raw.slashMember ? raw.slashMember : undefined;
-  const replyToMessageId =
-    typeof raw.replyToMessageId === "string" && raw.replyToMessageId ? raw.replyToMessageId : null;
+  const annotations = Array.isArray(raw.annotations) ? raw.annotations.filter(validAnnotation) : [];
   const settingsByBot =
     raw.settingsByBot && typeof raw.settingsByBot === "object" && !Array.isArray(raw.settingsByBot)
       ? raw.settingsByBot
@@ -46,7 +47,7 @@ function sanitizeEntry(raw) {
     !text &&
     !selected.length &&
     !isNonEmptyObject(extensions) &&
-    !replyToMessageId &&
+    !annotations.length &&
     !isNonEmptyObject(settingsByBot) &&
     !isNonEmptyObject(pausedGoals) &&
     !hasAttachments
@@ -59,7 +60,7 @@ function sanitizeEntry(raw) {
     ...(botMentions.length && { botMentions }),
     extensions,
     ...(slashMember && { slashMember }),
-    replyToMessageId,
+    ...(annotations.length && { annotations }),
     settingsByBot,
     pausedGoals,
     ...(hasAttachments && { hasAttachments: true }),
@@ -84,12 +85,30 @@ function loadFromStorage() {
 
 let cache = loadFromStorage();
 const subscribers = new Map();
+const annotationSubscribers = new Map();
+
+function notifyAnnotations(scope, before, after) {
+  const listeners = annotationSubscribers.get(scope);
+  if (!listeners?.size || JSON.stringify(before || []) === JSON.stringify(after || [])) return;
+  for (const listener of listeners) listener(after || []);
+}
+
+function dropUnusedDraft(scope) {
+  const annotations = cache.get(scope)?.annotations;
+  cache.delete(scope);
+  notifyAnnotations(scope, annotations, []);
+  if (!annotations?.some(item => item.imageId) || !globalThis.window?.boteam) return;
+  const retained = new Set([...cache.values()].flatMap(entry => entry.annotations?.map(item => item.imageId) || []));
+  for (const id of new Set(annotations.map(item => item.imageId).filter(Boolean))) {
+    if (!retained.has(id)) void window.boteam.invoke("discardAnnotationImage", { scope, id }).catch(() => {});
+  }
+}
 
 function persistToStorage() {
   while (cache.size > maxStoredDrafts) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
-    cache.delete(oldest);
+    dropUnusedDraft(oldest);
   }
   try {
     if (!cache.size) localStorage.removeItem(composerDraftStorageKey);
@@ -103,6 +122,9 @@ if (typeof window !== "undefined") {
     if (event.key !== null && event.key !== composerDraftStorageKey) return;
     const previous = cache;
     cache = loadFromStorage();
+    for (const scope of annotationSubscribers.keys()) {
+      notifyAnnotations(scope, previous.get(scope)?.annotations, cache.get(scope)?.annotations);
+    }
     for (const [scope, listeners] of subscribers.entries()) {
       const beforeJson = JSON.stringify(previous.get(scope) || null);
       const afterValue = cache.get(scope) || null;
@@ -111,6 +133,12 @@ if (typeof window !== "undefined") {
       }
     }
   });
+}
+
+export function composerScope(chat, draft) {
+  if (chat) return chat.id;
+  if (draft) return draft.legacyHome ? "home:" + draft.members[0] : "draft:" + draft.id;
+  return null;
 }
 
 export function getComposerDraft(scope) {
@@ -124,12 +152,14 @@ export function hasComposerDraft(scope) {
 export function setComposerDraft(scope, value) {
   if (!scope) return;
   const clean = sanitizeEntry(value);
-  const prevJson = JSON.stringify(cache.get(scope) || null);
+  const previous = cache.get(scope);
+  const prevJson = JSON.stringify(previous || null);
   const nextJson = JSON.stringify(clean);
   if (prevJson === nextJson) return;
   cache.delete(scope);
   if (clean) cache.set(scope, clean);
   persistToStorage();
+  notifyAnnotations(scope, previous?.annotations, clean?.annotations);
 }
 
 // A suggestion is an explicit edit from the Bot panel, including when Home is already open.
@@ -140,10 +170,24 @@ export function appendComposerDraft(scope, ask) {
   for (const listener of subscribers.get(scope) || []) listener(getComposerDraft(scope));
 }
 
+// Keep the selected excerpt with the draft even when its composer is not mounted.
+export function addComposerAnnotation(scope, annotation) {
+  if (!scope || !validAnnotation(annotation)) throw new Error("注释无效，请重新选择文本。");
+  const current = getComposerDraft(scope);
+  const annotations = [...(current?.annotations || [])];
+  const index = annotations.findIndex(item => item.id === annotation.id);
+  if (index < 0) annotations.push(annotation);
+  else annotations[index] = annotation;
+  setComposerDraft(scope, { ...current, annotations });
+  for (const listener of subscribers.get(scope) || []) listener(getComposerDraft(scope));
+}
+
 export function deleteComposerDraft(scope) {
   if (!scope || !cache.has(scope)) return;
+  const previous = cache.get(scope);
   cache.delete(scope);
   persistToStorage();
+  notifyAnnotations(scope, previous?.annotations, null);
 }
 
 export function pruneComposerDrafts(validChatIds, validDraftKeys) {
@@ -152,31 +196,39 @@ export function pruneComposerDrafts(validChatIds, validDraftKeys) {
     if (scope.startsWith("home:")) continue;
     if (scope.startsWith("draft:")) {
       if (!validDraftKeys.has(scope)) {
-        cache.delete(scope);
+        dropUnusedDraft(scope);
         changed = true;
       }
       continue;
     }
     if (!validChatIds.has(scope)) {
-      cache.delete(scope);
+      dropUnusedDraft(scope);
       changed = true;
     }
   }
   if (changed) persistToStorage();
 }
 
+export function subscribeComposerAnnotations(scope, listener) {
+  return subscribe(annotationSubscribers, scope, listener);
+}
+
 export function subscribeComposerDraft(scope, listener) {
+  return subscribe(subscribers, scope, listener);
+}
+
+function subscribe(collection, scope, listener) {
   if (!scope || typeof listener !== "function") return () => {};
-  let set = subscribers.get(scope);
+  let set = collection.get(scope);
   if (!set) {
     set = new Set();
-    subscribers.set(scope, set);
+    collection.set(scope, set);
   }
   set.add(listener);
   return () => {
-    const current = subscribers.get(scope);
+    const current = collection.get(scope);
     if (!current) return;
     current.delete(listener);
-    if (!current.size) subscribers.delete(scope);
+    if (!current.size) collection.delete(scope);
   };
 }

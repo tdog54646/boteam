@@ -934,8 +934,10 @@ export class Workspace {
         break
       }
       case 'sendDraft':
+        if (p.replyToMessageId != null) throw new Error('群聊已移除消息引用。')
         return this.accountOperation(this.sendDraft(p))
       case 'send': {
+        if (p.replyToMessageId != null) throw new Error('群聊已移除消息引用。')
         if (p.slash != null) return this.accountOperation(this.sendSlash(p))
         const messageId=this.send(p)
         this.botServices.slack.mirrorOwner(p.chatId,messageId)

@@ -42,9 +42,10 @@ import { useChatFollowup } from "./useChatFollowup";
 import { permissionCapability } from "../desktop/permission-modes.mjs";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { SketchDialog } from "./SketchDialog";
-import { MessageQuote } from "./MessageQuote";
+import { ComposerAnnotations } from "./ComposerAnnotations";
 import { FirstChatProject } from "./FirstChatProject";
 import {
+  composerScope,
   deleteComposerDraft,
   getComposerDraft,
   setComposerDraft,
@@ -61,25 +62,21 @@ export function Composer({
   onSent,
   onOpenChat = onSent,
   onBusyChange,
-  quoteControl,
   sourceControl,
   onDraftFiles,
-  publicMessages,
   followupAnchor,
   firstProject,
 }) {
   const tr = useLanguage();
   const { accounts } = state;
-  const scope = draft ? (draft.legacyHome ? `home:${draft.members[0]}` : `draft:${draft.id}`) : chat.id;
+  const scope = composerScope(chat, draft);
   const projectCwd = chat ? chat.initialProjectCwd ?? null : draft?.folder ??
     state.projects?.find(project => project.id === draft?.projectId)?.folders[0] ?? null;
   const [settingsByBot, setSettingsByBot] = useState(() => getComposerDraft(scope)?.settingsByBot || {});
   const [checkingDraftPermission, setCheckingDraftPermission] = useState(false);
   const [pausedGoals, setPausedGoals] = useState(() => getComposerDraft(scope)?.pausedGoals || {});
   const [text, setText] = useState(() => getComposerDraft(scope)?.text || "");
-  const [replyToMessageId, setReplyToMessageId] = useState(() => getComposerDraft(scope)?.replyToMessageId || null);
-  const quotedMessage = publicMessages?.get(replyToMessageId);
-  const quoteDescriptionId = useId();
+  const [annotations, setAnnotations] = useState(() => getComposerDraft(scope)?.annotations || []);
   const [selected, setSelected] = useState(
     () => getComposerDraft(scope)?.selected || [],
   );
@@ -133,14 +130,6 @@ export function Composer({
   useEffect(() => {
     onDraftFiles?.({ chatId: chat?.id || draft?.id, files, canPick });
   }, [chat?.id, draft?.id, files, canPick, onDraftFiles]);
-  useImperativeHandle(quoteControl, () => ({
-    select(messageId) {
-      if (sendLock.current) return;
-      setReplyToMessageId(messageId);
-      setError("");
-      ref.current?.focus();
-    },
-  }), []);
   const activeTasks = state.tasks.filter(
     (task) =>
       task.chatId === chat?.id &&
@@ -171,21 +160,21 @@ export function Composer({
       botMentions,
       extensions,
       slashMember,
-      replyToMessageId,
+      annotations,
       settingsByBot,
       pausedGoals,
       hasAttachments: filesReady && files.length > 0,
     });
-  }, [scope, text, selected, botMentions, extensions, slashMember, replyToMessageId, settingsByBot, pausedGoals, filesReady, files.length]);
+  }, [scope, text, selected, botMentions, extensions, slashMember, annotations, settingsByBot, pausedGoals, filesReady, files.length]);
   useEffect(() => {
     return subscribeComposerDraft(scope, (remote) => {
+      setAnnotations(remote?.annotations || []);
       if (sendLock.current) return;
       setText(remote?.text || "");
       setSelected(remote?.selected || []);
       setBotMentions(remote?.botMentions || []);
       setExtensions(remote?.extensions || {});
       setSlashMember(remote?.slashMember);
-      setReplyToMessageId(remote?.replyToMessageId || null);
       setSettingsByBot(remote?.settingsByBot || {});
       setPausedGoals(remote?.pausedGoals || {});
     });
@@ -295,7 +284,7 @@ export function Composer({
     );
   const hasCommand =
     recipients.length > 0 && recipients.every((id) => extensions[id]?.length);
-  const stopping = activeTasks.length > 0 && !text.trim() && !files.length && !hasCommand;
+  const stopping = activeTasks.length > 0 && !text.trim() && !files.length && !annotations.length && !hasCommand;
   const followupActor = isGroup && chat?.replyMode?.kind === "bot"
     ? members.find(bot => bot.id === chat.replyMode.botId)
     : isGroup ? groupMembers.find(bot => accounts.some(a => a.id === bot.accountId && a.status === "ready"))
@@ -306,13 +295,13 @@ export function Composer({
     followupSettings?.model ?? followupActor?.model ?? followupAccount?.model,
     followupSettings?.effort ?? followupActor?.effort, chat?.replyMode?.kind]);
   const { suggestion, recipientBotId, dismiss } = useChatFollowup(invoke, chat?.id, followupAnchor, followupKey,
-    !text && !activeTasks.length && filesReady && !files.length && !replyToMessageId &&
+    !text && !activeTasks.length && filesReady && !files.length && !annotations.length &&
     !state.botDelegations?.some(work => work.sourceChatId === chat?.id && !work.stopped && !work.resumeTaskId) &&
     !selected.length && !Object.keys(extensions).length && !open && !popup && !slashDialog &&
     !dispatchDialog && !workingFiles && !busy && !dragging && snippet === null && !sketch &&
     Boolean(followupActor && !followupActor.paused && followupAccount?.status === "ready"));
   const canSend = Boolean(
-    (text.trim() || files.length || hasCommand) &&
+    (text.trim() || files.length || annotations.length || hasCommand) &&
       (recipients.length || (chat?.replyMode && members.length) || slash.match) &&
       !unavailableMention &&
       !conflictingExtensions &&
@@ -325,6 +314,17 @@ export function Composer({
       filesReady &&
       !workingFiles,
   );
+  function removeAnnotations(items) {
+    const removed = new Set(items.map(item => item.id));
+    const retained = annotations.filter(item => !removed.has(item.id));
+    setAnnotations(retained);
+    const keptImages = new Set(retained.map(item => item.imageId));
+    for (const imageId of new Set(items.map(item => item.imageId).filter(Boolean))) {
+      if (!keptImages.has(imageId)) {
+        invoke("discardAnnotationImage", { scope, id: imageId }).catch(error => setError(errorText(error)));
+      }
+    }
+  }
   function removeExtension(botId, id) {
     setExtensions((previous) => {
       const next = { ...previous };
@@ -534,8 +534,8 @@ export function Composer({
   }
   function chooseSlash(command, fromSend = false) {
     if (busy || firstProject?.disabled || !slashTarget || !command) return;
-    if (replyToMessageId) {
-      setError(tr("请先移除引用，再执行快捷命令。", "Remove the quote before running a shortcut."));
+    if (annotations.length) {
+      setError(tr("请先发送或移除注释，再执行快捷命令。", "Send or remove the annotations before running a shortcut."));
       return;
     }
     const { action, name } = command;
@@ -734,8 +734,8 @@ export function Composer({
     if (action === "set" && status === "active") {
       const result = await firstMessage({ recipients: [botId], goalObjective: objective });
       suppressDraftSave.current = true;
-      if (text || selected.length || Object.keys(extensions).length)
-        setComposerDraft(result.chatId, { text, selected, botMentions, extensions, slashMember });
+      if (text || annotations.length || selected.length || Object.keys(extensions).length)
+        setComposerDraft(result.chatId, { text, annotations, selected, botMentions, extensions, slashMember });
       deleteComposerDraft(scope);
       return result.chatId;
     }
@@ -769,7 +769,7 @@ export function Composer({
       const message = {
         ...(command ? { slash: command } : { nativeActions }),
         ...(firstProject && { expectedProjectCwd: projectCwd }),
-        ...(!command && replyToMessageId && { replyToMessageId }),
+        ...(!command && annotations.length > 0 && { annotations }),
         text: command
           ? ("/" + command.name + " " + command.arguments).trimEnd()
           : text.trim(),
@@ -781,8 +781,13 @@ export function Composer({
       if (draft) ({ chatId } = await firstMessage(message));
       else await invoke("send", { ...message, chatId });
       suppressDraftSave.current = true;
+      const sentAnnotations = new Map(annotations.map(item => [item.id, JSON.stringify(item)]));
+      const remaining = (getComposerDraft(scope)?.annotations || []).filter(item =>
+        sentAnnotations.get(item.id) !== JSON.stringify(item),
+      );
       deleteComposerDraft(scope);
-      setReplyToMessageId(null);
+      if (remaining.length) setComposerDraft(chatId, { annotations: remaining });
+      setAnnotations(remaining);
       setFiles([]);
       setPopup(null);
       setText("");
@@ -919,21 +924,8 @@ export function Composer({
             }
           }}
         >
-          {replyToMessageId && (
-            <div className="quote-card draft-quote" role="group" aria-label={tr("待发送引用", "Quote to send")}>
-              {quotedMessage ? <MessageQuote message={quotedMessage} descriptionId={quoteDescriptionId} /> :
-                <span id={quoteDescriptionId}>{tr("原消息已不可用，请重新选择引用。", "The original message is unavailable. Choose another quote.")}</span>}
-              <IconButton
-                icon={X}
-                label={tr("移除引用", "Remove quote")}
-                disabled={busy}
-                onClick={() => {
-                  setReplyToMessageId(null);
-                  setError("");
-                  ref.current?.focus();
-                }}
-              />
-            </div>
+          {annotations.length > 0 && (
+            <ComposerAnnotations annotations={annotations} scope={scope} onChange={setAnnotations} onRemove={removeAnnotations} disabled={busy} />
           )}
           {files.length > 0 && (
             <div className="attachment-chips" aria-label={tr("待发送附件", "Attachments to send")}>
@@ -1078,7 +1070,6 @@ export function Composer({
             autoFocus
             maxLength={200000}
             aria-label={draft ? tr("新对话消息", "New chat message") : tr("消息内容", "Message")}
-            aria-describedby={replyToMessageId ? quoteDescriptionId : undefined}
             aria-autocomplete="list"
             aria-controls={open ? menuId : slashOpen ? slash.listId : undefined}
             aria-activedescendant={
