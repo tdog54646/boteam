@@ -1073,7 +1073,7 @@ export function Composer({
                   : tr(`和 ${members[0].name} 一起工作`, `Work with ${members[0].name}`)
             )}
             data-followup={suggestion ? "true" : undefined}
-            title={suggestion ? tr("Enter 发送建议，Tab 或 → 编辑，Esc 忽略", "Enter to send this suggestion, Tab or → to edit, Esc to dismiss") : undefined}
+            title={suggestion ? tr("Enter、Tab 或 → 补齐建议，再按 Enter 发送，Esc 忽略", "Enter, Tab or → to accept the suggestion, then Enter to send. Esc to dismiss.") : undefined}
             disabled={!members.length}
             readOnly={busy}
             autoFocus
@@ -1093,11 +1093,15 @@ export function Composer({
             onChange={change}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter" && e.repeat && !e.shiftKey) {
+                e.preventDefault();
+                return;
+              }
               if (suggestion && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
                   ["Enter", "Tab", "ArrowRight", "Escape"].includes(e.key)) {
                 e.preventDefault();
                 if (e.key === "Escape") dismiss();
-                else acceptSuggestion(e.key === "Enter");
+                else acceptSuggestion(false);
                 return;
               }
               if (slashOpen && !e.shiftKey) {

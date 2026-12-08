@@ -405,6 +405,14 @@ try {
   assert.deepEqual(groupTurn.members.sort(),[atlas.id,robin.id].sort())
   await sendPicked(message,robin,'member inside group',{group:true})
   await expect(message).toHaveAttribute('placeholder',privateHint)
+  await message.focus()
+  await page.keyboard.down('Enter')
+  await expect(message).toHaveValue(privateHint)
+  await page.keyboard.down('Enter') // Holding the completion key must not submit the draft.
+  await page.keyboard.up('Enter')
+  await expect(message).toHaveValue(privateHint)
+  await expect(message).toBeEditable()
+  assert.equal((await snap()).messages.filter(m => m.chatId === groupId && m.text === privateHint).length,0)
   await message.press('Enter')
   await expect.poll(async () => {
     const state = await snap(), sent = state.messages.find(m => m.chatId === groupId && m.text === privateHint)
