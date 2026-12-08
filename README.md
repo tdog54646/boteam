@@ -8,7 +8,11 @@ BoTeam 是本地优先的 macOS 智能体工作台。可以直接打开已安装
 
 ## 打开与开始使用
 
-在 Apple Silicon Mac 上双击本项目交付的 `release/BoTeam-darwin-arm64/BoTeam.app`。恢复已绑定的频道时，macOS 可能询问是否允许 BoTeam 访问「BoTeam Safe Storage」。选择「始终允许」可让这份签名应用在以后启动时自动读取绑定。本机自签版本升级后，即使沿用同一张证书，macOS 也可能根据新构建的代码哈希再次请求授权。
+如果你已经拿到了打包好的应用，在 Apple Silicon Mac 上双击 `BoTeam.app` 即可。
+
+如果你刚克隆仓库，请按[从源码运行](#从源码运行)安装依赖，再用 `npm start` 启动。需要独立的应用时，在仓库根目录运行 `npm run package`。在 Apple Silicon Mac 上使用 arm64 版 Node.js 打包后，应用位于 `release/BoTeam-darwin-arm64/BoTeam.app`。
+
+恢复已绑定的频道时，macOS 可能询问是否允许 BoTeam 访问「BoTeam Safe Storage」。选择「始终允许」可让这份签名应用在以后启动时自动读取绑定。本机自签版本升级后，即使沿用同一张证书，macOS 也可能根据新构建的代码哈希再次请求授权。
 
 1. 首次启动，在首页选择一个已安装的智能体。BoTeam 会使用该 CLI 当前的登录和配置。如果工具提示需要登录，在本机终端按提示完成后重试。
 2. 在侧栏「Bots → +」创建 Bot。每个 Bot 有独立工作区和主聊天。在设置侧栏的「Bots」下点选它，可以更改智能体、模型、权限、巡视计划、角色、记忆及频道访问设置。
