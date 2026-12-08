@@ -9,6 +9,9 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import { isBotImportLink, isWorkspaceLink, workspaceLinkPattern } from "../desktop/chat-transfer.mjs";
 import { classifyPreviewFile, fileBasename, parseFileReference } from "../desktop/file-preview-rules.mjs";
+import { normalizeMarkdownMath } from "./markdownMath.js";
+
+export { normalizeMarkdownMath };
 
 const remarkPlugins = [remarkGfm, remarkMath];
 const rehypePlugins = [[rehypeKatex, { strict: false, throwOnError: false }]];
@@ -138,35 +141,6 @@ function flattenText(children) {
     if (typeof child === "string" || typeof child === "number") out += String(child);
     else if (React.isValidElement(child) && child.props?.children) out += flattenText(child.props.children);
   });
-  return out;
-}
-
-export function normalizeMarkdownMath(input) {
-  if (typeof input !== "string" || !input) return "";
-  if (!input.includes("$$") && !input.includes("\\[") && !input.includes("\\(")) return input;
-  const codeOrSpanRe =
-    /(^[ \t]*(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*(?:`{3,}|~{3,})[ \t]*$|(?![\s\S]))|`+[^`\n]*`+)/gm;
-  const transformProse = (segment) =>
-    segment
-      .replace(/\\\[([\s\S]+?)\\\]/g, (_m, body) => `\n$$\n${body.trim()}\n$$\n`)
-      .replace(/\\\(([^\n]+?)\\\)/g, (_m, body) => `$${body.trim()}$`)
-      .replace(
-        /^([ \t]*)\$\$([^\n$]+?)\$\$[ \t]*$/gm,
-        (_m, indent, body) => `\n${indent}$$\n${indent}${body.trim()}\n${indent}$$\n`,
-      );
-  let out = "";
-  let lastIndex = 0;
-  let match;
-  while ((match = codeOrSpanRe.exec(input)) !== null) {
-    if (match.index > lastIndex) {
-      out += transformProse(input.slice(lastIndex, match.index));
-    }
-    out += match[0];
-    lastIndex = match.index + match[0].length;
-  }
-  if (lastIndex < input.length) {
-    out += transformProse(input.slice(lastIndex));
-  }
   return out;
 }
 
