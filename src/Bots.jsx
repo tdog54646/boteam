@@ -32,6 +32,7 @@ import {
 import { NativeModelPicker } from "./NativeModelPicker";
 import { useInstalledAgents } from "./useInstalledAgents";
 import { useModelCatalog } from "./useModelCatalog";
+import { isClaudeGateway, missingGatewayModel } from "./claudeGatewayForm";
 import "./settings.css";
 
 export function BotForm({
@@ -98,6 +99,9 @@ export function BotForm({
   const loaded = nativeProvider && preview?.provider === nativeProvider ? preview : null;
   const account = binding?.status === "ready" ? binding : loaded?.account || binding;
   const { catalog, loading, refresh } = useModelCatalog(account, invoke);
+  const gateway = isClaudeGateway(account);
+  const gatewayUnavailable = gateway && (!initial || selection !== initial.accountId || model !== initial.model) &&
+    (account.status !== "ready" || !catalog?.models?.some(row=>row.id === (model || account.model)) || !!catalog.reason);
   async function loadModels() {
     const provider = nativeProvider;
     setPreview({ provider, loading: true });
@@ -131,7 +135,7 @@ export function BotForm({
   }
   async function save(e) {
     e.preventDefault();
-    if (busy || !name.trim() || (hostId ? !remoteAgent || picturePending : !selection)) return;
+    if (busy || !name.trim() || (hostId ? !remoteAgent || picturePending : !selection || gatewayUnavailable)) return;
     setBusy(true);
     setError("");
     try {
@@ -237,14 +241,16 @@ export function BotForm({
           {roster?.agents.map(a=><option key={a.provider} value={a.provider}>{a.name||providerName(a.provider)}</option>)}
         </Select>
         {roster?.error && <><Notice>{roster.error}</Notice><Button onClick={()=>reloadRoster(n=>n+1)}>{tr("重试","Retry")}</Button></>}
-      </Field> : <Field label={tr("智能体", "Agent")} hint={initial ? undefined : tr("本机智能体使用该工具当前的登录和配置。", "Local agents use the CLI’s current sign-in and configuration.")}>
+      </Field> : <Field label={tr("智能体", "Agent")} hint={gateway
+        ? tr("Claude Code 在本机执行工具，使用此连接提供的模型。","Claude Code runs tools on this computer and uses this connection for its model.")
+        : initial ? undefined : tr("本机智能体使用该工具当前的登录和配置。", "Local agents use the CLI’s current sign-in and configuration.")}>
         <Select aria-label={tr("智能体", "Agent")} value={selection} onChange={event => changeAccount(event.target.value)} disabled={busy} required>
           <option value="" disabled>{scanning ? tr("正在检测…", "Detecting…") : tr("选择智能体", "Choose an agent")}</option>
             {agents.filter(agent => !history.some(a => a.identity === "native:" + agent.id)).map(agent => <option key={agent.id} value={"system:" + agent.id}>
               {agent.label} · {tr("本机默认", "System default")}
             </option>)}
             {history.map(a => <option key={a.id} value={a.id}>
-              {providerName(a.provider)} · {accountLabel(a)}{a.note ? ` · ${identityLabel(a)}` : ""}
+              {isClaudeGateway(a) ? tr("远程 Claude","Remote Claude")+" · "+a.name : providerName(a.provider)+" · "+accountLabel(a)+(a.note ? " · "+identityLabel(a) : "")}
             </option>)}
         </Select>
       </Field>}
@@ -259,7 +265,7 @@ export function BotForm({
             : account.identity === "native:" + account.provider
               ? tr("首次运行时将检查本机 CLI 的登录状态。", "The CLI’s sign-in is checked when the bot runs.")
               : account.reason || tr("派发任务前需要完成账号验证。", "Verify this account before assigning work.")}
-          {initial && account.identity !== "native:" + account.provider &&
+          {initial && !gateway && account.identity !== "native:" + account.provider &&
             <Button onClick={() => reauthorize(account.id)}>{tr("重新授权", "Reauthorize")}</Button>}
         </div>
       )}
@@ -282,10 +288,14 @@ export function BotForm({
             if (patch.model !== undefined) setModel(patch.model);
             if (patch.effort !== undefined) setEffort(patch.effort);
           }}
-          resetLabel={tr("恢复原生默认设置", "Restore CLI defaults")}
+          resetLabel={gateway ? tr("恢复连接默认设置", "Restore connection defaults") : tr("恢复原生默认设置", "Restore CLI defaults")}
           resetDisabled={!model && !effort}
           onReset={() => { setModel(""); setEffort(""); }}
         />}
+        {gateway && missingGatewayModel(catalog, model || account.model) &&
+          <span className="field-hint" role="status">{tr("网关已不再提供这个模型。请选择其他模型，或在「代理」中更新连接的默认模型。",
+            "This model is no longer listed. Choose another model, or update the connection default in Agents.")}</span>}
+        {gateway && refresh && <Button disabled={busy || loading} onClick={refresh}>{tr("刷新网关模型","Refresh gateway models")}</Button>}
       </div>}
       {initial && <div className="field">
         <label htmlFor="bot-cwd" className="field-label">
@@ -337,7 +347,7 @@ export function BotForm({
         <Button
           variant="primary"
           busy={busy}
-          disabled={!name.trim() || (hostId ? !remoteAgent || picturePending : !selection)}
+          disabled={!name.trim() || (hostId ? !remoteAgent || picturePending : !selection || gatewayUnavailable)}
           type="submit"
         >
           {initial ? tr("保存修改", "Save changes") : tr("创建 Bot", "Create bot")}

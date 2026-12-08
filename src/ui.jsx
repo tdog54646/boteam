@@ -32,6 +32,7 @@ export const providerName = (provider) =>
   providers[provider] || provider || "原生工具";
 export const identityLabel = (account) =>
   account?.email ||
+  (account?.gatewayUrl && account.name) ||
   (account?.loginState === "native" && providerName(account.provider) + " CLI") ||
   (account?.identity?.startsWith("source:")
     ? "本机配置 · 身份待核实"

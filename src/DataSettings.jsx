@@ -98,8 +98,8 @@ export function DataSettings({ page, invoke }) {
         </div></div>
       </section>
       <section><h2>{t("备份范围", "Backup scope")}</h2><p className="settings-empty">
-        {t("外部项目文件、Git 工作树、符号链接、原生会话、登录凭据和频道密钥由各自的工具管理。迁移到新设备后，请登录相应的原生工具。",
-          "External project files, Git worktrees, symbolic links, native sessions, sign-in credentials and channel keys are excluded. Sign in to your native tools on the new device.")}</p></section>
+        {t("外部项目文件、Git 工作树、符号链接、原生会话、登录凭据和频道密钥由各自的工具管理。迁移到新设备后，请登录相应的原生工具。远程 Claude 连接会保留地址和模型，请在「代理」中重新填写设备密钥。",
+          "External project files, Git worktrees, symbolic links, native sessions, sign-in credentials and channel keys are excluded. Sign in to your native tools on the new device. Remote Claude connections retain their addresses and models. Enter the new device’s key in Agents.")}</p></section>
     </>}
     {["data:export", "data:restore"].includes(busy) && <button type="button" className="btn"
       onClick={() => invoke("data:cancel", { language }).catch(e => setError(errorText(e)))}>

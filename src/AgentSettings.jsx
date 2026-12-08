@@ -6,6 +6,7 @@ import { openAgentMode, sharedFallback, surfacePermission } from "../desktop/age
 import { ActionMenu } from "./ActionMenu";
 import { AgentInstallation, AgentUpdateLog } from "./AgentInstallation";
 import { AgentSurfaceChoices } from "./AgentSurfaceChoices";
+import { ClaudeGatewaySettings } from "./ClaudeGatewaySettings";
 import { useLanguage } from "./preferences";
 import { Button, errorText, IconButton, Notice, ProviderIcon, Spinner } from "./ui";
 import "./agent-settings.css";
@@ -185,6 +186,7 @@ export function AgentSettings({ state, invoke, refresh, onLaunch }) {
     {error && <div className="agent-settings-error"><Notice>{error}</Notice></div>}
     {settings && <>
       <AgentSurfaceChoices value={pendingMode || settings.openMode} busy={busy} onChange={openMode => save({ openMode })} reveal={reveal}/>
+      <ClaudeGatewaySettings accounts={state.accounts} invoke={invoke} refresh={refresh}/>
       <section>
         <header className="agents-section-heading"><h2>{t("新智能体", "New agents")}</h2>
           <p>{t("这台电脑上新代理的默认设置", "Defaults for new agents on this computer.")}</p></header>

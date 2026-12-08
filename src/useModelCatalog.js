@@ -7,7 +7,7 @@ export function useModelCatalog(account, invoke, { refreshOnEntry = false } = {}
   const binding = JSON.stringify([
     accountId, account?.provider, account?.identity, account?.status, account?.bin,
     account?.source, account?.plan, account?.bindingRevision,
-    account?.provider === "antigravity" ? account.model : null,
+    account?.provider === "antigravity" || account?.gatewayUrl ? account.model : null,
   ]);
   const query = useCallback(force =>
     invoke("botOptions", force ? { accountId, refresh: true } : { accountId }),

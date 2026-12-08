@@ -259,7 +259,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
         <IconButton icon={Share2} label={t("分享 Bot", "Share bot")} onClick={() => goto("sharing")}/>
       </div>
       <Group title={t("智能体", "Agent")}>
-        <Row icon={Bot} label={label("agent")} value={providerName(provider)} open={() => goto("agent")}/>
+        <Row icon={Bot} label={label("agent")} value={account?.gatewayUrl ? t("远程 Claude","Remote Claude")+" · "+account.name : providerName(provider)} open={() => goto("agent")}/>
         <Row icon={Shield} label={label("permission")} value={permission ? permissionInfo(permission, provider, t).title : inherited} open={() => goto("permission")}/>
         <Row icon={Laptop} label={label("host")} value={local} open={() => goto("host")}/>
         <Row icon={Activity} label={bot.paused ? t("已暂停", "Paused") : t("已启用", "Enabled")}>
