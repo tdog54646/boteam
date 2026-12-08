@@ -214,7 +214,7 @@ test('migration classifies only standalone provider terminals as ordinary sessio
   app.db.run("INSERT INTO bots(id,accountId,name,cwd) VALUES('b','a','explicit Bot','')")
   app.db.run("INSERT INTO chats VALUES('historical','direct','explicit Bot','date'),('cli','direct','OpenCode','date')")
   app.db.run("INSERT INTO members VALUES('historical','b')")
-  app.db.run("INSERT INTO agent_terminal_chats VALUES('historical','ask',NULL),('cli','ask','opencode')")
+  app.db.run("INSERT INTO agent_terminal_chats(chatId,permission,localProvider) VALUES('historical','ask',NULL),('cli','ask','opencode')")
   await app.close()
   app = new Workspace({root,adapters:localAgentAdapters})
   try {

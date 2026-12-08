@@ -6,6 +6,7 @@ import { agentActor, composerTable, forkContextTable, goalTable } from './agent-
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { chatPermission, readAgentSettings, saveAgentSettings, surfacePermission } from './agent-settings.mjs'
 import { randomUUID } from 'node:crypto'
+import { ClaudeTerminalSync } from './claude-terminal-sync.mjs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { Database } from './database.mjs'
@@ -166,6 +167,8 @@ export class Workspace {
     this.reviews = new GroupReviews(this)
     this.botDelegations = new BotDelegations(this)
     this.usageLimits = new UsageLimitRuns(this)
+    this.claudeTerminalSync = new ClaudeTerminalSync(this)
+    this.claudeTerminalSync.recover()
     this.reviews.recover()
     this.botDelegations.recover()
     this.usageLimits.refresh()
@@ -2051,7 +2054,7 @@ export class Workspace {
       approval?.resolve(false)
     }
     this.accounts.cancelAllLogins()
-    const pending = [...this.peerGroups.close(), this.peers.close(), this.composioEvents.close(), ...this.usageLimits.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
+    const pending = [this.claudeTerminalSync.close(), ...this.peerGroups.close(), this.peers.close(), this.composioEvents.close(), ...this.usageLimits.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
     if (idleSessions) pending.push(idleSessions)
     if (pending.length) this.closing = Promise.allSettled(pending).then(() => this.db.db.close())
     else {

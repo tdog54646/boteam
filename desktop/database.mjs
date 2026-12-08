@@ -103,7 +103,15 @@ export class Database {
         PRIMARY KEY(chatId,botId)
       );
       CREATE TABLE IF NOT EXISTS agent_terminal_chats(
-        chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,permission TEXT NOT NULL,localProvider TEXT
+        chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,permission TEXT NOT NULL,
+        localProvider TEXT,sourceChatId TEXT,sourceThreadId TEXT,transcriptChecked INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS claude_terminal_sync(
+        terminalChatId TEXT PRIMARY KEY REFERENCES agent_terminal_chats(chatId) ON DELETE CASCADE,
+        chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,botId TEXT NOT NULL,accountId TEXT NOT NULL,
+        threadId TEXT NOT NULL,cwd TEXT NOT NULL,profile TEXT NOT NULL,device TEXT NOT NULL,inode TEXT NOT NULL,
+        cursor INTEGER NOT NULL,skipLine INTEGER NOT NULL,backfill INTEGER NOT NULL,
+        strictUntil INTEGER NOT NULL,anchor TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS agent_sessions(
         chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,provider TEXT NOT NULL
@@ -204,8 +212,11 @@ export class Database {
       UPDATE tasks SET status='interrupted',approval=NULL,error='上次运行因应用关闭而中断，可继续发送消息。'
         WHERE status IN ('running','queued','approval');
     `)
-    if (!this.all('PRAGMA table_info(agent_terminal_chats)').some(column => column.name === 'localProvider'))
-      this.db.exec('ALTER TABLE agent_terminal_chats ADD COLUMN localProvider TEXT')
+    const terminalColumns = this.all('PRAGMA table_info(agent_terminal_chats)').map(column => column.name)
+    for (const name of ['localProvider','sourceChatId','sourceThreadId'])
+      if (!terminalColumns.includes(name)) this.db.exec('ALTER TABLE agent_terminal_chats ADD COLUMN '+name+' TEXT')
+    if (!terminalColumns.includes('transcriptChecked'))
+      this.db.exec('ALTER TABLE agent_terminal_chats ADD COLUMN transcriptChecked INTEGER NOT NULL DEFAULT 0')
     this.transaction(() => this.db.exec(`INSERT OR IGNORE INTO agent_sessions(chatId,provider)
       SELECT t.chatId,t.localProvider FROM agent_terminal_chats t WHERE t.localProvider IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM members m WHERE m.chatId=t.chatId);
