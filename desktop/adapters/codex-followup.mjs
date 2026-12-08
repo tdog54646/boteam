@@ -3,10 +3,9 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 // thread/sample is a single inference, without an agent tool loop. It requires
-// a finished turn in a root rollout. An empty, disposable completed turn gives
-// even a group member who has never spoken a source, without ever opening a
-// user's thread or inheriting its tools, instructions, or private history.
-export async function sampleCodexFollowup(rpc, hints, { bot, prompt, instructions }, dir) {
+// a finished turn in a root rollout. Seed a disposable turn with only the
+// selected crops, leaving the user's native thread and private history separate.
+export async function sampleCodexFollowup(rpc, hints, { bot, prompt, instructions, images = [] }, dir) {
   const threadId = randomUUID(),
     turnId = randomUUID(),
     timestamp = new Date().toISOString()
@@ -27,8 +26,15 @@ export async function sampleCodexFollowup(rpc, hints, { bot, prompt, instruction
       },
     ],
     ['event_msg', { type: 'task_started', turn_id: turnId }],
-    ['event_msg', { type: 'task_complete', turn_id: turnId }],
   ]
+  if (images.length) {
+    const content = images.map(({ mimeType, data }) => ({
+      type: 'input_image',
+      image_url: 'data:' + mimeType + ';base64,' + data,
+    }))
+    frames.push(['response_item', { type: 'message', role: 'user', content }])
+  }
+  frames.push(['event_msg', { type: 'task_complete', turn_id: turnId }])
   await writeFile(
     path,
     frames.map(([type, payload]) => JSON.stringify({ timestamp, type, payload })).join('\n') + '\n',

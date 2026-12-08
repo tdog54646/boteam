@@ -12,7 +12,12 @@ async function scratch(t) {
   return dir
 }
 
-test('Codex prediction uses a separate empty source and only samples the selected model', async (t) => {
+const pixel = {
+  mimeType: 'image/png',
+  data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOYkNABAAL8AXmZYPM0AAAAAElFTkSuQmCC',
+}
+
+async function checkCodexSample(t, images) {
   const dir = await scratch(t),
     methods = []
   let turnId, source
@@ -30,6 +35,12 @@ test('Codex prediction uses a separate empty source and only samples the selecte
           .split('\n')
           .map((s) => JSON.parse(s))
         assert.ok(!JSON.stringify(frames).includes(prompt))
+        const messages = frames.filter(frame => frame.type === 'response_item').map(frame => frame.payload)
+        assert.deepEqual(messages, images.length ? [{
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_image', image_url: 'data:image/png;base64,' + pixel.data }],
+        }] : [])
         turnId = frames.at(-1).payload.turn_id
         source = p.threadId
         assert.equal(frames[0].payload.id, source)
@@ -54,15 +65,20 @@ test('Codex prediction uses a separate empty source and only samples the selecte
     await sampleCodexFollowup(
       rpc,
       { provider: 'bound' },
-      { bot: { model: 'chosen' }, instructions: 'Draft only.', prompt },
+      { bot: { model: 'chosen' }, instructions: 'Draft only.', prompt, images },
       dir,
     ),
     'Ask about the sample',
   )
   assert.deepEqual(methods, ['config/read', 'thread/resume', 'thread/sample'])
-})
+}
 
-test('Claude prediction receives public text on stdin, no tools, no chat to resume and the selected model', async (t) => {
+test('Codex prediction uses a separate empty source and only samples the selected model',
+  t => checkCodexSample(t, []))
+test('Codex peer reply samples the selected crop as image content in its private rollout',
+  t => checkCodexSample(t, [pixel]))
+
+async function checkClaudeReply(t, images) {
   const dir = await scratch(t),
     bin = join(dir, 'claude.cjs')
   await writeFile(
@@ -70,22 +86,37 @@ test('Claude prediction receives public text on stdin, no tools, no chat to resu
     `#!/usr/bin/env node
 const fs=require('node:fs')
 fs.writeFileSync(__dirname+'/observed',JSON.stringify({args:process.argv.slice(2),input:fs.readFileSync(0,'utf8'),cwd:process.cwd()}))
+if (process.argv.includes('--input-format')) console.log(JSON.stringify({type:'system',subtype:'init'}))
 console.log(JSON.stringify({type:'result',is_error:false,result:'Which examples fit?'}))
 `,
   )
   await chmod(bin, 0o700)
+  const getReply = images.length ? claude.answerPeerQuestion : claude.followupSuggestion
   assert.equal(
-    await claude.followupSuggestion({
+    await getReply({
       account: { bin, source: dir, identity: 'native:claude', provider: 'claude' },
       bot: { model: 'chosen' },
       instructions: 'Only predict.',
       transcript: 'Public context',
+      images,
       signal: new AbortController().signal,
     }),
     'Which examples fit?',
   )
   const { args, input, cwd } = JSON.parse(await readFile(join(dir, 'observed'), 'utf8'))
-  assert.equal(input, 'Public context')
+  if (images.length) {
+    assert.equal(args[args.indexOf('--input-format') + 1], 'stream-json')
+    assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
+    assert.ok(args.includes('--verbose'))
+    const { message } = JSON.parse(input)
+    assert.deepEqual(message, { role: 'user', content: [
+      { type: 'text', text: 'Public context' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: pixel.data } },
+    ] })
+  } else {
+    assert.equal(input, 'Public context')
+    assert.equal(args[args.indexOf('--output-format') + 1], 'json')
+  }
   assert.equal(args.includes(input), false)
   assert.notEqual(cwd, dir)
   for (const option of [
@@ -98,4 +129,9 @@ console.log(JSON.stringify({type:'result',is_error:false,result:'Which examples 
   assert.equal(args[args.indexOf('--tools') + 1], '')
   assert.equal(args[args.indexOf('--model') + 1], 'chosen')
   assert.equal(args.includes('--resume'), false)
-})
+}
+
+test('Claude prediction receives public text on stdin, no tools, no chat to resume and the selected model',
+  t => checkClaudeReply(t, []))
+test('Claude peer reply streams the selected crop and question as one tool-free user message',
+  t => checkClaudeReply(t, [pixel]))

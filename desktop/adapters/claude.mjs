@@ -543,7 +543,7 @@ async function singleTextReply(task) {
   return useClaudeGateway(task, relay => nativeTextReply(task,relay))
 }
 
-async function nativeTextReply({account,bot,instructions,transcript,signal}, relay) {
+async function nativeTextReply({account,bot,instructions,transcript,images=[],signal}, relay) {
   const systemDefault = isSystemAccount(account)
   if (!systemDefault && !relay) {
     if (!account.managed) return null
@@ -551,7 +551,10 @@ async function nativeTextReply({account,bot,instructions,transcript,signal}, rel
     if (verified.status !== 'ready' || verified.identity !== account.identity) return null
   }
   signal.throwIfAborted()
-  const args = ['--print','--output-format','json','--safe-mode','--setting-sources',systemDefault?'user':'',
+  const format = images.length
+    ? ['--input-format','stream-json','--output-format','stream-json','--verbose']
+    : ['--output-format','json']
+  const args = ['--print',...format,'--safe-mode','--setting-sources',systemDefault?'user':'',
     '--tools','','--strict-mcp-config','--disable-slash-commands','--no-session-persistence',
     '--settings','{"disableAllHooks":true}','--permission-mode','dontAsk','--system-prompt',instructions,
     ...((relay || bot.model) ? ['--model',relay?.model || bot.model] : [])]
@@ -559,19 +562,26 @@ async function nativeTextReply({account,bot,instructions,transcript,signal}, rel
   env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = 'false'
   return new Promise((resolve,reject) => {
     const child = execFile(account.bin,args,{cwd:os.tmpdir(),env,signal,timeout:40_000,
-      killSignal:'SIGKILL',maxBuffer:256*1024},(error,stdout) => {
+      killSignal:'SIGKILL',maxBuffer:images.length ? 1024*1024 : 256*1024},(error,stdout) => {
       if (relay && (error || !relay.accepted)) {
         reject(new Error(relay.failure || '无法确认回复来自所选远程 Claude 网关。'))
         return
       }
       if (error) { reject(error); return }
       try {
-        const result = JSON.parse(stdout)
-        resolve(result.type==='result' && !result.is_error ? result.result : null)
+        const result = images.length
+          ? stdout.trimEnd().split('\n').map(line=>JSON.parse(line)).findLast(frame=>frame.type==='result')
+          : JSON.parse(stdout)
+        resolve(result?.type==='result' && !result.is_error ? result.result : null)
       } catch { resolve(null) }
     })
     child.stdin.on('error',()=>{})
-    child.stdin.end(transcript)
+    if (images.length) {
+      const content=[{type:'text',text:transcript},...images.map(({mimeType,data})=>({
+        type:'image',source:{type:'base64',media_type:mimeType,data},
+      }))]
+      child.stdin.end(JSON.stringify({type:'user',message:{role:'user',content},parent_tool_use_id:null})+'\n')
+    } else child.stdin.end(transcript)
   })
 }
 
