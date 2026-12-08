@@ -225,3 +225,64 @@ test('native upstream Claude Code calls the stdio helper and reads the Mac resul
   assert.deepEqual(offered[0],['mcp__boteam_client__Read'])
   assert.match(JSON.stringify(answered[0].content),/mac-file-nonce/)
 })
+
+test('native upstream offers a parallel Read batch and preserves real user instructions returned alongside results', {
+  skip:!process.env.BOTEAM_TEST_UPSTREAM_CLAUDE,timeout:30_000,
+},async t=>{
+  const {startDualNative}=await import('./fixtures/claude-gateway-model.mjs')
+  const key='local-parallel-read-fixture'
+  const requests=[]
+  const gateway=await startDualNative({key,model:base.model,bin:process.env.BOTEAM_TEST_UPSTREAM_CLAUDE,respond:body=>{
+    requests.push(body)
+    if(requests.length===1) return ['one','two'].map(name=>({type:'tool_use',id:'toolu_'+name,
+      name:'mcp__boteam_client__Read',input:{path:name}}))
+    return {type:'text',text:'Both reads and the new instruction arrived.'}
+  }})
+  t.after(gateway.stop)
+  const send=async messages=>{
+    const res=await fetch(gateway.url+'/v1/messages',{method:'POST',headers:{'x-api-key':key},
+      body:JSON.stringify({...base,stream:false,messages})})
+    assert.equal(res.status,200)
+    return res.json()
+  }
+  const first=await send(base.messages)
+  assert.deepEqual(first.content.map(tool=>tool.input.path),['one','two'])
+  const results=first.content.map(tool=>({type:'tool_result',tool_use_id:tool.id,content:'Mac: '+tool.input.path})).reverse()
+  const fresh={type:'text',text:'Please compare both files'}
+  const second=await send([...base.messages,{role:'assistant',content:first.content},{role:'user',content:[...results,fresh]}])
+  assert.equal(second.stop_reason,'end_turn')
+  assert.equal(requests.length,2)
+  const turns=requests[1].messages
+  const resultBlocks=turns.filter(turn=>turn.role==='user').flatMap(turn=>turn.content)
+    .filter(block=>block.type==='tool_result')
+  assert.deepEqual(resultBlocks.map(block=>[block.tool_use_id,block.content]),
+    results.map(block=>[block.tool_use_id,block.content]))
+  assert.equal(turns.at(-1).role,'user')
+  assert.ok(turns.at(-1).content.some(block=>block.text===fresh.text))
+})
+
+test('native signed thinking and redacted blocks retain their order and signatures', {
+  skip:!process.env.BOTEAM_TEST_UPSTREAM_CLAUDE,timeout:30_000,
+},async t=>{
+  const {startDualNative}=await import('./fixtures/claude-gateway-model.mjs')
+  const key='local-signed-thinking-fixture'
+  const thinking={type:'adaptive',display:'omitted'}
+  const blocks=[{type:'thinking',thinking:'',signature:'signed-fixture'},
+    {type:'redacted_thinking',data:'encrypted-fixture'},{type:'text',text:'answer'}]
+  const received=[]
+  const gateway=await startDualNative({key,model:base.model,bin:process.env.BOTEAM_TEST_UPSTREAM_CLAUDE,respond:body=>{
+    received.push(body.thinking)
+    return blocks
+  }})
+  t.after(gateway.stop)
+  const send=(stream,config=thinking)=>fetch(gateway.url+'/v1/messages',{method:'POST',headers:{'x-api-key':key},
+    body:JSON.stringify({...base,stream,thinking:config})})
+  const first=await (await send(false)).json()
+  assert.deepEqual(first.content,blocks)
+  const events=(await (await send(true)).text()).split('\n').filter(line=>line.startsWith('data: ')).map(line=>JSON.parse(line.slice(6)))
+  assert.deepEqual(events.filter(e=>e.type==='content_block_start').map(e=>e.content_block.type),blocks.map(b=>b.type))
+  assert.equal(events.find(e=>e.delta?.type==='signature_delta').delta.signature,'signed-fixture')
+  const summarized={type:'adaptive',display:'summarized'}
+  assert.equal((await send(false,summarized)).status,200)
+  assert.deepEqual(received,[thinking,thinking,summarized])
+})
