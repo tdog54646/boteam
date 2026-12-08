@@ -730,7 +730,7 @@ async function nativeProcess(
       yield message
     }
   })()
-  let observeAgents, reviewBridge
+  let observeAgents, reviewBridge, reportWait
   async function control(request, failure, optional = false) {
     const requestId = randomUUID()
     send({ type: 'control_request', request_id: requestId, request })
@@ -899,6 +899,10 @@ async function nativeProcess(
     })
     const agents = claudeSubagents({ source: account.source, cwd, legacyBotCwd:threadId ? legacyBotCwd : undefined, session:id, emit })
     observeAgents = agents.handle
+    // Current CLIs wake the parent with a new turn for a background agent's
+    // report. Keep the SDK input open so that turn can use tools and ask for
+    // permission. Older CLIs flush their remaining transcript at stdin EOF.
+    const pendingReports = new Set(), completedReports = new Set()
     let segmentSeq = 0
     let turnHasTool = false
     const pendingTools = new Map()
@@ -981,6 +985,17 @@ async function nativeProcess(
         throw new Error(relay.failure || '未收到所选远程 Claude 网关的回复。')
       usageStop.observe(message)
       await observeAgents(message)
+      if (message.type === 'system' && !message.parent_tool_use_id) {
+        if (message.subtype === 'task_started' && message.task_type === 'local_agent' &&
+            message.spawn_depth === 1 && message.is_backgrounded && message.run_id) pendingReports.add(message.run_id)
+        if (message.subtype === 'task_notification' && pendingReports.has(message.run_id))
+          completedReports.add(message.run_id)
+        if (message.subtype === 'init' && completedReports.size) {
+          for (const runId of completedReports) pendingReports.delete(runId)
+          completedReports.clear()
+          if (!pendingReports.size) clearTimeout(reportWait)
+        }
+      }
       if (message.type === 'control_request') {
         const req = message.request || {}
         const detail = actionDetail(req)
@@ -1178,6 +1193,16 @@ async function nativeProcess(
         } else if (stepUsageByMsgId.size > 0) {
           await emitAggregatedMetrics(apiDurationMs)
         }
+        if (pendingReports.size) {
+          clearTimeout(reportWait)
+          reportWait = setTimeout(() => stop('SIGKILL'),backgroundWaitMs).unref()
+          segmentSeq++
+          streamed = false
+          emittedText = false
+          turnHasTool = false
+          continue
+        }
+        clearTimeout(reportWait)
         // Older CLIs may lack the metrics controls. A completed native turn
         // stays successful if either optional status request fails or stalls.
         const deadline = setTimeout(() => stop('SIGKILL'), 4000)
@@ -1232,6 +1257,7 @@ async function nativeProcess(
     }
     throw new Error(signal?.aborted ? '任务已取消。' : 'Claude 原生进程已退出，任务未完成。')
   } finally {
+    clearTimeout(reportWait)
     reviewBridge?.close()
     clearTimeout(timer)
     child.stdin.end()
