@@ -25,6 +25,8 @@ export function requireSettledBotDelegations(workspace, chatIds, {includeWorkers
 }
 
 export function requireIdleChats(workspace, chatIds, options) {
+  chatIds = [...chatIds,...workspace.db.all(`SELECT chatId FROM panel_side_chats WHERE parentId IN
+    (SELECT value FROM json_each(?))`,JSON.stringify(chatIds)).map(row => row.chatId)]
   requireSettledBotDelegations(workspace,chatIds,options)
   const ids = new Set(chatIds)
   if (Array.from(workspace.threadEdits.values()).some(edit => ids.has(edit.chatId)) ||
@@ -126,11 +128,13 @@ export async function manageChat(workspace, method, p) {
     }
     case 'deleteChat': {
       requireIdleChats(workspace, [chatId], {includeWorkers:true})
-      const removed = db.transaction(() => deleteRecords(db, chatId))
+      const children = db.all('SELECT chatId FROM panel_side_chats WHERE parentId=?',chatId).map(row => row.chatId)
+      const allIds = [...children,chatId]
+      const removed = db.transaction(() => allIds.flatMap(id => deleteRecords(db,id)))
       workspace.notify()
       workspace.panel.terminals.closeChat(chatId)
       workspace.closeWindowChatTerminals?.(chatId)
-      await Promise.all([closeChatAcpSessions(workspace.lifetime.signal, chatId), workspace.attachments.discardSnapshots(removed)])
+      await Promise.all([...allIds.map(id => closeChatAcpSessions(workspace.lifetime.signal,id)), workspace.attachments.discardSnapshots(removed)])
       return
     }
     default: throw new Error('未知的聊天操作。')

@@ -49,7 +49,8 @@ export function notifyTask(workspace, taskId, status) {
     LEFT JOIN group_review_children c ON c.taskId=t.id
     LEFT JOIN messages m ON m.taskId=t.id AND m.author='bot'
     LEFT JOIN schedule_runs r ON r.id=t.messageId
-    LEFT JOIN schedules s ON s.id=r.scheduleId WHERE t.id=?`, taskId)
+    LEFT JOIN schedules s ON s.id=r.scheduleId WHERE t.id=?
+    AND NOT EXISTS(SELECT 1 FROM panel_side_chats WHERE chatId=t.chatId)`, taskId)
   if (!row) return
   if (row.botChat || row.groupAssignment)
     workspace.db.transaction(() => markUnseenBotChat(workspace,row.chatId,row.groupAssignment))

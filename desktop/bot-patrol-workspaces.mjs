@@ -19,7 +19,8 @@ export function patrolWorkspaces(db,botId,now) {
     FROM threads th JOIN chats c ON c.id=th.chatId JOIN tasks t ON t.chatId=c.id AND t.botId=th.botId
     LEFT JOIN chat_projects p ON p.chatId=c.id
     LEFT JOIN chat_organization o ON o.chatId=c.id
-    WHERE coalesce(o.archived,0)=0 AND t.inherited=0 AND t.createdAt>=? AND
+    WHERE coalesce(o.archived,0)=0 AND t.inherited=0 AND t.createdAt>=?
+    AND NOT EXISTS(SELECT 1 FROM panel_side_chats side WHERE side.chatId=c.id) AND
     ((th.botId=? AND (c.id=(SELECT homeChatId FROM bot_profiles WHERE botId=?) OR
        EXISTS(SELECT 1 FROM bot_side_chats b WHERE b.chatId=c.id AND b.botId=?))) OR
      (EXISTS(SELECT 1 FROM agent_sessions s WHERE s.chatId=c.id AND th.botId='agent:'||s.provider)

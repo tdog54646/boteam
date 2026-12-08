@@ -40,7 +40,7 @@ test('unclaimed agent work from the last week is visible but other bot or archiv
   const other=await ws.handle('createBot',{name:'Other',accountId:'account'})
   const own=await ws.handle('botHome',{id:owner}),foreign=await ws.handle('botSideChat',{id:other})
   const now=Date.now()
-  for(const [chat,bot,days] of [[own,owner,1],[foreign,other,1],['project','agent:codex',6],['archived','agent:codex',2],['old','agent:codex',8]]){
+  for(const [chat,bot,days] of [[own,owner,1],[foreign,other,1],['project','agent:codex',6],['panel','agent:codex',1],['archived','agent:codex',2],['old','agent:codex',8]]){
     const at=new Date(now-days*86400000).toISOString()
     if(bot==='agent:codex'){
       d.run("INSERT INTO chats VALUES(?,'direct',?,?)",chat,chat,at)
@@ -50,6 +50,7 @@ test('unclaimed agent work from the last week is visible but other bot or archiv
     d.run("INSERT INTO tasks(id,chatId,messageId,botId,accountId,status,tool,createdAt,inherited) VALUES(?,?,?,?, 'account','done','codex',?,0)",chat,chat,chat,bot,at)
     d.run("INSERT INTO threads(chatId,botId,accountId,threadId,cwd) VALUES(?,?,'account',?,?)",chat,bot,chat,dir)
   }
+  d.run("INSERT INTO panel_side_chats VALUES('panel','project','agent:codex','account','')")
   d.run("INSERT INTO chat_organization(chatId,archived) VALUES('archived',1)")
   assert.deepEqual(patrolWorkspaces(d,owner,now).map(row=>row.chatId),[own,'project'])
 })

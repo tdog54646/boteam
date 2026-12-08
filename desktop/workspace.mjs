@@ -15,6 +15,7 @@ import { profileStats } from './profile-stats.mjs'
 import { beginChatTitle, applyNativeTitle, suggestChatTitle } from './chat-titles.mjs'
 import { ChatFollowupSuggestions } from './chat-followup-suggestions.mjs'
 import { WorkspacePanel } from './workspace-panel.mjs'
+import { splitSideChatState } from './side-chats.mjs'
 import { attachmentPreview } from './panel-files.mjs'
 import { Channels } from './channels.mjs'
 import { BotPeers } from './bot-peers.mjs'
@@ -60,7 +61,7 @@ import { readAntigravityChildren } from './adapters/antigravity-subagents.mjs'
 import { agentActivity } from './adapters/chat-activity.mjs'
 import { draftProjectCwd, chatProjectCwd, configureNewChatProject, inheritProject, manageProject, projectDirectories, projectWorktrees } from './projects.mjs'
 
-const sessionActions = new Set(['send','composerActions','setComposerSettings','slashInfo','threadGoal','refreshQuota','forkChat','forkChatInWorktree'])
+const sessionActions = new Set(['send','composerActions','setComposerSettings','slashInfo','threadGoal','refreshQuota','forkChat','forkChatInWorktree','panelSideChatSend'])
 const active = "('queued','running','approval')"
 const stamp = () => new Date().toISOString()
 function catalogKey(account) {
@@ -205,6 +206,7 @@ export class Workspace {
     labelLegacySubagents(this.db, state.tasks, state.messages)
     for (const account of state.accounts) account.bindingRevision = this.bindingRevisions.get(account.id) || 0
     this.subscriptions.attach(state.accounts)
+    splitSideChatState(this.db,state)
     return { ...state, permissionModes, channels: this.channels.snapshot(), schedules: this.schedules.snapshot(), nativeThreads: this.db.all('SELECT chatId,botId,threadId,cwd FROM threads') }
   }
   invalidateCatalogs(accountId) {
@@ -1118,7 +1120,7 @@ export class Workspace {
     return prepared.map(entry => entry.messageId)
   }
   prepareMessage({ chatId, recipients, mentionedBotIds = [], text = '', annotations, attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
-    {goalObjective, slash, first, origin, delivery, itemComment, itemVersion, itemSubmission, itemAskId, itemPlain}) {
+    {goalObjective, slash, first, origin, delivery, itemComment, itemVersion, itemSubmission, itemAskId, itemPlain, sideChat}) {
     const messageId = first ? first.draft.id : randomUUID()
     const now = stamp()
     if (first) {
@@ -1147,7 +1149,7 @@ export class Workspace {
     // Decide who owns this turn using only the current user's instruction.
     // Attachments, earlier turns, SOUL and tool deliveries cannot grant a private dispatch.
     let dispatchIntent
-    if ((actor || privateOwner) && !delivery && !origin && !itemComment && !slash && !goalObjective && text) {
+    if ((actor || privateOwner) && !sideChat && !delivery && !origin && !itemComment && !slash && !goalObjective && text) {
       const candidates = this.db.all('SELECT id,name FROM bots WHERE archived=0')
       const available = privateOwner ? candidates.filter(bot => bot.id!==privateOwner) : candidates
       const ownerName = actor?.name || candidates.find(bot => bot.id===privateOwner)?.name
@@ -1259,6 +1261,7 @@ export class Workspace {
       JSON.stringify([...bots,...peerTargets].map((b) => b.id)),
       replyToMessageId,
     )
+    if (sideChat) this.db.run('INSERT INTO panel_side_requests(chatId,requestId,messageId) VALUES(?,?,?)',chatId,sideChat.requestId,messageId)
     origin?.onEnqueued(messageId)
     // A desktop invitation inside a channel is local to BoTeam. Only the bound
     // Bot's channel turns may enter the history used for external group replies.
@@ -1273,7 +1276,7 @@ export class Workspace {
     const attached = attachmentIds.length || imageIds.length ? this.attachments.claim({
       chatId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
       homeBotId: chat.kind === 'direct' ? owner : null, messageId, ids: attachmentIds, imageIds,
-      imageScope: first?.scope || chatId,
+      imageScope: sideChat?.parentId || first?.scope || chatId,
     }) : null
     if (first?.scope.startsWith('draft:'))
       this.db.run('UPDATE attachments SET scope=? WHERE scope=? AND messageId IS NULL', chatId, first.scope)
@@ -1282,9 +1285,9 @@ export class Workspace {
       'crop:'+chatId, 'crop:'+first.scope, messageId)
 
     const titleDescription = bots.length > 0 && !delivery && !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
-    const prompt = [mentionContext, dispatchInstruction, slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
+    const prompt = [sideChat?.context, mentionContext, dispatchInstruction, slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
     this.db.run('UPDATE chats SET updatedAt=? WHERE id=?', now, chatId)
-    const sharedDirect = !channel && chat.kind === 'direct' && (bots.some(b => !members.has(b.id)) ||
+    const sharedDirect = !channel && chat.kind === 'direct' && (Boolean(sideChat) || bots.some(b => !members.has(b.id)) ||
       Boolean(this.db.get("SELECT 1 FROM tasks WHERE chatId=? AND json_extract(runSettings,'$.guestMention')=1 LIMIT 1", chatId)))
     const tasks = bots.map((bot) => {
       const account = this.db.account(bot.accountId),
@@ -1480,6 +1483,8 @@ export class Workspace {
         notifyTask(this,id,'completed')
         return
       }
+      const side = this.db.get(`SELECT s.parentId,c.kind FROM panel_side_chats s JOIN chats c ON c.id=s.parentId
+        WHERE s.chatId=?`,chatId)
       const relation = this.reviews.relation(id)
       const dispatch = this.botDelegations.relation(id)
       const botDelegation = dispatch?.parentTaskId===id ? null : dispatch
@@ -1526,6 +1531,11 @@ export class Workspace {
           quoteIds = context.quoteIds
           delegationReports = context.reports
         }
+      } else if (side?.kind === 'group') {
+        const parentThread = this.db.get('SELECT cwd FROM threads WHERE chatId=? AND botId=?',side.parentId,bot.id)
+        groupDirectory = await groupRunDirectory(this,{chatId:side.parentId,bot,thread:parentThread,permission,signal:controller.signal})
+        cwd = groupDirectory.cwd
+        if (boundThread && boundThread.cwd !== cwd) throw new Error('群成员的工作目录已更改，请重新打开侧边聊天。')
       } else if (!guest && this.db.get('SELECT kind FROM chats WHERE id=?',chatId).kind==='group') {
         groupDirectory = await groupRunDirectory(this,{chatId,bot,thread:boundThread,parallelWorker,permission,signal:controller.signal})
         if (parallelWorker && (groupDirectory.cwd !== relation.workerCwd ||
@@ -1574,7 +1584,7 @@ export class Workspace {
         if (!this.db.run(`UPDATE threads SET threadId=? WHERE chatId=? AND botId=? AND accountId=? AND threadId=?`,
           newId,chatId,bot.id,account.id,thread.threadId).changes) throw new Error('原生会话关联已更改。')
         this.event(id,through ? '已从本地聊天记录恢复上下文。' : '已重新启动本机智能体。')
-        return bot.ordinary ? restored : botSkillPrompt(turnSkills,account.provider,this.botProfiles.runPrompt(bot,chatId,restored))
+        return bot.ordinary ? restored : botSkillPrompt(turnSkills,account.provider,this.botProfiles.runPrompt(bot,side?.parentId || chatId,restored))
       } : undefined
       if (sharesDirectHistory) {
         // A resumed native thread already knows its own turns. Replay other participants'
@@ -1598,7 +1608,7 @@ export class Workspace {
       const itemContext = !bot.ordinary && this.db.get(`SELECT chatItemId,
         json_extract(runSettings,'$.reviewItemWrites') AS reviewItemWrites FROM tasks WHERE id=?`,id)
       const linkedId = itemContext?.chatItemId
-      const reviewDelegation = !guest && !relation && !botDelegation && !origin && !slashCommand && !goalObjective && !linkedId
+      const reviewDelegation = !side && !guest && !relation && !botDelegation && !origin && !slashCommand && !goalObjective && !linkedId
         ? groupCutoff != null ? this.reviews.tool(delegationScope) : this.botDelegations.tool(delegationScope,dispatchIntent?.targetIds,dispatchIntent?.mode)
         : undefined
       if (dispatchIntent && !(quotaResume && dispatch) && (!reviewDelegation || (!dispatchIntent.chooseTargets &&
@@ -1613,7 +1623,7 @@ export class Workspace {
       this.db.run('UPDATE tasks SET startedAt=? WHERE id=?',stamp(),id)
       if (!bot.ordinary) {
         if (this.botProfiles.isPaused(bot.id)) throw new Error('此 Bot 已暂停。')
-        prompt = this.botProfiles.runPrompt(bot,chatId,prompt)
+        prompt = this.botProfiles.runPrompt(bot,side?.parentId || chatId,prompt)
         const home = this.botProfiles.home(bot.id)
         if (!slashCommand && !goalObjective) {
           try { turnSkills = (await botOwnSkills(home)).skills }

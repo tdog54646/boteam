@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { localPath, panelFiles, panelRead, panelSave, resolveWorkspaceFilePath } from './panel-files.mjs'
 import { panelChanges, panelDiff } from './panel-git.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
+import { sendSideChat } from './side-chats.mjs'
 import { chatProjectCwd, draftProjectCwd } from './projects.mjs'
 import { resolveMemberWorktree } from './member-worktrees.mjs'
 
@@ -190,6 +191,7 @@ export class WorkspacePanel {
     const initialCwd = this.projectCwd(p)
     if (p.expectedProjectCwd !== undefined && p.expectedProjectCwd !== initialCwd)
       throw new Error('聊天工作目录已更改，请重新打开工作区。')
+    if (method === 'panelSideChatSend') return sendSideChat(this.workspace,p)
     const previewActorId = provider || guest ? actorId : null
     if (method === 'panelAgentStart')
       return terminals.openAgent(scope,() => this.run(method,p,terminals,scope,initialCwd,previewActorId,guest))

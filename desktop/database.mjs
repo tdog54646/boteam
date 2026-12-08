@@ -65,6 +65,14 @@ export class Database {
       CREATE TABLE IF NOT EXISTS chats(
         id TEXT PRIMARY KEY, kind TEXT NOT NULL,name TEXT NOT NULL,updatedAt TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS panel_side_chats(
+        chatId TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,parentId TEXT NOT NULL REFERENCES chats(id),
+        botId TEXT NOT NULL,accountId TEXT NOT NULL,context TEXT NOT NULL,UNIQUE(parentId,botId,accountId)
+      );
+      CREATE TABLE IF NOT EXISTS panel_side_requests(
+        chatId TEXT NOT NULL REFERENCES panel_side_chats(chatId) ON DELETE CASCADE,requestId TEXT NOT NULL,
+        messageId TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,PRIMARY KEY(chatId,requestId)
+      );
       CREATE TABLE IF NOT EXISTS projects(
         id TEXT PRIMARY KEY,name TEXT NOT NULL,pinned INTEGER NOT NULL DEFAULT 0,
         sectionId TEXT REFERENCES chat_sections(id) ON DELETE SET NULL
