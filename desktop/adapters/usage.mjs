@@ -117,23 +117,7 @@ export function disjointTurnMetrics(
   })
 }
 
-export function quotaWindow(minutes, remainingPercent, resetMs) {
-  if (
-    !Number.isSafeInteger(minutes) ||
-    minutes <= 0 ||
-    !Number.isFinite(remainingPercent) ||
-    remainingPercent < 0 ||
-    remainingPercent > 100
-  )
-    return
-  return {
-    minutes,
-    remainingPercent,
-    ...(Number.isSafeInteger(resetMs) &&
-      resetMs > 0 &&
-      resetMs <= 8.64e15 && { resetsAt: resetMs }),
-  }
-}
+export { quotaWindow } from '../../services/claude-gateway/rate-limits.mjs'
 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 

@@ -18,6 +18,7 @@ for (const path of packages) {
   for (let parent = dirname(path); parent !== '/'; parent = dirname(parent)) parents.add(parent)
 }
 function ignore(file) {
+  if (['/services', '/services/claude-gateway', '/services/claude-gateway/rate-limits.mjs'].includes(file)) return false
   if (!file || /^\/(desktop|dist|shared)(\/|$)|^\/package\.json$/.test(file)) return false
   if ([pty + '/LICENSE', pty + '/package.json'].includes(file)) return false
   if (/\.(?:pdb|map)$|\.test\.js$/.test(file)) return true

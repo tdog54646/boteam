@@ -1,3 +1,4 @@
+import { rateLimits } from '../../services/claude-gateway/rate-limits.mjs'
 import { ClaudeUsageStop } from './usage-limit-stop.mjs'
 import { commandActivity, fileActivity, toolCallActivity, webActivity } from './chat-activity.mjs'
 import { claudeSubagents } from './claude-subagents.mjs'
@@ -27,7 +28,6 @@ import {
   disjointTurnMetrics,
   inlineImages,
   inputWindowError,
-  quotaWindow,
 } from './usage.mjs'
 import { nativeSlashCatalog, slashPrompt } from './native-slash.mjs'
 
@@ -466,38 +466,6 @@ function modelCatalog(entries, configured) {
     efforts: levels(defaultEntry),
     ...(!models.length && { reason: '当前 Claude Code 未提供可选模型列表。' }),
   }
-}
-
-function rateLimits(report, model) {
-  const limits = report?.rate_limits
-  if (!report?.rate_limits_available || !limits) return
-  const window = (entry, minutes) =>
-    entry &&
-    Number.isFinite(entry.utilization) &&
-    quotaWindow(minutes, 100 - entry.utilization, Date.parse(entry.resets_at))
-  const words = String(model || '')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-  const family = ['opus', 'sonnet'].find((name) => words.includes(name))
-  const entry = limits.model_scoped?.find?.(
-    (row) =>
-      typeof row?.display_name === 'string' &&
-      row.display_name.trim() &&
-      row.display_name
-        .toLowerCase()
-        .trim()
-        .split(/[^a-z0-9]+/)
-        .every((name) => words.includes(name)),
-  )
-  const specific = window(entry, 10080) || window(limits['seven_day_' + family], 10080)
-  const short = window(limits.five_hour, 300)
-  const windows = [
-    short && specific ? { ...short, shared: true } : short,
-    specific || window(limits.seven_day, 10080),
-  ].filter(Boolean)
-  if (windows.length)
-    return { windows, ...(specific ? { scope: 'model', model } : { scope: 'account' }) }
 }
 
 export function options({ account, signal }) {
