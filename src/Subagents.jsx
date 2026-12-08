@@ -6,26 +6,13 @@ import { extractRichMarkdownArtifacts, normalizeToolEvent, ToolActivityCard } fr
 import { EndResourceCard } from "./FilePreviewView";
 import { MarkdownContent } from "./MarkdownContent";
 import SubagentGlyph from "./SubagentGlyph";
+import { activeAgentStates as active, agentStatusLabel, isAgentStatus, subagentKey } from "./subagentStatus";
 import { errorText, IconButton, providers, Spinner } from "./ui";
 import "./conversation.css";
 import "./subagents.css";
 
-const agentStatus = {
-  pendingInit: ["等待启动", "Starting"],
-  running: ["运行中", "Running"],
-  dispatched: ["已派发", "Dispatched"],
-  unconfirmed: ["状态待确认", "Unconfirmed"],
-  completed: ["已完成", "Completed"],
-  interrupted: ["已中断", "Interrupted"],
-  errored: ["失败", "Failed"],
-  shutdown: ["已关闭", "Closed"],
-  notFound: ["未找到", "Not found"],
-};
-export function agentStatusLabel(status, tr) {
-  return agentStatus[status] ? tr(...agentStatus[status]) : status;
-}
+export { agentStatusLabel };
 export const finishedAgentStates = new Set(["completed", "interrupted", "errored", "shutdown", "notFound"]);
-const active = new Set(["pendingInit", "running"]);
 const awaiting = new Set(["dispatched", "unconfirmed"]);
 const afterParent = { done: "unconfirmed", interrupted: "interrupted", failed: "errored" };
 const providerNames = { ...providers, antigravity: "Antigravity CLI" };
@@ -38,8 +25,8 @@ export function listSubagents(chatId, tasks, bots, accounts) {
   for (const task of tasks) {
     if (task.chatId !== chatId) continue;
     for (const { agent, observedAt } of task.events || []) {
-      if (!agent?.id || !Object.hasOwn(agentStatus, agent.status)) continue;
-      const key = JSON.stringify([task.botId, agent.id]);
+      if (!agent?.id || !isAgentStatus(agent.status)) continue;
+      const key = subagentKey(task.botId, agent.id);
       const previous = agents.get(key);
       const status = active.has(agent.status) ? afterParent[task.status] || agent.status : agent.status;
       agents.set(key, {

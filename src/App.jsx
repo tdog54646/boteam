@@ -746,6 +746,7 @@ export default function App() {
           <AgentTerminal key={chat.id} chatId={chat.id} botId={chat.members[0]} invoke={invoke}/>
         ) : chat ? (
           <Conversation
+            agents={agents}
             openBotItem={(botId, itemId) => groupItemsAvailable && chat.members.includes(botId)
               ? showGroupItems(itemId) : setPanel({ kind:"bot", key:panelKey, botId, tab:"home", section:itemId })}
             openBotSettings={id => openBotHome(id, "settings")}

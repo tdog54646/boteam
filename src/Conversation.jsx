@@ -38,17 +38,12 @@ import { MarkdownContent } from "./MarkdownContent";
 import { MessageNavigator } from "./MessageNavigator";
 import { MessageQuote } from "./MessageQuote";
 import SubagentGlyph, { subagentAccentColor } from "./SubagentGlyph";
+import { activeAgentStates, agentStatusLabel, subagentKey } from "./subagentStatus";
 import { TurnActions } from "./TurnActions";
 import { Button, errorText, Notice, ProviderIcon } from "./ui";
 import "./conversation.css";
 
 const activeStatuses = ["queued", "running", "approval"];
-const activeAgentStates = new Set(["pendingInit", "running"]);
-const afterParentAgentState = {
-  done: "unconfirmed",
-  interrupted: "interrupted",
-  failed: "errored",
-};
 
 const RICH_ARTIFACT_KINDS = new Set([
   "markdown",
@@ -326,7 +321,7 @@ export function extractRichMarkdownArtifacts(markdownText) {
   return found;
 }
 
-function buildTurnModel(message, task) {
+function buildTurnModel(message, task, agentsByKey) {
   const isRunning = Boolean(task && activeStatuses.includes(task.status));
   const rawSegments =
     Array.isArray(message?.segments) && message.segments.length > 0
@@ -337,7 +332,6 @@ function buildTurnModel(message, task) {
 
   const allEvents = task?.events || [];
   const agentMap = new Map();
-  const agentFirstBucket = new Map();
   const bucketTools = new Map();
 
   const pushBucketItem = (bucket, item) => {
@@ -350,34 +344,14 @@ function buildTurnModel(message, task) {
     if (!ev || isMetaTaskEvent(ev)) continue;
     const bucket = Number.isInteger(ev.segment) && ev.segment >= 0 ? ev.segment : 0;
     if (ev.agent?.id) {
-      const prev = agentMap.get(ev.agent.id);
-      const rawStatus = ev.agent.status || prev?.status || "running";
-      const resolvedStatus = activeAgentStates.has(rawStatus)
-        ? afterParentAgentState[task?.status] || rawStatus
-        : rawStatus;
-      agentMap.set(ev.agent.id, {
-        ...prev,
-        ...ev.agent,
-        status: resolvedStatus,
-        avatarSeed: ev.agent.nativeThreadId || prev?.nativeThreadId || ev.agent.id,
-      });
-      if (!agentFirstBucket.has(ev.agent.id)) {
-        agentFirstBucket.set(ev.agent.id, bucket);
-        pushBucketItem(bucket, { type: "agent-placeholder", agentId: ev.agent.id });
+      const agent = agentsByKey.get(subagentKey(task.botId, ev.agent.id));
+      if (agent && !agentMap.has(agent.id)) {
+        agentMap.set(agent.id, agent);
+        pushBucketItem(bucket, { type: "agent", agent });
       }
       continue;
     }
     pushBucketItem(bucket, { type: "tool", event: normalizeToolEvent(ev) });
-  }
-
-  let agentIndex = 0;
-  for (const [id, agent] of agentMap) {
-    agentIndex += 1;
-    agentMap.set(id, {
-      ...agent,
-      name: agent.name || `子智能体 ${agentIndex}`,
-      agentKey: task ? JSON.stringify([task.botId, id]) : id,
-    });
   }
 
   const maxEventBucket = bucketTools.size ? Math.max(...bucketTools.keys()) : -1;
@@ -404,10 +378,10 @@ function buildTurnModel(message, task) {
     };
 
     for (const item of rawItems) {
-      if (item.type === "agent-placeholder") {
+      if (item.type === "agent") {
         flushTools();
-        const resolved = agentMap.get(item.agentId);
-        if (resolved) pendingAgents.push(resolved);
+        if (pendingAgents.length && pendingAgents[0].status !== item.agent.status) flushAgents();
+        pendingAgents.push(item.agent);
       } else if (item.type === "tool") {
         flushAgents();
         pendingTools.push(item.event);
@@ -483,9 +457,7 @@ function buildTurnModel(message, task) {
 
 function SubagentBatchRow({ agents, onSelectAgent }) {
   const tr = useLanguage();
-  const anyActive = agents.some((a) => activeAgentStates.has(a.status));
-  const anyFailed = !anyActive && agents.some((a) => a.status === "errored" || a.status === "interrupted");
-  const statusLabel = anyActive ? tr("正在运行", "Running") : anyFailed ? tr("已结束", "Finished") : tr("已完成", "Completed");
+  const { status } = agents[0];
 
   return (
     <div className="codex-subagent-row">
@@ -505,7 +477,7 @@ function SubagentBatchRow({ agents, onSelectAgent }) {
                 type="button"
                 className="codex-agent-link"
                 style={{ "--agent-accent": subagentAccentColor(agent.avatarSeed) }}
-                onClick={() => onSelectAgent?.(agent.agentKey)}
+                onClick={() => onSelectAgent?.(agent.key)}
               >
                 {agent.name}
               </button>
@@ -513,9 +485,9 @@ function SubagentBatchRow({ agents, onSelectAgent }) {
             </React.Fragment>
           );
         })}
-        <span className={`codex-subagent-status ${anyActive ? "codex-shimmer" : ""}`}>
+        <span className={`codex-subagent-status ${activeAgentStates.has(status) ? "codex-shimmer" : ""}`}>
           {" "}
-          {statusLabel}
+          {agentStatusLabel(status, tr)}
         </span>
       </span>
     </div>
@@ -848,6 +820,7 @@ function DelegationTurnHeader({task, bot, account, showName, duration, expanded,
 function AssistantTurnBody({
   message,
   task,
+  agentsByKey,
   bot,
   account,
   showAuthor,
@@ -878,7 +851,7 @@ function AssistantTurnBody({
   const [confirmStop, setConfirmStop] = useState(false);
   const stepsRegionId = useId();
 
-  const model = useMemo(() => buildTurnModel(message, task), [message, task]);
+  const model = useMemo(() => buildTurnModel(message, task, agentsByKey), [message, task, agentsByKey]);
   const { isRunning, timelineBlocks, finalSegment, resolvedAgents, allToolEvents, knownFiles, outputFiles, totalChangedFiles } =
     model;
 
@@ -1255,6 +1228,7 @@ function AssistantTurnBody({
 export function Conversation({
   chat,
   state,
+  agents,
   invoke,
   open,
   onOpenChat,
@@ -1273,6 +1247,7 @@ export function Conversation({
 }) {
   const tr = useLanguage();
   const { accounts, messages, tasks } = state;
+  const agentsByKey = useMemo(() => new Map(agents.map(agent => [agent.key, agent])), [agents]);
   const itemReceipts = useMemo(() => chatItemReceipts(state.bots, chat.id), [state.bots, chat.id]);
   const members = conversationActors(chat, state);
   const channel = state.channels?.find(c => c.configured && c.chats?.some(entry => entry.id === chat.id));
@@ -1357,6 +1332,7 @@ export function Conversation({
       <div key={task.id} id={`turn-task-${task.id}`} tabIndex={-1} className="pending-turn">
         <AssistantTurnBody
           message={null}
+          agentsByKey={agentsByKey}
           itemReceipts={itemReceipts.tasks.get(task.id)}
           openBotItem={openBotItem}
           task={task}
@@ -1534,6 +1510,7 @@ export function Conversation({
                         tabIndex={task ? -1 : undefined}>
                         <AssistantTurnBody
                           message={legacyLocationFailure ? { ...m, text: "", segments: [] } : m}
+                          agentsByKey={agentsByKey}
                           itemReceipts={itemReceipts.tasks.get(task?.id)}
                           openBotItem={openBotItem}
                           fileBotId={review?.mode === "review" ? review.writerId : undefined}
