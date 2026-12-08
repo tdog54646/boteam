@@ -16,17 +16,17 @@ function projectKey(cwd) {
   return slug.slice(0, 200) + '-' + Math.abs(hash).toString(36)
 }
 
-async function transcriptDirectories(source, cwd, legacyBotCwd, session) {
+export async function claudeProjectDirectories(source, cwd, legacyBotCwd) {
   const [profile, project] = await Promise.all([realpath(source), realpath(cwd)])
   const projects = [project]
-  // A resumed Claude session keeps writing sidechains under its original
+  // A resumed Claude session keeps writing transcripts under its original
   // project key. Check only the Bot's registered alias and its current target.
   if (legacyBotCwd && (await lstat(legacyBotCwd).catch(() => null))?.isSymbolicLink() &&
       await realpath(legacyBotCwd).catch(() => null) === project) {
     const parent = await realpath(path.dirname(legacyBotCwd))
     projects.push(path.join(parent,path.basename(legacyBotCwd)))
   }
-  return projects.map(cwd => path.join(profile,'projects',projectKey(cwd),session,'subagents'))
+  return projects.map(cwd => path.join(profile,'projects',projectKey(cwd)))
 }
 
 async function readTranscript(directory, session, agent) {
@@ -241,7 +241,8 @@ export function claudeSubagents({ source, cwd, legacyBotCwd, session, emit }) {
 
   async function saved(agent) {
     if (!agent.taskId || agent.forwardedReply) return
-    directories ||= transcriptDirectories(source,cwd,legacyBotCwd,session).catch(() => [])
+    directories ||= claudeProjectDirectories(source,cwd,legacyBotCwd)
+      .then(dirs => dirs.map(dir => path.join(dir,session,'subagents'))).catch(() => [])
     for (const folder of await directories) {
       const entries = (await readTranscript(folder, session, agent.taskId)).flatMap(visibleEntries)
       if (entries.length) {
