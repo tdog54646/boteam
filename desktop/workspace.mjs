@@ -47,6 +47,7 @@ import { GroupReviews } from './group-reviews.mjs'
 import { UsageLimitRuns } from './usage-limit-runs.mjs'
 import { BotDelegations } from './bot-delegations.mjs'
 import { deliverItemCommentReply, sendItemComment } from './bot-item-turns.mjs'
+import { annotationMessage } from '../shared/chat-annotations.mjs'
 import { botDispatchIntent } from '../shared/bot-dispatch-intent.mjs'
 import { initMemberWorktrees, memberWorktree, resolveMemberWorktree } from './member-worktrees.mjs'
 import { groupRunDirectory, leaseGroupCheckout } from './group-working-directory.mjs'
@@ -461,6 +462,7 @@ export class Workspace {
     return this.send({ ...p, text: command.text, nativeActions: command.nativeActions }, undefined, command.slash)
   }
   async prepareSlash(p, draft) {
+    if (p.annotations?.length) throw new Error('请先发送或移除注释，再执行快捷命令。')
     if (p.replyToMessageId != null) throw new Error('原生命令不能携带群消息引用。')
     const { slash, chatId } = p
     const recipients = p.recipients ?? (draft?.kind === 'agent' || (chatId && this.db.get('SELECT 1 FROM agent_sessions WHERE chatId=?',chatId))
@@ -782,6 +784,12 @@ export class Workspace {
         return this.accountOperation(this.attachments.pick(p.scope, () => this.pickFiles(context.window)))
       case 'addAttachments':
         return this.accountOperation(this.attachments.add(p.scope, p.files))
+      case 'stageAnnotationImage':
+        return this.accountOperation(this.attachments.stageAnnotationImage(p.scope, p.dataUrl))
+      case 'getAnnotationImageThumbnail':
+        return this.attachments.annotationThumbnail(p.scope, p.id, this.makeThumbnail)
+      case 'discardAnnotationImage':
+        return this.accountOperation(this.attachments.discardAnnotationImage(p.scope, p.id))
       case 'listAttachments':
         return this.attachments.list(p.scope)
       case 'removeAttachment':
@@ -1060,7 +1068,7 @@ export class Workspace {
     if (p.goalObjective !== undefined) {
       const target = Array.isArray(p.recipients) && p.recipients.length === 1 &&
         bots.find(bot => bot.id === p.recipients[0])
-      if (!target || p.slash || p.replyToMessageId || p.attachmentIds?.length || Object.keys(p.nativeActions || {}).length)
+      if (!target || p.slash || p.replyToMessageId || p.annotations?.length || p.attachmentIds?.length || Object.keys(p.nativeActions || {}).length)
         throw new Error('请单独向一个成员发送目标。')
       if (!this.accounts.adapter(this.db.account(target.accountId).provider).threadGoal)
         throw new Error('此原生工具未提供会话目标。')
@@ -1107,7 +1115,7 @@ export class Workspace {
     this.peerGroups.wake()
     return prepared.map(entry => entry.messageId)
   }
-  prepareMessage({ chatId, recipients, mentionedBotIds = [], text = '', attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
+  prepareMessage({ chatId, recipients, mentionedBotIds = [], text = '', annotations, attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
     {goalObjective, slash, first, origin, delivery, itemComment, itemVersion, itemSubmission, itemAskId, itemPlain}) {
     const messageId = first ? first.draft.id : randomUUID()
     const now = stamp()
@@ -1217,6 +1225,12 @@ export class Workspace {
       }
     }
     const hasContent = attachmentIds.length || bots.length > 0 && bots.every(bot => extensionIdsByBot.get(bot.id)?.length)
+    // Only the typed instruction above can select recipients or authorize a dispatch.
+    if (annotations !== undefined) {
+      if (slash || goalObjective || origin || delivery)
+        throw new Error('请在普通消息中添加注释。')
+      text = annotationMessage(text, annotations)
+    }
     const message = hasContent && text === '' ? '' : required(text, 200_000)
     const mentionContext = references && ('当前对话由 ' + JSON.stringify(bots[0].name) +
       ' 负责。本轮提及的 Bot：' + JSON.stringify(references) + '。' +
@@ -1251,14 +1265,20 @@ export class Workspace {
     if (ordinaryGroup) {
       groupCutoff = message && !channelInvitation ? this.db.publishGroupMessage(chatId, messageId) : this.db.groupBoundary(chatId)
     }
+    const imageIds = [...new Set((annotations || []).map(item => item.imageId).filter(Boolean))]
     if (ordinaryGroup && !channel && !delivery && !origin && !itemComment)
       this.peerGroups.record(chatId,messageId,peerTargets,message,attachmentIds.length)
-    const attached = attachmentIds.length ? this.attachments.claim({
+    const attached = attachmentIds.length || imageIds.length ? this.attachments.claim({
       chatId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
-      homeBotId: chat.kind === 'direct' ? owner : null, messageId, ids: attachmentIds,
+      homeBotId: chat.kind === 'direct' ? owner : null, messageId, ids: attachmentIds, imageIds,
+      imageScope: first?.scope || chatId,
     }) : null
     if (first?.scope.startsWith('draft:'))
       this.db.run('UPDATE attachments SET scope=? WHERE scope=? AND messageId IS NULL', chatId, first.scope)
+    if (first?.scope) this.db.run(
+      'UPDATE attachments SET scope=? WHERE scope=? AND (messageId IS NULL OR messageId=?)',
+      'crop:'+chatId, 'crop:'+first.scope, messageId)
+
     const titleDescription = bots.length > 0 && !delivery && !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
     const prompt = [mentionContext, dispatchInstruction, slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
     this.db.run('UPDATE chats SET updatedAt=? WHERE id=?', now, chatId)

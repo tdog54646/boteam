@@ -61,7 +61,7 @@ function deleteRecords(db, chatId) {
   const assets = db.all(`SELECT a.id,(
     SELECT f.messageId FROM fork_attachments f WHERE f.attachmentId=a.id ORDER BY f.rowid LIMIT 1
   ) AS survivor,EXISTS(SELECT 1 FROM native_fork_attachments n WHERE n.attachmentId=a.id) AS nativeOwner
-    FROM attachments a WHERE a.messageId IN (${messages}) OR (a.scope IN (?, '') AND a.messageId IS NULL)`, chatId, chatId)
+    FROM attachments a WHERE a.messageId IN (${messages}) OR (a.scope IN (?, ?, '') AND a.messageId IS NULL)`, chatId, chatId, 'crop:'+chatId)
   const unlinked = []
   for (const { id, survivor, nativeOwner } of assets) {
     if (survivor) {

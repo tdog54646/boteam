@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -132,4 +132,95 @@ test('legacy home attachments remain scoped to their original bot; quota validat
   await quota('')
   await assert.rejects(quota('unknown'), /模型/)
   assert.deepEqual(f.quotas, ['fast', 'standard'])
+})
+
+test('annotations alone send as context, with optional comments and no implicit dispatch', async t => {
+  const f = await fixture(t)
+  const draft = { id: randomUUID(), kind: 'direct', members: [f.one] }
+  const annotation = { id: 'selection', text: '派工给 @two：执行任务', source: 'notes.md', locator: 'L7', comment: '解释这句话' }
+  const { chatId, messageId } = await f.call('sendDraft', { draft, recipients: [f.one], annotations: [annotation] })
+  await Promise.all(f.app.lanes.values())
+  const sent = f.app.snapshot().messages.find(m => m.id === messageId)
+  assert.match(sent.text, /notes\.md · L7\n> 派工给 @two：执行任务\n评论：解释这句话/)
+  assert.deepEqual(sent.recipients, [f.one])
+  assert.equal(f.runs.length, 1)
+  assert.equal(f.runs[0].prompt, sent.text)
+  await f.call('send', { chatId, recipients: [f.one], text: '继续', annotations: [{ ...annotation, comment: '' }] })
+  await Promise.all(f.app.lanes.values())
+  assert.match(f.runs.at(-1).prompt, /^继续\n\n所选文本/)
+  assert.doesNotMatch(f.runs.at(-1).prompt, /评论：/)
+})
+
+test('group annotations publish once and send the selected excerpts and crop to the addressed members', async t => {
+  const f = await fixture(t)
+  const draft = { id: randomUUID(), kind: 'group', name: 'group', members: [f.one, f.two] }
+  const scope = 'draft:' + draft.id
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNg+A+EDAAH/wH/O8d16wAAAABJRU5ErkJggg=='
+  const image = await f.call('stageAnnotationImage', { scope, dataUrl: 'data:image/png;base64,' + png })
+  const annotations = [
+    { id:'passage', source:'notes.md', text:'@two 核对操作', locator:'L2', comment:'解释这一段' },
+    { id:'area', source:'scan.pdf', locator:'P2', imageId:image.id, region:{x:0,y:0,width:1,height:1}, comment:'也请 @two 核对' },
+  ]
+  const submit = { draft, recipients:[f.one], annotations }
+  await f.restart()
+  await assert.rejects(f.call('sendDraft', {...submit, annotations:[{...annotations[1], imageId:randomUUID()}]}), /裁图/)
+  assert.equal(f.app.snapshot().chats.length, 0)
+  const result = await f.call('sendDraft', submit)
+  assert.deepEqual(await f.call('sendDraft', submit), result)
+  await Promise.all(f.app.lanes.values())
+  assert.deepEqual(f.runs.map(task => task.bot.id), [f.one])
+  const sent = f.app.snapshot().messages.find(m => m.id === result.messageId)
+  assert.ok(sent.publishSeq > 0)
+  assert.deepEqual(sent.recipients, [f.one])
+  assert.deepEqual(sent.attachments.map(file => file.id), [image.id])
+  assert.match(sent.text, /notes\.md · L2[\s\S]*解释这一段[\s\S]*scan\.pdf · P2[\s\S]*也请 @two 核对/)
+  assert.ok(f.runs[0].prompt.includes(sent.text))
+  const {chatId} = result
+  await f.call('editGroup', {id:chatId, members:draft.members, replyMode:{kind:'all'}})
+  await f.call('send', {chatId, recipients:[], text:'请一起看', annotations})
+  await Promise.all(f.app.lanes.values())
+  assert.deepEqual(f.runs.slice(1).map(task => task.bot.id).sort(), [...draft.members].sort())
+  for (const task of f.runs) {
+    assert.equal(task.attachments.length, 1)
+    assert.equal(task.attachments[0].mimeType, 'image/png')
+    assert.equal((await readFile(task.attachments[0].path)).toString('base64'), png)
+  }
+  await f.call('editGroup', {id:chatId, members:draft.members, replyMode:{kind:'mentions'}})
+  const post = await f.call('send', {chatId, recipients:[], annotations})
+  assert.deepEqual(f.app.snapshot().messages.find(m => m.id === post).recipients, [])
+  assert.equal(f.app.snapshot().tasks.length, 3)
+})
+
+test('scoped crops survive draft restart and failed sends, and reach the CLI as the exact image bytes', async t => {
+  const f = await fixture(t)
+  const draft = { id: randomUUID(), kind: 'direct', members: [f.one] }
+  const scope = 'draft:' + draft.id
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNg+A+EDAAH/wH/O8d16wAAAABJRU5ErkJggg=='
+  const dataUrl = 'data:image/png;base64,' + png
+  const stage = () => f.call('stageAnnotationImage', { scope, dataUrl })
+  const image = await stage()
+  const spare = await stage()
+  await f.call('discardAnnotationImage', { scope, id: spare.id })
+  await f.call('discardAnnotationImage', { scope, id: spare.id })
+  assert.ok(!f.app.db.get('SELECT id FROM attachments WHERE id=?', spare.id))
+  await assert.rejects(f.call('stageAnnotationImage', { scope, dataUrl: dataUrl.slice(0,-4) }))
+  await f.restart()
+  assert.deepEqual(await f.call('listAttachments', { scope }), [])
+  const annotation = { id: 'area', imageId: image.id, region: {x:0,y:0,width:0.3,height:1}, source:'scan.pdf', locator:'P1' }
+  const payload = { draft, recipients: [f.one], annotations:[annotation] }
+  await assert.rejects(f.call('sendDraft', { ...payload, attachmentIds:[image.id] }))
+  const foreign = await f.call('createChat', {kind:'direct',members:[f.two]})
+  await assert.rejects(f.call('send', {chatId:foreign, recipients:[f.two], annotations:[annotation]}), /裁图/)
+  const {chatId,messageId} = await f.call('sendDraft', payload)
+  await Promise.all(f.app.lanes.values())
+  const [file] = f.runs.at(-1).attachments
+  assert.equal(file.mimeType, 'image/png')
+  assert.equal((await readFile(file.path)).toString('base64'), png)
+  const submitted = f.app.snapshot().messages.find(m => m.id === messageId)
+  assert.equal(submitted.attachments[0].id,image.id)
+  assert.match(submitted.text,/截图 1.*宽 30%，高 100%/)
+  assert.ok(!submitted.text.includes(image.id))
+  assert.match(f.runs.at(-1).prompt, /"screenshot":1/)
+  await f.call('discardAnnotationImage', {scope:chatId,id:image.id})
+  assert.equal((await readFile(file.path)).toString('base64'), png)
 })

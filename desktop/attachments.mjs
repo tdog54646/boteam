@@ -6,6 +6,7 @@ import {
 import { lstat, mkdir, open, opendir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { decodeAnnotationImage } from './annotation-images.mjs'
 import { protectedNativePaths } from './codex-permissions.mjs'
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
@@ -229,6 +230,7 @@ export class AttachmentStore {
     }
   }
   validateScope(scope) {
+    if (typeof scope === 'string' && scope.startsWith('crop:')) throw new Error('无效的附件草稿。')
     if (typeof scope !== 'string' || scope.length > 180) throw new Error('附件草稿无效。')
     if (scope.startsWith('draft:') && uuid.test(scope.slice(6)) &&
         !this.db.get('SELECT 1 FROM chats WHERE id=?', scope.slice(6))) return
@@ -246,7 +248,7 @@ export class AttachmentStore {
     ).map(({ fileCount, skippedCount, ...row }) => row.kind === 'folder' ? { ...row, fileCount, skippedCount } : row)
   }
   visible(scope, id) {
-    if (typeof scope !== 'string' || !scope || typeof id !== 'string' || !uuid.test(id)) return null
+    if (typeof scope !== 'string' || !scope || scope.startsWith('crop:') || typeof id !== 'string' || !uuid.test(id)) return null
     return this.db.get(`SELECT a.* FROM attachments a
       WHERE a.id=? AND
       ((a.messageId IS NULL AND a.scope=?) OR EXISTS (
@@ -285,6 +287,23 @@ export class AttachmentStore {
       throw new Error('单次拖放或粘贴最多支持 64 MiB，大文件请通过文件选择器添加。')
     return this.stage(scope, entries)
   }
+  async stageAnnotationImage(scope, dataUrl) {
+    this.validateScope(scope)
+    const file = await decodeAnnotationImage(dataUrl)
+    const [copy] = await this.stage(scope,[transferredFile(file)],{annotation:true})
+    return {id:copy.id}
+  }
+  annotationThumbnail(scope, id, makeThumbnail) {
+    this.validateScope(scope)
+    if (!makeThumbnail || typeof id !== 'string' || !uuid.test(id)) return null
+    const row = this.db.get('SELECT name FROM attachments WHERE id=? AND scope=?',id,'crop:'+scope)
+    return row ? makeThumbnail(join(this.dir,id,row.name)) : null
+  }
+  async discardAnnotationImage(scope, id) {
+    if (typeof scope !== 'string' || typeof id !== 'string' || !uuid.test(id)) return
+    const result = this.db.run('DELETE FROM attachments WHERE id=? AND scope=? AND messageId IS NULL',id,'crop:'+scope)
+    if (result.changes) await this.discardSnapshots([id])
+  }
   async attachBotFiles({chatId, replyId, cwd}, paths, record) {
     if (!Array.isArray(paths) || paths.length < 1 || paths.length > 10 || new Set(paths).size !== paths.length)
       throw new Error('每次可附上 1 至 10 个不同的工作目录文件。')
@@ -306,10 +325,11 @@ export class AttachmentStore {
     })
     return this.stage(chatId,entries,{messageId:replyId,record})
   }
-  async stage(scope, entries, {messageId = null, record} = {}) {
+  async stage(scope, entries, {messageId = null, record, annotation = false} = {}) {
+    const storageScope = annotation ? 'crop:'+scope : scope
     const copies = [], directories = []
     const checkCapacity = () => {
-      const { count } = this.db.get('SELECT count(*) AS count FROM attachments WHERE scope=? AND messageId IS ?', scope,messageId)
+      const { count } = this.db.get('SELECT count(*) AS count FROM attachments WHERE scope=? AND messageId IS ?', storageScope,messageId)
       if (count + entries.length > maxFiles) throw new Error('每条消息最多添加 32 个附件。')
     }
     checkCapacity()
@@ -328,7 +348,7 @@ export class AttachmentStore {
           throw new Error('找不到本轮 Bot 的回复。')
         checkCapacity()
         for (const { id, name, size, kind, entries, fileCount, skippedCount } of copies) {
-          this.db.run('INSERT INTO attachments(id,scope,name,size,kind,messageId) VALUES(?,?,?,?,?,?)', id, scope, name, size, kind, messageId)
+          this.db.run('INSERT INTO attachments(id,scope,name,size,kind,messageId) VALUES(?,?,?,?,?,?)', id, storageScope, name, size, kind, messageId)
           if (kind === 'folder')
             this.db.run('INSERT INTO attachment_folders(id,fileCount,skippedCount,entries) VALUES(?,?,?,?)',
               id, fileCount, skippedCount, JSON.stringify(entries))
@@ -355,15 +375,19 @@ export class AttachmentStore {
     }
   }
   // Called inside the send transaction after its user message has been inserted.
-  claim({ chatId, homeBotId, draftScope, messageId, ids = [] }) {
+  claim({ chatId, homeBotId, draftScope, messageId, ids = [], imageIds = [], imageScope }) {
     if (!Array.isArray(ids) || ids.length > maxFiles || new Set(ids).size !== ids.length)
       throw new Error('附件列表无效。')
+    const allIds = [...ids, ...imageIds]
+    if (allIds.length > maxFiles || new Set(allIds).size !== allIds.length) throw new Error('附件列表无效。')
     const budget = { text: 32 * 1024 }
     const attachments = [], manifest = []
-    for (const id of ids) {
+    for (const id of allIds) {
       if (typeof id !== 'string' || !uuid.test(id)) throw new Error('附件无效。')
-      const row = this.db.get('SELECT * FROM attachments WHERE id=? AND messageId IS NULL', id)
-      if (!row || (draftScope ? row.scope !== draftScope :
+      const row = this.db.get('SELECT * FROM attachments WHERE id=?', id)
+      if (imageIds.includes(id)) {
+        if (!row || row.scope !== 'crop:' + imageScope) throw new Error('框选裁图不在当前聊天中，请重新框选。')
+      } else if (!row || row.messageId || row.scope.startsWith('crop:') || (draftScope ? row.scope !== draftScope :
           row.scope !== chatId && (!homeBotId || row.scope !== 'home:' + homeBotId)))
         throw new Error('附件不在当前草稿中。')
       const path = join(this.dir, id, row.name)
@@ -375,10 +399,15 @@ export class AttachmentStore {
       }
       const { mimeType, text } = inspectCopy(path, row, budget.text)
       attachments.push({ path, name: row.name, size: row.size, mimeType })
-      manifest.push({ name: row.name, path, bytes: row.size, ...(text !== undefined ? { text } : {}) })
+      manifest.push({ name: row.name, path, bytes: row.size,
+        ...(imageIds.includes(id) && { screenshot: imageIds.indexOf(id) + 1 }),
+        ...(text !== undefined ? { text } : {}) })
       if (text !== undefined) budget.text -= row.size
     }
-    for (const id of ids) this.db.run('UPDATE attachments SET messageId=? WHERE id=?', messageId, id)
+    for (const id of allIds) {
+      const claimed = this.db.run('UPDATE attachments SET messageId=? WHERE id=? AND messageId IS NULL', messageId, id)
+      if (!claimed.changes) this.db.run('INSERT INTO fork_attachments(messageId,attachmentId) VALUES(?,?)', messageId, id)
+    }
     const context = manifest.length
       ? '用户为本条消息添加了附件。顶层 path 是本机快照的绝对路径。文件夹 entries 中的路径相对于该快照，additionalEntries 表示未展开的条目数，可在快照中读取。text 是小型文本文件内容。\n' + JSON.stringify(manifest)
       : ''
