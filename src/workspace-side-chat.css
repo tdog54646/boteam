@@ -1,0 +1,25 @@
+.wp-side-chat { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; gap: 10px; padding: 12px; }
+.wp-side-chat > header { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.wp-side-chat > header select { background: var(--canvas); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+.wp-side-log { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: stretch; gap: 15px; padding: 6px 2px; }
+.wp-side-empty { margin: auto; color: var(--muted); text-align: center; font-size: 13px; }
+.wp-side-user { align-self: flex-end; max-width: 92%; border-radius: 14px; background: var(--hover); padding: 8px 12px; white-space: pre-wrap; font-size: 13px; }
+.wp-side-log > * { overflow-wrap: anywhere; flex: none; }
+.wp-side-answer .markdown { font-size: 13px; line-height: 1.6; }
+.wp-side-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.wp-side-error { font-size: 13px; color: var(--danger, #b44436); margin: 0; overflow-wrap: anywhere; }
+.wp-side-compose { border: 1px solid var(--line); border-radius: 16px; padding: 9px; display: flex; flex-direction: column; gap: 6px; }
+.wp-side-compose:focus-within { border-color: var(--muted); }
+.wp-side-compose textarea { background: transparent; color: var(--fg); font: inherit; font-size: 13px; border: 0; resize: vertical; min-height: 38px; max-height: 160px; padding: 4px; outline: none; }
+.wp-side-compose-actions { display: flex; justify-content: flex-end; }
+.wp-side-compose-actions button { background: var(--fg); color: var(--canvas); border-radius: 50%; width: 26px; height: 26px; }
+.wp-side-compose-actions button:disabled { opacity: .38; }
+.wp-side-excerpts { overflow: auto; max-height: 130px; }
+.wp-side-excerpt { display: flex; justify-content: space-between; align-items: start; gap: 4px; border-left: 2px solid var(--muted); margin: 0 2px 5px; padding-left: 8px; }
+.wp-side-excerpt > div { min-width: 0; }
+.wp-side-excerpt small { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.wp-side-excerpt blockquote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 2px 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.wp-side-excerpt .attachment-preview, .wp-side-user .attachment-preview { max-width: 96px; max-height: 66px; object-fit: contain; border-radius: 5px; }
+.wp-side-excerpt > div { flex: 1; }
+.wp-side-user .attachment-preview { display: block; margin-top: 6px; }

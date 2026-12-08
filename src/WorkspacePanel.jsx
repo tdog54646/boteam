@@ -2,10 +2,12 @@ import { useLanguage } from "./preferences";
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot, Check, ChevronDown, Ellipsis, File, FileText, Folder, Folders, Globe2,
-  LayoutGrid, List, Maximize2, Minimize2, PanelRight, Plus, Search, FileDiff, SquareTerminal, X,
+  LayoutGrid, List, Maximize2, MessageSquare, Minimize2, PanelRight, Plus, Search, FileDiff, SquareTerminal, X,
 } from "lucide-react";
 import { SourceAttachmentView } from "./SourceAttachmentView";
 import { SubagentsPanel } from "./Subagents";
+import { WorkspaceSideChat, sideChatDraftScope } from "./WorkspaceSideChat";
+import { addComposerAnnotation } from "./composerDrafts";
 import { errorText, IconButton, Spinner } from "./ui";
 import {
   BrowserView, ChangesView, DocumentView, FilesView, webAddress,
@@ -22,6 +24,7 @@ const tools = [
   { type: "changes", name: ["变更", "Changes"], icon: FileDiff },
   { type: "terminal", name: ["终端", "Terminal"], icon: SquareTerminal },
   { type: "files", name: ["文件", "Files"], icon: Folders },
+  { type: "sidechat", name: ["侧边聊天", "Side chat"], icon: MessageSquare },
 ];
 const icons = { home: Plus, file: File, attachment: File, url: Globe2, agents: Bot, ...Object.fromEntries(tools.map((tool) => [tool.type, tool.icon])) };
 function tabName(tab, tr) {
@@ -33,7 +36,7 @@ function newTab(details) {
   return { id: crypto.randomUUID(), type: "home", ...details };
 }
 
-function Launcher({ call, open }) {
+function Launcher({ call, open, sideChatAvailable }) {
   const tr = useLanguage();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState(null);
@@ -125,7 +128,7 @@ function Launcher({ call, open }) {
         </div>
       </div>
       <div className={`wp-tiles ${list ? "wp-list-mode" : ""}`}>
-        {tools.map(({ type, name, icon: Icon }) =>
+        {tools.filter(tool => tool.type !== "sidechat" || sideChatAvailable).map(({ type, name, icon: Icon }) =>
           <button key={type} onClick={() => open({ type })}>
             <Icon size={16} strokeWidth={1.7} /><span>{tr(...name)}</span>
           </button>)}
@@ -134,7 +137,7 @@ function Launcher({ call, open }) {
   </div>;
 }
 
-function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agents, openTab, patchTab, draftScope }) {
+function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agents, openTab, patchTab, draftScope, state }) {
   const tr = useLanguage();
   const call = useCallback((method, payload) => invoke(method, {
     ...payload, chatId, botId: tab.botId, fileTaskId: tab.fileTaskId, expectedProjectCwd: initialProjectCwd,
@@ -156,6 +159,13 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
   const open = (details) => openTab({ botId: tab.botId, fileTaskId: tab.fileTaskId, ...details }, tab.type === "home" ? tab.id : null);
   let view;
   switch (tab.type) {
+    case "sidechat": {
+      const actor = bots.find(bot => bot.id === tab.botId);
+      const thread = state?.sideChats?.find(item => item.parentId === chatId && item.botId === tab.botId && item.accountId === actor?.accountId);
+      view = <WorkspaceSideChat key={tab.botId} tab={tab} chatId={chatId} bots={bots} thread={thread} active={active} call={call} open={open}
+        chooseBot={next => openTab({type:"sidechat",botId:next},tab.id)} />;
+      break;
+    }
     case "agents": view = <SubagentsPanel agents={agents} agentKey={tab.agentKey} chatId={chatId} invoke={invoke} activeTab={active}
       open={open} select={agentKey => patchTab(tab.id, { agentKey })} />; break;
     case "attachment": view = <SourceAttachmentView chatId={chatId} attachmentId={tab.attachmentId}
@@ -170,7 +180,7 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
       view = <DocumentView tab={tab} call={call} open={open} onDraft={onDraft}
         onSaved={(path) => patchTab(tab.id, { type: "file", path, dirty: false })} />; break;
     case "url": view = <BrowserView url={tab.url} onNavigate={onNavigate} setTitle={setTitle} />; break;
-    default: view = <Launcher call={call} open={open} />;
+    default: view = <Launcher call={call} open={open} sideChatAvailable={bots.length > 0 && state?.chats?.some(chat => chat.id === chatId && !chat.archived && chat.openMode !== "terminal")} />;
   }
   return <section className="wp-tab-body" role="tabpanel" aria-labelledby={"wp-tab-" + tab.id}
     id={"wp-panel-" + tab.id} hidden={!active}>
@@ -190,7 +200,7 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
 }
 
 export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, bots = [], agents = [], invoke, visible = true, expanded = false,
-  onToggleExpanded, onClose, onBotHome, request }) {
+  onToggleExpanded, onClose, onBotHome, request, state }) {
   const tr = useLanguage();
   const [tabs, setTabs] = useState(() => {
     const drafts = draftsByScope.get(draftScope);
@@ -204,6 +214,19 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
   }, []);
   function openTab(details, replaceId) {
     const next = newTab({ botId, ...details });
+    if (next.type === "sidechat") {
+      next.botId = bots.find(bot => bot.id === next.botId)?.id || botId;
+      if (next.selection) {
+        addComposerAnnotation(sideChatDraftScope(chatId,next.botId),next.selection);
+        delete next.selection;
+      }
+      const prior = tabs.find(tab => tab.type === "sidechat");
+      if (prior) {
+        patchTab(prior.id, {botId:next.botId,focusSeq:next.focusSeq || crypto.randomUUID()});
+        select(prior.id);
+        return;
+      }
+    }
     setTabs((items) => replaceId ? items.map((item) => item.id === replaceId ? next : item) : [...items, next]);
     select(next.id);
     setDiscard(null);
@@ -217,6 +240,10 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
       if (!details.url) return;
     }
     const current = tabs.find((tab) => tab.id === selected);
+    if (details.type === "sidechat") {
+      openTab({...details,focusSeq:id},current?.type === "home" ? current.id : null);
+      return;
+    }
     const existing = tabs.find((tab) => tab.type === details.type &&
       (tab.botId || botId) === (details.botId || botId) && tab.fileTaskId === details.fileTaskId &&
       tab.path === details.path && (tab.location || tab.url) === details.url &&
@@ -293,6 +320,6 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
       <button onClick={() => closeTab(discard, true)}>{tr("放弃并关闭", "Discard and close")}</button>
     </div>}
     {tabs.map((tab) => <TabContent key={tab.id} tab={tab} chatId={chatId} initialProjectCwd={initialProjectCwd} active={visible && selected === tab.id}
-      invoke={invoke} bots={bots} agents={agents} draftScope={draftScope} openTab={openTab} patchTab={patchTab} />)}
+      invoke={invoke} bots={bots} agents={agents} state={state} draftScope={draftScope} openTab={openTab} patchTab={patchTab} />)}
   </aside>;
 }

@@ -1,0 +1,122 @@
+import React, { useEffect, useRef, useState } from "react";
+import { ArrowUp, MessageSquare, Square, X } from "lucide-react";
+import { NativeQuestions } from "./Conversation";
+import { AttachmentPreview } from "./AttachmentPreview";
+import { getComposerDraft, setComposerDraft, subscribeComposerDraft } from "./composerDrafts";
+import { MarkdownContent } from "./MarkdownContent";
+import { useLanguage } from "./preferences";
+import { Button, errorText, IconButton, Spinner } from "./ui";
+import "./workspace-side-chat.css";
+
+export const sideChatDraftScope = (parentId,botId) => "panel-side/" + parentId + "/" + encodeURIComponent(botId);
+
+export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, open, chooseBot }) {
+  const tr = useLanguage();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const scroll = useRef(null);
+  const follow = useRef(true);
+  const input = useRef(null);
+  const locked = useRef(false);
+  const task = thread?.tasks.findLast(item => ["queued", "running", "approval"].includes(item.status));
+  const scope = sideChatDraftScope(chatId,tab.botId);
+  const [draft,setDraft] = useState(() => getComposerDraft(scope));
+  const requestId = useRef(crypto.randomUUID());
+  const pending = draft?.annotations || [];
+  useEffect(() => subscribeComposerDraft(scope, updated => {
+    requestId.current = crypto.randomUUID();
+    setDraft(updated);
+  }), [scope]);
+  function writeDraft(value) {
+    setComposerDraft(scope,value);
+    setDraft(getComposerDraft(scope));
+    requestId.current = crypto.randomUUID();
+  }
+  function changeRecipient(id) {
+    const destination = sideChatDraftScope(chatId,id);
+    const saved = getComposerDraft(destination);
+    const annotations = new Map([...(saved?.annotations || []),...pending].map(item => [item.id,item]));
+    setComposerDraft(destination,{...saved,text:[saved?.text,draft?.text].filter(Boolean).join("\n"),annotations:[...annotations.values()]});
+    writeDraft(null);
+    chooseBot(id);
+  }
+  async function remove(item) {
+    if (item.imageId && !await act("discardAnnotationImage",{scope:chatId,id:item.imageId})) return;
+    const previous = getComposerDraft(scope);
+    writeDraft({...previous,annotations:previous?.annotations?.filter(entry => entry.id !== item.id)});
+  }
+  const bot = bots.find(item => item.id === tab.botId);
+  const question = draft?.text || "";
+  useEffect(() => {
+    if (active) input.current?.focus({ preventScroll:true });
+  }, [active,tab.focusSeq]);
+  useEffect(() => {
+    if (active && follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [active,thread]);
+  async function act(method, payload) {
+    if (locked.current) return false;
+    locked.current = true;
+    setBusy(true);
+    setError("");
+    try { await call(method,payload); return true; }
+    catch (e) { setError(errorText(e)); return false; }
+    finally { locked.current = false; setBusy(false); }
+  }
+  async function send() {
+    if (task || !bot || !question.trim() || locked.current) return;
+    follow.current = true;
+    if (await act("panelSideChatSend", {text:question, annotations:pending, requestId:requestId.current})) {
+      const previous = getComposerDraft(scope);
+      const submitted = new Set(pending.map(item => item.id));
+      writeDraft({...previous, text:previous?.text === question ? "" : previous?.text,
+        annotations:previous?.annotations?.filter(item => !submitted.has(item.id))});
+      input.current?.focus();
+    }
+  }
+  const request = task?.approval;
+  return <div className="wp-side-chat">
+    <header><MessageSquare size={15} aria-hidden="true" />
+      {bots.length > 1 ? <select aria-label={tr("侧边聊天成员", "Side chat member")} value={tab.botId} disabled={busy}
+        onChange={event => changeRecipient(event.target.value)}>{bots.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select> : bot?.name}
+    </header>
+    <div ref={scroll} className="wp-side-log" role="log" aria-label={tr("侧边聊天消息", "Side chat messages")}
+      onScroll={event => { const el=event.currentTarget; follow.current=el.scrollHeight-el.scrollTop-el.clientHeight<72; }}>
+      {!thread?.messages.length && <div className="wp-side-empty">{tr("在这里追问，主聊天可以继续。", "Ask a follow-up while the main chat continues.")}</div>}
+      {thread?.messages.map(message => {
+        const job = message.taskId && thread.tasks.find(item => item.id === message.taskId);
+        if (message.author === "user") return <div key={message.id} className="wp-side-user">{message.text}
+          {message.attachments?.map(file => <AttachmentPreview key={file.id} file={file} scope={thread.chatId}/>)}</div>;
+        return <div key={message.id} className="wp-side-answer">
+          {message.text && <MarkdownContent text={message.text}
+            onOpenFile={ref => open({type:"file",...ref,allowWorkspaceAbsolute:true})}
+            onOpenUrl={url => open({type:"url",url})} />}
+          {job && ["running","queued"].includes(job.status) && <span className="wp-side-status"><Spinner size={13}/>{tr("正在回复", "Replying")}</span>}
+          {job?.error && <p className="wp-side-error" role="status">{job.error}</p>}
+        </div>;
+      })}
+      {request && (request.kind === "questions" ? <NativeQuestions key={request.id} request={request} busy={busy}
+        submit={answers => act("answerQuestions", {taskId:task.id,requestId:request.id,answers})} /> :
+        <section className="approval"><strong>{request.title}</strong>{request.detail && <pre>{request.detail}</pre>}
+          <div className="actions">{[false,true].map(allow => <Button key={String(allow)} disabled={busy} variant={allow ? "primary" : undefined}
+            onClick={() => act("approve", {taskId:task.id,approvalId:request.id,allow})}>{allow ? tr("允许", "Allow") : tr("拒绝", "Deny")}</Button>)}</div></section>)}
+    </div>
+    {error && <p className="wp-side-error" role="alert">{error}</p>}
+    <form className="wp-side-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
+      {!!pending.length && <div className="wp-side-excerpts">{pending.map(item => <div className="wp-side-excerpt" key={item.id}>
+        {item.imageId && <AttachmentPreview annotation scope={chatId} file={{id:item.imageId,name:item.source,kind:"file"}}/>}
+        <div><small>{[item.source,item.locator].filter(Boolean).join(" · ")}</small><blockquote title={item.text}>{item.text}</blockquote></div>
+        <IconButton icon={X} label={tr("移除所选文本", "Remove selected text")} disabled={busy} onClick={() => void remove(item)}/>
+      </div>)}</div>}
+      <textarea ref={input} value={question} maxLength={200000} disabled={busy} rows={2}
+        aria-label={tr("侧边聊天问题", "Side chat question")} placeholder={tr("在侧边聊天中提问…", "Ask in side chat…")}
+        onChange={event => writeDraft({...getComposerDraft(scope),text:event.target.value})}
+        onKeyDown={event => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            event.preventDefault(); void send();
+          }
+        }} />
+      <div className="wp-side-compose-actions">{task ? <IconButton icon={Square} disabled={busy} label={tr("停止侧边聊天回复", "Stop side chat reply")} onClick={() => act("cancel",{taskId:task.id})}/> :
+        <button type="submit" className="icon-btn" aria-label={tr("发送侧边聊天问题", "Send side chat question")} disabled={!bot || !question.trim() || busy}><ArrowUp size={16}/></button>}</div>
+    </form>
+  </div>;
+}

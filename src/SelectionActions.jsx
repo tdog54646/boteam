@@ -131,7 +131,7 @@ function useAnnotationMarkers(annotations) {
   return markers;
 }
 
-export function SelectionActions({ scope, onError }) {
+export function SelectionActions({ scope, canAsk, onAsk, onError }) {
   const tr = useLanguage();
   const [annotations, setAnnotations] = useState(() => getComposerDraft(scope)?.annotations || []);
   const [selection, setSelection] = useState(null);
@@ -218,7 +218,7 @@ export function SelectionActions({ scope, onError }) {
   const current = editing && annotations.find(item => item.id === editingId);
   useEffect(() => { if (editingId && !current) setEditing(null); }, [current, editingId]);
 
-  async function choose() {
+  async function choose(askInSideChat) {
     if (capture.current || !selection) return;
     const { source, range } = selection;
     const annotation = { ...selection.annotation, id: crypto.randomUUID(), comment: "" };
@@ -235,8 +235,13 @@ export function SelectionActions({ scope, onError }) {
       if (!validAnnotation(annotation)) {
         throw new Error(tr("所选内容过长或无法定位，请缩小选区后重试。", "Could not add this selection. Try a smaller area."));
       }
-      addComposerAnnotation(scope, annotation);
-      setEditing({ source, range, annotation });
+      if (askInSideChat) {
+        onAsk({ type: "sidechat", selection: annotation,
+          botId: source.closest("[data-annotation-bot-id]")?.dataset.annotationBotId });
+      } else {
+        addComposerAnnotation(scope, annotation);
+        setEditing({ source, range, annotation });
+      }
       stagedId = null;
       regionSelection.current = null;
       setSelection(null);
@@ -280,7 +285,8 @@ export function SelectionActions({ scope, onError }) {
         <button type="submit" aria-label={tr("完成注释", "Finish annotation")}><ArrowUp size={15}/></button>
       </form> : <div role="group" aria-label={selection?.annotation.region ? tr("所选区域操作", "Selected region actions") : tr("所选文本操作", "Selected text actions")} className="selection-options"
         onMouseDown={event => event.preventDefault()}>
-        <button type="button" disabled={saving} onClick={choose}>{tr("添加到对话", "Add to chat")}</button>
+        <button type="button" disabled={saving} onClick={() => choose(false)}>{tr("添加到对话", "Add to chat")}</button>
+        {canAsk && <button type="button" disabled={saving} onClick={() => choose(true)}>{tr("在侧边聊天中提问", "Ask in side chat")}</button>}
       </div>}
     </div>}
   </>, document.body);

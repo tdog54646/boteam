@@ -695,7 +695,7 @@ export function ToolActivityCard({ events, taskRunning, onOpenFile, onOpenUrl })
   );
 }
 
-function NativeQuestions({ request, busy, submit }) {
+export function NativeQuestions({ request, busy, submit }) {
   const tr = useLanguage();
   const [answers, setAnswers] = useState({});
   const [custom, setCustom] = useState({});

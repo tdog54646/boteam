@@ -98,9 +98,10 @@ function dropUnusedDraft(scope) {
   cache.delete(scope);
   notifyAnnotations(scope, annotations, []);
   if (!annotations?.some(item => item.imageId) || !globalThis.window?.boteam) return;
+  const source = scope.startsWith("panel-side/") ? scope.slice("panel-side/".length, scope.lastIndexOf("/")) : scope;
   const retained = new Set([...cache.values()].flatMap(entry => entry.annotations?.map(item => item.imageId) || []));
   for (const id of new Set(annotations.map(item => item.imageId).filter(Boolean))) {
-    if (!retained.has(id)) void window.boteam.invoke("discardAnnotationImage", { scope, id }).catch(() => {});
+    if (!retained.has(id)) void window.boteam.invoke("discardAnnotationImage", { scope: source, id }).catch(() => {});
   }
 }
 
@@ -201,7 +202,8 @@ export function pruneComposerDrafts(validChatIds, validDraftKeys) {
       }
       continue;
     }
-    if (!validChatIds.has(scope)) {
+    const parentId = scope.startsWith("panel-side/") ? scope.slice("panel-side/".length,scope.lastIndexOf("/")) : scope;
+    if (!validChatIds.has(parentId)) {
       dropUnusedDraft(scope);
       changed = true;
     }

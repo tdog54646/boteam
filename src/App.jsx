@@ -796,7 +796,8 @@ export default function App() {
         )}
       </main>
       {canAnnotate &&
-        <SelectionActions key={annotationScope} scope={annotationScope} onError={setError} />}
+        <SelectionActions key={annotationScope} scope={annotationScope} canAsk={Boolean(chat) && activePanelMember}
+          onAsk={showPanel} onError={setError} />}
       {workPage && panelVisible && !panel?.expanded && (
         <PaneResizer
           side="right"
@@ -831,7 +832,7 @@ export default function App() {
           showPanel({ type:"agents", botId, agentKey }, chatId);
         }}
         onConfigureChannel={id => setDialog({ type:"channelSetup", id, botId:inspectorBot.id })}/>}
-      {workPage && <WorkspacePanel key={panelScope} draftScope={panelScope} initialProjectCwd={panelCwd}
+      {workPage && <WorkspacePanel key={panelScope} state={state} draftScope={panelScope} initialProjectCwd={panelCwd}
         chatId={chat?.id || draft?.id} botId={panelMembers[0]?.id} bots={panelMembers} agents={agents}
         visible={workspaceVisible} expanded={workspaceVisible && panel.expanded}
         onBotHome={chatBot || groupItemsAvailable ? showChatPanel : undefined}
