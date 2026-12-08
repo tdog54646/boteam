@@ -874,7 +874,7 @@ async function nativeProcess(
       } else if (itemTool?.instructions) prompt = itemTool.instructions + '\n\n' + prompt
     }
     clearTimeout(timer)
-    const images = (await inlineImages(attachments)).map(({ data, mimeType }) => ({
+    const images = (await inlineImages(attachments, {provider:'claude'})).map(({ data, mimeType }) => ({
       type: 'image',
       source: { type: 'base64', media_type: mimeType, data },
     }))

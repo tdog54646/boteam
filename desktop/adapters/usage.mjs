@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 
 const inputOverflow = [
   /\b(?:prompt|input)(?: (?:text|size|length))? (?:is |was )?too (?:long|large)\b/i,
@@ -129,20 +129,23 @@ export function imageSnapshots(attachments = []) {
   )
 }
 
-export async function inlineImages(attachments) {
+export async function inlineImages(attachments, { provider } = {}) {
   const images = []
+  // Claude Code resizes image blocks itself, before sending them to the model.
+  // Bound the in-memory stdin frame (96 MiB of source images is 128 MiB in base64).
+  const claude = provider === 'claude'
+  const maxTotalBytes = (claude ? 96 : 15) * 1024 * 1024
   let bytes = 0
   for (const { path, mimeType } of imageSnapshots(attachments)) {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       const info = await file.stat()
-      if (
-        !info.isFile() ||
-        !info.size ||
-        info.size > 5 * 1024 * 1024 ||
-        bytes + info.size > 15 * 1024 * 1024
-      )
+      if (!info.isFile() || !info.size) continue
+      if (bytes + info.size > maxTotalBytes || (!claude && info.size > 5 * 1024 * 1024)) {
+        if (claude)
+          throw new Error('添加「' + basename(path) + '」后，本条消息的图片原文件合计超过 96 MiB。请压缩图片或分开发送。')
         continue
+      }
       images.push({ type: 'image', mimeType, data: await file.readFile('base64') })
       bytes += info.size
     } finally {
