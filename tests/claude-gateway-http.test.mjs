@@ -212,6 +212,33 @@ test('terminal reasons survive both Messages formats and unknown reasons do not 
   }
 })
 
+test('closing a desktop relay releases only the pending approvals owned by its client',async t=>{
+  const {openClaudeGatewayRelay}=await import('../desktop/adapters/claude-gateway-relay.mjs')
+  let active=0
+  const server=createGateway({key,model,startRun:async({onTool,onFinish,signal})=>{
+    active++
+    signal.addEventListener('abort',()=>active--,{once:true})
+    onTool({name:'Edit',input:{}}).then(()=>onFinish({}),()=>{})
+    return {close(){}}
+  }})
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>{server.closeAllConnections();server.close()})
+  const url='http://127.0.0.1:'+server.address().port
+  const a=await openClaudeGatewayRelay({url,key},model)
+  const b=await openClaudeGatewayRelay({url,key},model)
+  t.after(()=>Promise.all([a.close(),b.close()]))
+  const send=async(relay,body)=>fetch(relay.url+'/v1/messages',{method:'POST',headers:{'x-api-key':relay.token},body:JSON.stringify(body)})
+  const first=await (await send(a,initial)).json()
+  const second=await (await send(b,initial)).json()
+  assert.equal(active,2)
+  assert.equal((await send(b,toolResult(first.content[0].id,'wrong client'))).status,400)
+  await a.close()
+  assert.equal(active,1)
+  assert.equal((await send(b,toolResult(second.content[0].id,'own approval'))).status,200)
+  assert.equal(active,0)
+})
+
 test('user text alongside a tool result continues once with separate user and tool content',async t=>{
   const bodies=[]
   const request=await host(t,async({body,onTool,onText,onFinish})=>{

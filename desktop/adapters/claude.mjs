@@ -21,6 +21,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { isClaudeGateway, isSystemAccount } from '../auth-errors.mjs'
+import { openClaudeGatewayRelay } from './claude-gateway-relay.mjs'
 import { localAgentEnv, nativeEnv, redact } from '../native.mjs'
 
 import {
@@ -520,9 +521,14 @@ export async function terminal({account,args,signal}) {
 }
 
 export { singleTextReply as followupSuggestion, singleTextReply as answerPeerQuestion }
-async function singleTextReply({account,bot,instructions,transcript,signal}) {
+async function singleTextReply(task) {
+  if (!isClaudeGateway(task.account)) return nativeTextReply(task)
+  return useClaudeGateway(task, relay => nativeTextReply(task,relay))
+}
+
+async function nativeTextReply({account,bot,instructions,transcript,signal}, relay) {
   const systemDefault = isSystemAccount(account)
-  if (!systemDefault) {
+  if (!systemDefault && !relay) {
     if (!account.managed) return null
     const verified = await detect({...account,signal})
     if (verified.status !== 'ready' || verified.identity !== account.identity) return null
@@ -531,12 +537,16 @@ async function singleTextReply({account,bot,instructions,transcript,signal}) {
   const args = ['--print','--output-format','json','--safe-mode','--setting-sources',systemDefault?'user':'',
     '--tools','','--strict-mcp-config','--disable-slash-commands','--no-session-persistence',
     '--settings','{"disableAllHooks":true}','--permission-mode','dontAsk','--system-prompt',instructions,
-    ...(bot.model ? ['--model',bot.model] : [])]
-  const env = systemDefault ? systemEnvironment(account.bin,account.source) : environment(account.source)
+    ...((relay || bot.model) ? ['--model',relay?.model || bot.model] : [])]
+  const env = relay?.env || (systemDefault ? systemEnvironment(account.bin,account.source) : environment(account.source))
   env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = 'false'
   return new Promise((resolve,reject) => {
     const child = execFile(account.bin,args,{cwd:os.tmpdir(),env,signal,timeout:40_000,
       killSignal:'SIGKILL',maxBuffer:256*1024},(error,stdout) => {
+      if (relay && (error || !relay.accepted)) {
+        reject(new Error(relay.failure || '无法确认回复来自所选远程 Claude 网关。'))
+        return
+      }
       if (error) { reject(error); return }
       try {
         const result = JSON.parse(stdout)
@@ -552,7 +562,44 @@ export function run(task) {
   return nativeSession(task, 'run')
 }
 
-async function nativeSession(
+async function openNativeGateway({account,bot,signal}) {
+  const model = bot?.model || account.model
+  if (!account.gateway?.models?.some(entry => entry.id === model)) throw new Error('所选模型不在远程 Claude 网关目录中。')
+  if (!account.source || !path.isAbsolute(account.source) || path.resolve(account.source) === defaultSource)
+    throw new Error('远程 Claude 网关需要独立的本机配置目录。')
+  const relay = await openClaudeGatewayRelay(account.gateway,model,signal)
+  relay.model = model
+  relay.env = nativeEnv({
+    CLAUDE_CONFIG_DIR:account.source, ANTHROPIC_BASE_URL:relay.url, ANTHROPIC_AUTH_TOKEN:relay.token,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL:model, CLAUDE_CODE_SUBAGENT_MODEL:model,
+    CLAUDE_CODE_THINKING_DISPLAY_UPDATES:'0',
+    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST:'1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1', DISABLE_AUTOUPDATER:'1', ENABLE_TOOL_SEARCH:'false',
+  })
+  return relay
+}
+
+async function useClaudeGateway(task, operation) {
+  const relay = await openNativeGateway(task)
+  try {
+    return await operation(relay)
+  } finally { await relay.close() }
+}
+
+async function nativeSession(task, operation) {
+  if (!isClaudeGateway(task.account)) return nativeProcess(task,operation)
+  if (operation === 'options') {
+    const models = task.account.gateway?.models
+    if (!models?.length) throw new Error('远程 Claude 网关未提供模型目录。')
+    // A removed default must remain unselectable. Another advertised ID can
+    // initialize the CLI catalog without running inference or changing the Bot.
+    const model = models.find(entry => entry.id === task.account.model)?.id || models[0].id
+    const probe = {...task,bot:{model}}
+    return useClaudeGateway(probe,relay => nativeProcess(probe,operation,relay))
+  }
+  return useClaudeGateway(task,relay => nativeProcess(task,operation,relay))
+}
+
+async function nativeProcess(
   {
     account,
     bot,
@@ -571,14 +618,15 @@ async function nativeSession(
     permission = 'default',
   },
   operation,
+  relay,
 ) {
   if (!permissionModes.includes(permission)) throw new Error('所选 Claude 权限模式无效。')
   const systemDefault = isSystemAccount(account)
-  if (!systemDefault && account.managed !== true) throw new Error('请先将 Claude 订阅授权至 BoTeam 独立目录。')
+  if (!systemDefault && !relay && account.managed !== true) throw new Error('请先将 Claude 订阅授权至 BoTeam 独立目录。')
   if (threadId && !uuid.test(threadId)) throw new Error('Claude 原生会话标识无效。')
   if (!Array.isArray(extensionIds) || extensionIds.length > 1) throw new Error('Claude 每条消息可使用一个原生技能。')
   if (slashCommand && extensionIds.length) throw new Error('请选择一个 Claude 命令或技能。')
-  const verified = systemDefault ? account : await detect({ ...account, signal })
+  const verified = (systemDefault || relay) ? account : await detect({ ...account, signal })
   if (verified.status !== 'ready') throw new Error(verified.reason)
   if (verified.identity !== account.identity)
     throw new Error('当前 Claude 身份与 Bot 绑定的账号不匹配。')
@@ -612,7 +660,10 @@ async function nativeSession(
     return !/^(?:\.env(?:\..+)?|.*(?:credential|secret|token|private[_-]?key).*)$/i.test(base)
   }
   const args = [
-    ...(systemDefault ? [] : permission === 'native' ? ['--setting-sources', 'user'] : defaults),
+    ...(relay ? ['--model',relay.model,'--setting-sources', operation === 'options' ? '' : 'user,project,local',
+      '--settings',JSON.stringify({availableModels:operation === 'options'
+        ? account.gateway.models.map(entry => entry.id) : [relay.model]})]
+      : systemDefault ? [] : permission === 'native' ? ['--setting-sources', 'user'] : defaults),
     '-p',
     '--verbose',
     '--input-format',
@@ -624,7 +675,7 @@ async function nativeSession(
       : permission === 'native' ? [] : ['--permission-mode', permissions[permission]]),
     '--permission-prompt-tool',
     'stdio',
-    ...(systemDefault ? [] : ['--strict-mcp-config']),
+    ...(!systemDefault && !relay ? ['--strict-mcp-config'] : []),
     ...(operation === 'run' && resolvedCwd ? ['--add-dir', resolvedCwd] : []),
   ]
   if (operation === 'run' && reviewDelegation) {
@@ -647,7 +698,7 @@ async function nativeSession(
   const child = spawn(account.bin, args, {
     cwd,
     // Older CLIs ignore this option. Their persisted child transcript is the fallback.
-    env: { ...(systemDefault ? systemEnvironment(account.bin, account.source) : environment(account.source)), ...(operation === 'run' && { CLAUDE_CODE_FORWARD_SUBAGENT_TEXT: '1' }) },
+    env: { ...(relay?.env || (systemDefault ? systemEnvironment(account.bin, account.source) : environment(account.source))), ...(operation === 'run' && { CLAUDE_CODE_FORWARD_SUBAGENT_TEXT: '1' }) },
     stdio: ['pipe', 'pipe', 'ignore'],
     detached: group,
   })
@@ -704,7 +755,7 @@ async function nativeSession(
         : 'Claude 原生协议初始化失败。',
     )
     const info = init?.account
-    if (!systemDefault && (
+    if (!systemDefault && !relay && (
       !info ||
       info.apiProvider !== 'firstParty' ||
       (info.tokenSource && info.tokenSource !== 'claude.ai') ||
@@ -722,6 +773,16 @@ async function nativeSession(
     const command = extensionIds.length && commandCatalog(init).find(item => item.id === extensionIds[0])
     if (extensionIds.length && !command) throw new Error('当前 Claude 进程未提供所选技能，请重新选择。')
     const catalog = modelCatalog(init.models, verified.model)
+    if (relay) {
+      // The gateway decides which IDs can be billed. The local CLI supplies any
+      // model-specific effort controls and confirms the applied ID before input.
+      catalog.models = account.gateway.models.map(entry => ({
+        ...entry, efforts:catalog.models.find(native => native.id === entry.id)?.efforts || [],
+      }))
+      catalog.defaultModel = catalog.models.find(entry => entry.id === account.model)?.id
+      catalog.efforts = catalog.models.find(entry => entry.id === catalog.defaultModel)?.efforts || []
+      delete catalog.reason
+    }
     if (operation === 'options') {
       const settings = await control({ subtype: 'get_settings' }, '').catch(() => undefined)
       const applied = settings?.applied
@@ -732,7 +793,7 @@ async function nativeSession(
       }
       return catalog
     }
-    const readQuota = async () =>
+    const readQuota = async () => relay ? account.gateway.readQuota?.(bot?.model || account.model,signal) :
       rateLimits(
         await control({ subtype: 'get_usage', skip_behaviors: true }, '无法读取 Claude 订阅额度。'),
         bot?.model || catalog.defaultModel,
@@ -749,18 +810,19 @@ async function nativeSession(
     if (bot?.model && !choice) throw new Error('该订阅当前无法使用所选 Claude 模型，请重新选择。')
     if (bot?.effort && !(choice?.efforts || catalog.efforts).some((e) => e.id === bot.effort))
       throw new Error('当前 Claude 模型不支持所选推理强度，请重新选择。')
-    // --model adds even unknown names to the initialize catalog. Read it first,
-    // then set the chosen model in this same verified process.
-    if (choice && (bot?.model || verified.model || threadId)) {
+    // On a subscription the native catalog is read before setting the model. A
+    // gateway run starts with its verified catalog ID in --model; set_model would
+    // send an extra billable probe. get_settings below confirms the applied ID.
+    if (!relay && choice && (bot?.model || verified.model || threadId)) {
       await control({ subtype: 'set_model', model: choice.id }, 'Claude Code 未能启用所选模型。')
     }
-    await emit({ type: 'identity', value: systemDefault ? (emailOf(info?.email) || 'Claude · 本机 CLI') : verified.email, key: verified.identity })
+    await emit({ type: 'identity', value: relay ? account.name + ' · 远程 Claude 网关' : systemDefault ? (emailOf(info?.email) || 'Claude · 本机 CLI') : verified.email, key: verified.identity })
     if (slashCommand) await emit({ type: 'tool', kind: 'meta', value: 'Claude 原生命令 · /' + slashCommand })
     if (command) {
       prompt = [command.label, prompt].filter(Boolean).join(' ')
       await emit({ type: 'tool', kind: 'loadedTool', status: 'completed', label: '加载了工具', detail: command.label, value: 'Claude 原生技能 · ' + command.label })
     }
-    if (bot?.model || bot?.effort) {
+    if (relay || bot?.model || bot?.effort) {
       const failure = 'Claude Code 未确认所选模型或推理强度，请检查 CLI 版本或重新选择。'
       const settings = await control({ subtype: 'get_settings' }, failure)
       const applied = settings?.applied
@@ -902,6 +964,11 @@ async function nativeSession(
         seenSession = true
         await emit({ type: 'session', value: id })
       }
+      if (relay && !slashCommand && !relay.accepted &&
+        ((message.type === 'result' && !message.is_error && message.subtype === 'success') ||
+         (message.type === 'assistant' && !message.error) || message.type === 'stream_event' ||
+         (message.type === 'control_request' && message.request?.subtype === 'can_use_tool')))
+        throw new Error(relay.failure || '未收到所选远程 Claude 网关的回复。')
       usageStop.observe(message)
       await observeAgents(message)
       if (message.type === 'control_request') {
@@ -1034,7 +1101,10 @@ async function nativeSession(
           await emit({ ...prior, status: 'completed' })
         }
         pendingTools.clear()
-        if (message.is_error || message.subtype !== 'success') throw usageStop.failure(message) || failResult(message)
+        if (message.is_error || message.subtype !== 'success') {
+          if (relay) throw new Error(relay.failure || '本机 Claude 未能完成远程网关任务，请检查连接、模型及会话。')
+          throw usageStop.failure(message) || failResult(message)
+        }
         if (!seenSession) throw new Error('Claude 未返回可恢复的原生会话。')
         if (!emittedText && typeof message.result === 'string')
           await emit({ type: 'text', value: message.result, itemId: 'claude-seg-' + segmentSeq })
@@ -1111,6 +1181,9 @@ async function nativeSession(
             raw?.model,
           )
           if (value) await emit({ type: 'context', value })
+          // A gateway quota lookup uses its own network timeout. It must not
+          // terminate the local process while a title or background task is pending.
+          if (relay) clearTimeout(deadline)
           const quota = await readQuota().catch(() => null)
           if (quota) await emit({ type: 'quota', value: quota })
         } finally {
