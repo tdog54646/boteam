@@ -6,6 +6,7 @@ import { agentActor, composerTable, forkContextTable, goalTable } from './agent-
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { chatPermission, readAgentSettings, saveAgentSettings, surfacePermission } from './agent-settings.mjs'
 import { randomUUID } from 'node:crypto'
+import { createBotTerminal } from './agent-terminal.mjs'
 import { ClaudeTerminalSync } from './claude-terminal-sync.mjs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -212,10 +213,15 @@ export class Workspace {
     this.db.run('DELETE FROM quota_usage WHERE accountId=?', accountId)
     this.bindingRevisions.set(accountId, (this.bindingRevisions.get(accountId) || 0) + 1)
   }
+  hasBotTerminal(accountId,botId = null) {
+    const chats = this.db.all(`SELECT m.chatId FROM agent_terminal_chats t JOIN members m ON t.chatId=m.chatId
+      JOIN bots b ON b.id=m.botId WHERE b.accountId=? AND (? IS NULL OR b.id=?)`,accountId,botId,botId)
+    return [...this.threadEdits.values()].some(edit => edit.terminalChatId && edit.accountId===accountId && (!botId || edit.botId===botId)) ||
+      chats.some(({chatId}) => this.panel.terminals.hasLiveChat(chatId) || this.hasWindowChatTerminal?.(chatId))
+  }
   busyAccount(id) {
     return (
-      (this.hasWindowChatTerminal && this.db.all(`SELECT m.chatId FROM agent_terminal_chats t JOIN members m ON t.chatId=m.chatId
-        JOIN bots b ON b.id=m.botId WHERE b.accountId=?`, id).some(row => this.hasWindowChatTerminal(row.chatId))) ||
+      this.hasBotTerminal(id) ||
       [...this.threadEdits.values()].some(edit => edit.accountId === id) ||
       [...this.running.values()].some((state) => state.accountId === id) ||
       Boolean(this.db.get(`SELECT 1 FROM tasks WHERE accountId=? AND status IN ${active}`, id))
@@ -619,6 +625,7 @@ export class Workspace {
     this.db.account(account.id)
     this.db.transaction(() => {
       if (prev) {
+        if (changed && this.hasBotTerminal(prev.accountId,id)) throw new Error('请先停止该 Bot 的终端，再更换连接。')
         if (changed) this.botProfiles.replaceBinding(id,account.id)
         this.db.run('UPDATE bots SET accountId=?,name=?,cwd=?,model=?,effort=? WHERE id=?',account.id,name,cwd,model,effort,id)
         this.db.run('UPDATE chats SET name=? WHERE id=(SELECT homeChatId FROM bot_profiles WHERE botId=?)',name,id)
@@ -737,6 +744,7 @@ export class Workspace {
         this.notify()
         return settings
       }
+      case 'createBotTerminal': return createBotTerminal(this,p.chatId)
       case 'createLocalAgentTerminal': {
         const agent = agentsById[p.provider]
         const settings = readAgentSettings(this.db)
@@ -1193,6 +1201,8 @@ export class Workspace {
         throw new Error('接收人必须属于当前会话。')
       if (this.accounts.updating?.has(bot.accountId))
         throw new Error('账号正在更新，请在更新完成后重试。')
+      if (this.threadEdits.get(chatId + '/' + bot.id)?.terminalChatId)
+        throw new Error('此 Claude 会话正在终端中运行，请先退出终端再从聊天发送。')
       if (this.threadEdits.has(chatId + '/' + bot.id)) throw new Error('原生会话正在更新，请稍后发送。')
       const selection = nativeActions[bot.id]
       if (selection !== undefined) {

@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { composerActions, run } from '../desktop/adapters/claude.mjs'
+import { composerActions, run, terminal } from '../desktop/adapters/claude.mjs'
 import { startDualNative } from './fixtures/claude-gateway-model.mjs'
 
 const exec = promisify(execFile)
@@ -72,6 +72,17 @@ test('the gateway runs installed personal and plugin skills with native scope an
   for (const name of ['user-check','enabled-kit:check']) await run({account,cwd,bot:{model},signal,
     prompt:'Confirm the skill',itemTool,...(name==='user-check' ? {slashCommand:name} : {extensionIds:['claude:/'+name]}),emit:()=>{},approve:async()=>false})
   assert.ok(hits.includes(userMarker) && hits.includes(pluginMarker) && !hits.includes(guard))
+  const program=await terminal({account,bot:{model},cwd,args:[],signal})
+  try {
+    assert.equal(program.env.CLAUDE_CONFIG_DIR,privateDir)
+    assert.ok(!JSON.stringify(program).includes(guard))
+    const frame=JSON.stringify({type:'control_request',request_id:'test',request:{subtype:'initialize'}})
+    const p=exec(bin,[...program.args,'-p','--input-format','stream-json','--output-format','stream-json','--verbose'],{env:program.env,cwd,timeout:15000})
+    p.child.stdin.end(frame+'\n')
+    const {stdout}=await p
+    const init=stdout.trim().split('\n').map(l=>JSON.parse(l)).find(m=>m.type==='control_response').response.response
+    for(const name of ['user-check','enabled-kit:check','scoped-kit:check']) assert.ok(init.commands.some(c=>c.name===name),name)
+  } finally {await program.close()}
   const elsewhere=await composerActions({account,cwd:dir,signal})
   assert.deepEqual(elsewhere.activePlugins.map(p=>p.id),['enabled-kit@bt-mkt'])
   await install('disable','enabled-kit@bt-mkt','--scope','local')

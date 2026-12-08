@@ -1,4 +1,6 @@
 import { isSystemAccount } from './auth-errors.mjs'
+import { realpath } from 'node:fs/promises'
+import { requireIdleChats } from './chat-management.mjs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { delimiter, dirname } from 'node:path'
@@ -6,23 +8,116 @@ import { agentsById, terminalLaunch } from './agent-catalog.mjs'
 import { localAgentEnv, nativeEnv } from './native.mjs'
 import { readAgentSettings } from './agent-settings.mjs'
 
-export async function agentTerminalCommand(workspace, chatId, botId) {
-  const row = workspace.db.get(`SELECT tc.permission,tc.localProvider,m.botId FROM agent_terminal_chats tc
+const chatTerminalPermission = {default:'ask',edits:'accept-edits'}
+
+const sessionIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+
+export function createBotTerminal(workspace, sourceChatId) {
+  const db = workspace.db
+  let id
+  db.transaction(() => {
+    const source = db.get(`SELECT m.botId FROM chats c JOIN members m ON m.chatId=c.id
+      LEFT JOIN chat_organization o ON o.chatId=c.id
+      WHERE c.id=? AND c.kind='direct' AND coalesce(o.archived,0)=0
+      AND NOT EXISTS (SELECT 1 FROM agent_terminal_chats t WHERE t.chatId=c.id)`, sourceChatId)
+    if (!source) throw new Error('请选择一个可用的 Claude Bot 单聊。')
+    const bot = workspace.chatBot(source.botId)
+    if (db.account(bot.accountId).provider !== 'claude') throw new Error('请选择 Claude Bot。')
+    const scope = workspace.nativeContext({chatId:sourceChatId,botId:bot.id})
+    const {cwd,threadId} = scope
+    if (threadId) {
+      if (!sessionIdPattern.test(threadId)) throw new Error('聊天的 Claude 原生会话标识无效。')
+      const existing = db.get(`SELECT t.chatId FROM agent_terminal_chats t
+        LEFT JOIN chat_organization o ON o.chatId=t.chatId
+        WHERE t.sourceChatId=? AND t.sourceThreadId=? AND coalesce(o.archived,0)=0`,sourceChatId,threadId)
+      if (existing) {
+        id = existing.chatId
+        // Reopening from the chat reuses the live PTY or discards its exited screen.
+        if (!workspace.threadEdits.get(sourceChatId+'/'+bot.id)?.terminalChatId) {
+          requireIdleChats(workspace,[sourceChatId])
+          workspace.panel.terminals.closeChat(id,{retainedOnly:true})
+          workspace.closeWindowChatTerminals?.(id,{retainedOnly:true})
+        }
+        return
+      }
+    }
+    requireIdleChats(workspace,[sourceChatId])
+    if (!threadId && db.get('SELECT 1 FROM messages WHERE chatId=? LIMIT 1',sourceChatId))
+      throw new Error('这段聊天没有可恢复的 Claude 原生会话记录。')
+    id = randomUUID()
+    workspace.insertChat(id,{kind:'direct',members:[bot.id],terminal:true})
+    if (threadId) db.run('UPDATE agent_terminal_chats SET sourceChatId=?,sourceThreadId=?,transcriptChecked=1 WHERE chatId=?',sourceChatId,threadId,id)
+    db.run('INSERT INTO chat_projects(chatId,projectId,cwd) VALUES(?,(SELECT projectId FROM chat_projects WHERE chatId=?),?)',id,sourceChatId,cwd)
+    db.run('UPDATE chats SET name=? WHERE id=?',bot.name+' · Claude Code',id)
+    db.run('DELETE FROM chat_title_requests WHERE chatId=?',id)
+  })
+  workspace.notify()
+  return id
+}
+
+export async function agentTerminalCommand(workspace, chatId, botId, retained, cwd) {
+  const row = workspace.db.get(`SELECT tc.permission,tc.localProvider,tc.sourceChatId,tc.sourceThreadId,m.botId FROM agent_terminal_chats tc
     LEFT JOIN members m ON m.chatId=tc.chatId LEFT JOIN chat_organization o ON o.chatId=tc.chatId
     WHERE tc.chatId=? AND coalesce(o.archived,0)=0`,chatId)
   if (!row || (row.localProvider ? botId != null && botId !== 'agent:' + row.localProvider : row.botId !== (botId || null))) throw new Error('请选择可用的智能体终端会话。')
-  const account = row.botId && workspace.db.account(workspace.bot(row.botId).accountId)
+  let bot = row.botId && workspace.bot(row.botId)
+  const account = bot && workspace.db.account(bot.accountId)
+  const revision = account && workspace.bindingRevisions?.get(account.id)
   const agent = agentsById[row.localProvider || account?.provider]
   if (!agent || readAgentSettings(workspace.db).agents[agent.id]?.enabled === false) throw new Error('此智能体已停用。')
   if (account && !isSystemAccount(account) && account.status !== 'ready') throw new Error(account.reason || '请先完成本机账号绑定。')
   const { bin, tmuxBin } = await workspace.accounts.locate(agent.id,undefined,{systemDefault:!account || isSystemAccount(account)})
   if (!bin) throw new Error(agent.label + ' 的 CLI 未安装。')
-  const teamPanes = agent.id === 'claude-agent-teams' && Boolean(tmuxBin)
-  const { args, env } = terminalLaunch(agent.id,row.permission,{teamPanes})
-  if (account && agent.managedLogin && !isSystemAccount(account)) {
-    if (workspace.accounts.updating.has(account.id)) throw new Error('账号正在更新。')
-    return workspace.adapters[account.provider].terminal({account:{...account,bin},args,signal:workspace.lifetime.signal})
+  if (Boolean(row.sourceChatId) !== Boolean(row.sourceThreadId)) throw new Error('无法核对终端关联的原生会话。')
+  if (!row.sourceChatId) {
+    const session = retained?.()
+    if (session) return {session}
   }
+  const teamPanes = agent.id === 'claude-agent-teams' && Boolean(tmuxBin)
+  let permission = row.permission
+  let release
+  if (row.sourceChatId) {
+    const seed = workspace.chatDirectory(row.sourceChatId,bot)
+    const canonical = await realpath(seed)
+    const scope = workspace.nativeContext({chatId:row.sourceChatId,botId:bot.id})
+    if (!sessionIdPattern.test(row.sourceThreadId) || scope.threadId !== row.sourceThreadId ||
+        scope.account.id !== account.id || agent.id !== 'claude' || scope.cwd !== seed || canonical !== cwd ||
+        workspace.db.get('SELECT 1 FROM chat_organization WHERE chatId=? AND archived=1',row.sourceChatId))
+      throw new Error('关联的 Claude 会话或工作目录已变化，请从原聊天重新打开终端。')
+    const session = retained?.()
+    if (session) return {session}
+    if (workspace.db.get("SELECT 1 FROM tasks WHERE chatId=? AND botId=? AND status='quota' LIMIT 1",row.sourceChatId,bot.id))
+      throw new Error('请先停止等待额度恢复的聊天任务，再从终端接续。')
+    bot = scope.bot
+    permission = scope.bot.planMode ? 'plan' : chatTerminalPermission[scope.permission] || scope.permission
+    const key = row.sourceChatId+'/'+bot.id
+    if (workspace.threadEdits.get(key)?.terminalChatId) throw new Error('此 Claude 会话的终端已在其他窗口打开。')
+    requireIdleChats(workspace,[row.sourceChatId])
+    const hold = {chatId:row.sourceChatId,botId:bot.id,accountId:account.id,terminalChatId:chatId}
+    workspace.threadEdits.set(key,hold)
+    const unlock = () => { if (workspace.threadEdits.get(key) === hold) workspace.threadEdits.delete(key) }
+    try { release = await workspace.claudeTerminalSync.start(chatId,hold,unlock) }
+    catch (error) { unlock(); throw error }
+  }
+  const { args, env } = terminalLaunch(agent.id,permission,{teamPanes})
+  if (row.sourceThreadId) args.push('--resume',row.sourceThreadId)
+  if (permission === 'plan') args.push('--permission-mode','plan')
+  if (account && agent.managedLogin && !isSystemAccount(account)) {
+    let program
+    try {
+      if (workspace.accounts.updating.has(account.id)) throw new Error('账号正在更新。')
+      program = await workspace.adapters[account.provider].terminal({account:{...account,bin},bot,args,cwd,signal:workspace.lifetime.signal})
+      if (workspace.bot(bot.id).accountId !== account.id || workspace.bindingRevisions?.get(account.id) !== revision)
+        throw new Error('终端启动期间 Bot 连接已更改，请重新打开。')
+      return {...program,onExit:release}
+    } catch (error) {
+      await release?.()
+      await program?.close?.()
+      throw error
+    }
+  }
+  if (bot && agent.id === 'claude' && bot.model) args.push('--model',bot.model)
+  if (bot && agent.id === 'claude' && bot.effort) args.push('--effort',bot.effort)
   // Native-profile tools use the same environment as the user's local CLI.
   const childEnv = localAgentEnv(bin,env)
   if (teamPanes) {
@@ -39,7 +134,7 @@ export async function agentTerminalCommand(workspace, chatId, botId) {
       'new-session', '-s', 'team', '--', bin, ...args, ';', 'set-option', '-s', 'exit-unattached', 'on',
     ] }
   }
-  return {command:bin,args,env:childEnv}
+  return {command:bin,args,env:childEnv,onExit:release}
 }
 
 export function installationCommand(provider, action) {

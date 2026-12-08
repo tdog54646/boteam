@@ -12,6 +12,7 @@ function dimensions({ cols = 80, rows = 24 }) {
 }
 
 function stopSession(session) {
+  session.close?.()
   if (session.exited || session.stopTimer) return
   const { child } = session
   if (!session.retained || process.platform === 'win32') return child.kill()
@@ -26,13 +27,34 @@ function stopSession(session) {
 export class PanelTerminals {
   sessions = new Map()
   generation = 0
+  pendingStarts = new Map()
+
+  async openAgent(scope, launch) {
+    const opening = this.pendingStarts.get(scope)
+    if (opening) return opening
+    const pending = launch()
+    this.pendingStarts.set(scope,pending)
+    try { return await pending }
+    finally { if (this.pendingStarts.get(scope) === pending) this.pendingStarts.delete(scope) }
+  }
+
+  retained(scope, restart) {
+    for (const [id,session] of this.sessions) {
+      if (session.scope===scope && session.retained && (!session.exited || !restart))
+        return {id,cwd:session.cwd}
+    }
+  }
 
   start(scope, cwd, options, program) {
     let replaceId
     if (program?.retain) {
       for (const [id, session] of this.sessions) {
         if (session.scope !== scope || !session.retained) continue
-        if (!session.exited || !options.restart) return { id, cwd }
+        if (!session.exited || !options.restart) {
+          program.onExit?.()
+          program.close?.()
+          return { id, cwd:session.cwd }
+        }
         replaceId = id
         break
       }
@@ -50,17 +72,20 @@ export class PanelTerminals {
       cwd, env, name: env.TERM, ...dimensions(options),
     })
     const id = randomUUID()
-    const session = { child, scope, retained:Boolean(program?.retain), history: '', offset: 0, exited: false, code: null }
+    const session = { child, scope, cwd, close:program?.close, retained:Boolean(program?.retain), history: '', offset: 0, exited: false, code: null }
     if (replaceId) this.sessions.delete(replaceId)
     this.sessions.set(id, session)
     child.onData(data => {
       session.offset += data.length
       session.history = (session.history + data).slice(-historyLimit)
     })
-    child.onExit(({ exitCode }) => {
+    child.onExit(async ({ exitCode }) => {
       clearTimeout(session.stopTimer)
-      session.exited = true
-      session.code = exitCode
+      session.close?.()
+      try { await program?.onExit?.() } finally {
+        session.exited = true
+        session.code = exitCode
+      }
     })
     return { id, cwd }
   }
@@ -95,6 +120,7 @@ export class PanelTerminals {
 
   close() {
     this.generation++
+    this.pendingStarts.clear()
     for (const session of this.sessions.values()) stopSession(session)
     this.sessions.clear()
   }

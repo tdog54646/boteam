@@ -191,6 +191,8 @@ export class WorkspacePanel {
     if (p.expectedProjectCwd !== undefined && p.expectedProjectCwd !== initialCwd)
       throw new Error('聊天工作目录已更改，请重新打开工作区。')
     const previewActorId = provider || guest ? actorId : null
+    if (method === 'panelAgentStart')
+      return terminals.openAgent(scope,() => this.run(method,p,terminals,scope,initialCwd,previewActorId,guest))
     if (method !== 'panelSave' || !scopeId) return this.run(method,p,terminals,scope,initialCwd,previewActorId,guest)
     const count = this.pendingWrites.get(scopeId) || 0
     this.pendingWrites.set(scopeId,count + 1)
@@ -242,16 +244,22 @@ export class WorkspacePanel {
       case 'panelAgentStart':
       case 'panelTerminalStart': {
         const program = method === 'panelAgentStart'
-          ? await agentTerminalCommand(this.workspace,p.chatId,p.botId) : null
-        if (method === 'panelAgentStart' && (this.workspace.closed || p.botId && this.workspace.scopeActor(p,true).archived ||
-          this.workspace.db.get('SELECT 1 FROM chat_organization WHERE chatId=? AND archived=1', p.chatId)))
-          throw new Error('智能体终端已关闭。')
-        if (p.chatId && !this.workspace.db.get('SELECT 1 FROM chats WHERE id=?', p.chatId))
-          throw new Error('会话已不存在。')
-        if (this.projectCwd(p) !== initialCwd)
-          throw new Error('聊天工作目录已更改，请重新打开终端。')
-        if (generation !== terminals.generation) throw new Error('终端视图已关闭。')
-        return terminals.start(scope, root, p, program && {...program,retain:true})
+          ? await agentTerminalCommand(this.workspace,p.chatId,p.botId,() => terminals.retained(scope,p.restart),root) : null
+        try {
+          if (method === 'panelAgentStart' && (this.workspace.closed || p.botId && this.workspace.scopeActor(p,true).archived ||
+            this.workspace.db.get('SELECT 1 FROM chat_organization WHERE chatId=? AND archived=1', p.chatId)))
+            throw new Error('智能体终端已关闭。')
+          if (p.chatId && !this.workspace.db.get('SELECT 1 FROM chats WHERE id=?', p.chatId))
+            throw new Error('会话已不存在。')
+          if (this.projectCwd(p) !== initialCwd)
+            throw new Error('聊天工作目录已更改，请重新打开终端。')
+          if (generation !== terminals.generation) throw new Error('终端视图已关闭。')
+          return program?.session || terminals.start(scope, root, p, program && {...program,retain:true})
+        } catch (error) {
+          await program?.onExit?.()
+          await program?.close?.()
+          throw error
+        }
       }
       default: throw new Error('不支持的工作区操作。')
     }

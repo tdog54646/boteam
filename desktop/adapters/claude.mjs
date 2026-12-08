@@ -517,11 +517,24 @@ export function composerActions({ account, cwd, signal }) {
   return nativeSession({ account, cwd, signal }, 'actions')
 }
 
-export async function terminal({account,args,signal}) {
+export async function terminal({account,bot,cwd,args,signal}) {
+  const effortArgs = bot?.effort ? ['--effort',bot.effort] : []
+  if (isClaudeGateway(account)) {
+    const relay = await openNativeGateway({account,bot,signal})
+    try {
+      const custom = await claudeCustomizations(account,cwd,signal)
+      signal?.throwIfAborted()
+      return {command:account.bin,args:[...args,'--model',relay.model,...effortArgs,'--setting-sources','user,project,local',...custom.args],
+        env:relay.env,close:relay.close}
+    } catch (error) {
+      await relay.close()
+      throw error
+    }
+  }
   const verified = await detect({...account,signal})
   if (verified.status !== 'ready' || verified.identity !== account.identity)
     throw new Error(verified.reason || 'Claude 登录身份已变化，请重新绑定。')
-  return {command:account.bin,args,env:environment(account.source)}
+  return {command:account.bin,args:[...args,...(bot?.model ? ['--model',bot.model] : []),...effortArgs],env:environment(account.source)}
 }
 
 export { singleTextReply as followupSuggestion, singleTextReply as answerPeerQuestion }
