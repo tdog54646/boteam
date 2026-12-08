@@ -832,6 +832,8 @@ export default function App() {
         onToggleExpanded={() => setPanel(previous => ({ ...previous, expanded: !previous.expanded }))} />}
       {actions.menuChat && !dialog && <ChatActionMenu key={actions.menu.chatId + actions.menu.variant}
         anchor={actions.menu.anchor} variant={actions.menu.variant} chat={actions.menuChat}
+        canOpenClaudeTerminal={actions.canOpenClaudeTerminal}
+        resumeClaudeTerminal={state.nativeThreads?.some(t=>t.chatId===actions.menuChat.id && t.botId===actions.menuChat.members?.[0])}
         sections={state.chatSections} projects={state.projects} openTargets={actions.openTargets} onAction={actions.act} onClose={actions.closeMenu} />}
       {actions.notice && <div className="chat-action-status" role="status">{actions.notice}</div>}
       {dialog?.type === "directory" && <Modal title={t("选择工作目录", "Select working directory")} onClose={close}>

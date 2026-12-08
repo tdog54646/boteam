@@ -3,14 +3,14 @@ import React from "react";
 import { ActionMenu } from "./ActionMenu";
 import {
   AppWindow, Archive, ArchiveRestore, ArrowUpRight, Copy, Eye, EyeOff,
-  FileText, Folder, FolderPlus, Hash, Link2, List, Pencil, Pin, PinOff, Split, Trash2, Upload,
+  FileText, Folder, FolderPlus, Hash, Link2, List, Pencil, Pin, PinOff, Split, SquareTerminal, Trash2, Upload,
 } from "lucide-react";
 
 const mac = /Mac/i.test(navigator.platform);
 const shortcut = (letter, shift = false) => mac
   ? (shift ? "⇧⌘" : "⌥⌘") + letter : "Ctrl+" + (shift ? "Shift+" : "Alt+") + letter;
 
-function menuGroups(chat, sections, projects, header, openTargets, tr) {
+function menuGroups(chat, sections, projects, header, openTargets, canOpenClaudeTerminal, resumeClaudeTerminal, tr) {
   const rename = { id: "rename", text: tr("重命名", "Rename"), icon: Pencil, key: shortcut("R") };
   const pin = { id: "pin", text: chat.pinned ? tr("取消置顶", "Unpin") : header ? tr("置顶聊天", "Pin chat") : tr("置顶", "Pin"),
     icon: chat.pinned ? PinOff : Pin, key: shortcut("P") };
@@ -26,9 +26,10 @@ function menuGroups(chat, sections, projects, header, openTargets, tr) {
     { id: "copyWorkingDirectory", text: tr("复制工作目录", "Copy working directory"), icon: Folder },
   ] };
   const newWindow = { id: "openWindow", text: tr("在新窗口中打开", "Open in new window"), icon: AppWindow };
+  const terminal = canOpenClaudeTerminal ? [{ id: "newClaudeTerminal", text: resumeClaudeTerminal ? tr("在 Claude Code 终端继续", "Continue in Claude Code terminal") : tr("新建 Claude Code 终端", "New Claude Code terminal"), icon: SquareTerminal }] : [];
   const canFork = chat.openMode !== "terminal";
   if (header) return [[rename, pin, ...(canFork ? [{ id: "fork", text: "Fork chat", icon: Split }] : []), copy,
-    { id: "open", text: tr("打开方式", "Open with"), icon: ArrowUpRight, children: [newWindow, ...(openTargets.length
+    { id: "open", text: tr("打开方式", "Open with"), icon: ArrowUpRight, children: [newWindow, ...terminal, ...(openTargets.length
       ? openTargets.map(target => ({ id: "openTarget", text: target.label, payload: { target: target.id } }))
       : [{ id: "showInFinder", text: mac ? tr("在 Finder 中显示", "Show in Finder") : tr("在文件管理器中显示", "Show in file manager"), icon: Folder }])] }, archive, remove]];
   return [
@@ -47,15 +48,15 @@ function menuGroups(chat, sections, projects, header, openTargets, tr) {
       { id: "fork", text: tr("在同一工作树中创建聊天分支", "Branch in this worktree") }, { id: "forkWorktree", text: tr("在新工作树中创建聊天分支", "Branch in a new worktree") },
     ] }]] : []),
     [{ id: "share", text: tr("分享", "Share"), icon: Upload }, copy],
-    [newWindow], [archive, remove],
+    [newWindow, ...terminal], [archive, remove],
   ];
 }
 
-export function ChatActionMenu({ chat, sections = [], projects = [], openTargets = [], anchor, variant, onAction, onClose }) {
+export function ChatActionMenu({ chat, sections = [], projects = [], openTargets = [], canOpenClaudeTerminal, resumeClaudeTerminal, anchor, variant, onAction, onClose }) {
   const tr = useLanguage();
   const header = variant === "header";
   return <ActionMenu label={header ? tr("更多聊天操作", "More chat actions") : tr("聊天快捷菜单", "Chat actions")}
-    groups={menuGroups(chat, sections, projects, header, openTargets, tr)} anchor={anchor} variant={variant} onClose={onClose}
+    groups={menuGroups(chat, sections, projects, header, openTargets, canOpenClaudeTerminal, resumeClaudeTerminal, tr)} anchor={anchor} variant={variant} onClose={onClose}
     onAction={(item, rect) => onAction(item.id, chat, item.id === "share"
       ? { x: Math.round(rect.left), y: Math.round(rect.bottom) } : item.payload)}/>;
 }

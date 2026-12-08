@@ -19,6 +19,9 @@ export function useChatActions({ state, page, currentPage, dialog, setDialog, in
   const locked = useRef(new Set());
   const noticeTimer = useRef(null);
   const menuChat = menu && state.chats.find(chat => chat.id === menu.chatId);
+  const menuBot = menuChat?.kind === "direct" && state.bots.find(bot => bot.id === menuChat.members[0]);
+  const canOpenClaudeTerminal = menuBot && !menuBot.archived && !menuBot.paused && !menuChat.archived &&
+    menuChat.openMode !== "terminal" && state.accounts.some(account => account.id === menuBot.accountId && account.provider === "claude");
   useEffect(() => () => clearTimeout(noticeTimer.current), []);
   useEffect(() => { setMenu(null); }, [page]);
   useEffect(() => {
@@ -71,6 +74,12 @@ export function useChatActions({ state, page, currentPage, dialog, setDialog, in
         return;
       }
       switch (action) {
+        case "newClaudeTerminal": {
+          const id = await invoke("createBotTerminal", { chatId });
+          await refresh();
+          if (currentPage.current === startPage) select(id);
+          return;
+        }
         case "share":
           await invoke("shareChat", { chatId, x: payload.x, y: payload.y });
           return;
@@ -138,7 +147,7 @@ export function useChatActions({ state, page, currentPage, dialog, setDialog, in
     document.addEventListener("keydown", keydown);
     return () => document.removeEventListener("keydown", keydown);
   });
-  return { menu, menuChat, openTargets, showMenu, closeMenu: () => setMenu(null), act, notice };
+  return { menu, menuChat, canOpenClaudeTerminal, openTargets, showMenu, closeMenu: () => setMenu(null), act, notice };
 }
 
 export function ChatActionDialog({ chat, action, invoke, onDone, onClose }) {
