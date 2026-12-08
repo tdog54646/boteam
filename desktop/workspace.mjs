@@ -32,6 +32,7 @@ import { botTemplate } from './bot-sharing.mjs'
 import { notificationSettings, setNotificationSetting, syncNotificationLanguage, notifyTask } from './notifications.mjs'
 import { Schedules } from './schedules.mjs'
 import { Accounts } from './accounts.mjs'
+import { ClaudeGatewayConnections } from './claude-gateway-connections.mjs'
 import { AccountSubscriptions } from './account-subscriptions.mjs'
 import { authExpiredError, isAuthExpiredError, isSystemAccount, nativeLoginMessage } from './auth-errors.mjs'
 import { redact } from './native.mjs'
@@ -130,9 +131,11 @@ export class Workspace {
     this.makeThumbnail = options.makeThumbnail
     this.openAntigravityInstall = options.openAntigravityInstall
     this.installAntigravityCli = options.installAntigravityCli
-    this.adapters = options.adapters
+    this.claudeGateways = new ClaudeGatewayConnections(this, options)
+    this.adapters = options.adapters.claude
+      ? {...options.adapters, claude:this.claudeGateways.adapt(options.adapters.claude)} : options.adapters
     this.panel = new WorkspacePanel(this)
-    this.accounts = new Accounts(this, options)
+    this.accounts = new Accounts(this, {...options, adapters:this.adapters})
     this.composer = new ComposerSettings(this)
     this.followupSuggestions = new ChatFollowupSuggestions(this)
     this.attachments = new AttachmentStore(this.root, this.db)
@@ -804,6 +807,12 @@ export class Workspace {
         return this.accountOperation(this.installAntigravityCli(this.lifetime.signal))
       case 'detect':
         return this.accountOperation(this.accounts.detect(p))
+      case 'claudeGatewayTest':
+        return this.accountOperation(this.claudeGateways.test(p))
+      case 'claudeGatewaySave':
+        return this.accountOperation(this.claudeGateways.save(p))
+      case 'claudeGatewayRemove':
+        return this.accountOperation(this.claudeGateways.remove(p))
       case 'import':
         return this.accountOperation(this.accounts.import(p))
       case 'login':

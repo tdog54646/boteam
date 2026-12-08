@@ -20,7 +20,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
-import { isSystemAccount } from '../auth-errors.mjs'
+import { isClaudeGateway, isSystemAccount } from '../auth-errors.mjs'
 import { localAgentEnv, nativeEnv, redact } from '../native.mjs'
 
 import {
@@ -135,6 +135,7 @@ export async function inspectNative({ bin, source = defaultSource, signal }) {
 }
 
 export async function subscription({ account, signal }) {
+  if (isClaudeGateway(account)) return null
   if (!isSystemAccount(account)) {
     if (!account.managed) return null
     const found = await detect({...account, signal})
@@ -473,6 +474,7 @@ export function options({ account, signal }) {
 }
 
 export function quota({ account, model, signal }) {
+  if (isClaudeGateway(account)) return null
   return nativeSession({ account, bot: { model }, signal, cwd: os.tmpdir() }, 'quota')
 }
 

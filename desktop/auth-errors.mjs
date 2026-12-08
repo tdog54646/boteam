@@ -41,6 +41,10 @@ export function isSystemAccount(account) {
   return Boolean(account && !account.managed && account.identity === 'native:' + account.provider)
 }
 
+export function isClaudeGateway(account) {
+  return account?.provider === 'claude' && account.identity?.startsWith('gateway:')
+}
+
 export function nativeLoginMessage(provider) {
   const commands = { claude: 'claude auth login', codex: 'codex login', antigravity: 'agy' }
   const command = commands[provider] || agentsById[provider]?.command || provider
@@ -48,7 +52,7 @@ export function nativeLoginMessage(provider) {
 }
 
 export function shouldOfferAccountReauth(task, account) {
-  if (!task || task.status !== 'failed' || !account || isSystemAccount(account)) return false
+  if (!task || task.status !== 'failed' || !account || isSystemAccount(account) || isClaudeGateway(account)) return false
   if (account.status === 'login' || account.loginState === 'signed-out') return true
   if (task.authExpired === true) return true
   return isAuthExpiredError(task.error)

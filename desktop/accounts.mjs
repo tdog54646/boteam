@@ -4,7 +4,7 @@ import { join, dirname, basename, isAbsolute, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { redact } from './native.mjs'
 import { agentsById } from './agent-catalog.mjs'
-import { isSystemAccount, nativeLoginMessage } from './auth-errors.mjs'
+import { isClaudeGateway, isSystemAccount, nativeLoginMessage } from './auth-errors.mjs'
 
 const validStates = new Set(['ready', 'blocked', 'login', 'missing'])
 const allowed = [
@@ -384,6 +384,7 @@ export class Accounts {
     if (requestId != null && (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId) ||
         [...this.logins.values()].some(login => login.requestId === requestId))) throw new Error('登录请求无效。')
     const current = candidate ? this.candidateAccount(candidate) : accountId ? this.db.account(accountId) : null
+    if (isClaudeGateway(current)) throw new Error('请在远程 Claude 连接中更新设备密钥。')
     const key = current?.provider || candidate?.provider || provider
     const adapter = this.adapter(key)
     if (isSystemAccount(current)) throw new Error(nativeLoginMessage(key))
@@ -479,6 +480,8 @@ export class Accounts {
   async remove({ id }) {
     return this.serialize(async () => {
       const account = this.db.account(id)
+      if (isClaudeGateway(account) && this.db.get('SELECT 1 FROM bots WHERE accountId=? AND archived=0 LIMIT 1',id))
+        throw new Error('有 Bot 正在使用此网关，请先更换其模型来源或归档该 Bot。')
       if (this.logins.get(account.provider)?.accountId === id) throw new Error('请先完成或关闭此账号的原生登录。')
       if (this.workspace.busyAccount(id)) throw new Error('请先停止该账号正在执行或排队的任务。')
       const stageKey = 'pending-login/' + account.provider + '/' + id

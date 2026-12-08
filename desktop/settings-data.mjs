@@ -62,7 +62,12 @@ function checkArchivedHomes(db, archive) {
 }
 
 function safeAccount(info, provider, identity) {
-  const { email, plan, organization } = JSON.parse(info)
+  const data = JSON.parse(info)
+  if (provider === 'claude' && identity.startsWith('gateway:')) {
+    return JSON.stringify({name:data.name,gatewayUrl:data.gatewayUrl,model:data.model,
+      status:'login',reason:'请在远程 Claude 连接中重新填写此设备的网关密钥。'})
+  }
+  const { email, plan, organization } = data
   const reason = identity === 'native:' + provider
     ? '请在本机安装并登录该智能体后重试。'
     : '请在「我的 Bot」中为原先绑定的账号重新授权。'
@@ -290,6 +295,10 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
   const workspacePrefix = oldRoot + archiveSep + 'workspaces' + archiveSep
   const localTables = tables(staged)
   const localBindings = source.prepare('SELECT info FROM accounts WHERE provider=? AND identity=?')
+  // Device credentials never enter the archive. A restore on the same machine
+  // keeps its current key only for the very same connection and account ID.
+  const localGateway = localTables.includes('claude_gateway_credentials') && source.prepare(
+    'SELECT c.sealed FROM claude_gateway_credentials c JOIN accounts a ON a.id=c.accountId WHERE a.id=? AND a.provider=? AND a.identity=?')
   const knownThread = source.prepare(`SELECT a.provider,a.identity,t.cwd FROM threads t JOIN accounts a ON a.id=t.accountId
     WHERE t.threadId=? AND t.accountId=? AND t.botId=? AND t.chatId=?`)
   const inserts = new Map()
@@ -352,6 +361,11 @@ async function loadRecords(source, staged, archive, oldRoot, root, signal) {
     }
     if (Object.keys(row).length !== insert.keys.length || !insert.keys.every(key => Object.hasOwn(row,key))) throw corrupt()
     insert.statement.run(...insert.keys.map(key => row[key]))
+    if (name === 'accounts' && row.provider === 'claude' && row.identity === 'gateway:'+row.id && localGateway) {
+      const credential = localGateway.get(row.id,row.provider,row.identity)
+      if (credential) staged.prepare('INSERT INTO claude_gateway_credentials(accountId,sealed) VALUES(?,?)').run(row.id,credential.sealed)
+      else staged.prepare('UPDATE accounts SET info=? WHERE id=?').run(safeAccount(row.info,row.provider,row.identity),row.id)
+    }
   }
   if (journalTrigger) {
     staged.exec(journalTrigger.sql)
