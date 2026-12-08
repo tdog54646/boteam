@@ -33,7 +33,7 @@
 - `npm run verify:desktop` 使用临时工作台，核对「代理」页的 44 个条目、全局权限、单个智能体的权限覆盖和重启后的选择。已有 Bot 会按名称列在设置侧栏，也可通过设置搜索打开详情。脚本还覆盖已有聊天、频道和定时任务。
 - `node scripts/verify-antigravity-import.mjs` 使用独立的模拟 agy 和临时凭据。未登录时，用户可选用已安装的 CLI 直接创建 Bot。若在创建前主动读取原生模型，界面会提示如何在终端登录。模拟外部登录后，从 Bot 设置打开专属会话并发送消息。经过两次 Electron 启动，两个回合使用同一 Bot、同一本机绑定和同一原生线程，原始凭据内容保持一致。
 - `node scripts/verify-login-retry.mjs` 从旧 Bot 的授权过期消息进入「重新授权」。模拟提供方复用同一个回调端口，验收覆盖取消、关窗、重载、拒绝过期请求和两次成功授权，并核对旧绑定 ID。
-- `node scripts/verify-composer-ui.mjs` 核对从「代理」返回群聊后的模型与强度、权限继承菜单、鼠标和键盘引用、附件和原生命令。
+- `node scripts/verify-composer-ui.mjs` 核对从「代理」返回群聊后的模型与强度、权限继承菜单、接收人、附件和原生命令。加上 `--selection-chat` 可验证群聊选区、注释草稿恢复及裁图投递。
 
 以上 Electron 脚本均可离线运行。直接使用 `node` 执行脚本时，先运行 `npm run build` 构建界面。
 

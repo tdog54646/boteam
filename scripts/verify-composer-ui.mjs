@@ -132,8 +132,51 @@ async function launchFixtureMain() {
       },
       async run({ account, bot, chatId, emit, attachments, extensionIds, permission, planMode, goalObjective, ask, prompt, slashCommand, signal }) {
         emit({ type: 'identity', value: account.identity, key: account.identity })
+        if (prompt === '打开选区验收图片') {
+          emit({type:'text', value:'[color-blocks.png](color-blocks.png)'})
+          return
+        }
+        const groupReview = chatId === groupId && prompt.includes('群聊审阅截图')
+        if (attachments.length && (groupReview || /检查(红色|蓝色)区域/.test(prompt))) {
+          const {nativeImage} = await import('electron')
+          assert.equal(attachments.length, 1)
+          const image = nativeImage.createFromBuffer(await readFile(attachments[0].path))
+          const {width, height} = image.getSize()
+          assert.ok(width > 4 && width < 75 && height > 4 && height < 95, 'Only cropped pixels reach the adapter')
+          const useRed = groupReview || (prompt.includes('检查红色区域') && chatId === 'engineering-chat')
+          const [b,g,r] = image.toBitmap().subarray((Math.floor(height / 2) * width + Math.floor(width / 2)) * 4)
+          assert.equal(g, 0)
+          assert.deepEqual([r,b], useRed ? [255,0] : [0,255])
+          if (groupReview) {
+            assert.ok([first, second].includes(bot.id), 'Quoted names must not add recipients')
+            assert.match(prompt, /额度圆环在聚焦时/)
+            assert.match(prompt, /评审清单\.md[\s\S]*检查输入框的键盘操作/)
+            assert.match(prompt, /只核对 @研究助手 这个称呼/)
+            emit({type:'text',value:bot.name + '已收到群聊选区和红色裁图。'})
+          } else {
+            emit({type:'text',value:useRed ? '主聊天收到红色裁图。' : '侧聊收到蓝色裁图。'})
+          }
+          return
+        }
         if (chatId === 'engineering-chat' && prompt.includes('评论：核对这一处')) {
           emit({ type: 'text', value: '已收到所选文本和评论。' })
+          return
+        }
+        if (prompt.includes('侧聊验收问题一') || prompt.includes('侧聊验收问题二') || prompt.includes('群聊侧问验收')) {
+          assert.notEqual(chatId, 'engineering-chat')
+          assert.notEqual(chatId, groupId)
+          if (prompt.includes('群聊侧问验收')) {
+            assert.equal(bot.id, second)
+            assert.match(prompt, /额度圆环在聚焦时/)
+            emit({type:'text', value:'群聊侧问已答复。'})
+          } else if (prompt.includes('侧聊验收问题二')) {
+            emit({type:'text', value:'侧聊第二轮已答复。'})
+          } else {
+            assert.match(prompt, /权限、附件和键盘操作/)
+            assert.match(prompt, /所选文本[\s\S]*可以先选择批准方式/)
+            emit({type:'text', value:'侧聊第一轮已答复。'})
+          }
+          emit({type:'session', value:'side-test-' + chatId})
           return
         }
         if (prompt === firstDraftMessage) {
@@ -277,7 +320,7 @@ async function seed(root) {
     db.run('INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)', 'question', groupId, null, 'user', '我',
       '我们先看聊天输入框，窄窗口和键盘操作分别需要关注什么？', stamp(), JSON.stringify([first,second]), null)
     db.run('INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)', 'implementation-reply', groupId, first, 'bot', '工程助手',
-      '窄窗口下要把发送按钮留在视口内。模型名称可以缩短，附件仍需显示完整名称的悬停提示。', stamp(), '[]', null)
+      `窄窗口下要把发送按钮留在视口内。模型名称可以缩短，附件仍需显示完整名称的悬停提示。\n\n[评审清单.md](${noteName}) · [color-blocks.png](color-blocks.png)`, stamp(), '[]', null)
     db.run('INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)', 'writing-reply', groupId, second, 'bot', '文案助手',
       '我会检查键盘顺序，以及额度圆环在聚焦时能否读到剩余比例和重置时间。', stamp(), '[]', null)
     db.run('INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)', 'direct-question', 'engineering-chat', null, 'user', '我',
@@ -1102,11 +1145,188 @@ async function verifyQuotaResetHints(page, expect, panel, trigger) {
   await expect(hint).toContainText(times[300])
 }
 
+async function selectVisibleText(page, expect, body, excerpt) {
+  await body.scrollIntoViewIfNeeded()
+  const points = await body.evaluate((node, excerpt) => {
+    const walker = document.createTreeWalker(node,NodeFilter.SHOW_TEXT)
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const start = text.data.indexOf(excerpt)
+      if (start < 0) continue
+      const range = document.createRange()
+      range.setStart(text,start); range.setEnd(text,start + excerpt.length)
+      const rects = [...range.getClientRects()]
+      const a = rects[0], b = rects.at(-1)
+      return [a.left + 0.25, a.top + a.height/2, b.right - 0.25, b.top + b.height/2]
+    }
+    throw new Error('Missing selection fixture')
+  }, excerpt)
+  await page.mouse.move(points[0],points[1])
+  await page.mouse.down()
+  await page.mouse.move(points[2],points[3],{steps:8})
+  await page.mouse.up()
+  await expect.poll(() => page.evaluate(() => getSelection().toString())).toBe(excerpt)
+}
+
+async function verifySelectionSideChat(page, expect) {
+  const selectMessage = (id, excerpt) => selectVisibleText(page, expect, page.locator(`#message-${id} [data-annotation-source]`).last(), excerpt)
+  const button = name => page.getByRole('button', {name, exact:true})
+  const log = page.getByRole('log', {name:'侧边聊天消息'})
+  const field = page.getByRole('textbox', {name:'侧边聊天问题'})
+  const main = page.getByRole('textbox', {name:'消息内容', exact:true})
+  await page.getByTitle('工程助手', {exact:true}).click()
+  await main.fill('主聊天未发送的草稿')
+  await selectMessage('direct-answer', '可以先选择批准方式')
+  await button('在侧边聊天中提问').click()
+  await expect(page.locator('.wp-side-excerpt')).toContainText('可以先选择批准方式')
+  await field.fill('侧聊验收问题一')
+  await field.press('Enter')
+  await expect(log).toContainText('侧聊第一轮已答复。')
+  await field.fill('侧聊验收问题二')
+  await field.press('Enter')
+  await expect(log).toContainText('侧聊第二轮已答复。')
+  await expect(page.getByRole('log', {name:'消息记录'})).not.toContainText('侧聊验收问题')
+  await expect(main).toHaveValue('主聊天未发送的草稿')
+  await page.getByTitle(project, {exact:true}).first().click()
+  await selectMessage('writing-reply', '额度圆环在聚焦时')
+  await expect(button('添加到对话')).toBeVisible()
+  await expect(button('引用')).toHaveCount(0)
+  await button('在侧边聊天中提问').click()
+  await expect(page.getByRole('combobox', {name:'侧边聊天成员'})).toHaveValue(second)
+  await expect(log).not.toContainText('侧聊验收问题')
+  await field.fill('群聊侧问验收')
+  await field.press('Enter')
+  await expect(log).toContainText('群聊侧问已答复。')
+  await expect(page.getByRole('log', {name:'消息记录'})).not.toContainText('群聊侧问验收')
+  await page.getByTitle('工程助手', {exact:true}).click()
+  await expect(main).toHaveValue('主聊天未发送的草稿')
+  await selectMessage('direct-answer', '可以先选择批准方式')
+  await button('在侧边聊天中提问').click()
+  await expect(log).toContainText('侧聊第二轮已答复。')
+  await expect(log).not.toContainText('群聊侧问验收')
+}
+
+async function drawImageRegion(page, panel, left, right) {
+  const img = panel.locator('img[data-annotation-region-source]')
+  const box = await img.boundingBox()
+  await page.mouse.move(box.x + left * box.width, box.y + 0.2 * box.height)
+  await page.mouse.down()
+  await page.mouse.move(box.x + right * box.width, box.y + 0.7 * box.height, {steps:6})
+  await page.mouse.up()
+}
+
+async function writeColorBlocks(page, root) {
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 160; canvas.height = 100
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = 'red'; ctx.fillRect(0,0,80,100)
+    ctx.fillStyle = 'blue'; ctx.fillRect(80,0,80,100)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await writeFile(join(root,'color-blocks.png'), Buffer.from(png,'base64'))
+}
+
+async function verifyRegionDelivery(page, expect) {
+  const main = page.getByRole('textbox', {name:'消息内容', exact:true})
+  const log = page.getByRole('log', {name:'消息记录'})
+  await main.fill('打开选区验收图片')
+  await main.press('Enter')
+  const file = log.getByRole('button', {name:'color-blocks.png',exact:true})
+  await file.click()
+  const panel = page.getByRole('tabpanel').filter({has:page.locator('img[data-annotation-region-source]')})
+  const button = name => page.getByRole('button', {name, exact:true})
+  await panel.getByRole('button', {name:'框选区域'}).click()
+  await drawImageRegion(page, panel, 0.05,0.4)
+  await button('添加到对话').click()
+  const comment = page.getByRole('textbox', {name:'可选评论'})
+  await comment.fill('检查红色区域')
+  await comment.press('Enter')
+  await expect(button('原文注释 1')).toBeVisible()
+  await button('发送消息').click()
+  await expect(log).toContainText('主聊天收到红色裁图。')
+  await drawImageRegion(page, panel, 0.59,0.94)
+  await button('在侧边聊天中提问').click()
+  const question = page.getByRole('textbox', {name:'侧边聊天问题'})
+  await question.fill('检查蓝色区域')
+  await question.press('Enter')
+  await expect(page.getByRole('log', {name:'侧边聊天消息'})).toContainText('侧聊收到蓝色裁图。')
+  await expect(log).not.toContainText('检查蓝色区域')
+  await expect(button('1 条注释')).toHaveCount(0)
+}
+
+async function verifyGroupAnnotations(page, expect) {
+  const button = name => page.getByRole('button', {name, exact:true})
+  const main = page.getByRole('textbox', {name:'消息内容', exact:true})
+  const log = page.getByRole('log', {name:'消息记录'})
+  async function annotate(locator, excerpt, comment) {
+    await selectVisibleText(page, expect, locator, excerpt)
+    await button('添加到对话').click()
+    const field = page.getByRole('textbox', {name:'可选评论'})
+    if (comment) await field.fill(comment)
+    await field.press('Enter')
+  }
+
+  await page.getByTitle(project, {exact:true}).first().click()
+  await annotate(log.locator('[data-annotation-source-id="question"]'), '窄窗口', '待删除注释')
+  await annotate(log.locator('[data-annotation-source-id="writing-reply"]'), '额度圆环在聚焦时', '来源是群聊消息')
+  await log.getByRole('button', {name:noteName,exact:true}).click()
+  const panel = page.getByLabel('右侧工作区').locator('.wp-tab-body:not([hidden])')
+  await annotate(panel.locator('.fp-doc-page p'), '检查输入框的键盘操作', '初稿评论')
+
+  await button('3 条注释').click()
+  await button('编辑注释 3').click()
+  const edit = page.getByRole('textbox', {name:'用户评论'})
+  await edit.fill('只核对 @研究助手 这个称呼')
+  await edit.press('Enter')
+  await button('删除注释 1').click()
+  await expect(button('2 条注释')).toBeVisible()
+  await log.getByRole('button', {name:'color-blocks.png',exact:true}).click()
+  await panel.getByRole('button', {name:'框选区域'}).click()
+  await drawImageRegion(page, panel, 0.05,0.4)
+  await button('添加到对话').click()
+  const cropComment = page.getByRole('textbox', {name:'可选评论'})
+  await cropComment.fill('群聊审阅截图')
+  await cropComment.press('Enter')
+  await expect(button('原文注释 3')).toBeVisible()
+
+  for (const member of [/工程助手.*项目账号/, /文案助手.*编辑账号/]) {
+    await button('选择接收人').click()
+    await page.getByRole('button', {name:member}).click()
+  }
+  await page.getByTitle('工程助手', {exact:true}).click()
+  await expect(button('3 条注释')).toHaveCount(0)
+  await page.getByTitle(project, {exact:true}).first().click()
+  await page.reload()
+  await button('3 条注释').click()
+  const summary = page.getByRole('group', {name:'3 条注释',exact:true})
+  await expect(summary).toContainText('额度圆环在聚焦时')
+  await expect(summary).toContainText(noteName)
+  await expect(summary).toContainText('只核对 @研究助手 这个称呼')
+  await expect(summary).toContainText('群聊审阅截图')
+  await expect(summary).not.toContainText('待删除注释')
+  await expect(summary.locator('img')).toBeVisible()
+  await main.focus()
+  await expect(main).toHaveValue('')
+  await expect(button('移除接收人 工程助手')).toBeVisible()
+  await expect(button('移除接收人 文案助手')).toBeVisible()
+  await button('发送消息').click()
+  await expect(button('3 条注释')).toHaveCount(0)
+  for (const name of ['工程助手','文案助手'])
+    await expect(log).toContainText(name + '已收到群聊选区和红色裁图。')
+  const snapshot = await page.evaluate(() => window.boteam.invoke('snapshot'))
+  const sent = snapshot.messages.find(m => m.chatId === groupId && m.author === 'user' && m.text.includes('群聊审阅截图'))
+  assert.deepEqual(sent.recipients.toSorted(), [first,second].toSorted())
+  assert.equal(sent.attachments.length, 1)
+  assert.equal(sent.replyToMessageId, null)
+  assert.deepEqual(snapshot.tasks.filter(t => t.messageId === sent.id).map(t => t.botId).toSorted(), [first,second].toSorted())
+  await expect(log.getByRole('button', {name:'引用',exact:true})).toHaveCount(0)
+}
+
 async function verify() {
   const { _electron, expect } = await import('@playwright/test')
   const root = await mkdtemp(join(tmpdir(), 'boteam-composer-ui-'))
-  const { values: { screenshot, 'picker-screenshots': pickerScreenshots, 'menu-screenshots': menuScreenshots, 'slash-screenshots': slashScreenshots } } = parseArgs({
-    options: { screenshot: { type: 'string' }, 'picker-screenshots': { type: 'string' }, 'menu-screenshots': {type:'string'}, 'slash-screenshots': {type:'string'} },
+  const { values: { screenshot, 'selection-chat': selectionChat, 'picker-screenshots': pickerScreenshots, 'menu-screenshots': menuScreenshots, 'slash-screenshots': slashScreenshots } } = parseArgs({
+    options: { 'selection-chat': { type: 'boolean' }, screenshot: { type: 'string' }, 'picker-screenshots': { type: 'string' }, 'menu-screenshots': {type:'string'}, 'slash-screenshots': {type:'string'} },
   })
   let app
   try {
@@ -1126,6 +1346,16 @@ async function verify() {
     const panel = name => page.getByRole('dialog', { name, exact: true })
     const catalogFixture = (change = {}) => app.evaluate(({ app }, change) => app.fixtureModelCatalog(change), change)
     const commandFixture = (change = {}) => app.evaluate(({ app }, change) => app.fixtureCommands(change), change)
+    await writeColorBlocks(page, root)
+    if (selectionChat) {
+      await verifyComposerAnnotations(page, expect)
+      await verifySelectionSideChat(page, expect)
+      await verifyRegionDelivery(page, expect)
+      await verifyGroupAnnotations(page, expect)
+      assert.deepEqual(errors, [])
+      console.log('Passed private and group annotation delivery, cropped image pixels, draft recovery, explicit recipients and isolated side chat desktop checks.')
+      return
+    }
     const fixtureAccounts = [first, second, third].map(id => 'account-' + id)
     await expect.poll(async () => {
       const reads = await catalogFixture()
