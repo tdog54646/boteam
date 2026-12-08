@@ -4,6 +4,7 @@ import * as pdfjsLib from "pdfjs-dist/build/pdf.min.mjs";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { IconButton, Notice, Spinner } from "./ui";
+import { RegionCapture } from "./RegionCapture";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -14,13 +15,15 @@ function base64ToUint8Array(base64) {
   return bytes;
 }
 
-export default function PdfPreview({ base64, zoom = 1 }) {
+export default function PdfPreview({ base64, zoom = 1, annotation, regionMode }) {
   const tr = useLanguage();
   const [doc, setDoc] = useState(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [rendered, setRendered] = useState(null);
   const canvasRef = useRef(null);
+  const textLayerRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -53,9 +56,12 @@ export default function PdfPreview({ base64, zoom = 1 }) {
   }, [base64]);
 
   useEffect(() => {
-    if (!doc || !canvasRef.current) return;
+    const container = textLayerRef.current;
+    if (!doc || !canvasRef.current || !container) return;
+    setRendered(null);
     let cancelled = false;
     let renderTask = null;
+    let textLayer = null;
     (async () => {
       try {
         const page = await doc.getPage(pageNumber);
@@ -73,6 +79,17 @@ export default function PdfPreview({ base64, zoom = 1 }) {
         const ctx = canvas.getContext("2d");
         renderTask = page.render({ canvasContext: ctx, viewport });
         await renderTask.promise;
+        if (cancelled) return;
+        setRendered({ doc, pageNumber, zoom });
+        const textViewport = page.getViewport({ scale });
+        container.style.setProperty("--total-scale-factor", String(scale * textViewport.userUnit));
+        textLayer = new pdfjsLib.TextLayer({
+          textContentSource: page.streamTextContent(),
+          container,
+          viewport: textViewport,
+        });
+        // A PDF with unextractable text can still display its rendered page.
+        await textLayer.render().catch(() => {});
       } catch (err) {
         if (!cancelled && err?.name !== "RenderingCancelledException") {
           setError(tr("无法渲染当前 PDF 页面。", "Could not render this PDF page."));
@@ -82,6 +99,8 @@ export default function PdfPreview({ base64, zoom = 1 }) {
     return () => {
       cancelled = true;
       renderTask?.cancel?.();
+      textLayer?.cancel();
+      container.replaceChildren();
     };
   }, [doc, pageNumber, zoom]);
 
@@ -94,6 +113,9 @@ export default function PdfPreview({ base64, zoom = 1 }) {
   }
   if (error) return <Notice>{error}</Notice>;
   if (!doc) return null;
+  const ready = doc === rendered?.doc && pageNumber === rendered.pageNumber && zoom === rendered.zoom;
+  const pageId = annotation && `${annotation["data-annotation-source-id"]}:page:${pageNumber}`;
+  const location = tr(`第 ${pageNumber} 页`, `Page ${pageNumber}`);
 
   return (
     <div className="fp-pdf-wrap">
@@ -117,7 +139,14 @@ export default function PdfPreview({ base64, zoom = 1 }) {
         </div>
       )}
       <div className="fp-pdf-stage">
-        <canvas ref={canvasRef} className="fp-pdf-canvas" />
+        <div className="fp-pdf-page">
+          <canvas ref={canvasRef} className="fp-pdf-canvas" {...annotation} data-annotation-region-source=""
+            data-annotation-source-id={ready && pageId ? pageId + ":region" : undefined}
+            data-annotation-locator={location} />
+          <div className="fp-pdf-text" ref={textLayerRef} {...annotation}
+            data-annotation-source-id={pageId} data-annotation-locator={location} />
+          {ready && regionMode && <RegionCapture key={pageId} drawableRef={canvasRef} />}
+        </div>
       </div>
     </div>
   );

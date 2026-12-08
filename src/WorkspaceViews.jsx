@@ -66,8 +66,8 @@ function DiffView({ path, call, version }) {
   const load = usePanelLoad(() => call("panelDiff", { path }), [call, path, version]);
   return <div className="wp-diff">
     <Loading load={load} />
-    {load.data?.diff ? <pre>{load.data.diff.split("\n").map((line, index) =>
-      <span key={index} className={
+    {load.data?.diff ? <pre data-annotation-source={path} data-annotation-source-id={`diff:${version.root}/${path}`}>{load.data.diff.split("\n").map((line, index) =>
+      <span key={index} data-annotation-locator={tr(`差异第 ${index + 1} 行`, `Diff line ${index + 1}`)} className={
         line.startsWith("@@") ? "wp-hunk" :
         line.startsWith("+") ? "wp-add" :
         line.startsWith("-") ? "wp-remove" : undefined
@@ -188,6 +188,7 @@ export function DocumentView({ tab, call, open, onSaved, onDraft }) {
   const [edit, setEdit] = useState(tab.type === "file" && Boolean(tab.draft));
   const [viewMode, setViewMode] = useState(() => (tab.line != null ? "source" : "preview"));
   const [zoom, setZoom] = useState(1);
+  const [regionMode, setRegionMode] = useState(false);
   const load = usePanelLoad(
     () =>
       tab.path
@@ -200,6 +201,7 @@ export function DocumentView({ tab, call, open, onSaved, onDraft }) {
   );
   useEffect(() => {
     setZoom(1);
+    setRegionMode(false);
     setViewMode(tab.line != null ? "source" : "preview");
   }, [tab.path]);
   useEffect(() => {
@@ -227,6 +229,8 @@ export function DocumentView({ tab, call, open, onSaved, onDraft }) {
         setViewMode={setViewMode}
         zoom={zoom}
         setZoom={setZoom}
+        regionMode={regionMode}
+        setRegionMode={setRegionMode}
         canEdit={canEdit}
         onEdit={() => setEdit(true)}
         onReload={load.reload}
@@ -238,6 +242,9 @@ export function DocumentView({ tab, call, open, onSaved, onDraft }) {
       {file && (
         <FilePreviewBody
           file={file}
+          sourceId={`file:${JSON.stringify([tab.botId, tab.fileTaskId, file.path])}`}
+          sourceBotId={tab.botId}
+          regionMode={regionMode}
           viewMode={viewMode}
           zoom={zoom}
           line={tab.line}

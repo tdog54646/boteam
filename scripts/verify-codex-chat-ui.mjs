@@ -4,8 +4,115 @@ import { _electron as electron, expect } from '@playwright/test'
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { crc32, deflateRawSync } from 'node:zlib'
+import { crc32, deflateRawSync, deflateSync } from 'node:zlib'
 import { Workspace } from '../desktop/workspace.mjs'
+
+async function expectPreviewSelection(locator, { file, text, location, comment }) {
+  await expect(locator).toHaveText(text)
+  await locator.scrollIntoViewIfNeeded()
+  const selection = await locator.evaluate((node, keepSelection) => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const selection = window.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const result = {
+      text: selection.toString(),
+      file: node.closest('[data-annotation-source]')?.dataset.annotationSource,
+      location: node.closest('[data-annotation-locator]')?.dataset.annotationLocator,
+      width: range.getBoundingClientRect().width,
+    }
+    if (!keepSelection) selection.removeAllRanges()
+    return result
+  }, Boolean(comment))
+  expect(selection.text).toBe(text)
+  expect(selection.file).toMatch(file)
+  if (location) expect(selection.location).toBe(location)
+  expect(selection.width).toBeGreaterThan(0)
+  if (comment) {
+    const page = locator.page()
+    await page.getByRole('button', { name: '添加到对话', exact: true }).click()
+    const input = page.getByRole('textbox', { name: '可选评论' })
+    await input.fill(comment)
+    await input.press('Enter')
+    await page.getByRole('button', { name: '1 条注释', exact: true }).click()
+    const summary = page.getByRole('group', { name: '1 条注释', exact: true })
+    await expect(summary.locator('blockquote')).toHaveText(text)
+    await expect(summary.locator('small')).toHaveText([selection.file, selection.location].filter(Boolean).join(' · '))
+    await expect(summary).toContainText(comment)
+    await page.getByRole('button', { name: '移除所有注释' }).click()
+    await expect(page.getByRole('button', { name: '1 条注释', exact: true })).toHaveCount(0)
+  }
+}
+
+async function expectRegionCapture(page, tab, expectedFile, expectedLocation) {
+  await tab.getByRole('button', { name: '框选区域', exact: true }).click()
+  const layer = tab.locator('.fp-region-layer')
+  await expect(layer).toBeVisible()
+  const rect = await layer.boundingBox()
+  await page.evaluate(() => {
+    window.regionResult = new Promise(resolve => {
+      document.addEventListener('boteam:region-selected', async ({detail}) => {
+        const {annotation, source} = detail
+        const image = new Image()
+        image.src = detail.imageDataUrl
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 1
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(image, 0, 0, 1, 1)
+        resolve({annotation, sourceId:source.dataset.annotationSourceId, pixel:[...ctx.getImageData(0,0,1,1).data]})
+      }, {once: true})
+    })
+  })
+  // Drag up and left across the red half of the source. The right half is blue.
+  await page.mouse.move(rect.x + rect.width * 0.34, rect.y + rect.height * 0.6)
+  await page.mouse.down()
+  await page.mouse.move(rect.x + rect.width * 0.1, rect.y + rect.height * 0.2, {steps:5})
+  await page.mouse.up()
+  await expect(page.getByRole('group', {name:'所选区域操作'})).toBeVisible()
+  const {annotation, sourceId, pixel} = await page.evaluate(() => window.regionResult)
+  expect(annotation.source).toMatch(expectedFile)
+  expect(annotation.sourceId).toBe(sourceId)
+  expect(annotation.locator).toBe(expectedLocation)
+  for (const [key,value] of Object.entries({x:0.1, y:0.2, width:0.24, height:0.4})) {
+    expect(annotation.region[key]).toBeCloseTo(value, 2)
+  }
+  expect(pixel).toEqual([255, 0, 0, 255])
+  await page.getByRole('button', {name:'添加到对话',exact:true}).click()
+  const editor = page.getByRole('textbox', {name:'可选评论'})
+  await editor.fill('请检查红色区域')
+  await editor.press('Enter')
+  await expect(page.getByRole('button', {name:'原文注释 1'})).toBeVisible()
+  await page.getByRole('button', {name:'1 条注释',exact:true}).click()
+  const summary = page.getByRole('group', {name:'1 条注释',exact:true})
+  await expect(summary).toContainText('请检查红色区域')
+  await expect(summary.locator('img')).toBeVisible()
+  await page.getByRole('button', {name:'移除所有注释'}).click()
+  await expect(page.getByRole('button', {name:'原文注释 1'})).toHaveCount(0)
+  await tab.getByRole('button', {name:'框选区域'}).click()
+}
+
+function twoColorPng() {
+  const width = 240, height = 120
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8
+  header[9] = 2
+  const pixels = Buffer.alloc(height * (width * 3 + 1))
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) pixels[y * (width * 3 + 1) + 1 + x * 3 + (x < width / 2 ? 0 : 2)] = 255
+  }
+  function chunk(name, data) {
+    const body = Buffer.concat([Buffer.from(name), data])
+    const length = Buffer.alloc(4), checksum = Buffer.alloc(4)
+    length.writeUInt32BE(data.length)
+    checksum.writeUInt32BE(crc32(body))
+    return Buffer.concat([length, body, checksum])
+  }
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR',header), chunk('IDAT',deflateSync(pixels)), chunk('IEND',Buffer.alloc(0))])
+}
 
 function buildZipBuffer(fileEntries) {
   const localParts = []
@@ -108,7 +215,7 @@ async function createSampleWorkspaceFiles() {
     ['xl/workbook.xml', `<workbook><sheets><sheet name="汇总指标" sheetId="1" r:id="rId1"/><sheet name="轮次明细" sheetId="2" r:id="rId2"/></sheets></workbook>`],
     ['xl/_rels/workbook.xml.rels', `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`],
     ['xl/worksheets/sheet1.xml', `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>基线耗时</t></is></c><c r="B1" t="inlineStr"><is><t>候选耗时</t></is></c></row><row r="2"><c r="A2"><v>6</v></c><c r="B2"><v>9</v></c></row></sheetData></worksheet>`],
-    ['xl/worksheets/sheet2.xml', `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>中位加速比 1.11x</t></is></c></row></sheetData></worksheet>`],
+    ['xl/worksheets/sheet2.xml', `<worksheet><sheetData><row r="1"/><row r="9"><c r="A9" t="inlineStr"><is><t>中位加速比 1.11x</t></is></c></row></sheetData></worksheet>`],
   ])
   await writeFile(join(projectDir, 'reports/metrics.xlsx'), xlsxBuf)
 
@@ -151,12 +258,15 @@ async function createSampleWorkspaceFiles() {
   )
 
   // 7. Minimal valid PDF 1.4 document for pdfjs-dist worker & canvas verification
+  const scanStream = 'q 400 0 0 260 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /RGB /F /AHx ID FF00000000FF> EI Q\n'
   const pdfObjs = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>\nendobj\n',
     '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 260] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
     '4 0 obj\n<< /Length 53 >>\nstream\nBT /F1 16 Tf 36 180 Td (InferRSI Paired Report) Tj ET\nendstream\nendobj\n',
     '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    '6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 260] /Contents 7 0 R /Resources << >> >>\nendobj\n',
+    `7 0 obj\n<< /Length ${scanStream.length} >>\nstream\n${scanStream}endstream\nendobj\n`,
   ]
   let pdfBody = '%PDF-1.4\n'
   const pdfOffsets = [0]
@@ -171,6 +281,7 @@ async function createSampleWorkspaceFiles() {
   }
   pdfBody += `trailer\n<< /Size ${pdfObjs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
   await writeFile(join(projectDir, 'reports/paper.pdf'), Buffer.from(pdfBody, 'utf8'))
+  await writeFile(join(projectDir, 'reports/sample.png'), twoColorPng())
 
   // 8. SVG & LaTeX (.tex)
   await writeFile(
@@ -383,6 +494,13 @@ async function seedDatabase() {
       )
     }
 
+    const groupId = await workspace.handle('createChat', {
+      kind:'group', name:'群聊文件批注验收', members:['bot-codex','bot-agy'],
+    })
+    const previewFiles = ['reports/spec.docx','reports/metrics.xlsx','reports/roadmap.pptx','src/pipeline.py','reports/paper.pdf']
+    const links = previewFiles.map(path => `[${path.split('/').at(-1)}](${path})`).join(' · ')
+    workspace.db.run(`INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients)
+      VALUES('group-previews',?,'bot-codex','bot','Codex 助手',?,?,'[]')`,groupId,links,createdAt)
     // Seed Antigravity chat with artifact generated in brain/<sessionId>/jinsiwei_interview_questions.md
     const agyChatId = await workspace.handle('createChat', { kind: 'direct', members: ['bot-agy'] })
     await workspace.handle('renameChat', { chatId: agyChatId, name: '江苏金思维开发岗位面经生成' })
@@ -434,6 +552,7 @@ async function seedDatabase() {
       `| 配对区间计算 | [Python 配对函数](${join(projectDir, 'src/pipeline.py')}:28) | \`PASS\` |`,
       `| 实验记录本 | [analysis.ipynb](reports/analysis.ipynb) | \`PASS\` |`,
       `| 论文附录与架构图 | [paper.pdf](reports/paper.pdf) · [architecture.svg](reports/architecture.svg) · [notes.tex](reports/notes.tex) | \`PASS\` |`,
+      '| 图片 | [sample.png](reports/sample.png) | `PASS` |',
       '',
       '中位加速比公式为 $\\text{speedup} = \\frac{T_{\\text{base}}}{T_{\\text{cand}}} \\approx 1.11\\times$。',
     ].join('\n')
@@ -598,7 +717,10 @@ try {
   const rightPanel = page.getByLabel('右侧工作区')
   const activeTab = rightPanel.locator('.wp-tab-body:not([hidden])')
   const targetLine = activeTab.locator('.fp-code-line.is-target[data-line="28"]')
-  await expect(targetLine).toContainText('def compute_paired_speedup_interval')
+  await expectPreviewSelection(targetLine.locator('.fp-line-code'), {
+    file: /pipeline\.py$/, text: 'def compute_paired_speedup_interval(samples: list[float]) -> tuple[float, float]:',
+    location: 'L28',
+  })
 
   // 6. Click EndResourceCards to verify HTML, XLSX, DOCX, PPTX, and IPYNB rendering!
   const resourceList = log.getByLabel('生成与更新的文件')
@@ -659,16 +781,25 @@ try {
   await expect(activeTab.locator('.fp-sheet-table')).toContainText('基线耗时')
   await activeTab.getByRole('tab', { name: '轮次明细' }).click()
   await expect(activeTab.locator('.fp-sheet-table')).toContainText('中位加速比 1.11x')
+  await expectPreviewSelection(activeTab.getByRole('cell', { name: '中位加速比 1.11x' }), {
+    file: /metrics\.xlsx$/, text: '中位加速比 1.11x', location: '轮次明细!A9',
+  })
 
   // DOCX rich document preview
   await resourceList.getByRole('button', { name: /spec\.docx/ }).click()
-  await expect(activeTab.locator('.fp-doc-page h1')).toHaveText('InferRSI 评审设计文档')
+  await expectPreviewSelection(activeTab.locator('.fp-doc-page h1'), {
+    file: /spec\.docx$/, text: 'InferRSI 评审设计文档', location: '§1',
+    comment: '请说明这份评审文档的目标。',
+  })
 
   // PPTX slide deck preview + slide switching
   await resourceList.getByRole('button', { name: /roadmap\.pptx/ }).click()
   await expect(activeTab.locator('.fp-slide-card')).toContainText('第一页：方案概览')
   await activeTab.getByRole('button', { name: '下一张幻灯片' }).click()
   await expect(activeTab.locator('.fp-slide-card')).toContainText('第二页：CLI 入口扩展')
+  await expectPreviewSelection(activeTab.locator('.fp-slide-head h2'), {
+    file: /roadmap\.pptx$/, text: '第二页：CLI 入口扩展', location: '幻灯片 2',
+  })
 
   // IPYNB notebook preview (from linked rich artifact card)
   await resourceList.getByRole('button', { name: /analysis\.ipynb/ }).click()
@@ -680,10 +811,20 @@ try {
   const pdfCanvas = activeTab.locator('canvas.fp-pdf-canvas')
   await expect(pdfCanvas).toBeVisible()
   await expect.poll(() => pdfCanvas.evaluate(c => c.width)).toBeGreaterThan(100)
+  await expectPreviewSelection(activeTab.locator('.fp-pdf-text span').first(), {
+    file: /paper\.pdf$/, text: 'InferRSI Paired Report', location: '第 1 页',
+  })
+  await activeTab.getByRole('button', {name:'下一页',exact:true}).click()
+  await expectRegionCapture(page, activeTab, /paper\.pdf$/, '第 2 页')
+  await expect(activeTab.locator('.fp-pdf-text span')).toHaveCount(0)
+  await log.getByRole('button', {name:'sample.png',exact:true}).click()
+  await expect(activeTab.getByRole('img', {name:'sample.png',exact:true})).toBeVisible()
+  await activeTab.getByRole('button', {name:'放大预览'}).click()
+  await expectRegionCapture(page, activeTab, /sample\.png$/, '')
 
   // SVG preview + zoom + source toggle
   await log.getByRole('button', { name: 'architecture.svg', exact: true }).click()
-  await expect(activeTab.locator('img.fp-image')).toBeVisible()
+  await expect(activeTab.getByRole('img', {name:'architecture.svg',exact:true})).toBeVisible()
   await activeTab.getByRole('button', { name: '放大预览' }).click()
   await expect(activeTab.getByTitle('重置缩放')).toHaveText('125%')
   await activeTab.getByRole('tab', { name: '源码' }).click()
@@ -731,7 +872,10 @@ try {
   await expect(agyCard).toBeVisible()
   await agyCard.click()
   const agyPreviewTab = page.getByLabel('右侧工作区').locator('.wp-tab-body:not([hidden])')
-  await expect(agyPreviewTab.locator('.fp-doc-page h1')).toHaveText('江苏金思维开发岗位面经题库')
+  await expectPreviewSelection(agyPreviewTab.locator('.fp-doc-page h1'), {
+    file: /jinsiwei_interview_questions\.md$/, text: '江苏金思维开发岗位面经题库',
+    comment: '请按岗位整理这些题目。',
+  })
   await expect(agyPreviewTab).not.toContainText('只能预览当前会话工作目录内的文件')
 
   // 9. Verify "重新授权" is hidden on non-auth task failures and shown ONLY on expired auth
@@ -756,8 +900,26 @@ try {
   await expect(log).toContainText('已收到 2 份报告。')
   await expect(log).not.toContainText('令牌过期失败测试')
 
+  await page.getByTitle('群聊文件批注验收', {exact:true}).click()
+  const groupFiles = log.locator('#message-group-previews')
+  for (const [name, locator, text, location] of [
+    ['spec.docx', activeTab.locator('.fp-doc-page h1'), 'InferRSI 评审设计文档', '§1'],
+    ['metrics.xlsx', activeTab.getByRole('cell', {name:'基线耗时'}), '基线耗时', '汇总指标!A1'],
+    ['roadmap.pptx', activeTab.locator('.fp-slide-head h2'), '第一页：方案概览', '幻灯片 1'],
+    ['pipeline.py', activeTab.locator('.fp-code-line[data-line="1"] .fp-line-code'), '# line 1 pipeline helper', 'L1'],
+    ['paper.pdf', activeTab.locator('.fp-pdf-text span').first(), 'InferRSI Paired Report', '第 1 页'],
+  ]) {
+    await groupFiles.getByRole('button', {name,exact:true}).click()
+    await expectPreviewSelection(locator, {
+      file: name, text, location, comment: '请在群聊核对此处。',
+    })
+  }
+  await activeTab.getByRole('button', {name:'下一页',exact:true}).click()
+  await expectRegionCapture(page,activeTab,/paper\.pdf$/,'第 2 页')
+  await expect(activeTab.locator('.fp-pdf-text span')).toHaveCount(0)
+
   expect(pageErrors).toEqual([])
-  console.log('Passed: Codex conversation timeline, shimmer/disclosure animations, colored subagents, tool activity scroll/floating button, GFM/KaTeX, line-targeted code preview, and HTML/XLSX/DOCX/PPTX/IPYNB click-to-render.')
+  console.log('Passed: Codex conversation timeline, subagents, tool activity, rich previews, group and private document comments, and rectangular PNG/scanned-PDF comments.')
 } finally {
   await app?.close()
   await rm(root, { recursive: true, force: true })

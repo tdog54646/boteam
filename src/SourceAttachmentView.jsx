@@ -15,10 +15,12 @@ function AttachmentContents({ chatId, attachmentId, title, invoke }) {
   const [trail, setTrail] = useState([]);
   const [viewMode, setViewMode] = useState("preview");
   const [zoom, setZoom] = useState(1);
+  const [regionMode, setRegionMode] = useState(false);
   const path = trail.at(-1) || "";
   useEffect(() => {
     setViewMode("preview");
     setZoom(1);
+    setRegionMode(false);
   }, [path]);
   const load = usePanelLoad(() => invoke("attachmentPreview", { chatId, attachmentId, path }),
     [chatId, attachmentId, path, invoke]);
@@ -37,6 +39,8 @@ function AttachmentContents({ chatId, attachmentId, title, invoke }) {
           setViewMode={setViewMode}
           zoom={zoom}
           setZoom={setZoom}
+          regionMode={regionMode}
+          setRegionMode={setRegionMode}
         />
       )}
       <LockKeyhole size={13} aria-label={tr("只读快照", "Read-only snapshot")} />
@@ -59,6 +63,9 @@ function AttachmentContents({ chatId, attachmentId, title, invoke }) {
       {isFile && (
         <FilePreviewBody
           file={preview}
+          sourceId={`attachment:${chatId}/${attachmentId}/${path}`}
+          sourceLabel={label || preview.name}
+          regionMode={regionMode}
           viewMode={viewMode}
           zoom={zoom}
         />

@@ -18,11 +18,13 @@ import {
   Plus,
   Presentation,
   RefreshCw,
+  Scan,
   Video,
 } from "lucide-react";
 import { classifyPreviewFile, fileBasename, formatByteLimit } from "../desktop/file-preview-rules.mjs";
 import { highlightCodeLine, MarkdownContent } from "./MarkdownContent";
 import { Button, IconButton, Notice, Spinner } from "./ui";
+import { RegionCapture } from "./RegionCapture";
 import "./file-preview.css";
 
 const PdfPreview = lazy(() => import("./PdfPreview"));
@@ -77,7 +79,7 @@ export function injectHtmlSandboxCsp(rawHtml) {
   return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}${HTML_SANDBOX_SHIM}${baseStyle}</head><body>${rawHtml}</body></html>`;
 }
 
-function CodeSourceViewer({ content, language, line, endLine, scrollTrigger }) {
+function CodeSourceViewer({ content, language, line, endLine, scrollTrigger, annotation, locatorPrefix = "" }) {
   const tr = useLanguage();
   const targetRef = useRef(null);
   const lines = useMemo(() => {
@@ -105,7 +107,7 @@ function CodeSourceViewer({ content, language, line, endLine, scrollTrigger }) {
 
   return (
     <div className="fp-code-wrap" role="region" aria-label={tr("代码与文本视图", "Code and text view")}>
-      <div className="fp-code-table">
+      <div className="fp-code-table" {...annotation}>
         {lines.map((lineText, idx) => {
           const lineNo = idx + 1;
           const highlighted = startTarget != null && lineNo >= startTarget && lineNo <= endTarget;
@@ -114,12 +116,12 @@ function CodeSourceViewer({ content, language, line, endLine, scrollTrigger }) {
               key={lineNo}
               ref={lineNo === startTarget ? targetRef : undefined}
               data-line={lineNo}
+              data-annotation-locator={`${locatorPrefix}L${lineNo}`}
               className={`fp-code-line ${highlighted ? "is-target" : ""}`}
             >
-              <span className="fp-line-no">{lineNo}</span>
+              <span className="fp-line-no" aria-hidden="true" data-row-number={lineNo} />
               <span className="fp-line-code">
                 {enableSyntax ? highlightCodeLine(lineText, language || "text") : lineText}
-                {lineText === "" ? "\u200b" : ""}
               </span>
             </div>
           );
@@ -179,22 +181,29 @@ function HtmlSandboxPreview({ html }) {
   );
 }
 
-function ImageStagePreview({ src, alt, zoom = 1 }) {
+function ImageStagePreview({ src, alt, zoom = 1, annotation, regionMode }) {
   const tr = useLanguage();
   const pct = Math.round(zoom * 100);
+  const imageRef = useRef(null);
   return (
     <div className="fp-image-stage">
-      <img
-        className="fp-image wp-image"
-        alt={alt || tr("图片预览", "Image preview")}
-        src={src}
-        style={zoom !== 1 ? { width: `${pct}%`, maxWidth: "none" } : undefined}
-      />
+      <div className="fp-image-box" style={zoom !== 1 ? { width: `${pct}%`, maxWidth: "none" } : undefined}>
+        <img
+          ref={imageRef}
+          className="fp-image wp-image"
+          alt={alt || tr("图片预览", "Image preview")}
+          src={src}
+          style={zoom !== 1 ? { width: "100%" } : undefined}
+          {...annotation} data-annotation-region-source=""
+          data-annotation-source-id={annotation && annotation["data-annotation-source-id"] + ":region"}
+        />
+        {regionMode && <RegionCapture key={annotation?.["data-annotation-source-id"]} drawableRef={imageRef} />}
+      </div>
     </div>
   );
 }
 
-function SpreadsheetPreview({ structured }) {
+function SpreadsheetPreview({ structured, annotation }) {
   const tr = useLanguage();
   const sheets = structured?.sheets || [];
   const [sheetIdx, setSheetIdx] = useState(0);
@@ -219,16 +228,20 @@ function SpreadsheetPreview({ structured }) {
               ))}
             </tr>
           </thead>
-          <tbody>
+          <tbody {...(active.rows.length ? annotation : undefined)}
+            data-annotation-source-id={annotation && `${annotation["data-annotation-source-id"]}:sheet:${active.name}`}>
             {active.rows.length ? (
-              active.rows.map((row, rIdx) => (
-                <tr key={rIdx}>
-                  <td className="fp-sheet-rownum">{rIdx + 1}</td>
-                  {cols.map((col, cIdx) => (
-                    <td key={col}>{row[cIdx] ?? ""}</td>
-                  ))}
-                </tr>
-              ))
+              active.rows.map((row, rIdx) => {
+                const rowNumber = active.rowNumbers?.[rIdx] ?? rIdx + 1;
+                return (
+                  <tr key={rIdx}>
+                    <td className="fp-sheet-rownum" aria-label={String(rowNumber)} data-row-number={rowNumber} />
+                    {cols.map((col, cIdx) => (
+                      <td key={col} data-annotation-locator={`${active.name}!${col}${rowNumber}`}>{row[cIdx] ?? ""}</td>
+                    ))}
+                  </tr>
+                );
+              })
             ) : (
               <tr>
                 <td className="fp-sheet-rownum">1</td>
@@ -291,18 +304,18 @@ function renderDocxRun(run, idx, onOpenUrl) {
   return <React.Fragment key={idx}>{node}</React.Fragment>;
 }
 
-function DocxDocumentPreview({ structured, onOpenUrl }) {
+function DocxDocumentPreview({ structured, onOpenUrl, annotation }) {
   const tr = useLanguage();
   const blocks = structured?.blocks || [];
   if (!blocks.length) return <p className="wp-empty">{tr("文档正文为空。", "This document has no text.")}</p>;
 
   return (
     <div className="fp-doc-stage">
-      <article className="fp-doc-page">
+      <article className="fp-doc-page" {...annotation}>
         {blocks.map((block, idx) => {
           if (block.type === "table") {
             return (
-              <div className="md-table-wrap" key={idx}>
+              <div className="md-table-wrap" key={idx} data-annotation-locator={`§${idx + 1}`}>
                 <table className="fp-doc-table">
                   <tbody>
                     {block.rows.map((row, rIdx) => (
@@ -339,7 +352,7 @@ function DocxDocumentPreview({ structured, onOpenUrl }) {
           if (block.level >= 1 && block.level <= 6) {
             const HeadingTag = `h${block.level}`;
             return (
-              <HeadingTag key={idx} style={alignStyle}>
+              <HeadingTag key={idx} style={alignStyle} data-annotation-locator={`§${idx + 1}`}>
                 {content}
               </HeadingTag>
             );
@@ -349,6 +362,7 @@ function DocxDocumentPreview({ structured, onOpenUrl }) {
               <div
                 key={idx}
                 className="fp-doc-listitem"
+                data-annotation-locator={`§${idx + 1}`}
                 style={{ paddingLeft: `${18 + (block.listLevel || 0) * 18}px`, ...alignStyle }}
               >
                 <span className="fp-doc-bullet" aria-hidden="true">•</span>
@@ -357,7 +371,7 @@ function DocxDocumentPreview({ structured, onOpenUrl }) {
             );
           }
           return (
-            <p key={idx} style={alignStyle}>
+            <p key={idx} style={alignStyle} data-annotation-locator={`§${idx + 1}`}>
               {content}
             </p>
           );
@@ -367,7 +381,7 @@ function DocxDocumentPreview({ structured, onOpenUrl }) {
   );
 }
 
-function PptxSlidesPreview({ structured }) {
+function PptxSlidesPreview({ structured, annotation }) {
   const tr = useLanguage();
   const slides = structured?.slides || [];
   const [activeSlide, setActiveSlide] = useState(0);
@@ -398,7 +412,10 @@ function PptxSlidesPreview({ structured }) {
         />
       </div>
 
-      <section className="fp-slide-card" aria-label={tr(`幻灯片 ${current.number}`, `Slide ${current.number}`)}>
+      <section className="fp-slide-card" {...annotation}
+        data-annotation-source-id={annotation && `${annotation["data-annotation-source-id"]}:slide:${current.number}`}
+        data-annotation-locator={tr(`幻灯片 ${current.number}`, `Slide ${current.number}`)}
+        aria-label={tr(`幻灯片 ${current.number}`, `Slide ${current.number}`)}>
         <header className="fp-slide-head">
           <span className="fp-slide-badge">{current.number}</span>
           <h2>{current.title}</h2>
@@ -465,7 +482,7 @@ function joinNotebookSource(source) {
   return typeof source === "string" ? source : "";
 }
 
-function NotebookPreview({ content, onOpenFile, onOpenUrl }) {
+function NotebookPreview({ content, onOpenFile, onOpenUrl, annotation }) {
   const tr = useLanguage();
   const parsed = useMemo(() => {
     try {
@@ -484,12 +501,13 @@ function NotebookPreview({ content, onOpenFile, onOpenUrl }) {
   if (!parsed.cells.length) return <p className="wp-empty">{tr("Notebook 不包含任何单元格。", "The notebook has no cells.")}</p>;
 
   return (
-    <div className="fp-ipynb-wrap">
+    <div className="fp-ipynb-wrap" {...annotation}>
       {parsed.cells.map((cell, idx) => {
         const src = joinNotebookSource(cell.source);
+        const locator = tr(`单元格 ${idx + 1}`, `Cell ${idx + 1}`);
         if (cell.cell_type === "markdown") {
           return (
-            <div className="fp-nb-cell fp-nb-markdown" key={idx}>
+            <div className="fp-nb-cell fp-nb-markdown" key={idx} data-annotation-locator={locator}>
               <MarkdownContent text={src} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />
             </div>
           );
@@ -497,9 +515,9 @@ function NotebookPreview({ content, onOpenFile, onOpenUrl }) {
         const execLabel = cell.execution_count != null ? `In [${cell.execution_count}]:` : "In [ ]:";
         const outputs = Array.isArray(cell.outputs) ? cell.outputs : [];
         return (
-          <div className="fp-nb-cell fp-nb-code" key={idx}>
+          <div className="fp-nb-cell fp-nb-code" key={idx} data-annotation-locator={locator}>
             <div className="fp-nb-prompt">{execLabel}</div>
-            <CodeSourceViewer content={src} language={parsed.language} />
+            <CodeSourceViewer content={src} language={parsed.language} locatorPrefix={`${locator} · `} />
             {outputs.length > 0 && (
               <div className="fp-nb-outputs">
                 {outputs.map((out, oIdx) => {
@@ -608,11 +626,11 @@ function convertLatexToMarkdown(tex) {
   return [...headerLines, md.trim()].filter(Boolean).join("\n\n");
 }
 
-function TexPreview({ content, onOpenFile, onOpenUrl }) {
+function TexPreview({ content, onOpenFile, onOpenUrl, annotation }) {
   const md = useMemo(() => convertLatexToMarkdown(content), [content]);
   return (
     <div className="fp-doc-stage">
-      <article className="fp-doc-page">
+      <article className="fp-doc-page" {...annotation}>
         <MarkdownContent text={md} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />
       </article>
     </div>
@@ -661,10 +679,10 @@ function parseSimpleMermaidFlowchart(source) {
   return { horizontal, nodes: [...nodes.values()], edges };
 }
 
-function MermaidPreview({ content }) {
+function MermaidPreview({ content, annotation }) {
   const graph = useMemo(() => parseSimpleMermaidFlowchart(content), [content]);
   if (!graph) {
-    return <CodeSourceViewer content={content} language="mermaid" />;
+    return <CodeSourceViewer content={content} language="mermaid" annotation={annotation} />;
   }
 
   const nodeW = 164;
@@ -685,7 +703,7 @@ function MermaidPreview({ content }) {
     : Math.max(140, 56 + graph.nodes.length * (nodeH + gapY) - gapY);
 
   return (
-    <div className="fp-mermaid-stage">
+    <div className="fp-mermaid-stage" {...annotation}>
       <svg className="fp-mermaid-svg" viewBox={`0 0 ${width} ${height}`} width={width} height={height}>
         <defs>
           <marker id="fp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -724,7 +742,7 @@ function MermaidPreview({ content }) {
   );
 }
 
-function JsonFormattedPreview({ content }) {
+function JsonFormattedPreview({ content, annotation }) {
   const formatted = useMemo(() => {
     try {
       return JSON.stringify(JSON.parse(content || ""), null, 2);
@@ -732,11 +750,15 @@ function JsonFormattedPreview({ content }) {
       return content || "";
     }
   }, [content]);
-  return <CodeSourceViewer content={formatted} language="json" />;
+  return <CodeSourceViewer content={formatted} language="json" annotation={annotation} />;
 }
 
 export function FilePreviewBody({
   file,
+  sourceId,
+  sourceLabel,
+  sourceBotId,
+  regionMode = false,
   viewMode = "preview",
   zoom = 1,
   line,
@@ -748,6 +770,12 @@ export function FilePreviewBody({
 }) {
   const tr = useLanguage();
   if (!file) return null;
+  const source = sourceLabel || file.path || file.name;
+  const annotation = source ? {
+    "data-annotation-source": source,
+    "data-annotation-source-id": `${sourceId || `file:${source}`}:${viewMode}`,
+    "data-annotation-bot-id": sourceBotId,
+  } : undefined;
 
   if (file.oversize) {
     return (
@@ -785,6 +813,7 @@ export function FilePreviewBody({
           line={line}
           endLine={endLine}
           scrollTrigger={scrollTrigger}
+          annotation={annotation}
         />
         {file.truncated && <p className="wp-empty">{tr("文件较大，仅显示前", "Large file. Showing the first")} {formatByteLimit(file.maxBytes)} {tr("内容。", " of content.")}</p>}
       </>
@@ -795,53 +824,53 @@ export function FilePreviewBody({
     case "markdown":
       return (
         <div className="fp-doc-stage">
-          <article className="fp-doc-page">
+          <article className="fp-doc-page" {...annotation}>
             <MarkdownContent text={file.content || ""} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />
-            {file.truncated && <p className="wp-empty">{tr("文件较大，仅显示部分内容。", "Large file. Showing partial content.")}</p>}
           </article>
+          {file.truncated && <p className="wp-empty">{tr("文件较大，仅显示部分内容。", "Large file. Showing partial content.")}</p>}
         </div>
       );
     case "html":
       return <HtmlSandboxPreview html={file.renderedHtml || file.content || ""} />;
     case "svg":
-      if (file.svgSrc) return <ImageStagePreview src={file.svgSrc} alt={file.name} zoom={zoom} />;
+      if (file.svgSrc) return <ImageStagePreview src={file.svgSrc} alt={file.name} zoom={zoom} annotation={annotation} regionMode={regionMode} />;
       break;
     case "image":
-      if (file.src) return <ImageStagePreview src={file.src} alt={file.name} zoom={zoom} />;
+      if (file.src) return <ImageStagePreview src={file.src} alt={file.name} zoom={zoom} annotation={annotation} regionMode={regionMode} />;
       break;
     case "pdf":
       if (file.base64) {
         return (
           <Suspense fallback={<div className="wp-empty"><Spinner /> {tr("正在加载 PDF 预览…", "Loading PDF preview…")}</div>}>
-            <PdfPreview base64={file.base64} zoom={zoom} />
+            <PdfPreview annotation={annotation} base64={file.base64} zoom={zoom} regionMode={regionMode} />
           </Suspense>
         );
       }
       break;
     case "spreadsheet":
-      if (file.structured) return <SpreadsheetPreview structured={file.structured} />;
+      if (file.structured) return <SpreadsheetPreview annotation={annotation} structured={file.structured} />;
       break;
     case "docx":
-      if (file.structured) return <DocxDocumentPreview structured={file.structured} onOpenUrl={onOpenUrl} />;
+      if (file.structured) return <DocxDocumentPreview annotation={annotation} structured={file.structured} onOpenUrl={onOpenUrl} />;
       break;
     case "pptx":
-      if (file.structured) return <PptxSlidesPreview structured={file.structured} />;
+      if (file.structured) return <PptxSlidesPreview annotation={annotation} structured={file.structured} />;
       break;
     case "ipynb":
       if (file.content != null) {
-        return <NotebookPreview content={file.content} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />;
+        return <NotebookPreview annotation={annotation} content={file.content} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />;
       }
       break;
     case "tex":
       if (file.content != null) {
-        return <TexPreview content={file.content} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />;
+        return <TexPreview annotation={annotation} content={file.content} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />;
       }
       break;
     case "mermaid":
-      if (file.content != null) return <MermaidPreview content={file.content} />;
+      if (file.content != null) return <MermaidPreview annotation={annotation} content={file.content} />;
       break;
     case "json":
-      if (file.content != null) return <JsonFormattedPreview content={file.content} />;
+      if (file.content != null) return <JsonFormattedPreview annotation={annotation} content={file.content} />;
       break;
     case "audio":
       if (file.src) {
@@ -866,7 +895,7 @@ export function FilePreviewBody({
   }
 
   if (file.src) {
-    return <ImageStagePreview src={file.src} alt={file.name} zoom={zoom} />;
+    return <ImageStagePreview src={file.src} alt={file.name} zoom={zoom} annotation={annotation} regionMode={regionMode} />;
   }
 
   if (file.binary || file.content == null) {
@@ -890,6 +919,7 @@ export function FilePreviewBody({
         line={line}
         endLine={endLine}
         scrollTrigger={scrollTrigger}
+        annotation={annotation}
       />
       {file.truncated && <p className="wp-empty">{tr("文件较大，仅显示部分内容。", "Large file. Showing partial content.")}</p>}
     </>
@@ -974,6 +1004,8 @@ export function FilePreviewToolbarControls({
   setViewMode,
   zoom,
   setZoom,
+  regionMode,
+  setRegionMode,
   canEdit,
   onEdit,
   onReload,
@@ -1019,6 +1051,10 @@ export function FilePreviewToolbarControls({
             {tr("源码", "Source")}
           </button>
         </div>
+      )}
+      {zoomable && (
+        <IconButton icon={Scan} className="fp-region-toggle" label={tr("框选区域", "Select region")}
+          aria-pressed={regionMode} onClick={() => setRegionMode(active => !active)} />
       )}
       {zoomable && (
         <div className="fp-zoom-bar" aria-label={tr("缩放控制", "Zoom controls")}>

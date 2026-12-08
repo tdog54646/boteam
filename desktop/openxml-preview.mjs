@@ -329,10 +329,11 @@ export function parseXlsxPreview(bytes) {
     const xml = zip.extractText(def.target)
     if (!xml) continue
     const rows = []
+    const rowNumbers = []
     let maxCol = 0
     let totalRows = 0
     let truncatedRows = false
-    for (const rowMatch of xml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>/g)) {
+    for (const rowMatch of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
       totalRows++
       if (rows.length >= 1000) {
         truncatedRows = true
@@ -340,7 +341,7 @@ export function parseXlsxPreview(bytes) {
       }
       const cells = []
       let fallbackCol = 0
-      for (const cellMatch of rowMatch[2].matchAll(/<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      for (const cellMatch of (rowMatch[2] || '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
         const cAttrs = cellMatch[1]
         const cBody = cellMatch[2] || ''
         const ref = cAttrs.match(/\br="([A-Z]+)\d+"/)?.[1]
@@ -365,11 +366,14 @@ export function parseXlsxPreview(bytes) {
         cells[colIdx] = value
         if (colIdx + 1 > maxCol) maxCol = colIdx + 1
       }
+      const rowNumber = Number(rowMatch[1].match(/\br="(\d+)"/)?.[1])
+      rowNumbers.push(Number.isSafeInteger(rowNumber) && rowNumber > 0 ? rowNumber : (rowNumbers.at(-1) || 0) + 1)
       rows.push(cells)
     }
     sheets.push({
       name: def.name,
       rows,
+      rowNumbers,
       colCount: maxCol,
       totalRows,
       truncatedRows,

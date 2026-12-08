@@ -123,6 +123,11 @@
   font-weight: 600;
 }
 
+.fp-line-no::before,
+.fp-sheet-rownum[data-row-number]::before {
+  content: attr(data-row-number);
+}
+
 .fp-line-code {
   flex: 1;
   white-space: pre;
@@ -183,6 +188,53 @@
   box-shadow: 0 2px 14px rgb(0 0 0 / 8%);
 }
 
+.fp-image-box {
+  position: relative;
+  flex: none;
+  max-width: 100%;
+}
+
+.icon-btn.fp-region-toggle,
+.fp-region-layer {
+  display: none;
+}
+
+.shell[data-can-select-region]:not([data-can-select-region="false"]) .fp-region-toggle {
+  display: inline-flex;
+}
+
+.fp-region-toggle[aria-pressed="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.shell[data-can-select-region]:not([data-can-select-region="false"]) .fp-region-layer {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.fp-region-drag {
+  position: absolute;
+  pointer-events: none;
+  border: 1.5px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.fp-region-error {
+  position: absolute;
+  inset: auto 4px 4px;
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-size: 12px;
+  background: var(--surface);
+  color: var(--danger);
+}
+
 /* PDF preview */
 .fp-pdf-wrap {
   display: flex;
@@ -220,6 +272,45 @@
   background: #fff;
   box-shadow: 0 3px 16px rgb(0 0 0 / 12%);
 }
+
+.fp-pdf-page {
+  position: relative;
+  flex: none;
+}
+
+.fp-pdf-text {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  transform-origin: 0 0;
+  forced-color-adjust: none;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --min-font-size: 1;
+}
+
+/* PDF.js supplies positions and font metrics for the transparent, selectable glyphs. */
+.fp-pdf-text :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  user-select: text;
+  cursor: text;
+  transform-origin: 0 0;
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size) * var(--font-height, 0px));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size)));
+}
+
+.fp-pdf-text ::selection {
+  background: color-mix(in srgb, Highlight 40%, transparent);
+  color: transparent;
+}
+
+.fp-pdf-text[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.fp-pdf-text[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.fp-pdf-text[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
 
 /* Spreadsheet (CSV / TSV / XLSX) */
 .fp-sheet-container {
