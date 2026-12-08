@@ -6,6 +6,7 @@ import { openAuthCallback } from './bot-service-oauth.mjs'
 import { serviceFetch, limitedBytes } from './bot-service-network.mjs'
 
 const github = 'https://github.com'
+const githubOAuthIssuer = github+'/login/oauth'
 const api = 'https://api.github.com'
 const random = () => randomBytes(32).toString('base64url')
 
@@ -62,7 +63,7 @@ export async function registerGitHubApp(host, signal, {organization='',eventUrl}
 }
 
 async function exchange(send,client,params,signal) {
-  const result = await request(send,github+'/login/oauth/access_token',{method:'POST',signal,
+  const result = await request(send,githubOAuthIssuer+'/access_token',{method:'POST',signal,
     body:new URLSearchParams({client_id:client.client_id,client_secret:client.client_secret,...params})})
   if (typeof result.access_token!=='string' || !result.access_token || result.token_type?.toLowerCase()!=='bearer')
     throw Object.assign(new Error('GitHub 授权已失效，请重新登录。'),{refused:true})
@@ -91,10 +92,10 @@ export async function signInGitHub(host,client,signal) {
   })
   try {
     const state=random(), verifier=random()
-    const url=new URL('/login/oauth/authorize',github)
+    const url=new URL(githubOAuthIssuer+'/authorize')
     url.search=new URLSearchParams({client_id:client.client_id,redirect_uri:callback.redirectUri,state,scope:'offline_access',
       code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')})
-    const [code]=await Promise.all([callback.read(state,github,host.onAnswered),host.open(url.href)])
+    const [code]=await Promise.all([callback.read(state,githubOAuthIssuer,host.onAnswered),host.open(url.href)])
     const record=await exchange(host.send,client,{code,code_verifier:verifier,redirect_uri:callback.redirectUri},signal)
     const who=await request(host.send,api+'/user',{headers:{authorization:'Bearer '+record.tokens.access_token},signal})
     if (!who.id || !who.login) throw new Error('GitHub 未确认此次授权的账号。')
