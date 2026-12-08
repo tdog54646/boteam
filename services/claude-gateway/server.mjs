@@ -1,6 +1,7 @@
 import http from 'node:http'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { isInlinePdf, prepareClaudeRequest, startClaudeRun } from './runner.mjs'
+import { createUsageReader } from './usage.mjs'
 
 const newId = prefix => prefix + randomBytes(24).toString('base64url')
 const hash = text => createHash('sha256').update(text).digest()
@@ -295,6 +296,8 @@ export function createGateway({key,model,models=[model],bin,cwd,env,startRun=sta
       models.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id)))
     throw new Error('Configure a gateway key and model.')
   const expected = hash(key)
+  const lifetime = new AbortController()
+  const usage = createUsageReader({bin,cwd,env,models,signal:lifetime.signal})
   const gateway = {active:new Set(),pending:new Map(),idleTimeoutMs,toolTimeoutMs,maxOutputBytes}
   const catalog = new Map(models.map(id => [id,{id,type:'model',display_name:id,created_at:'1970-01-01T00:00:00Z'}]))
   const server = http.createServer(async (req,res)=>{
@@ -310,6 +313,11 @@ export function createGateway({key,model,models=[model],bin,cwd,env,startRun=sta
         return
       }
       if (relayId) res.setHeader('x-boteam-relay-control','1')
+      if (req.method === 'GET' && path === '/boteam/usage') {
+        const requested = new URL(req.url,'http://localhost').searchParams.get('model') ?? models[0]
+        if (!catalog.has(requested)) throw new RequestError(404,'not_found_error','Model is unavailable.')
+        return json(res,200,{quota:await usage(requested)})
+      }
       if (req.method === 'GET' && path === '/v1/models')
         return json(res,200,{data:[...catalog.values()],first_id:models[0],last_id:models.at(-1),has_more:false})
       if (req.method === 'GET' && path.startsWith('/v1/models/')) {
@@ -368,6 +376,7 @@ export function createGateway({key,model,models=[model],bin,cwd,env,startRun=sta
   })
   const close = server.close.bind(server)
   server.close = callback=>{
+    lifetime.abort()
     for (const run of gateway.active) run.stop()
     return close(callback)
   }
