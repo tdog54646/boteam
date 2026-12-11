@@ -543,6 +543,37 @@ async function singleTextReply(task) {
   return useClaudeGateway(task, relay => nativeTextReply(task,relay))
 }
 
+// execFile's own message contains the whole command, including --system-prompt.
+// Only classify the CLI's diagnostics. Never forward argv, stderr or model output.
+function textReplyFailure(error, result, stderr, signal) {
+  const failure = (code,message) => Object.assign(new Error(message),{code})
+  if (signal.aborted && signal.reason?.name !== 'TimeoutError')
+    return new DOMException('Claude 请求已取消。','AbortError')
+  if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+    return failure('CLAUDE_RESPONSE','Claude Code 返回内容过大，请重试。')
+  if (signal.aborted || error?.killed)
+    return failure('CLAUDE_TIMEOUT','Claude Code 响应超时，请稍后重试。')
+  if (['ENOENT','EACCES','EPERM'].includes(error?.code))
+    return failure('CLAUDE_UNAVAILABLE','无法启动 Claude Code，请检查安装和执行权限。')
+  const status = Number(result?.api_error_status)
+  const text = [result?.api_error,result?.result,...(Array.isArray(result?.errors) ? result.errors : []),stderr]
+    .filter(value => typeof value === 'string').join(' ')
+  if (status === 429 || /rate.?limit|usage.?limit|quota|hit your .{0,25}limit/i.test(text))
+    return failure('CLAUDE_LIMIT','Claude 服务限流或额度不足，请稍后重试。')
+  if (status === 401 || status === 403 || /authentication.error|unauthorized|invalid.api.key|not (?:logged|signed) in|please run \/login/i.test(text))
+    return failure('CLAUDE_AUTH','Claude 服务拒绝访问，请检查登录或服务凭据。')
+  if (inputWindowError(text)) return failure('CLAUDE_CONTEXT','输入内容超过 Claude 模型的上下文限制。')
+  if (/unknown option|invalid option|invalid argument for option/i.test(text))
+    return failure('CLAUDE_OPTIONS','当前 Claude Code 不支持所需参数，请更新后重试。')
+  if (/unknown model|invalid model|model.{0,80}(?:not found|not available|does not exist|not supported)|issue with the selected model/i.test(text))
+    return failure('CLAUDE_MODEL','所选 Claude 模型不可用，请检查模型设置。')
+  if (status === 408 || /timed? ?out|ETIMEDOUT/i.test(text))
+    return failure('CLAUDE_TIMEOUT','Claude Code 响应超时，请稍后重试。')
+  if (status >= 500 || /connection (?:error|failed)|ECONN|ENOTFOUND|fetch failed|overloaded/i.test(text))
+    return failure('CLAUDE_NETWORK','暂时无法连接 Claude 服务，请稍后重试。')
+  return failure('CLAUDE_FAILED','Claude Code 未能完成本次请求，请重试。')
+}
+
 async function nativeTextReply({account,bot,instructions,transcript,images=[],signal}, relay) {
   const systemDefault = isSystemAccount(account)
   if (!systemDefault && !relay) {
@@ -550,7 +581,7 @@ async function nativeTextReply({account,bot,instructions,transcript,images=[],si
     const verified = await detect({...account,signal})
     if (verified.status !== 'ready' || verified.identity !== account.identity) return null
   }
-  signal.throwIfAborted()
+  if (signal.aborted) throw textReplyFailure(null,null,null,signal)
   const format = images.length
     ? ['--input-format','stream-json','--output-format','stream-json','--verbose']
     : ['--output-format','json']
@@ -562,19 +593,20 @@ async function nativeTextReply({account,bot,instructions,transcript,images=[],si
   env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = 'false'
   return new Promise((resolve,reject) => {
     const child = execFile(account.bin,args,{cwd:os.tmpdir(),env,signal,timeout:40_000,
-      killSignal:'SIGKILL',maxBuffer:images.length ? 1024*1024 : 256*1024},(error,stdout) => {
-      if (relay && (error || !relay.accepted)) {
-        reject(new Error(relay.failure || '无法确认回复来自所选远程 Claude 网关。'))
-        return
-      }
-      if (error) { reject(error); return }
+      killSignal:'SIGKILL',maxBuffer:images.length ? 1024*1024 : 256*1024},(error,stdout,stderr) => {
+      if (signal.aborted) return reject(textReplyFailure(error,null,null,signal))
+      if (relay?.failure) return reject(new Error(relay.failure))
+      let result
       try {
-        const result = images.length
+        result = images.length
           ? stdout.trimEnd().split('\n').map(line=>JSON.parse(line)).findLast(frame=>frame.type==='result')
           : JSON.parse(stdout)
-        resolve(result?.type==='result' && !result.is_error ? result.result : null)
-      } catch { resolve(null) }
+      } catch { /* A failed CLI may provide only stderr. */ }
+      if (error || result?.is_error) return reject(textReplyFailure(error,result,stderr,signal))
+      if (relay && !relay.accepted) return reject(new Error('无法确认回复来自所选远程 Claude 网关。'))
+      resolve(result?.type==='result' ? result.result : null)
     })
+    if (!child.stdin) return
     child.stdin.on('error',()=>{})
     if (images.length) {
       const content=[{type:'text',text:transcript},...images.map(({mimeType,data})=>({

@@ -135,3 +135,48 @@ test('Claude prediction receives public text on stdin, no tools, no chat to resu
   t => checkClaudeReply(t, []))
 test('Claude peer reply streams the selected crop and question as one tool-free user message',
   t => checkClaudeReply(t, [pixel]))
+
+test('Claude one-shot failures expose only safe diagnostics, never argv, prompts or provider output', async t => {
+  const dir = await scratch(t), bin = join(dir,'claude.cjs')
+  const request = (signal = new AbortController().signal, images = []) => claude.followupSuggestion({
+    account:{bin,source:dir,identity:'native:claude',provider:'claude'}, bot:{},
+    instructions:'private-instructions',transcript:'private-transcript',signal,images,
+  })
+  const check = code => error => {
+    assert.equal(error.code,code)
+    assert.doesNotMatch(error.message + JSON.stringify(error), /private-|--system-prompt|Command failed|claude\.cjs/)
+    return true
+  }
+  await assert.rejects(request(),check('CLAUDE_UNAVAILABLE'))
+  await writeFile(bin,`#!/usr/bin/env node
+const fs=require('node:fs')
+const {result,stderr,wait}=JSON.parse(fs.readFileSync(__dirname+'/scenario'))
+fs.readFileSync(0)
+if(wait) setInterval(()=>{},1000)
+else {
+  if(process.argv.includes('--input-format')) console.log(JSON.stringify({type:'system',subtype:'init'}))
+  if(result) console.log(JSON.stringify({type:'result',is_error:true,...result}))
+  console.error((stderr||'')+' private-log')
+  process.exitCode = result?.exit ?? 1
+}
+`, {mode:0o700})
+  for (const [code,scenario,images] of [
+    ['CLAUDE_AUTH',{result:{api_error_status:401,result:'private-details'}}],
+    ['CLAUDE_LIMIT',{result:{api_error_status:429,result:'private-details'}}, [pixel]],
+    ['CLAUDE_MODEL',{result:{result:'Unknown model private-model',exit:0}}],
+    ['CLAUDE_CONTEXT',{result:{result:'Prompt too long'}}],
+    ['CLAUDE_OPTIONS',{stderr:"error: unknown option '--private-flag'"}],
+    ['CLAUDE_NETWORK',{result:{errors:['Connection error.']}}],
+    ['CLAUDE_FAILED',{stderr:'private-unrecognized'}],
+    ['CLAUDE_RESPONSE',{result:{result:'x'.repeat(300_000)}}],
+  ]) {
+    await writeFile(join(dir,'scenario'),JSON.stringify(scenario))
+    await assert.rejects(request(undefined,images),check(code))
+  }
+  await writeFile(join(dir,'scenario'),JSON.stringify({wait:true}))
+  await assert.rejects(request(AbortSignal.timeout(100)),check('CLAUDE_TIMEOUT'))
+  const controller = new AbortController()
+  const reply = request(controller.signal)
+  controller.abort()
+  await assert.rejects(reply,{name:'AbortError'})
+})
