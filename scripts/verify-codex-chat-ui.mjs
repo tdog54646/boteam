@@ -1,7 +1,7 @@
 // Desktop E2E acceptance test for Codex-style conversation timeline, animations,
 // multi-CLI compatibility (Codex / Claude Code / AGY), and multi-format click-to-render previews.
 import { _electron as electron, expect } from '@playwright/test'
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib'
@@ -114,6 +114,231 @@ function twoColorPng() {
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR',header), chunk('IDAT',deflateSync(pixels)), chunk('IEND',Buffer.alloc(0))])
 }
 
+async function verifySentMessageActions(page, log) {
+  const original = '帮我调研 InferRSI 并生成可视化与办公文档产物'
+  const article = log.locator('#message-u1')
+  const bubble = article.getByLabel('你的消息', {exact:true})
+  const copy = article.getByRole('button', {name:'复制消息', exact:true})
+  const edit = article.getByRole('button', {name:'编辑消息', exact:true})
+  const editor = article.getByRole('textbox', {name:'编辑消息', exact:true})
+  const composer = page.getByRole('textbox', {name:'消息内容', exact:true})
+  const draft = '这是输入框里未发送的草稿'
+  await composer.fill(draft)
+  await page.mouse.move(0, 0)
+  if (await page.evaluate(() => matchMedia('(hover: hover)').matches)) {
+    await expect.poll(() => copy.evaluate(node => node.checkVisibility({opacityProperty:true}))).toBe(false)
+  }
+  await bubble.hover()
+  await expect(copy).toBeVisible()
+  await expect(edit).toBeVisible()
+  await expect.poll(() => copy.evaluate(node => node.checkVisibility({opacityProperty:true}))).toBe(true)
+  await expect(log.locator('#message-m1').getByRole('button', {name:'编辑消息'})).toHaveCount(0)
+  // The real native write is intercepted by installLinkProbes in this fixture.
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException('Write permission denied.', 'NotAllowedError') }
+  })
+  const replyArticle = log.locator('#message-m1')
+  const replyText = await page.evaluate(async () =>
+    (await window.boteam.invoke('snapshot')).messages.find(message => message.id === 'm1').text)
+  await replyArticle.getByRole('button', {name:'复制回复', exact:true}).click()
+  await expect(replyArticle.getByRole('button', {name:'已复制回复', exact:true})).toBeVisible()
+  await bubble.hover()
+  await copy.click()
+  await expect.poll(() => app.evaluate(() => globalThis.linkProbe.copies)).toEqual([replyText,original])
+  await expect(article.getByRole('button', {name:'已复制消息', exact:true})).toBeVisible()
+  const rejectsInvalid = await page.evaluate(async () => {
+    for (const text of [null, {}, '', 'x'.repeat(4 * 1024 * 1024 + 1)]) {
+      try { await window.boteam.invoke('copyMessageText', {text}); return false } catch {}
+    }
+    await window.boteam.invoke('copyMessageText', {text:'文'.repeat(200000)})
+    return true
+  })
+  expect(rejectsInvalid).toBe(true)
+  expect(await app.evaluate(() => globalThis.linkProbe.copies.splice(0).map(text => text.length)))
+    .toEqual([replyText.length,original.length,200000])
+  await page.evaluate(() => { delete navigator.clipboard.writeText })
+  await page.mouse.move(0, 0)
+  await page.keyboard.press('Tab')
+  await expect(edit).toBeFocused()
+  await expect.poll(() => edit.evaluate(node => node.checkVisibility({opacityProperty:true}))).toBe(true)
+  await page.keyboard.press('Enter')
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveValue(original)
+  await editor.fill('  ')
+  await expect(article.getByRole('button', {name:'发送', exact:true})).toBeDisabled()
+  await editor.fill('临时修改')
+  await editor.press('Shift+Enter')
+  await expect(editor).toHaveValue('临时修改\n')
+  await article.getByRole('button', {name:'取消', exact:true}).click()
+  await expect(editor).toHaveCount(0)
+  await expect(bubble).toContainText(original)
+  await bubble.hover()
+  await edit.click()
+  await expect(editor).toHaveValue(original)
+  await editor.fill('按 Esc 丢弃的内容')
+  await editor.press('Escape')
+  await expect(editor).toHaveCount(0)
+  await expect(bubble).toContainText(original)
+  await expect(composer).toHaveValue(draft)
+  await composer.fill('')
+}
+
+async function verifySentAttachmentEdit(page, log) {
+  // The fixture group only replies to mentions. Editing this unaddressed message must not invoke a provider.
+  const original = '附上评审说明'
+  const revised = '附上新版评审说明\n请查看附件中的链接。'
+  const draft = '保留群聊草稿'
+  const readState = () => page.evaluate(() => window.boteam.invoke('snapshot'))
+  const before = await readState()
+  const source = before.messages.find(message => message.text === original)
+  const changedFile = join(projectDir, 'src/pipeline.py')
+  await writeFile(changedFile, '# User change after the original message\n')
+  await expect(log).toContainText('评审后追加的旧消息')
+  const composer = page.getByRole('textbox', {name:'消息内容', exact:true})
+  await composer.fill(draft)
+  const article = log.locator('.user-message').filter({hasText:original})
+  await article.getByLabel('你的消息', {exact:true}).hover()
+  await article.getByRole('button', {name:'编辑消息', exact:true}).click()
+  const editor = log.getByRole('textbox', {name:'编辑消息', exact:true})
+  await expect(editor).toHaveValue(original)
+  await expect(log.locator('.sent-attachments')).toContainText('已发送的评审.md')
+  await editor.fill(revised)
+  await editor.dispatchEvent('keydown', {key:'Enter', isComposing:true})
+  await expect(editor).toHaveValue(revised)
+  await log.getByRole('button', {name:'发送', exact:true}).click()
+  await expect(editor).toHaveCount(0)
+  await expect(log).not.toContainText(original)
+  await expect(log).not.toContainText('评审后追加的旧消息')
+  await expect(log.locator('#message-group-previews')).toBeVisible()
+  const edited = log.locator('.user-message').filter({hasText:'附上新版评审说明'})
+  await expect(edited).toContainText('请查看附件中的链接。')
+  await expect(edited.locator('.sent-attachments')).toContainText('已发送的评审.md')
+  const after = await readState()
+  expect(after.chats).toHaveLength(before.chats.length)
+  const history = after.messages.filter(message => message.chatId === source.chatId)
+  expect(history.map(message => message.text)).toEqual([before.messages.find(m => m.id === 'group-previews').text, revised])
+  const sent = history.at(-1)
+  expect(sent.author).toBe('user')
+  expect(Date.parse(sent.createdAt)).toBeGreaterThan(Date.parse(source.createdAt))
+  expect(sent.recipients).toEqual([])
+  expect(after.tasks.filter(task => task.messageId === sent.id)).toHaveLength(0)
+  expect(sent.attachments).toHaveLength(1)
+  const preview = await page.evaluate(payload => window.boteam.invoke('attachmentPreview', payload), {
+    chatId:sent.chatId, attachmentId:sent.attachments[0].id,
+  })
+  expect(preview.content).toBe(`[附件评审网页](${reviewUrl})`)
+  expect(await readFile(changedFile, 'utf8')).toBe('# User change after the original message\n')
+  await expect(composer).toHaveValue(draft)
+}
+
+async function installLinkProbes(app) {
+  await app.evaluate(({ clipboard, shell, session }) => {
+    globalThis.linkProbe = { copies: [], external: [] }
+    clipboard.writeText = text => globalThis.linkProbe.copies.push(text)
+    shell.openExternal = async url => { globalThis.linkProbe.external.push(url) }
+    session.fromPartition('boteam-panel-web').protocol.handle('https', () =>
+      new Response('<title>评审网页测试</title><a href="https://preview.example.test/next" style="position:fixed;inset:0">下一页</a>',
+        { headers: { 'Content-Type':'text/html; charset=utf-8' } }))
+  })
+}
+
+async function expectLinkMenu(page) {
+  const menu = page.getByRole('menu', { name:'链接操作' })
+  await expect(menu.getByRole('menuitem')).toHaveText(['新标签页','默认浏览器','复制链接'])
+  await expect(page.getByRole('group', { name:'所选文本操作' })).toBeHidden()
+  return menu
+}
+
+async function verifyWebLinkMenu(app, page, groupFiles, rightPanel, activeTab) {
+  const selectionActions = page.getByRole('group', { name:'所选文本操作' })
+  async function openMenu(link) {
+    await link.click({ button:'right' })
+    return expectLinkMenu(page)
+  }
+  const chatLink = groupFiles.getByRole('link', { name:'评审网页', exact:true })
+  const docLink = activeTab.getByRole('link', { name:'评审网页', exact:true })
+  // Reproduce a context click on a selected link with the annotation toolbar already showing.
+  await chatLink.scrollIntoViewIfNeeded()
+  await chatLink.evaluate(link => {
+    const range = document.createRange()
+    range.selectNodeContents(link)
+    const selection = getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+  })
+  await expect(selectionActions).toBeVisible()
+  const chatMenu = await openMenu(chatLink)
+  await chatMenu.getByRole('menuitem', { name:'复制链接' }).click()
+  await expect.poll(() => app.evaluate(() => globalThis.linkProbe.copies)).toEqual([reviewUrl])
+  const docMenu = await openMenu(docLink)
+  await docMenu.getByRole('menuitem', { name:'默认浏览器' }).click()
+  await expect.poll(() => app.evaluate(() => globalThis.linkProbe.external)).toEqual([reviewUrl])
+
+  const tabs = rightPanel.getByRole('tablist', { name:'工作区标签' }).getByRole('tab')
+  const before = await tabs.count()
+  // An explicit new-tab action must create a fresh tab, including for a URL already open.
+  for (const expectedCount of [before + 1, before + 2]) {
+    const menu = await openMenu(chatLink)
+    await menu.getByRole('menuitem', { name:'新标签页' }).click()
+    await expect(tabs).toHaveCount(expectedCount)
+    await expect(activeTab.getByRole('textbox', { name:'网页地址' })).toHaveValue(reviewUrl)
+    await expect(tabs.filter({hasText:'评审网页测试'})).toHaveCount(expectedCount - before)
+  }
+  await activeTab.locator('webview').click({ button:'right', position:{x:30,y:40} })
+  const guestMenu = await expectLinkMenu(page)
+  await guestMenu.getByRole('menuitem', {name:'复制链接'}).click()
+  await expect.poll(() => app.evaluate(() => globalThis.linkProbe.copies)).toEqual([reviewUrl,'https://preview.example.test/next'])
+  await chatLink.focus()
+  await chatLink.press('Shift+F10')
+  const keyboardMenu = await expectLinkMenu(page)
+  await page.keyboard.press('Escape')
+  await expect(keyboardMenu).toBeHidden()
+  await chatLink.click()
+  await expect(activeTab.getByRole('textbox', {name:'网页地址'})).toHaveValue(reviewUrl)
+  await expect(tabs).toHaveCount(before + 2)
+}
+
+async function verifyNativeFileMenu(app, page, groupFiles, externalCard, activeTab) {
+  // Inspect the real Electron Menu, replacing only the OS popup in this hidden test window.
+  await app.evaluate(({ Menu }) => {
+    globalThis.originalFilePopup = Menu.prototype.popup
+    Menu.prototype.popup = function (options) {
+      globalThis.fileMenuProbe = {
+        labels: this.items.map(i => i.type === 'separator' ? '-' : i.label),
+        targets: this.items[2].submenu.items.map(i => i.label),
+        canCopyText: this.items[6].enabled,
+      }
+      this.items[globalThis.fileMenuIndex].click()
+      options.callback()
+    }
+  })
+  async function choose(locator, index) {
+    await app.evaluate((_, index) => { globalThis.fileMenuProbe = null; globalThis.fileMenuIndex = index }, index)
+    await locator.click({ button:'right' })
+    await expect.poll(() => app.evaluate(() => globalThis.fileMenuProbe)).not.toBeNull()
+    const {labels, targets, canCopyText} = await app.evaluate(() => globalThis.fileMenuProbe)
+    expect(targets.length).toBeGreaterThan(0)
+    expect(labels).toEqual(['打开文件', '在 ' + targets[0] + ' 中打开', '打开方式', '-', '另存为…', '复制路径', '复制文件内容',
+      process.platform === 'darwin' ? '在 Finder 中显示' : '在文件夹中显示'])
+    await expect(page.getByRole('group', {name:'所选文本操作'})).toBeHidden()
+    return canCopyText
+  }
+  try {
+    expect(await choose(externalCard, 5)).toBe(true)
+    const path = await realpath(externalReadme)
+    await expect.poll(() => app.evaluate(() => globalThis.linkProbe.copies.at(-1))).toBe(path)
+    await choose(groupFiles.locator('.md-file-link').filter({hasText:'README.md'}), 0)
+    await expect(activeTab.getByRole('heading', { name:'临时目录的评审说明' })).toBeVisible()
+    await choose(activeTab.getByRole('button', {name:'查看相邻文件'}), 6)
+    await expect.poll(() => app.evaluate(() => globalThis.linkProbe.copies.at(-1))).toBe('# 临时目录的补充说明\n')
+    expect(await choose(groupFiles.locator('.md-file-link').filter({hasText:'paper.pdf'}), 5)).toBe(false)
+    await expect.poll(() => app.evaluate(() => globalThis.linkProbe.copies.at(-1))).toMatch(/paper\.pdf$/)
+    await expect(activeTab.getByRole('heading', { name:'临时目录的评审说明' })).toBeVisible()
+  } finally {
+    await app.evaluate(({ Menu }) => { Menu.prototype.popup = globalThis.originalFilePopup })
+  }
+}
+
 function buildZipBuffer(fileEntries) {
   const localParts = []
   const centralParts = []
@@ -160,12 +385,21 @@ function buildZipBuffer(fileEntries) {
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-codex-ui-')))
 const projectDir = join(root, 'infer-project')
+const externalDir = await mkdtemp(join(tmpdir(), 'boteam-external-preview-'))
+const externalReadme = join(externalDir, 'work-alias', 'README.md')
+const reviewUrl = 'https://preview.example.test/review?format=markdown&view=files#notes'
 const executable = process.env.BOTEAM_TEST_EXECUTABLE
 let app
 
 async function createSampleWorkspaceFiles() {
   await mkdir(join(projectDir, 'src'), { recursive: true })
   await mkdir(join(projectDir, 'reports'), { recursive: true })
+  await mkdir(join(externalDir, 'work'))
+  await symlink(join(externalDir, 'work'), join(externalDir, 'work-alias'), 'dir')
+  await writeFile(join(externalDir, 'work', 'README.md'),
+    '# 临时目录的评审说明\n\n[查看相邻文件](details.md) · [评审网页](' + reviewUrl + ')\n')
+  await writeFile(join(externalDir, 'work', 'details.md'), '# 临时目录的补充说明\n')
+  await writeFile(join(externalDir, 'independent note.md'), '# 从绝对路径打开的文件\n')
 
   // 1. Source code file for :line citation highlight & scroll verification
   const pyLines = Array.from({ length: 45 }, (_, i) => {
@@ -179,7 +413,8 @@ async function createSampleWorkspaceFiles() {
   await writeFile(
     join(projectDir, 'reports/dashboard.html'),
     `<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><style>:root[data-theme="dark"]{background:#12161f;color:#f1f5f9;}</style></head><body>
-      <header><h1 id="report-heading">配对加速比可视化面板</h1><button id="theme-btn" type="button" onclick="toggleTheme()">🌙 深色模式</button></header>
+      <header><h1 id="report-heading">配对加速比可视化面板</h1><button id="theme-btn" type="button" onclick="toggleTheme()">🌙 深色模式</button>
+        <a href="https://preview.example.test/notes">使用说明</a></header>
       <p>8/9 测量变快，中位加速比 1.11x</p>
       <div id="ferrers-box"><input id="n-slider" type="range" min="2" max="8" value="5" oninput="renderFerrers(Number(this.value))"><span id="partition-count">未初始化</span><svg id="ferrers-svg" width="120" height="60"></svg></div>
       <button id="copy-code-btn" type="button" onclick="copyCode()">复制代码</button><span id="copy-status">待复制</span>
@@ -497,10 +732,16 @@ async function seedDatabase() {
     const groupId = await workspace.handle('createChat', {
       kind:'group', name:'群聊文件批注验收', members:['bot-codex','bot-agy'],
     })
-    const previewFiles = ['reports/spec.docx','reports/metrics.xlsx','reports/roadmap.pptx','src/pipeline.py','reports/paper.pdf']
-    const links = previewFiles.map(path => `[${path.split('/').at(-1)}](${path})`).join(' · ')
+    const previewFiles = ['reports/spec.docx','reports/metrics.xlsx','reports/roadmap.pptx','src/pipeline.py','reports/paper.pdf',externalReadme]
+    const links = [...previewFiles.map(path => `[${path.split('/').at(-1)}](${path})`), `[评审网页](${reviewUrl})`].join(' · ')
     workspace.db.run(`INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients)
-      VALUES('group-previews',?,'bot-codex','bot','Codex 助手',?,?,'[]')`,groupId,links,createdAt)
+      VALUES('group-previews',?,'bot-codex','bot','Codex 助手',?,?,'[]')`,groupId,links+'\n\n示例 `src/main.ts`，实际路径 `reports/notes.tex`，文档 `work-alias/README.md`。',createdAt)
+    await workspace.handle('editGroup', {id:groupId, members:['bot-codex','bot-agy'], replyMode:{kind:'mentions'}})
+    const [attachment] = await workspace.handle('addAttachments', {
+      scope:groupId, files:[{name:'已发送的评审.md', text:`[附件评审网页](${reviewUrl})`}],
+    })
+    await workspace.handle('send', {chatId:groupId, text:'附上评审说明', recipients:[], attachmentIds:[attachment.id]})
+    await workspace.handle('send', {chatId:groupId, text:'评审后追加的旧消息', recipients:[]})
     // Seed Antigravity chat with artifact generated in brain/<sessionId>/jinsiwei_interview_questions.md
     const agyChatId = await workspace.handle('createChat', { kind: 'direct', members: ['bot-agy'] })
     await workspace.handle('renameChat', { chatId: agyChatId, name: '江苏金思维开发岗位面经生成' })
@@ -628,6 +869,7 @@ try {
     args: [...(executable ? [] : ['.']), '--user-data-dir=' + root],
   })
   const page = await app.firstWindow()
+  await installLinkProbes(app)
   const win = await app.browserWindow(page)
   await win.evaluate(w => {
     w.webContents.setBackgroundThrottling(false)
@@ -644,6 +886,7 @@ try {
   await page.getByTitle('调研 InferRSI 易通过的 PR', { exact: true }).click()
   const log = page.getByRole('log', { name: '消息记录' })
   await expect(log).toContainText('首选做 Dashboard 的「配对加速比区间」')
+  await verifySentMessageActions(page, log)
 
   // 1. Verify Codex elapsed duration disclosure header ("用时 3m 16s") & collapse behavior
   const durationBtn = log.getByRole('button', { name: '用时 3m 16s' })
@@ -733,6 +976,10 @@ try {
   const previewDoc = activeTab.frameLocator('iframe.fp-html-frame')
   await expect(previewDoc.locator('#report-heading')).toHaveText('配对加速比可视化面板')
   await expect(previewDoc.locator('body')).toHaveAttribute('data-parent-isolated', 'true')
+  await previewDoc.getByRole('link', {name:'使用说明'}).click({button:'right'})
+  const htmlLinkMenu = await expectLinkMenu(page)
+  await page.keyboard.press('Escape')
+  await expect(htmlLinkMenu).toBeHidden()
   await expect(previewDoc.locator('#partition-count')).toHaveText('真分拆数: 6')
   await expect(previewDoc.locator('#ferrers-svg circle')).toHaveCount(5)
   await previewDoc.locator('#theme-btn').click()
@@ -902,6 +1149,28 @@ try {
 
   await page.getByTitle('群聊文件批注验收', {exact:true}).click()
   const groupFiles = log.locator('#message-group-previews')
+  await expect(groupFiles.locator('.md-inline-file-code').filter({hasText:'reports/notes.tex'})).toBeVisible()
+  await expect(groupFiles.locator('.md-inline-file-code').filter({hasText:'src/main.ts'})).toHaveCount(0)
+  await expect(groupFiles.locator('.md-inline-file-code').filter({hasText:'work-alias/README.md'})).toHaveAttribute('title', externalReadme)
+  const externalCard = groupFiles.getByLabel('生成与更新的文件').getByRole('button', {name:/README\.md/})
+  await externalCard.click()
+  await expect(activeTab.getByRole('heading', { name:'临时目录的评审说明' })).toBeVisible()
+  await expect(activeTab.getByRole('button', { name:'编辑页面' })).toHaveCount(0)
+  await activeTab.getByRole('button', {name:'查看相邻文件'}).click()
+  await expect(activeTab.getByRole('heading', { name:'临时目录的补充说明' })).toBeVisible()
+  await expect(activeTab.getByRole('button', { name:'编辑页面' })).toHaveCount(0)
+  await externalCard.click()
+  await verifyWebLinkMenu(app, page, groupFiles, rightPanel, activeTab)
+  await verifyNativeFileMenu(app, page, groupFiles, externalCard, activeTab)
+  await rightPanel.getByRole('button', { name:'添加标签页' }).click()
+  const externalPath = join(externalDir, 'independent note.md')
+  const address = activeTab.getByRole('textbox')
+  await address.fill(externalPath)
+  await address.press('Enter')
+  await expect(activeTab.getByRole('heading', {name:'从绝对路径打开的文件'})).toBeVisible()
+  await rm(externalPath)
+  await activeTab.getByRole('button', {name:'刷新文件内容'}).click()
+  await expect(activeTab.getByRole('alert')).toContainText(/不存在|找不到/)
   for (const [name, locator, text, location] of [
     ['spec.docx', activeTab.locator('.fp-doc-page h1'), 'InferRSI 评审设计文档', '§1'],
     ['metrics.xlsx', activeTab.getByRole('cell', {name:'基线耗时'}), '基线耗时', '汇总指标!A1'],
@@ -918,9 +1187,21 @@ try {
   await expectRegionCapture(page,activeTab,/paper\.pdf$/,'第 2 页')
   await expect(activeTab.locator('.fp-pdf-text span')).toHaveCount(0)
 
+  await page.getByRole('button', {name:'聊天概览',exact:true}).click()
+  const overview = page.getByRole('dialog', {name:'聊天概览'})
+  await overview.getByRole('button', {name:'查看全部'}).click()
+  await overview.getByRole('button', {name:'已发送的评审.md'}).click()
+  await expect(activeTab.getByLabel('只读快照')).toBeVisible()
+  await activeTab.getByRole('link', {name:'附件评审网页'}).click({button:'right'})
+  const attachmentLinkMenu = await expectLinkMenu(page)
+  await page.keyboard.press('Escape')
+  await expect(attachmentLinkMenu).toBeHidden()
+  await verifySentAttachmentEdit(page, log)
+
   expect(pageErrors).toEqual([])
-  console.log('Passed: Codex conversation timeline, subagents, tool activity, rich previews, group and private document comments, and rectangular PNG/scanned-PDF comments.')
+  console.log('Passed: sent message copy and editing, conversation timeline, subagents, tool activity, rich previews, external file navigation, native file menus, web link menus, and group/private text and region comments.')
 } finally {
   await app?.close()
+  await rm(externalDir, { recursive: true, force: true })
   await rm(root, { recursive: true, force: true })
 }

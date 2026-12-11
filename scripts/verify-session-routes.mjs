@@ -163,9 +163,10 @@ try {
   await expect(page.locator('main .window-title')).toHaveText('Atlas')
   await expect(botPanel.locator('.bot-settings')).toBeVisible()
   await botPanel.getByRole('button',{name:'灵魂',exact:true}).click()
+  await botPanel.getByRole('tab',{name:'编辑',exact:true}).click()
   const soul = page.getByRole('textbox',{name:'SOUL.md'})
   await soul.fill('Remember this role.')
-  await click('保存')
+  await botPanel.getByRole('tab',{name:'阅读',exact:true}).click()
   await expect.poll(async()=>page.evaluate(async()=> {
     const state = await window.boteam.invoke('snapshot')
     return (await window.boteam.invoke('botFiles',{id:state.bots.find(b=>b.name==='Atlas').id})).soul
@@ -204,7 +205,9 @@ try {
   await expect(botPanel.getByRole('button',{name:'Inspector notes.md',exact:true})).toBeVisible()
   await tab('连接器')
   await botPanel.getByRole('button',{name:'添加连接器',exact:true}).click()
-  await page.getByRole('dialog',{name:'向 Atlas 添加应用'}).getByRole('button',{name:'打开 Telegram',exact:true}).click()
+  const catalog = page.getByRole('dialog',{name:'向 Atlas 添加应用'})
+  await catalog.getByRole('searchbox').fill('Telegram')
+  await catalog.getByRole('button',{name:'添加 Telegram',exact:true}).click()
   await expect(page.getByRole('dialog').getByText('连接到 Atlas',{exact:true})).toBeVisible()
   await page.getByRole('dialog').getByRole('button',{name:'关闭',exact:true}).click()
   await page.getByRole('textbox',{name:'消息内容',exact:true}).fill('Inspector search sample')
