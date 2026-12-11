@@ -1,0 +1,62 @@
+// Native sessions share a Bot's directory. A failed or untrusted writer can
+// leave files there, and an external editor can be using the directory too.
+// Quarantine the affected versions rather than undoing someone's disk edits.
+import { createHash } from 'node:crypto'
+
+const initialized=new WeakSet()
+const key=name=>createHash('sha256').update(name).digest('hex')
+
+function saved(db,id) {
+  if (!initialized.has(db)) {
+    db.db.exec(`CREATE TABLE IF NOT EXISTS bot_topic_guard(
+      botId TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
+      pending TEXT, denied TEXT NOT NULL)`)
+    initialized.add(db)
+  }
+  const row=db.get('SELECT pending,denied FROM bot_topic_guard WHERE botId=?',id)
+  return {baseline:row?.pending ? new Map(JSON.parse(row.pending)) : null,
+    denied:new Map(row ? JSON.parse(row.denied) : [])}
+}
+
+function hidden(state,file,stamp) {
+  return state.denied.get(file)===stamp || Boolean(state.baseline && state.baseline.get(file)!==stamp)
+}
+
+export function topicFilter(profiles,id) {
+  const state=profiles.turnMemory.active.get(id)?.topicWindow ?? saved(profiles.db,id)
+  if (!state.baseline && !state.denied.size) return null
+  return (name,stamp)=>hidden(state,key(name),stamp)
+}
+
+export function openTopicWindow(profiles,turn,snapshot) {
+  const {record,id}=turn
+  if (record.topicWindow) return
+  const previous=saved(profiles.db,id)
+  // A previous launch that never settled is treated like an interrupted turn.
+  // Keep only fingerprints, including for filenames, outside the Bot's home.
+  const baseline=new Map([...snapshot].map(([name,stamp])=>[key(name),stamp]))
+  const denied=new Map([...baseline].filter(([file,stamp])=>hidden(previous,file,stamp)))
+  profiles.db.run('INSERT OR REPLACE INTO bot_topic_guard(botId,pending,denied) VALUES(?,?,?)',
+    id,JSON.stringify([...baseline]),JSON.stringify([...denied]))
+  record.topicWindow={baseline,denied,failed:false}
+  if (turn.writable && turn.query) turn.topics=snapshot
+}
+
+export function closeTopicWindow(profiles,turn,authorized,snapshotTopics) {
+  const {id,record}=turn
+  const state=record.topicWindow
+  if (!state) return
+  // Without per-file authorship, all overlapping writers must succeed before
+  // we can trust a change. A second writer must not establish a newer baseline.
+  if (!authorized) state.failed=true
+  if (record.count>1) return
+  if (state.failed) {
+    for (const [name,stamp] of snapshotTopics(record.homePath)) {
+      const file=key(name)
+      if (state.baseline.get(file)!==stamp) state.denied.set(file,stamp)
+    }
+  }
+  if (state.denied.size)
+    profiles.db.run('UPDATE bot_topic_guard SET pending=NULL,denied=? WHERE botId=?',JSON.stringify([...state.denied]),id)
+  else profiles.db.run('DELETE FROM bot_topic_guard WHERE botId=?',id)
+}
