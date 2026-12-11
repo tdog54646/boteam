@@ -45,6 +45,17 @@ test('files, project search and markdown saves share the conversation directory'
   assert.equal((await call('panelFiles', { chatId: null })).root, cwd)
 })
 
+test('inline code only links existing relative files in the author workspace', async t => {
+  const {call,cwd,temp} = await fixture(t)
+  await mkdir(join(cwd,'src'))
+  await writeFile(join(cwd,'src','index.ts'),'true')
+  await symlink(temp,join(cwd,'alias'),'dir')
+  await symlink(join(cwd,'src','index.ts'),join(cwd,'link.ts'))
+  const paths = ['src/index.ts','src/main.ts','src','link.ts','alias/project/src/index.ts',
+    '../app/workspace.sqlite3',join(cwd,'src','index.ts'),null]
+  assert.deepEqual(await call('panelExistingFiles',{paths}),['src/index.ts'])
+})
+
 test('Bot inspector files belong to its private home even before a chat is opened', async t => {
   const {workspace, botId, cwd} = await fixture(t)
   const call = (method, args = {}) => workspace.handle(method, {botId, botWorkspace:true, ...args})
@@ -63,14 +74,18 @@ test('Bot inspector files belong to its private home even before a chat is opene
   await workspace.handle('botSaveFiles',{id:botId,revision:current.revision,memory:'edited in settings'})
   await assert.rejects(call('panelSave',{path:memory.path,revision:memory.revision,content:'outdated inspector edit'}))
   await assert.rejects(call('panelRead', {path:join(cwd,'other'), allowWorkspaceAbsolute:true}))
+  const menu = path => workspace.panel.resolveFileTarget({botId, botWorkspace:true, path})
+  assert.equal((await menu('notes.md')).absolute, join(await realpath(files.homePath), 'notes.md'))
+  await assert.rejects(menu(cwd))
   await assert.rejects(call('panelFiles', {chatId:workspace.snapshot().chats[0].id}))
   await assert.rejects(call('panelFiles', {botId:'other-bot'}))
 })
 
 test('a delegated file panel resolves the task worktree and verifies its chat, member and checkout', async t => {
-  const { workspace, botId, cwd } = await fixture(t)
+  const { workspace, botId, cwd, temp } = await fixture(t)
   const owner = await workspace.handle('createBot', {name:'Lead', cwd, accountId:'account'})
-  const group = {kind:'group', name:'Task files', members:[owner,botId]}
+  const projectId = await workspace.handle('createProject', {name:'Task project', folders:[cwd]})
+  const group = {kind:'group', name:'Task files', members:[owner,botId],projectId}
   const chatId = await workspace.handle('createChat', group)
   const otherChat = await workspace.handle('createChat', group)
   const call = (method, params) => workspace.handle(method, {chatId, botId, ...params})
@@ -103,8 +118,146 @@ test('a delegated file panel resolves the task worktree and verifies its chat, m
   await call('panelTerminalClose', {fileTaskId,id:terminal.id})
   await writeFile(join(cwd,'legacy-only.md'),'other checkout')
   await assert.rejects(call('panelRead', {path:'legacy-only.md',allowWorkspaceAbsolute:true,fileTaskId}))
+  const mainFile = {chatId, botId, fileTaskId, path:join(cwd,file.path)}
+  workspace.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('private','antigravity','managed',?)",JSON.stringify({source:temp}))
+  const linked = await call('panelRead', {...mainFile,allowWorkspaceAbsolute:true})
+  assert.equal(linked.content,'main checkout')
+  assert.equal(linked.editable,false)
+  assert.equal((await workspace.panel.resolveFileTarget(mainFile)).absolute, mainFile.path)
+  await assert.rejects(workspace.panel.resolveFileTarget({...mainFile,chatId:otherChat}), /任务/)
   workspace.db.run('UPDATE group_review_children SET cwd=? WHERE taskId=?',cwd,fileTaskId)
   await assert.rejects(call('panelRead', {...file,fileTaskId}), /工作树/)
+})
+
+test('absolute project links from a guest can preview scratch output without granting access to the surrounding account', async t => {
+  const { workspace, botId, temp } = await fixture(t)
+  const profile = join(temp,'.gemini')
+  const project = join(profile,'antigravity','scratch','demo')
+  const docs = join(profile,'antigravity','scratch','docs')
+  const output = join(project,'out')
+  await mkdir(output,{recursive:true})
+  await mkdir(docs)
+  const media = join(output,'episode_01.mp4')
+  await writeFile(media,'video fixture')
+  await writeFile(join(docs,'guide.md'),'guide')
+  await writeFile(join(profile,'credentials.json'),'private')
+  workspace.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('native','codex','native:codex','{}')")
+  workspace.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('private','antigravity','managed',?)",JSON.stringify({source:profile}))
+  const projectId = await workspace.handle('createProject', {name:'Project', folders:[project,docs]})
+  const chatId = workspace.createChat({kind:'agent', provider:'codex', projectId})
+  const scope = {chatId,botId,allowWorkspaceAbsolute:true}
+  const read = path => workspace.handle('panelRead', {...scope,path})
+  const target = path => workspace.panel.resolveFileTarget({chatId, botId, path})
+  await assert.rejects(read(media), /当前会话/)
+  workspace.db.transaction(() => workspace.prepareMessage({chatId,recipients:[botId],text:'@Bot show the video'},{}))
+  const file = await read(media)
+  assert.equal(file.previewKind,'video')
+  assert.ok(file.src)
+  assert.equal(file.editable,false)
+  assert.equal((await read(join(docs,'guide.md'))).content,'guide')
+  await assert.rejects(read('guide.md'))
+  let revealed
+  workspace.revealProjectDirectory = path => { revealed = path }
+  await workspace.handle('panelReveal', {...scope,path:media})
+  assert.equal(revealed,media)
+  assert.deepEqual(await target(media),{absolute:media, isDirectory:false, size:13})
+  assert.equal((await target(project)).isDirectory,true)
+  assert.equal((await target(output)).isDirectory,true)
+  const primary = path => workspace.panel.resolveFileTarget({chatId,botId:'agent:codex',path})
+  assert.equal((await primary(media)).absolute,media)
+  assert.equal((await primary('guide.md')).absolute,join(docs,'guide.md'))
+  await symlink(profile,join(output,'account'),'dir')
+  await symlink(join(profile,'credentials.json'),join(output,'link.md'))
+  for (const forbidden of [profile,join(profile,'credentials.json'),join(output,'account','credentials.json'),join(output,'link.md')]) {
+    await assert.rejects(read(forbidden))
+    await assert.rejects(target(forbidden))
+  }
+  await rm(docs,{recursive:true})
+  await symlink(profile,docs,'dir')
+  await assert.rejects(target(join(docs,'credentials.json')))
+  await assert.rejects(primary(join(docs,'credentials.json')))
+  await assert.rejects(primary('credentials.json'))
+  // Removing the sidebar project keeps the original chat's working directory.
+  await workspace.handle('removeProject',{projectId})
+  assert.equal((await target(media)).absolute,media)
+  await rm(project,{recursive:true})
+  await symlink(profile,project,'dir')
+  await assert.rejects(primary('credentials.json'))
+  await assert.rejects(target(join(project,'credentials.json')))
+})
+
+test('explicit file links open sibling Antigravity scratch projects read-only, without exposing account data', async t => {
+  const { workspace, botId, temp } = await fixture(t)
+  const profile = join(temp,'.gemini')
+  const scratch = join(profile,'antigravity','scratch')
+  const project = join(scratch,'video')
+  const other = join(scratch,'source guide')
+  const doc = join(other,'ch03-agent-loop.md')
+  for (const dir of [project, other, join(other,'.git'), join(profile,'antigravity','scratch-copy')])
+    await mkdir(dir,{recursive:true})
+  await writeFile(doc,'# Agent Loop')
+  await writeFile(join(other,'.git','config'),'private')
+  await writeFile(join(profile,'antigravity','scratch-copy','config'),'private')
+  await writeFile(join(profile,'credentials.json'),'private')
+  await symlink(profile, join(other,'redirect'), 'dir')
+  await symlink(join(profile,'credentials.json'),join(other,'link.md'))
+  workspace.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('native','codex','native:codex','{}')")
+  workspace.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('private','antigravity','managed',?)",JSON.stringify({source:profile}))
+  const projectId = await workspace.handle('createProject',{name:'Video', folders:[project]})
+  const chatId = workspace.createChat({kind:'agent',provider:'codex',projectId})
+  workspace.db.transaction(() => workspace.prepareMessage({chatId,recipients:[botId],text:'@Bot show the guide'},{}))
+  for (const author of [botId, 'agent:codex']) {
+    const scope = {chatId, botId:author, allowWorkspaceAbsolute:true}
+    const read = path => workspace.handle('panelRead',{...scope,path})
+    const menu = path => workspace.panel.resolveFileTarget({...scope,path})
+    const file = await read(doc)
+    assert.equal(file.content,'# Agent Loop')
+    assert.equal(file.editable,false)
+    assert.equal(file.resolvedDir,other)
+    assert.equal((await menu(doc)).absolute,doc)
+    await assert.rejects(workspace.handle('panelSave',{...scope,path:doc,content:'edit',revision:file.revision}))
+    for (const path of [join(other,'redirect','credentials.json'),join(other,'link.md'),join(other,'.git','config'),
+      join(profile,'credentials.json'), join(profile,'antigravity','scratch-copy','config')]) {
+      await assert.rejects(read(path))
+      await assert.rejects(menu(path))
+    }
+  }
+  const relative = await workspace.handle('panelRead',{chatId,botId:'agent:codex',path:'../source guide/ch03-agent-loop.md',allowWorkspaceAbsolute:true})
+  assert.equal(relative.content,'# Agent Loop')
+  assert.equal(relative.editable,false)
+})
+
+test('file menu targets resolve directories and app bundles but reject symlinks and unauthorized scopes', async t => {
+  const { workspace, cwd, botId } = await fixture(t)
+  const chatId = workspace.snapshot().chats[0].id
+  const resolve = (path, params) => workspace.panel.resolveFileTarget({chatId,botId,path,...params})
+  await mkdir(join(cwd,'BoTeam.app'))
+  await mkdir(join(cwd,'.git'))
+  await symlink(join(cwd,'BoTeam.app'),join(cwd,'alias'))
+  assert.equal((await resolve('BoTeam.app')).isDirectory,true)
+  assert.equal((await resolve(cwd)).absolute,cwd)
+  await assert.rejects(resolve('alias'))
+  await assert.rejects(resolve('.git'))
+  await assert.rejects(resolve(join(workspace.root,'workspace.sqlite3')))
+  await assert.rejects(resolve('BoTeam.app',{botId:'stranger'}),/当前会话/)
+})
+
+test('a guest can follow a link into the bound chat worktree but not a sibling managed checkout', async t => {
+  const { workspace, botId } = await fixture(t)
+  const worktrees = join(workspace.root, 'worktrees')
+  const project = join(worktrees,'chat-demo','repo')
+  const other = join(worktrees,'chat-other','repo')
+  for (const folder of [project,other]) {
+    await mkdir(folder,{recursive:true})
+    await writeFile(join(folder,'notes.md'),'checkout')
+  }
+  const projectId = await workspace.handle('createProject', {name:'Worktree',folders:[project]})
+  const owner = await workspace.handle('createBot', {name:'Owner',accountId:'account'})
+  const chatId = await workspace.handle('createChat',{kind:'group',name:'Project',members:[owner],projectId})
+  workspace.db.transaction(() => workspace.prepareMessage({chatId,mentionedBotIds:[botId],text:'@Bot show the file'},{}))
+  const read = folder => workspace.handle('panelRead',{chatId,botId,path:join(folder,'notes.md'),allowWorkspaceAbsolute:true})
+  assert.equal((await read(project)).content,'checkout')
+  await assert.rejects(read(other))
 })
 
 test('ordinary chat file links are resolved under the author of the reply', async t => {
@@ -157,7 +310,16 @@ test('a draft can use its project workspace before the first message creates the
   const projectId = await workspace.handle('createProject', { name: '草稿项目', folders: [folder] })
   const draft = { id: crypto.randomUUID(), kind: 'direct', members: [botId], projectId }
   const panel = { draft, botId, expectedProjectCwd: folder }
+  const external = join(temp, 'external.md')
+  await writeFile(external, '外部草稿参考')
+  for (const scope of [panel, {}]) {
+    const preview = await workspace.handle('panelRead', {...scope, path:external, allowWorkspaceAbsolute:true})
+    assert.equal(preview.content, '外部草稿参考')
+    assert.equal(preview.editable, false)
+  }
   await workspace.handle('panelSave', { ...panel, path: 'notes.md', content: '草稿内容' })
+  assert.equal((await workspace.panel.resolveFileTarget({...panel,path:'notes.md'})).absolute,join(folder,'notes.md'))
+  await assert.rejects(workspace.panel.resolveFileTarget({...panel,path:'notes.md',expectedProjectCwd:temp}),/工作目录已更改/)
   assert.equal(workspace.db.get('SELECT id FROM chats WHERE id=?', draft.id), undefined)
   assert.equal(await readFile(join(folder, 'notes.md'), 'utf8'), '草稿内容')
   const { chatId } = await workspace.handle('sendDraft', { draft, recipients: [botId], text: '读取笔记' })

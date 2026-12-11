@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, open, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
 import test from 'node:test'
 import { crc32, deflateRawSync } from 'node:zlib'
 import {
@@ -155,6 +155,10 @@ test('parseFileReference extracts path, line, endLine, and column across URL sch
     column: null,
   })
   assert.equal(parseFileReference('https://github.com/org/repo/pull/454'), null)
+  assert.deepEqual(parseFileReference('file:///tmp/My%20folder/doc%2520%23L12.md#L7'), {
+    path: '/tmp/My folder/doc%20#L12.md', line: 7, endLine: null, column: null,
+  })
+  assert.equal(parseFileReference('file:///tmp/notes%23L12').path, '/tmp/notes#L12')
 })
 
 test('OpenXML & delimited parsers extract DOCX, XLSX, PPTX, and CSV structures cleanly', () => {
@@ -260,20 +264,44 @@ test('panelRead enforces Codex byte limits, inlines safe local HTML assets, and 
   assert.equal(htmlRead.previewKind, 'html')
   assert.match(htmlRead.renderedHtml, /data:text\/css;base64,/)
 
-  // Allow absolute path INSIDE workspace when allowWorkspaceAbsolute=true, reject outside
+  // Linked files keep their actual directory; only the primary workspace is editable.
   const absInside = await call('panelRead', {
     path: join(cwd, 'web/style.css'),
     allowWorkspaceAbsolute: true,
   })
   assert.equal(absInside.path, 'web/style.css')
   assert.equal(absInside.content, 'body { color: #1675d1; }')
+  assert.equal(absInside.resolvedDir, join(cwd, 'web'))
 
-  await writeFile(join(temp, 'secret.txt'), 'outside')
-  await assert.rejects(
-    call('panelRead', { path: join(temp, 'secret.txt'), allowWorkspaceAbsolute: true }),
-    /工作目录/,
-  )
-  await symlink(join(temp, 'secret.txt'), join(cwd, 'web/escape.txt'))
+  const other = join(temp, 'temporary checkout')
+  const path = join(other, 'README.md')
+  await mkdir(other)
+  await writeFile(path, '# External document')
+  await writeFile(join(cwd,'README.md'), '# Project document')
+  const alias = join(temp, 'directory-alias')
+  await symlink(other, alias, 'dir')
+  await symlink(other, join(cwd,'linked-checkout'), 'dir')
+  const readLink = path => call('panelRead', {path, allowWorkspaceAbsolute:true})
+  for (const input of [path, join(alias, 'README.md'), '../temporary checkout/README.md',
+    'linked-checkout/README.md', '~/' + relative(homedir(), path)]) {
+    const preview = await readLink(input)
+    assert.equal(preview.content, '# External document')
+    assert.equal(preview.previewKind, 'markdown')
+    assert.equal(preview.resolvedDir, other)
+    assert.equal(preview.editable, false)
+  }
+  let revealed
+  workspace.revealProjectDirectory = absolute => { revealed = absolute }
+  await call('panelReveal', {path})
+  assert.equal(revealed, path)
+  await assert.rejects(call('panelSave', {path, content:'changed'}))
+  await assert.rejects(call('panelFiles', {path:other}))
+  await assert.rejects(call('panelRead', {path}))
+  await assert.rejects(readLink(other), /普通文件/)
+  await assert.rejects(readLink(join(other,'missing','README.md')), /不存在/)
+  await assert.rejects(readLink(join(path,'README.md')), /不存在/)
+  await assert.rejects(readLink(join(other,'missing.md')), /不存在/)
+  await symlink(path, join(cwd, 'web/escape.txt'))
   await assert.rejects(call('panelRead', { path: 'web/escape.txt' }))
 
   // Oversize .tex (> 1 MiB) and oversize .pdf (> 40 MiB sparse file) enforce Codex limits
@@ -502,10 +530,10 @@ test('panelRead allows bound Antigravity brain artifacts and recorded Claude pla
   // 3. Recorded Claude plan file opens, while unrecorded plans & credentials are blocked
   const planDoc = await read(claudePlanPath)
   assert.match(planDoc.content, /Claude 计划文档/)
-  await assert.rejects(read(claudeUnrecordedPlan), /只能预览当前会话工作目录内的文件/)
-  await assert.rejects(read(claudeCreds), /只能预览当前会话工作目录内的文件/)
+  await assert.rejects(read(claudeUnrecordedPlan), /该路径受保护/)
+  await assert.rejects(read(claudeCreds), /该路径受保护/)
 
   // 4. Internal .system_generated logs and foreign Antigravity brain sessions remain blocked
-  await assert.rejects(read(internalLogPath), /普通文件|只能预览/)
-  await assert.rejects(read(foreignPath), /只能预览当前会话工作目录内的文件/)
+  await assert.rejects(read(internalLogPath), /普通文件|该路径受保护/)
+  await assert.rejects(read(foreignPath), /该路径受保护/)
 })

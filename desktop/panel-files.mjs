@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { link, lstat, open, opendir, realpath, rename, unlink } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { imageType } from './attachments.mjs'
+import { stageVideoPreview } from './media-preview.mjs'
 import {
   CODEX_EDITOR_LIMIT,
   CODEX_THUMBNAIL_MAX_SIZE,
@@ -46,17 +48,29 @@ async function verifyDirectory(path) {
   if (await realpath(path) !== path) throw new Error('请选择工作目录内的普通文件或文件夹。')
 }
 
+function previewFileError(error) {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    throw new Error('文件不存在，可能已移动或删除。', { cause: error })
+  if (error.code === 'EACCES' || error.code === 'EPERM')
+    throw new Error('没有权限读取此文件。', { cause: error })
+  if (error.code === 'ELOOP') throw new Error('请选择普通文件。', { cause: error })
+  throw error
+}
+
 export async function resolveWorkspaceFilePath(
   root,
   rawPath,
-  extraRoots = [],
-  allowWorkspaceAbsolute = false,
-  allowedFiles = [],
+  { extraRoots = [], allowWorkspaceAbsolute = false, allowDirectory = false, allowedFiles = [], canPreviewExternal } = {},
 ) {
   if (typeof rawPath !== 'string' || !rawPath || rawPath.includes('\0')) {
     throw new Error('请选择工作目录内的文件。')
   }
-  const normalizedInput = rawPath.replace(/^(?:\.\/)+/, '')
+  let normalizedInput = rawPath.replace(/^(?:\.\/)+/, '')
+  if (allowWorkspaceAbsolute && normalizedInput.startsWith('~/')) {
+    normalizedInput = join(homedir(), normalizedInput.slice(2))
+  } else if (allowWorkspaceAbsolute && !isAbsolute(normalizedInput) && normalizedInput.split(sep).includes('..')) {
+    normalizedInput = resolve(root, normalizedInput)
+  }
   if (!isAbsolute(normalizedInput)) {
     const absolute = localPath(root, normalizedInput)
     const displayPath = normalizedInput.split(/[\\/]/).join('/')
@@ -64,17 +78,24 @@ export async function resolveWorkspaceFilePath(
       await verifyDirectory(dirname(absolute))
       return { absolute, displayPath, inPrimaryRoot: true }
     }
-    const primaryParent = await realpath(dirname(absolute)).catch(() => null)
-    if (primaryParent === dirname(absolute)) {
-      const stat = await lstat(absolute).catch(() => null)
-      if (stat?.isFile()) {
-        return { absolute, displayPath, inPrimaryRoot: true }
-      }
+    const primaryEntry = await lstat(absolute).catch(error => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+      return previewFileError(error)
+    })
+    if (primaryEntry) {
+      if (!primaryEntry.isFile() && !(allowDirectory && primaryEntry.isDirectory())) throw new Error('请选择普通文件。')
+      const parent = await realpath(dirname(absolute)).catch(previewFileError)
+      if (parent === dirname(absolute)) return { absolute, displayPath, inPrimaryRoot: true }
+      // A relative link can cross a directory alias. Recheck its real target under
+      // the same read-only rules as an explicit absolute link.
+      return resolveWorkspaceFilePath(root, join(parent, basename(absolute)), {
+        extraRoots, allowWorkspaceAbsolute, allowDirectory, allowedFiles, canPreviewExternal,
+      })
     }
     for (const candidate of extraRoots) {
       if (!candidate) continue
       const canonicalRoot = await realpath(candidate).catch(() => null)
-      if (!canonicalRoot) continue
+      if (canonicalRoot !== candidate) continue
       let extraCandidate
       try {
         extraCandidate = localPath(canonicalRoot, normalizedInput)
@@ -85,23 +106,24 @@ export async function resolveWorkspaceFilePath(
       if (!parentDir || (parentDir !== canonicalRoot && !parentDir.startsWith(canonicalRoot + sep))) {
         continue
       }
-      const rel = relative(canonicalRoot, extraCandidate)
+      const target = join(parentDir, basename(extraCandidate))
+      const rel = relative(canonicalRoot, target)
       if (!rel || isAbsolute(rel) || hasDisallowedSegment(rel)) continue
-      const stat = await lstat(extraCandidate).catch(() => null)
-      if (stat?.isFile()) {
-        return { absolute: extraCandidate, displayPath: rel.split(sep).join('/'), inPrimaryRoot: false }
+      const stat = await lstat(target).catch(() => null)
+      if (stat?.isFile() || (allowDirectory && stat?.isDirectory())) {
+        return { absolute: target, displayPath: rel.split(sep).join('/'), inPrimaryRoot: false }
       }
     }
-    await verifyDirectory(dirname(absolute))
+    await verifyDirectory(dirname(absolute)).catch(previewFileError)
     return { absolute, displayPath, inPrimaryRoot: true }
   }
   if (!allowWorkspaceAbsolute) {
     throw new Error('请选择工作目录内的文件。')
   }
-  const parentDir = await realpath(dirname(normalizedInput)).catch(() => null)
+  const parentDir = await realpath(dirname(normalizedInput)).catch(previewFileError)
   const fileName = basename(normalizedInput)
-  if (!parentDir || !fileName || fileName === '.' || fileName === '..') {
-    throw new Error('请选择工作目录内的普通文件。')
+  if (!fileName || fileName === '.' || fileName === '..') {
+    throw new Error('请选择普通文件。')
   }
   const lowerName = fileName.toLowerCase()
   if (lowerName === '.git' || lowerName === '.system_generated') {
@@ -109,6 +131,7 @@ export async function resolveWorkspaceFilePath(
   }
   const target = join(parentDir, fileName)
   const primaryRoot = root ? await realpath(root).catch(() => null) : null
+  if (allowDirectory && target === primaryRoot) return { absolute: target, displayPath: '.', inPrimaryRoot: true }
   if (primaryRoot && (parentDir === primaryRoot || parentDir.startsWith(primaryRoot + sep))) {
     const rel = relative(primaryRoot, target)
     if (rel && !isAbsolute(rel) && !hasDisallowedSegment(rel)) {
@@ -118,7 +141,8 @@ export async function resolveWorkspaceFilePath(
   for (const candidate of extraRoots) {
     if (!candidate) continue
     const canonicalRoot = await realpath(candidate).catch(() => null)
-    if (!canonicalRoot) continue
+    if (canonicalRoot !== candidate) continue
+    if (allowDirectory && target === canonicalRoot) return { absolute: target, displayPath: '.', inPrimaryRoot: false }
     if (parentDir === canonicalRoot || parentDir.startsWith(canonicalRoot + sep)) {
       const rel = relative(canonicalRoot, target)
       if (!rel || isAbsolute(rel) || hasDisallowedSegment(rel)) continue
@@ -132,7 +156,11 @@ export async function resolveWorkspaceFilePath(
       return { absolute: target, displayPath: fileName, inPrimaryRoot: false }
     }
   }
-  throw new Error('只能预览当前会话工作目录内的文件。')
+  if (canPreviewExternal && !hasDisallowedSegment(relative(parse(target).root, target)) &&
+      await canPreviewExternal(target)) {
+    return { absolute: target, displayPath: target, inPrimaryRoot: false }
+  }
+  throw new Error('该路径受保护，当前会话无权访问。')
 }
 
 export async function panelFiles(root, { path = '', query }, search) {
@@ -219,16 +247,10 @@ async function inlineLocalHtmlAssets(rootDir, htmlContent) {
 export async function panelRead(
   root,
   { path },
-  { expectedSize, makeThumbnail, extraRoots = [], allowedFiles = [], allowWorkspaceAbsolute = false } = {},
+  { expectedSize, makeThumbnail, ...scope } = {},
 ) {
-  const { absolute, displayPath, inPrimaryRoot } = await resolveWorkspaceFilePath(
-    root,
-    path,
-    extraRoots,
-    allowWorkspaceAbsolute,
-    allowedFiles,
-  )
-  const handle = await open(absolute, noFollow)
+  const { absolute, displayPath, inPrimaryRoot } = await resolveWorkspaceFilePath(root, path, scope)
+  const handle = await open(absolute, noFollow).catch(previewFileError)
   try {
     const info = await handle.stat()
     if (!info.isFile()) throw new Error('请选择普通文件。')
@@ -244,7 +266,7 @@ export async function panelRead(
 
     const baseResult = {
       path: displayPath,
-      ...(inPrimaryRoot ? {} : { resolvedDir: dirname(absolute) }),
+      resolvedDir: dirname(absolute),
       name,
       sizeBytes: info.size,
       previewKind: isImage && spec.previewKind !== 'svg' ? 'image' : spec.previewKind,
@@ -265,10 +287,15 @@ export async function panelRead(
       return baseResult
     }
 
+    if (baseResult.previewKind === 'video') {
+      baseResult.src = stageVideoPreview(absolute, info, spec.mime)
+      return baseResult
+    }
+
     // Strict whole-file preview limits matching Codex (40 MiB for rich/binary media, 1 MiB for TeX).
     const strictWholeFile =
       isImage ||
-      ['pdf', 'docx', 'pptx', 'audio', 'video', 'tex'].includes(baseResult.previewKind) ||
+      ['pdf', 'docx', 'pptx', 'audio', 'tex'].includes(baseResult.previewKind) ||
       (baseResult.previewKind === 'spreadsheet' && spec.importKind === 'xlsx')
 
     if (strictWholeFile && info.size > effectiveMaxBytes) {
@@ -309,7 +336,7 @@ export async function panelRead(
       return baseResult
     }
 
-    if (baseResult.previewKind === 'audio' || baseResult.previewKind === 'video') {
+    if (baseResult.previewKind === 'audio') {
       baseResult.src = `data:${spec.mime};base64,${bytes.toString('base64')}`
       return baseResult
     }

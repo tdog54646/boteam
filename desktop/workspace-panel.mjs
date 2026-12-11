@@ -1,7 +1,9 @@
 import { agentTerminalCommand } from './agent-terminal.mjs'
 import { saveBotProfileDocument } from './bot-files.mjs'
-import { mkdir, realpath, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { botHomesRoot } from './bot-home-storage.mjs'
+import { protectedNativePaths } from './codex-permissions.mjs'
+import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { localPath, panelFiles, panelRead, panelSave, resolveWorkspaceFilePath } from './panel-files.mjs'
 import { panelChanges, panelDiff } from './panel-git.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
@@ -10,6 +12,22 @@ import { chatProjectCwd, draftProjectCwd } from './projects.mjs'
 import { resolveMemberWorktree } from './member-worktrees.mjs'
 
 const sessionUuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+const fileTarget = Symbol('fileTarget')
+const contains = (root, path) => path === root || path.startsWith(root + sep)
+
+// Antigravity stores user projects alongside private account state. Only
+// recognize the workspace subtree of a profile, never a "scratch" folder
+// found deeper inside a session, a credential store or a redirected alias.
+function isScratchProject(root, target, accounts) {
+  const gemini = basename(root) === '.gemini' ? root
+    : basename(root) === 'antigravity' && basename(dirname(root)) === '.gemini' ? dirname(root)
+    : accounts.some(a => a.provider === 'antigravity' && a.source === root) ? join(root, '.gemini') : null
+  if (!gemini) return false
+  const scratch = join(gemini, 'antigravity', 'scratch')
+  if (!target.startsWith(scratch + sep)) return false
+  const parts = relative(scratch, target).split(sep)
+  return parts.length >= 2 && !parts.some(part => /^\.(?:gemini|claude|codex|ssh|gnupg)$/i.test(part))
+}
 
 export class WorkspacePanel {
   constructor(workspace) {
@@ -117,8 +135,46 @@ export class WorkspacePanel {
     return { extraRoots: [...extraRootSet], allowedFiles: [...allowedFileSet] }
   }
 
+  async canPreviewExternal(target, chatId, guest) {
+    const app = this.workspace
+    const canonical = path => realpath(path).catch(() => path)
+    const [appRoot, homes] = await Promise.all([app.root, botHomesRoot(app.root)].map(canonical))
+    const worktrees = join(appRoot,'worktrees')
+    if (contains(homes,target) || (contains(appRoot,target) && !contains(worktrees,target))) return false
+    const accounts = app.db.all('SELECT id FROM accounts').map(row => app.db.account(row.id))
+    const protectedRoots = [worktrees, ...protectedNativePaths(app.root, accounts)].filter(path => contains(path, target))
+    const memberRoots = guest ? await Promise.all(app.chatDirectories(chatId).map(item => canonical(item.directory))) : []
+    // target's parent has already been canonicalized by resolveWorkspaceFilePath.
+    // This only authorizes explicit read/menu actions, never directory listing,
+    // editing or implicit filename searches in other projects.
+    if (!memberRoots.some(path => contains(path, target)) &&
+        protectedRoots.every(root => isScratchProject(root, target, accounts))) return true
+    if (!chatId) return false
+
+    // A guest or detached task keeps its own relative paths. An explicit link
+    // may still point into the chat's project, e.g. a scratch project nested
+    // inside ~/.gemini. Never grant the enclosing profile or a redirected root.
+    const project = app.db.all(`SELECT cwd AS path FROM chat_projects WHERE chatId=? AND cwd IS NOT NULL
+      UNION SELECT pf.path FROM chat_projects cp JOIN project_folders pf ON pf.projectId=cp.projectId
+      WHERE cp.chatId=?`, chatId, chatId)
+    for (const { path } of project) {
+      if (path && contains(path, target) && protectedRoots.every(root => path.startsWith(root + sep)) &&
+          await realpath(path).catch(() => null) === path) return true
+    }
+    return false
+  }
+
+  resolveFileTarget(p) {
+    return this.handle(fileTarget, p)
+  }
+
   projectCwd({ chatId, draft }) {
     return draft && !chatId ? draftProjectCwd(this.workspace.db, draft) : chatProjectCwd(this.workspace.db, chatId)
+  }
+
+  firstMember(chatId) {
+    return this.workspace.db.get(`SELECT m.botId FROM members m JOIN bots b ON b.id=m.botId
+      WHERE m.chatId=? ORDER BY b.archived,m.rowid LIMIT 1`, chatId)?.botId
   }
 
   async directory({ chatId, botId, draft, fileTaskId, botWorkspace }, guest) {
@@ -140,17 +196,23 @@ export class WorkspacePanel {
     const managed = join(app.root, 'workspaces')
     let cwd
     if (guest) return realpath(app.botProfiles.home(guest.id))
+    const chatRoot = async actor => {
+      const directory = await app.ensureChatDirectory(chatId,actor)
+      const resolved = await realpath(directory)
+      if (directory !== resolved && directory === chatProjectCwd(app.db,chatId))
+        throw new Error('来源文件夹已移动，请在项目中重新选择。')
+      return resolved
+    }
     if (chatId && app.db.get('SELECT 1 FROM agent_sessions WHERE chatId=?',chatId)) {
       const actor = app.scopeActor({chatId,botId})
-      return realpath(await app.ensureChatDirectory(chatId,actor))
+      return chatRoot(actor)
     }
     if (chatId) {
       if (!app.db.get('SELECT 1 FROM chats WHERE id=?', chatId)) throw new Error('会话已不存在。')
-      botId ||= app.db.get(`SELECT m.botId FROM members m JOIN bots b ON b.id=m.botId
-        WHERE m.chatId=? ORDER BY b.archived,m.rowid LIMIT 1`, chatId)?.botId
+      botId ||= this.firstMember(chatId)
       if (!app.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?', chatId, botId || null))
         throw new Error('该 Bot 不属于当前会话。')
-      return realpath(await app.ensureChatDirectory(chatId, app.bot(botId, true)))
+      return chatRoot(app.bot(botId, true))
     } else if (draft) {
       const bot = app.scopeActor({botId:botId || draft.members?.[0],draft})
       return realpath(await app.ensureChatDirectory(null, bot, draft))
@@ -166,7 +228,7 @@ export class WorkspacePanel {
 
   async handle(method, p, terminals = this.terminals) {
     if (p.botWorkspace && (!p.botId || p.chatId || p.draft || p.fileTaskId ||
-        !['panelFiles','panelSearch','panelRead','panelSave','panelReveal'].includes(method)))
+        !['panelFiles','panelSearch','panelRead','panelSave','panelReveal',fileTarget].includes(method)))
       throw new Error('请选择 Bot 工作区内的文件。')
     const scopeId = p.chatId || p.draft?.id
     const provider = p.chatId ? this.workspace.db.get('SELECT provider FROM agent_sessions WHERE chatId=?',p.chatId)?.provider
@@ -179,7 +241,7 @@ export class WorkspacePanel {
       // Ordinary chats predate the guestMention flag. In a Bot chat only a
       // recorded guest turn grants read-only access to the author's output.
       if (!p.chatId || typeof actorId !== 'string' || p.fileTaskId ||
-          !['panelRead','panelReveal','panelChanges','panelDiff'].includes(method) ||
+          !['panelRead','panelReveal','panelExistingFiles','panelChanges','panelDiff',fileTarget].includes(method) ||
           !this.workspace.db.get(`SELECT 1 FROM tasks WHERE chatId=? AND botId=?
             AND (?=1 OR json_extract(runSettings,'$.guestMention')=1) LIMIT 1`,p.chatId,actorId,provider ? 1 : 0))
         throw new Error('所选成员不属于当前会话。')
@@ -210,31 +272,75 @@ export class WorkspacePanel {
     const generation = terminals.generation
     const root = await this.directory(p, guest)
     if (this.workspace.closed) throw new Error('工作台已关闭。')
-    const { extraRoots, allowedFiles } = this.chatPreviewScopes(p.fileTaskId ? null : p.chatId, previewActorId, guest)
+    // Direct chats and the Files tab can resolve to the same Bot home.
+    // Keep ordinary projects containing their own MEMORY.md independent.
+    const profileOwner = async (directory, name) => {
+      if (!/^(?:SOUL|MEMORY)\.md$/iu.test(name)) return
+      if (p.botWorkspace && directory === root) return p.botId
+      const id = p.botId || (p.chatId ? this.firstMember(p.chatId) : p.draft?.members?.[0])
+      if (!id || id.startsWith('agent:')) return
+      const folder = this.workspace.db.get('SELECT homeFolder FROM bot_profiles WHERE botId=?',id)?.homeFolder
+      if (!folder) return
+      const home = join(botHomesRoot(this.workspace.root), folder)
+      if (directory === await realpath(home).catch(() => null)) return id
+    }
     switch (method) {
       case 'panelFiles': return panelFiles(root, p, false)
       case 'panelSearch': return panelFiles(root, { query: p.query }, true)
-      case 'panelRead': {
-        const file = await panelRead(root, p, {
-          makeThumbnail: this.workspace.makeThumbnail,
-          extraRoots,
-          allowedFiles,
-          allowWorkspaceAbsolute: p.allowWorkspaceAbsolute === true,
-        })
-        return guest ? { ...file, editable: false } : file
+      case 'panelExistingFiles': {
+        // Inline code can be illustrative. Probe only relative files in the
+        // author's own directory, without reading files or following aliases.
+        if (!Array.isArray(p.paths) || p.paths.length > 64) return []
+        const found = await Promise.all(p.paths.map(async path => {
+          if (typeof path !== 'string' || !path || path.length > 240) return
+          try {
+            const absolute = localPath(root, path)
+            if (await realpath(dirname(absolute)) === dirname(absolute) && (await lstat(absolute)).isFile()) return path
+          } catch { /* Missing, inaccessible and unsafe paths remain plain code. */ }
+        }))
+        return found.filter(Boolean)
       }
+      case 'panelRead':
+      case fileTarget:
       case 'panelReveal': {
-        const { absolute } = await resolveWorkspaceFilePath(root, p.path, extraRoots, true, allowedFiles)
-        const info = await stat(absolute).catch(() => null)
-        if (!info) throw new Error('文件不存在。')
+        const options = this.chatPreviewScopes(p.fileTaskId ? null : p.chatId, previewActorId, guest)
+        options.allowWorkspaceAbsolute = method !== 'panelRead' || p.allowWorkspaceAbsolute === true
+        options.allowDirectory = method === fileTarget
+        if (!p.botWorkspace && options.allowWorkspaceAbsolute) {
+          options.canPreviewExternal = target => this.canPreviewExternal(target, p.chatId, guest)
+        }
+        if (method === 'panelRead') {
+          const file = await panelRead(root, p, {...options, makeThumbnail: this.workspace.makeThumbnail})
+          const owner = await profileOwner(file.resolvedDir, file.name)
+          if (owner) {
+            const key = file.name.toLowerCase() === 'soul.md' ? 'soul' : 'memory'
+            const files = this.workspace.botProfiles.writableFiles(owner)
+            if (file.content !== files[key]) throw new Error('文件已被修改，请重新打开后查看。')
+          }
+          return guest ? { ...file, editable: false } : file
+        }
+        const { absolute } = await resolveWorkspaceFilePath(root, p.path, options)
+        const info = await lstat(absolute).catch(error => {
+          if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+          return null
+        })
+        if (!info) throw new Error('文件不存在，可能已移动或删除。')
+        if (method === fileTarget) {
+          if ((!info.isFile() && !info.isDirectory()) || await realpath(absolute) !== absolute)
+            throw new Error('请选择普通文件或文件夹。')
+          return { absolute, isDirectory: info.isDirectory(), size: info.size }
+        }
+        if (!info.isFile()) throw new Error('请选择普通文件。')
         await this.workspace.revealProjectDirectory?.(absolute)
         return true
       }
       case 'panelSave': {
         const name = localPath(root, p.path)
-        if (p.botWorkspace) {
-          const profile = saveBotProfileDocument(this.workspace.botProfiles.home(p.botId),relative(root,name),p)
-          if (profile) return profile
+        const owner = await profileOwner(dirname(name), basename(name))
+        if (owner) {
+          const profile = saveBotProfileDocument(this.workspace.botProfiles.home(owner),basename(name),p,
+            patch=>this.workspace.botProfiles.saveProfile(owner,patch))
+          if (profile) { this.workspace.notify(); return profile }
         }
         const previous = this.writes.get(name) || Promise.resolve()
         const save = previous.catch(() => {}).then(() => panelSave(root, p))

@@ -1,5 +1,6 @@
 import { protocol } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { clearVideoPreviews, readVideoPreview } from './media-preview.mjs'
 
 const MAX_PREVIEWS = 64
 const MAX_PREVIEW_BYTES = 8 * 1024 * 1024
@@ -22,6 +23,7 @@ export const PREVIEW_CSP = [
 
 export function registerPreviewScheme() {
   protocol.registerSchemesAsPrivileged([
+    { scheme: 'boteam-video', privileges: { standard: true, secure: true, stream: true } },
     {
       scheme: 'boteam-preview',
       privileges: {
@@ -33,6 +35,7 @@ export function registerPreviewScheme() {
 }
 
 export function setupPreviewProtocol() {
+  protocol.handle('boteam-video', readVideoPreview)
   protocol.handle('boteam-preview', (request) => {
     let token = ''
     try {
@@ -82,4 +85,5 @@ export function stageHtmlPreview(html) {
 
 export function clearHtmlPreviews() {
   previews.clear()
+  clearVideoPreviews()
 }

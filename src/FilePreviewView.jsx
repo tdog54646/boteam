@@ -753,6 +753,18 @@ function JsonFormattedPreview({ content, annotation }) {
   return <CodeSourceViewer content={formatted} language="json" annotation={annotation} />;
 }
 
+function VideoPreview({ file, onReveal }) {
+  const tr = useLanguage();
+  const [failed, setFailed] = useState(false);
+  return <div className="fp-media-stage">
+    {failed ? <>
+      <Notice>{tr("无法播放此视频。请刷新预览，或用本机播放器打开。", "Can’t play this video. Refresh the preview or open it in a local player.")}</Notice>
+      {onReveal && <Button icon={FolderOpen} onClick={onReveal}>{tr("在 Finder 中显示", "Show in Finder")}</Button>}
+    </> : <video controls playsInline preload="metadata" aria-label={file.name}
+      src={file.src} className="fp-video" onError={() => setFailed(true)} />}
+  </div>;
+}
+
 export function FilePreviewBody({
   file,
   sourceId,
@@ -882,13 +894,7 @@ export function FilePreviewBody({
       }
       break;
     case "video":
-      if (file.src) {
-        return (
-          <div className="fp-media-stage">
-            <video controls src={file.src} className="fp-video" />
-          </div>
-        );
-      }
+      if (file.src) return <VideoPreview key={file.src} file={file} onReveal={onReveal} />;
       break;
     default:
       break;
@@ -983,7 +989,8 @@ export function EndResourceCard({ filePath, line, action, onOpen }) {
       type="button"
       className="end-resource-card"
       title={filePath}
-      onClick={onOpen}
+      onClick={() => onOpen()}
+      onContextMenu={onOpen}
     >
       <FileTypeBadge filePath={filePath} />
       <span className="erc-copy">

@@ -371,11 +371,12 @@ export function parseFileReference(href) {
   if (/^(?:https?|mailto|tel|javascript|data|blob|boteam):/i.test(trimmed)) return null
 
   let working = trimmed
-  if (/^file:\/\//i.test(working)) {
+  const fileUrl = /^file:\/\//i.test(working)
+  if (fileUrl) {
     try {
       const url = new URL(working)
       if (url.hostname && url.hostname !== 'localhost') return null
-      working = decodeURIComponent(url.pathname) + (url.hash || '')
+      working = url.pathname + url.hash
       if (/^\/[A-Za-z]:\//.test(working)) working = working.slice(1)
     } catch {
       return null
@@ -406,6 +407,7 @@ export function parseFileReference(href) {
   try {
     working = decodeURIComponent(working)
   } catch {
+    if (fileUrl) return null
     // Keep literal path if it contains unescaped % characters.
   }
   if (!working || working.includes('\0') || /[\r\n]/.test(working)) return null
