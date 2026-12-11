@@ -11,7 +11,7 @@ import { agentTerminalCommand } from '../desktop/agent-terminal.mjs'
 import { structuredCliLaunch } from '../desktop/adapters/structured-cli.mjs'
 import { Workspace } from '../desktop/workspace.mjs'
 
-test('the local inventory covers each Orca provider and registers every native launch binding', () => {
+test('the local inventory covers each built-in provider and registers every native launch binding', () => {
   assert.equal(agentCatalog.length, 44)
   assert.equal(Object.keys(agentsById).length, agentCatalog.length)
   assert.equal(agentCatalog.filter(agent => agent.chat).length, 22)

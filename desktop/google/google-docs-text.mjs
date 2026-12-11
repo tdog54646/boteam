@@ -1,4 +1,4 @@
-// Adapted from Orca 1.4.285 (022b68a8). Copyright (c) 2026 Lovecast Inc. See LICENSE.
+// Adapted from upstream revision 022b68a8. Copyright (c) 2026 Lovecast Inc. See LICENSE.
 // A Google Doc's structure as text: headings, lists and tables kept as Markdown, open suggestions
 // marked inline, and the doc's exact text with its positions, so edits name text instead of indexes.
 import { z } from "zod";

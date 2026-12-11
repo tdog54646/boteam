@@ -1,4 +1,4 @@
-// Adapted from Orca 1.4.285 (022b68a8). Copyright (c) 2026 Lovecast Inc. See LICENSE.
+// Adapted from upstream revision 022b68a8. Copyright (c) 2026 Lovecast Inc. See LICENSE.
 // Spreadsheet cell names (A1 notation) and cells shown as a table whose rows and columns are named,
 // so an agent can write back to exactly the cell it read.
 /** A → 1, AA → 27. */

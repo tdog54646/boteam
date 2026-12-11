@@ -1,4 +1,4 @@
-// Adapted from Orca 1.4.285 (022b68a8). Copyright (c) 2026 Lovecast Inc. See LICENSE.
+// Adapted from upstream revision 022b68a8. Copyright (c) 2026 Lovecast Inc. See LICENSE.
 const INLINE = /\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*([^*\s][^*]*?)\*|(?<![A-Za-z0-9])_([^_\s][^_]*?)_(?![A-Za-z0-9])/g;
 /** One line's inline marks: the text without them, and where each style goes. */
 function inline(line, offset) {

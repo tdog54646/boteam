@@ -1,4 +1,4 @@
-// Adapted from Orca 1.4.285 (022b68a8). Copyright (c) 2026 Lovecast Inc. See LICENSE.
+// Adapted from upstream revision 022b68a8. Copyright (c) 2026 Lovecast Inc. See LICENSE.
 // A doc's open comments, as `bot_google_docs_read` shows them: each clipped, and only as many as fit
 // beside a full page of text.
 import { z } from "zod";

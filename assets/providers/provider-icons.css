@@ -2,7 +2,7 @@
   border-radius: 2px;
 }
 
-/* These Orca glyphs use currentColor in their original inline SVGs. */
+/* These provider glyphs use currentColor in their original inline SVGs. */
 :root[data-appearance="dark"] .provider-icon:is(.pi, .aider, .copilot, .opencode, .opencode2) img {
   filter: invert(1);
 }

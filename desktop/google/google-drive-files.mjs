@@ -1,4 +1,4 @@
-// Adapted from Orca 1.4.285 (022b68a8). Copyright (c) 2026 Lovecast Inc. See LICENSE.
+// Adapted from upstream revision 022b68a8. Copyright (c) 2026 Lovecast Inc. See LICENSE.
 // Drive files as the Drive, Docs and Sheets commands name them: an id or any Google link to one,
 // a folder also by its name, and one summary shape for every answer.
 import { z } from "zod";
@@ -107,7 +107,7 @@ export async function resolveFolder(api, ref) {
 const inlineName = (name) => name.replace(/[\r\n"]+/g, " ").slice(0, 120);
 /** One multipart body: the file's details as JSON, then its bytes. */
 export function multipart(metadata, media) {
-  const boundary = `orca-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  const boundary = `boteam-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
   const head = [
     `--${boundary}`,
     "Content-Type: application/json; charset=UTF-8",

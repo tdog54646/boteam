@@ -1,4 +1,4 @@
-// Built-in local agents and native launch recipes from stablyai/orca (07aa3f8).
+// Built-in local agents and native launch recipes adapted from Lovecast Inc. (07aa3f8).
 // Keep this module free of Node imports so settings and the Electron host use the same inventory.
 const entries = [
   ['claude', 'Claude Code', 'claude', 'https://code.claude.com/docs'],
@@ -93,7 +93,7 @@ const chatModes = {
   cline: ask, devin: all, codebuddy: all,
 }
 
-// Orca's tested release lines. ACP capability negotiation can also succeed on
+// Tested release lines. ACP capability negotiation can also succeed on
 // compatible distributions whose version number corresponds to a different release line.
 const minChatVersions = {
   opencode: ['1.18.31','2.0.14'], opencode2: ['2.0.14'], omp: ['17.0.5'],

@@ -1,5 +1,5 @@
-// Adapted from Orca 1.4.285 (022b68a8). Copyright (c) 2026 Lovecast Inc. See LICENSE.
-// `orca sheets create|read|write|append|upsert`: cells by tab and A1 range. Values go in the way a
+// Adapted from upstream revision 022b68a8. Copyright (c) 2026 Lovecast Inc. See LICENSE.
+// Read and write cells by tab and A1 range. Values go in the way a
 // person typing them would (numbers and dates understood), but text that would start a formula is
 // kept as text unless formulas were asked for.
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { TOOL_OUTPUT_MAX_CHARS } from "./google-api.mjs";
 import { parseGoogleJson } from "./google-api.mjs";
 import { requireDriveId } from "./google-drive-files.mjs";
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
-// Room under the output cap for Orca's own lines around the table.
+// Reserve space for the text around the table.
 const READ_BUDGET_CHARS = TOOL_OUTPUT_MAX_CHARS - 2e3;
 const SpreadsheetSchema = z.object({
   spreadsheetId: z.string(),

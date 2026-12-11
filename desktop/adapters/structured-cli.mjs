@@ -11,7 +11,7 @@ import { commandActivity, fileActivity, toolCallActivity } from './chat-activity
 import { openReviewBridge } from './group-review-tool.mjs'
 import { sampleSuggestion } from './text-suggestion.mjs'
 
-// Local launch contracts in Orca's ACP registry. Most CLIs use `acp`; entries below
+// Most ACP-capable CLIs use `acp`; entries below
 // capture the other command forms and the environment required for their stdio backend.
 const argsByAgent = {
   aug: ['--acp'],

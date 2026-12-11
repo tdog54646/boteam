@@ -1,4 +1,4 @@
-// Release feeds follow Orca's agent-cli-update definitions (07aa3f8) and the vendor installers.
+// Release feeds follow vendor installers and upstream update definitions (07aa3f8).
 import { execFile } from 'node:child_process'
 import { access, readFile, realpath } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'

@@ -1,7 +1,6 @@
-// Adapted from Orca 1.4.285 (022b68a8). Copyright (c) 2026 Lovecast Inc. See LICENSE.
-// `bot_google_docs_read|create|append|replace|comment`. Edits name exact text, never positions: Orca
-// finds the text in a fresh read and refuses an edit whose text isn't there exactly once (unless
-// --all). With --suggest, edits land as suggestions the doc's owner accepts or rejects in Docs.
+// Adapted from upstream revision 022b68a8. Copyright (c) 2026 Lovecast Inc. See LICENSE.
+// `bot_google_docs_read|create|append|replace|comment`. Edits use exact text.
+// A fresh read must find exactly one occurrence unless --all is set. With --suggest, edits land as suggestions the doc's owner accepts or rejects in Docs.
 import { z } from "zod";
 import { pageOfText } from "./google-api.mjs";
 import { parseGoogleJson } from "./google-api.mjs";

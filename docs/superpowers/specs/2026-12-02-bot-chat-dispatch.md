@@ -11,7 +11,7 @@
 | 审查 `review` | 一名支持只读或计划模式的 Bot | 核对提供的成果，给出结论、依据和修正项 | 在原会话说明审查意见和处理决定 |
 | 咨询 `question` | 一名支持只读或计划模式的 Bot | 回答具体问题，说明判断依据和不确定之处 | 结合意见向用户作答，继续负责原任务 |
 
-Orca 将“请同事回答问题”和“把工作交给同事接管”定义为不同动作，也支持向指定聊天投递并收回回复。BoTeam 沿用这项区分，并为每个接单任务创建独立聊天。[Orca 的请求语义](https://github.com/stablyai/orca/blob/b9117dbcd1bc53c86eca369dd7b41d7567ecd9f6/src/main/bots/bot-request-policy.ts#L73) · [Orca 的聊天投递规则](https://github.com/stablyai/orca/blob/b9117dbcd1bc53c86eca369dd7b41d7567ecd9f6/src/cli/specs/bot.ts#L61)
+BoTeam 为每个接单任务创建独立聊天，区分咨询和任务接管。
 
 ### 例一 · 普通会话分配两项核算
 
