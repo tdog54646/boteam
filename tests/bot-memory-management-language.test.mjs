@@ -10,7 +10,7 @@ const weekly='周报默认用表格。'
 const preview='演示版本叫松针。'
 const initial=[weekly,editor,preview].map(fact=>'- 2026-12-01 '+fact+'\n').join('')
 
-async function ownerChat(t) {
+async function ownerChat(t,memory=initial) {
   const root=await mkdtemp(join(tmpdir(),'owner-memory-ops-'))
   const adapter={permissionModes:['default','full']}
   const ws=new Workspace({root,adapters:{codex:adapter}})
@@ -19,7 +19,7 @@ async function ownerChat(t) {
   const bot=await ws.handle('createBot',{name:'Cedar',accountId:'a'})
   const chat=await ws.handle('botHome',{id:bot})
   const files=()=>ws.botProfiles.files(bot)
-  await ws.handle('botSaveFiles',{id:bot,revision:files().revision,memory:initial})
+  await ws.handle('botSaveFiles',{id:bot,revision:files().revision,memory})
   return async(text,select)=>{
     let rejected
     adapter.run=async ({itemTool,emit})=>{
@@ -59,6 +59,20 @@ test('a keep clause cannot authorize removal while an adjacent scoped removal ca
     tool.call({action:'forget',fact:preview})
   })
   assert.equal(after,initial.replace('- 2026-12-01 '+preview+'\n',''))
+})
+
+test('a scoped deletion must distinguish the requested fact from same-topic facts the owner wants to keep',async t=>{
+  const language='周报默认语言是中文。', implicitLanguage='周报默认使用中文。', format='周报默认格式是表格。'
+  const kept='- '+language+'\n- '+implicitLanguage+'\n'
+  const run=await ownerChat(t,kept+'- '+format+'\n')
+  const after=await run('保留周报默认语言，只删除关于周报默认格式的记忆。',tool=>{
+    assert.ok(tool)
+    for (const fact of [language,implicitLanguage]) {
+      assert.throws(()=>tool.call({action:'forget',fact}),undefined,fact)
+    }
+    tool.call({action:'forget',fact:format})
+  })
+  assert.equal(after,kept)
 })
 
 test('evaluating alternatives or quoting someone else does not revoke an existing preference',async t=>{
