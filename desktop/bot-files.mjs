@@ -18,10 +18,14 @@ function readText(path) {
   } finally { closeSync(fd) }
 }
 
+export function profileRevision({soul,memory}) {
+  return digest(JSON.stringify([soul,memory]))
+}
+
 export function botFiles(homePath) {
   const result = { homePath }
   for (const [key,name] of Object.entries(files)) result[key] = readText(join(homePath,name))
-  result.revision = digest(JSON.stringify([result.soul, result.memory]))
+  result.revision = profileRevision(result)
   return result
 }
 
@@ -51,12 +55,12 @@ export function saveBotFiles(homePath, patch) {
 }
 
 // The Files tab presents a per-file revision; the settings editor versions the pair.
-export function saveBotProfileDocument(homePath, name, {content, revision}) {
+export function saveBotProfileDocument(homePath, name, {content, revision}, save=patch=>saveBotFiles(homePath,patch)) {
   const key = Object.keys(files).find(key => files[key].toLowerCase() === name.toLowerCase())
   if (!key) return null
   const current = botFiles(homePath)
   if (!revision || digest(current[key]) !== revision)
     throw new Error('文件已被修改，请重新打开后保存。')
-  saveBotFiles(homePath,{[key]:content,revision:current.revision})
+  save({[key]:content,revision:current.revision})
   return {path:files[key], revision:digest(content)}
 }
