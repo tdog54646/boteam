@@ -1,6 +1,6 @@
-# Bot 功能对照
+# Bot 工作台与验收记录
 
-参照本机 Orca 1.4.285，源码提交为 `022b68a88f84fe6dacbf730808469d47adc46f45`。事项由 Bot 在原生会话中调用工具维护。是否建项取决于它接下的交付或决定，不能从消息条数、关键词或一次运行的退出状态推断。[Orca Bot 行为规则](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/bot-preamble.ts)
+事项由 Bot 在原生会话中调用工具维护。是否建项取决于它接下的交付或决定，不能从消息条数、关键词或一次运行的退出状态推断。
 
 | 功能 | BoTeam 中的行为 | 验证入口 |
 | --- | --- | --- |
@@ -12,17 +12,29 @@
 | 私聊派工 | 接单方在自己的聊天处理任务。运行时，发起方的派工行与接单 Bot 同步显示进度。完成后，发起方可以展开同一行阅读接单方的最终答复，工具调用间的过程说明留在工作记录中。事项可关联派工记录及 GitHub PR。 | `tests/bot-delegation-lifecycle.test.mjs`、`tests/bot-delegation-views.test.mjs`、`tests/bot-items.test.mjs` |
 | 输入框续问 | 普通会话用会话的智能体，Bot 私聊用该 Bot，设定默认 Bot 的群聊用其智能体。生成提示区分“这项工作已完成”和“用户明确表示结束”，已有草稿优先。 | `tests/chat-followup-suggestions.test.mjs`、`tests/native-followup-suggestions.test.mjs` |
 | 主页建议 | 巡视根据近期工作与未结事项给出最多五条建议。主人可忽略，或点选并编辑后发送。失败记录本身不会变为待办。 | `tests/bot-suggestions.test.mjs`、`tests/bot-profiles.test.mjs` |
-| 记忆整理 | 可查看 Bot 的归并、纠正和主题归档记录。撤销前核对当前正文，保留后来手动修改的内容。 | `tests/bot-memory-tidy.test.mjs` |
+| 计划运行记录 | 巡视和记忆维护各保留最近五次结果。主页显示状态和时间，点进计划可区分手动和自动运行，查看新增建议、检查消息和记忆变更数量。旧版只留下时间的记录不推断为成功。 | `scripts/verify-bot-maintenance.mjs`、`tests/bot-profiles.test.mjs` |
+| 灵魂初始化与调整 | 开启自动提取后，新 Bot 在主聊天完成首个有效任务时，可直接写入 `SOUL.md` 的职责和工作方式。问候或失败的任务不触发初始化。之后可在私聊明确要求调整，也可在设置中预览最近私聊生成的建议，保存后生效。保留原有的 `Never` 段，并发修改以较新的设置为准。 | `tests/bot-soul-setup.test.mjs`、`scripts/verify-bot-auto-memory.mjs` |
+| 灵魂页 | 阅读 Markdown 或双击编辑。显示保存状态、行数和词数。失焦和离开时自动保存普通修改，冲突时可选磁盘版本或保留草稿。 | `src/BotSoulPage.jsx`、`tests/bot-soul-editor.test.mjs` |
+| 记忆页 | 「它知道的事」支持快速新增、逐条编辑和忘记，显示日期、来源、文件行数。「历史记录」按日分组，展开可查看差异、依据和撤销。两页都支持作为文件打开。 | `tests/bot-memory-facts.test.mjs`、`tests/bot-memory-history-view.test.mjs`、`scripts/verify-bot-memory-navigation.mjs` |
+| 即时和主动记忆 | 在有写入权限的主人私聊中，智能体可向 `MEMORY.md` 追加长期偏好、分工和约定，也可将详细笔记写到 `memory/<主题>.md`。支持记忆工具的智能体还能选取本轮主人原话。BoTeam 在回合成功后合并合格的新增条目，旧文件副本不能覆盖已保存的事实。 | `tests/bot-turn-memory.test.mjs` |
+| 聊天回执 | 展开「记忆已更新」或「已更新灵魂设置」核对实际新增、移除的条目及变更的笔记，或打开对应设置。应用聊天外的更新时显示一次提示，点整理回执的更改数可跳到对应历史。回合失败、权限不足、变化无法归到本轮时，不为这次写入出具成功回执。 | `tests/bot-turn-memory.test.mjs`、`tests/bot-turn-recall.test.mjs` |
+| 定时维护 | 每天或每周按本地时间在 03:00 至 04:00 分批启动。03:00 后新开启的 Bot 可在当日 08:00 前运行。之后只补跑凌晨 03:00 已开启的计划，至次日 03:00 截止。没有新消息时只标记已检查。 | `tests/bot-tidy-scheduling.test.mjs`、`tests/bot-turn-memory.test.mjs` |
+| 推迟与重试 | 忙碌时推迟，最多两个 Bot 同时维护，手动任务优先。唤醒后等两分钟再检查，休眠中断或触发 Claude 用量限制时至少等 15 分钟再试，均不计入连续失败。连续 10 次失败会暂停自动运行，重新开启后重新计数。 | `tests/bot-tidy-scheduling.test.mjs` |
+| 检查范围 | 首次最多读取最近 100 条主人私聊消息，此后按进度处理新增消息。「立即运行」沿用当前进度。「重新检查最近 100 条」只补查，不推进进度。关闭自动提取后，主人仍可明确要求保存。 | `tests/bot-auto-memory.test.mjs` |
+| 去重、纠错和归档 | 按原行校验整理操作，保留手写规则，区分不同项目和含义相反的记录。近期归档的旧事实由过时会话重新写回时，14 天内会优先保留在归档中，主人重新提出的内容除外。 | `tests/bot-tidy-operations.test.mjs`、`tests/bot-memory-tidy.test.mjs`、`tests/bot-memory-ledger.test.mjs` |
+| 跨聊天召回与隔离 | 仅主人私聊加载 `MEMORY.md`，首次最多取前 200 行，后续按变化更新。超出窗口的旧条目仍保留。开启自动提取后，按需提供主题笔记、月度日志摘录和 48 小时内最多 10 个其他私聊的摘要。群聊、频道和受邀任务不带入私人记忆。 | `tests/bot-turn-recall.test.mjs`、`tests/chat-bot-mentions.test.mjs` |
+| 依据与确认 | 推断习惯至少需要两条不同的主人消息，经确认才入库。回复失败时，主人原话仅能佐证其他正常私聊中的同类请求。原消息被改动或删除后，详情不再展示失效的摘录。 | `tests/bot-memory-context.test.mjs`、`tests/bot-auto-memory.test.mjs` |
+| 撤销与保护 | 「记忆 → 历史记录」保留最近 90 天内最多 1,000 次索引变更。撤销只反向处理当次仍有效的条目，保留后续无关修改、主题笔记与归档。敏感行在历史中隐藏，涉及敏感内容或无法安全区分的修改不能撤销。 | `tests/bot-memory-ledger.test.mjs`、`tests/bot-memory-context.test.mjs`、`scripts/verify-bot-auto-memory.mjs` |
 | Bot 身份、技能和工具 | 支持改名、吉祥物的装扮和底色、上传或生成头像、Bot 自有技能，以及逐 Bot 设置的 stdio 和 HTTP MCP。 | `tests/bot-pictures.test.mjs`、`tests/bot-own-skills.test.mjs`、`tests/bot-own-tools.test.mjs` |
 
 ### 本机与配对计算机
 
 | 功能 | BoTeam 中的行为 | 验证入口 |
 | --- | --- | --- |
-| 巡视来源 | 只检查最近七天有智能体活动且当前 Bot 可读取的工作区。读取 Git 状态、GitHub 待审和分配事项，以及已授权的 Slack、Linear 等来源。来源断开时保留原建议。 | `tests/bot-patrol-workspaces.test.mjs`、`tests/bot-suggestions.test.mjs` |
+| 巡视来源 | 只检查最近七天有智能体活动且当前 Bot 可读取的工作区。读取 Git 状态、GitHub 待审和分配事项，以及已授权的 Slack、Linear 等来源。来源断开时保留原建议。仓库关闭 Issues 时仍检查 PR。 | `tests/bot-patrol-workspaces.test.mjs`、`tests/bot-suggestions.test.mjs` |
 | 生成头像 | 本机已登录且具备生图能力的 Codex 或 Grok 在单独的临时目录工作。主人可以取消、重试、替换或撤销。上传和生成的图片统一裁为 512 × 512。已在另一窗口更换过的头像受到版本检查保护。 | `tests/bot-avatar-generation.test.mjs`、`tests/bot-pictures.test.mjs` |
 | 分享和接收 | 主人预览并选择要分享的身份文件、头像、技能文档、工具描述、连接器、计划和事件建议。接收方预览后创建独立 Bot，使用自己的账号授权。导入计划默认停用，事件建议等待配置，设置说明按普通文本显示。 | `tests/bot-share-skills.test.mjs`、`scripts/verify-bot-cloud-share.mjs` |
-| 云分享链接 | 发布或更新同一个链接。下载时绑定服务返回的版本和摘要。停用链接后不能继续下载，先前导入的 Bot 保留。发布者的凭据只用于其配置的发布服务。 | `tests/bot-peers.test.mjs`、`scripts/verify-bot-cloud-share.mjs` |
+| 云分享链接 | 连接自己的分享服务后可发布或更新同一个链接。下载时绑定服务返回的版本和摘要。停用链接后不能继续下载，先前导入的 Bot 保留。发布者的凭据只用于其配置的发布服务。 | `tests/bot-peers.test.mjs`、`scripts/verify-bot-cloud-share.mjs` |
 | 配对计算机 | 主人开启共享并生成短时一次性链接，另一端固定证书后读取名单、在创建表单中选择远端计算机及其已启用的智能体。主人可撤销某台设备或停止共享。 | `tests/bot-peers.test.mjs`、`scripts/verify-paired-bots.mjs` |
 | 跨机群聊 | 配对的 BoTeam 成员按群的点名或全员规则接收任务。接收方在本机 Bot 聊天处理，结果回到发起群。按投递编号关联回执，重启和重复回执不会产生第二份答复。群的续问使用默认 Bot 的智能体。 | `tests/bot-peer-groups.test.mjs`、`scripts/verify-paired-bots.mjs` |
 | 服务授权 | 每个 Bot 有独立 HTTP MCP OAuth 授权、刷新与撤销。Composio 使用主人自己的项目和每个 Bot 的独立身份。备份及分享包不携带这些凭据。 | `tests/bot-services.test.mjs`、`scripts/verify-bot-service-signin.mjs` |
@@ -67,7 +79,7 @@
 
 GitHub 旧包提交空的 Webhook 配置，官网返回 HTTP 200，但页面显示清单缺少接收地址。新包只在配置了公网接收地址时提交该字段。复测时 GitHub 接受清单并跳转到登录页。[旧包错误页](../release/2026-12-05-live/verification/initial/github.png) · [新包跳转记录](../release/2026-12-05-live/verification/verified/native.json)
 
-按 Orca 的流程，MCP 在授权请求中传递服务端指定的权限范围，处理服务方重定向，并按声明校验回调的签发方。等待页支持重新打开、取消和重试。Linear 单独显示工作区连接流程。[Orca 工具登录实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/tool-oauth/bot-tool-oauth-sign-in.ts)
+MCP 在授权请求中传递服务端指定的权限范围，处理服务方重定向，并按声明校验回调的签发方。等待页支持重新打开、取消和重试。Linear 单独显示工作区连接流程。
 
 按单击登录的要求，本机配好桌面客户端后，点击「添加 Google」直接打开账号选择页。实测经 Google 的测试应用提示，进入 `/signin/oauth/v3/consent`。Gmail 和日历申请只读权限，Drive、Docs 和 Sheets 申请读写及删除权限。五项均可单独选择。点击「取消」后，`127.0.0.1/oauth/callback` 显示「可以返回 BoTeam 查看登录结果」。本机客户端凭据以 macOS 钥匙串加密保存。项目处于外部测试模式，测试用户为项目所有者，这组权限的刷新令牌有效期为 7 天。[Google 刷新令牌说明](https://developers.google.com/identity/protocols/oauth2#expiration)
 
@@ -75,7 +87,7 @@ GitHub 旧包提交空的 Webhook 配置，官网返回 HTTP 200，但页面显�
 
 ### 连接器逐项对照（2026-12-05）
 
-从 Bot 的「连接器 → 添加」打开目录。内置列表随 Orca 1.4.285 排列。下表中的进入、授权和管理都可以从这个窗口操作。[Orca 应用目录](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/renderer/src/components/bots/apps/BotAppsCatalog.tsx) · [Orca 内置应用定义](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/shared/bots/bot-mcp-apps.ts)
+从 Bot 的「连接器 → 添加」打开目录。下表中的进入、授权和管理都可以从这个窗口操作。
 
 | 入口 | 选择后会发生什么 | 验证入口 |
 | --- | --- | --- |
@@ -84,7 +96,7 @@ GitHub 旧包提交空的 Webhook 配置，官网返回 HTTP 200，但页面显�
 | GitLab、Datadog、Intercom | GitLab 可直接使用默认地址，也可在「高级」填自建实例。Datadog 提供七个站点，Intercom 提供美国和欧洲区域。确认后进入所选端点返回的授权流程。 | [端点和地区测试](../tests/bot-connector-catalog.test.mjs) |
 | GitHub | 首次在 GitHub 创建此 Bot 的私有 GitHub App，可选择组织。随后登录 GitHub，安装应用并选择仓库。管理页可继续添加组织、打开安装设置、配置允许提问的成员或断开账号。 | [GitHub 授权与成员测试](../tests/bot-native-connectors.test.mjs) |
 | Linear | 打开 Linear 授权页，回调后从 Linear 读取当前身份。可添加工作区、管理允许提问的成员、重新登录或断开。 | [Linear 授权与工作区测试](../tests/bot-linear-connector.test.mjs) |
-| GitHub 与 Linear 事件 | 接收已配置来源签名的提及、分配，以及 Linear 的 Bot 标签。相同议题沿用同一 Bot 工作会话。允许提问者的结果默认由所连账号发回原议题或评论线程，主人可在管理页关闭回帖。其他成员明确点名时可收到限频的权限提示。 | [事件、线程、成员权限和回帖测试](../tests/bot-provider-events.test.mjs) |
+| GitHub 与 Linear 事件 | GitHub 支持提及已注册的应用，Linear 支持 `@BoTeam` 加 Bot 标识。接收已配置来源签名的提及、分配，以及 Linear 的 Bot 标签。相同议题沿用同一 Bot 工作会话。允许提问者的结果默认由所连账号发回原议题或评论线程，主人可在管理页关闭回帖。其他成员明确点名时可收到限频的权限提示。 | [事件、线程、成员权限和回帖测试](../tests/bot-provider-events.test.mjs) |
 | Slack | 可使用托管安装，或打开 Slack 的官方应用创建页，用预填配置创建自己的应用并授权工作区。支持管理员协助安装和已有工作区管理。 | [Slack 托管安装验收](../scripts/verify-managed-slack.mjs) · [Slack 频道验收](../scripts/verify-slack-channel.mjs) |
 | Google | 点击「添加」直接打开 Google 网页授权。默认申请邮件、日历和文件权限，可取消后改选服务，也可复用本机已有账号。首次在新电脑上使用时，登录 Google Cloud 并导入桌面 OAuth 客户端后自动继续授权。管理页可查看各账号和服务的权限。 | [Google 授权测试](../tests/bot-services.test.mjs) · [文档和表格实测](../scripts/verify-google-files.mjs) |
 | Composio | 展开精选应用、搜索或浏览项目的完整目录。根据工具包进入免登录、托管授权或自有认证配置，等候时可重新打开授权页或取消。账号和工具可按 Bot 管理和移除。 | [Composio 登录与移除测试](../tests/bot-services.test.mjs) · [Electron 交互验收](../scripts/verify-bot-connectors.mjs) |
@@ -97,18 +109,14 @@ GitHub、Slack、Google 和 Composio 使用主人控制的应用注册、托管�
 
 官网复测前的签名包通过了 596 项自动化测试。签名版使用隔离资料库逐个点击了 23 个应用入口，覆盖目录搜索、拒绝与重试、跨设备回调以及 Webhook 管理。在另一次签名版实测中，系统浏览器打开本机测试授权服务，完成了一次授权码交换，查询第二个 Bot 的授权数为零，随后撤销了第一个 Bot 的访问令牌和刷新令牌。打包内的 316 个桌面、共享模块和界面构建文件逐字节匹配当时的工作区。[全量测试](../release/2026-12-05-connectors/verification/unit-tests-final.log) · [交互验收](../release/2026-12-05-connectors/verification/catalog.log) · [系统浏览器回调](../release/2026-12-05-connectors/verification/signed-browser-oauth.log) · [签名](../release/2026-12-05-connectors/verification/signature.txt) · [打包内容比对](../release/2026-12-05-connectors/verification/packaged-files.json)
 
-源码参照包括 [分享包和导入计划](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/shared/bots/bot-package.ts)、[公开分享请求](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/sharing/bot-share-client.ts)、[独立头像生成](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/avatar-generation/avatar-image-agent-run.ts)和[额度恢复调度](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-schedule.ts)。
-
-巡视的范围和历史处理可对照 [Orca 巡视规则](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/bot-look-around-prompt.ts)。事项的版本检查与状态变更可对照 [Orca 事项写入实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/bots/bot-items-edits.ts)。
-
-Codex 的续问在回复结束后按需生成，只有用户明确表示结束时才提示模型返回空结果。[Orca Codex 续问实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/codex/structured/turns/codex-composer-predictions.ts)
+Codex 的续问在回复结束后按需生成，只有用户明确表示结束时才提示模型返回空结果。
 
 ### 兼容与验收范围
 
-- 配对端均运行 BoTeam 时可部署 Bot 并参加群聊。使用 Orca CLI 连接 Orca 服务器时可读取对方开放的 Bot 名单。两种连接分别显示，操作权限来自各自的服务器。
+- 配对端均运行 BoTeam 时可部署 Bot 并参加群聊。
 - 导入的计划如果使用本机无法执行的 RRULE、时区或结果目标，保留完整草案供主人选择本机运行规则。配置前会显示原始值。
-- 桌面 Google OAuth 使用主人导入的 Desktop 客户端。Gmail 与 Calendar 提供查询；Drive、Docs 和 Sheets 文件工具依据此 Bot 对所选账号的授权开放。[Orca Docs 实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/google/google-docs.ts) · [Orca Sheets 实现](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/main/google/google-sheets.ts)
-- BoTeam 提供可独立部署的 Slack 托管服务，也支持继续使用自有应用的 Socket Mode 连接。公网安装需要可访问的托管域名与该工作区授权。[部署说明](../services/README.md) · [Orca 回复身份交互](https://github.com/stablyai/orca/blob/022b68a88f84fe6dacbf730808469d47adc46f45/src/renderer/src/components/bots/slack/BotSlackPostAs.tsx)
+- 桌面 Google OAuth 使用主人导入的 Desktop 客户端。Gmail 与 Calendar 提供查询；Drive、Docs 和 Sheets 文件工具依据此 Bot 对所选账号的授权开放。
+- BoTeam 提供可独立部署的 Slack 托管服务，也支持继续使用自有应用的 Socket Mode 连接。公网安装需要可访问的托管域名与该工作区授权。[部署说明](../services/README.md)
 - Composio 的最后一条本机规则移除后，会核对同项目其他 Bot 与授权失效通知是否仍需订阅。仅自动撤销本机创建且远端 ID、地址仍一致的闲置订阅。历史或外部创建的订阅由主人在界面确认。
 - 官网跳转和 Google 取消回调使用真实服务。授权成功后的工具调用及事件投递使用隔离测试端。各生产账号的权限与配额取决于服务商和组织设置。
 
