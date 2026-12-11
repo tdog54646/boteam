@@ -12,8 +12,35 @@ const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-bot-auto-memory
 const profile = join(root, 'profile'), home = join(root, 'home'), bin = join(home, '.local', 'bin')
 const preference = '我喜欢用简短的中文回复。'
 const initialEntry = '- [自动记忆] ' + preference
+const fixtureEmail = 'memory@example.test'
+const fixtureIdentity = JSON.stringify([fixtureEmail,''])
 const errors = []
 let app, page
+
+// Run the native adapter's real auth-status and print/JSON protocol against
+// a deterministic local executable. Its only inputs are the disposable profile
+// and the transcript BoTeam actually sends over stdin.
+function fixtureClaude(email,preference) {
+  const args=process.argv.slice(2)
+  if (args.includes('auth') && args.includes('status')) {
+    console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',email,subscriptionType:'max'}))
+    return
+  }
+  if (!args.includes('--print') || !args.includes('--system-prompt')) process.exit(1)
+  const fs=process.getBuiltinModule('node:fs')
+  const prompt=args[args.indexOf('--system-prompt')+1]
+  const input=JSON.parse(fs.readFileSync(0,'utf8'))
+  let result
+  if (prompt.startsWith('Distill durable memory')) {
+    const candidate=input.candidates.find(item=>item.text===preference)
+    result=candidate ? [{op:'learn',ref:candidate.ref}] : []
+  } else if (prompt.startsWith('Classify the work') && input.messages.some(item=>item.title==='湿地观鸟导师')) {
+    result={voice:'concise'}
+  } else if (prompt.startsWith('Review this bot')) {
+    result=[]
+  } else process.exit(1)
+  console.log(JSON.stringify({type:'result',is_error:false,result:JSON.stringify(result)}))
+}
 
 async function capture(locator,name) {
   if (!process.env.BOTEAM_MEMORY_SCREENSHOTS) return
@@ -24,15 +51,15 @@ async function capture(locator,name) {
 
 async function seed() {
   await mkdir(bin, {recursive:true})
-  await writeFile(join(bin, 'claude'), '#!/bin/sh\nexit 1\n', {mode:0o700})
+  const cli='#!'+process.execPath+'\n('+fixtureClaude.toString()+')('+[fixtureEmail,preference].map(value=>JSON.stringify(value)).join(',')+')\n'
+  await writeFile(join(bin, 'claude'), cli, {mode:0o700})
   const ws = new Workspace({root:profile, adapters:{}})
   try {
     for (const agent of agentCatalog) if (agent.id !== 'claude')
       await ws.handle('setAgentSettings', {provider:agent.id, enabled:false})
     await ws.handle('setAgentSettings', {defaultAgent:'claude'})
-    // An unmanaged fixture account has no model credentials. Only local extraction can succeed.
     ws.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
-      'fixture', 'claude', 'local-fixture', JSON.stringify({status:'ready', source:home, managed:false, bin:join(bin, 'claude')}))
+      'fixture', 'claude', fixtureIdentity, JSON.stringify({status:'ready', source:home, managed:true, bin:join(bin, 'claude')}))
     const id = await ws.handle('createBot', {name:'Cedar', accountId:'fixture'})
     const chatId = await ws.handle('botHome', {id})
     ws.db.run('INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,?,?,?,?,?)',
@@ -68,7 +95,7 @@ async function seed() {
     assert.ok(doc.homePath.startsWith(profile+sep))
     let first=true
     ws.adapters.claude={permissionModes:['default','full'],run:async({emit})=>{
-      emit({type:'identity',key:'local-fixture',value:'Fixture'})
+      emit({type:'identity',key:fixtureIdentity,value:'Fixture'})
       emit({type:'session',value:'browser-test-thread'})
       if (!first) { emit({type:'text',value:'继续跟进审查。'}); return }
       first=false
@@ -88,8 +115,10 @@ async function seed() {
     const archiveBot=await ws.handle('createBot',{name:'Pine',accountId:'fixture'})
     await ws.handle('botConfigure',{id:archiveBot,lookAround:{on:false},tidyUp:{on:false}})
     const archivedChat=await ws.handle('botSideChat',{id:archiveBot})
+    const archiveFile=ws.botProfiles.files(archiveBot)
     ws.adapters.claude.run=async ({emit})=>{
-      emit({type:'identity',key:'local-fixture',value:'Fixture'})
+      emit({type:'identity',key:fixtureIdentity,value:'Fixture'})
+      await writeFile(join(archiveFile.homePath,'MEMORY.md'),archiveFile.memory+'- 我习惯使用简体中文。\n')
       emit({type:'text',value:'收到。'})
     }
     await ws.handle('send',{chatId:archivedChat,recipients:[archiveBot],text:'请记住：我习惯使用简体中文。',permission:'full'})
@@ -167,6 +196,7 @@ async function verifySoul(id, path, initial) {
   await suggest.click()
   await expect(text).toHaveValue(/湿地观鸟导师/)
   const draft = await text.inputValue()
+  assert.match(draft,/先给结论和下一步/)
   assert.match(draft, /请保留这段手写说明。/)
   assert.ok(draft.endsWith(initial.slice(initial.indexOf('## Never'))))
   await save.click()
@@ -409,7 +439,7 @@ try {
   console.log('Passed protected removal, history redaction and save on tab and page changes.')
   console.log('Passed combined update and tidy notices, receipt deep links, quick add, edit, cancel, delete, history, diff, undo, disk conflict, file view and restart.')
   assert.deepEqual(errors, [])
-  console.log('Passed automatic memory defaults, local preference extraction, file review, undo, persistence, repeat run, Soul preview, restore and save, and suggestion sources, dismissal and confirmation.')
+  console.log('Passed automatic memory defaults, extraction through the isolated model CLI, file review, undo, persistence, repeat run, Soul preview, restore and save, and suggestion sources, dismissal and confirmation.')
 } finally {
   try { await app?.close() } finally { await rm(root, {recursive:true, force:true}) }
 }
