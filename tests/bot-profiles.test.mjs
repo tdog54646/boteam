@@ -247,6 +247,7 @@ test('a read-only patrol suggests follow-ups without creating items, and respect
     randomUUID(),chatId,'user','我','记住：旧版单独交给 Cedar 的备注。',new Date().toISOString(),JSON.stringify([guest]))
   await w.handle('send',{chatId,recipients:[id],mentionedBotIds:[guest],text:'记住：交付时注明 @Cedar 的贡献。'})
   await w.lanes.get(chatId+'/'+id)
+  assert.deepEqual((await w.handle('botTidyHistory',{id})).map(run=>run.source),['turn','turn'])
   const otherChat = await w.handle('createChat',{kind:'direct',members:[id]})
   await w.handle('send',{chatId:otherChat,recipients:[id],text:'记住：无关会话。'})
   await w.lanes.get(otherChat+'/'+id)
@@ -269,6 +270,8 @@ test('a read-only patrol suggests follow-ups without creating items, and respect
   const profile = ()=>w.snapshot().bots.find(b=>b.id===id)
   assert.equal(profile().lastPatrol,now)
   assert.equal(profile().lastTidy,now)
+  assert.deepEqual(profile().tidyRuns,[{at:now,trigger:'auto',status:'done',issues:[],checked:3,changes:0}])
+  assert.deepEqual(profile().patrolRuns,[{at:now,trigger:'auto',status:'done',issues:[],added:1}])
   const text = (await w.handle('botFiles',{id})).memory
   assert.match(text,/^# Memory/)
   assert.deepEqual(text.split('\n').filter(line=>line.startsWith('- ')),['- 折扣以百分数表示。','- 交付时注明 @Cedar 的贡献。'])
@@ -291,7 +294,7 @@ test('a read-only patrol suggests follow-ups without creating items, and respect
   assert.equal(calls.length,3)
 })
 
-test('owner side chats and group members use the right Bot memory, folder and native sessions',async t=>{
+test('group members keep their role and native session without receiving private owner memory',async t=>{
   const {workspace:w,create,root} = await fixture(t)
   const a = await create('Juniper'), b = await create('Cedar')
   const dirs = new Map(), seen = []
@@ -306,7 +309,8 @@ test('owner side chats and group members use the right Bot memory, folder and na
     assert.equal(cwd,dirs.get(bot.id))
     const token = bot.id === a ? 'juniper':'cedar'
     const other = bot.id === a ? 'cedar':'juniper'
-    assert.ok(prompt.includes('role-'+token) && prompt.includes('memory-'+token))
+    assert.ok(prompt.includes('role-'+token))
+    assert.equal(prompt.includes('memory-'+token),chatId!==group)
     assert.ok(!prompt.includes('memory-'+other))
     const session = chatId+'-'+bot.id
     if (threadId) assert.equal(threadId,session)
@@ -498,4 +502,76 @@ test('bulk owner actions are all-or-nothing across revisions and item ownership'
   assert.ok(!maintenance.itemView({...sample,snoozedUntil:3*day},3,4*day).stale)
   assert.ok(!maintenance.itemView({...sample,status:'planned'},3,8*day).stale)
   assert.ok(maintenance.itemView({...sample,status:'planned'},3,9*day+1).stale)
+})
+
+test('maintenance reports keep failures private and separate from successful no-op checks',async t=>{
+  const {workspace:w,create} = await fixture(t)
+  const id = await create('Pine'), chatId = await w.handle('botHome',{id})
+  await w.handle('send',{chatId,recipients:[id],text:'hello'})
+  await w.lanes.get(chatId+'/'+id)
+  const now = +new Date(2026,11,7,20,1)
+  w.db.run('UPDATE bot_profiles SET patrolSince=?,tidySince=? WHERE botId=?',now-86400000,now-86400000,id)
+  w.db.run('UPDATE tasks SET createdAt=? WHERE botId=?',new Date(now-3*86400000).toISOString(),id)
+  const profile = ()=>w.snapshot().bots.find(bot=>bot.id===id)
+  let calls = 0
+  w.adapters.codex.followupSuggestion = async ()=>{
+    calls++
+    throw Object.assign(new Error('Command failed: --system-prompt PRIVATE'),{code:'CLAUDE_TIMEOUT'})
+  }
+  await Promise.all([w.botProfiles.maintenance.tick(now),w.botProfiles.maintenance.tick(now+1000)])
+  assert.equal(calls,1)
+  assert.deepEqual(profile().patrolRuns,[{at:now,trigger:'auto',status:'failed',issues:[{code:'CLAUDE_TIMEOUT'}]}])
+  assert.deepEqual(profile().tidyRuns,[{at:now,trigger:'auto',status:'done',checked:1,changes:0,issues:[]}])
+  assert.deepEqual(await w.handle('botTidyHistory',{id}),[])
+  await assert.rejects(w.handle('botRunPatrol',{id}),e=>e.code==='MAINTENANCE_RECORDED' && !e.message.includes('PRIVATE'))
+  assert.doesNotMatch(JSON.stringify(w.botProfiles.row(id)),/PRIVATE|system-prompt/)
+  assert.doesNotMatch(JSON.stringify(profile()),/PRIVATE|system-prompt/)
+  for(let i=0;i<6;i++) await w.handle('botRunTidy',{id})
+  assert.equal(profile().tidyRuns.length,5)
+  assert.equal(profile().tidyRuns[0].trigger,'manual')
+  assert.equal(profile().tidyRuns[0].checked,0)
+  assert.equal(profile().patrolRuns[0].status,'failed')
+  w.adapters.codex.followupSuggestion = async ()=>'[]'
+  await w.handle('botRunPatrol',{id})
+  assert.equal(profile().patrolRuns[0].added,0)
+  assert.equal(profile().patrolRuns[0].status,'done')
+  assert.equal(profile().patrolRuns[1].status,'failed')
+})
+
+test('partial patrol reports keep only vetted source labels and count only newly inserted suggestions',async t=>{
+  const {workspace:w,create} = await fixture(t)
+  const id = await create('Fir')
+  w.botServices.readPatrol = async ()=>({observations:[{title:'check'}],failures:[
+    {source:'GitHub example/repo',code:'github_access',message:'PRIVATE'},
+    {source:'secret --system-prompt PRIVATE',code:'PRIVATE'}]})
+  w.adapters.codex.followupSuggestion = async ()=>JSON.stringify([{title:'Review CI',ask:'Check the build',why:'Failed'}])
+  for (let i=0;i<2;i++) await w.handle('botRunPatrol',{id})
+  const {patrolRuns} = w.snapshot().bots.find(bot=>bot.id===id)
+  assert.deepEqual(patrolRuns.map(run=>run.added),[0,1])
+  assert.equal(patrolRuns[0].status,'partial')
+  assert.deepEqual(patrolRuns[0].issues,[{source:'GitHub example/repo',code:'github_access'},{code:'source'}])
+  assert.doesNotMatch(JSON.stringify(w.botProfiles.row(id)),/PRIVATE/)
+})
+
+test('legacy diagnostics migrate once without retaining executable paths or inferring success from timestamps',async t=>{
+  const {workspace:w,create} = await fixture(t)
+  const {installMaintenanceResults,maintenanceRuns} = await import('../desktop/bot-maintenance-results.mjs')
+  const id = await create('Redwood'), other = await create('Elm')
+  w.db.run('UPDATE bot_profiles SET lastPatrol=200,lastTidy=100,maintenanceError=? WHERE botId=?',
+    'Command failed: /PRIVATE/claude --system-prompt You are reviewing this bot’s open work',id)
+  w.db.run('UPDATE bot_profiles SET lastPatrol=300,maintenanceError=? WHERE botId=?',
+    '部分巡视来源暂不可用：GitHub example/repo、/PRIVATE/file',other)
+  installMaintenanceResults(w.db)
+  installMaintenanceResults(w.db)
+  const profile = w.snapshot().bots.find(bot=>bot.id===id)
+  assert.deepEqual(profile.patrolRuns,[{at:200,trigger:'legacy',status:'failed',issues:[{code:'legacy_failed'}]}])
+  assert.deepEqual(profile.tidyRuns,[{at:100,trigger:'legacy',status:'legacy',issues:[]}])
+  const partial = w.snapshot().bots.find(bot=>bot.id===other).patrolRuns
+  assert.equal(partial[0].status,'partial')
+  assert.equal(partial[0].issues[0].source,'GitHub example/repo')
+  assert.doesNotMatch(JSON.stringify(w.db.all('SELECT * FROM bot_profiles')),/PRIVATE|system-prompt/)
+  assert.deepEqual(maintenanceRuns('not json'),[])
+  assert.deepEqual(maintenanceRuns('[null,0,{}]'),[])
+  assert.doesNotMatch(JSON.stringify(maintenanceRuns(JSON.stringify([{...partial[0],raw:'PRIVATE',
+    issues:[{source:'PRIVATE',code:'__proto__'},null]}]))),/PRIVATE|__proto__/)
 })

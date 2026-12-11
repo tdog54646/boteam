@@ -50,6 +50,7 @@ export class BotSuggestions {
   }
   // Called only after a successful look. Failure keeps the last good list.
   replace(id, candidates, now = Date.now(), {preserveMissing=false} = {}) {
+    let added = 0
     const write = () => {
       this.db.run(`DELETE FROM bot_suggestions WHERE botId=? AND
         ((status='open' AND createdAt<?) OR (status<>'open' AND resolvedAt<?))`,id,now-3*day,now-30*day)
@@ -66,6 +67,7 @@ export class BotSuggestions {
           this.db.run('UPDATE bot_suggestions SET title=?,why=?,ask=?,link=? WHERE id=?',
             entry.title,entry.why,entry.ask,entry.link || null,existing)
         } else {
+          added++
           if (preserveMissing) current.set(entry.key,null)
           this.db.run(`INSERT INTO bot_suggestions(id,botId,subject,title,why,ask,link,createdAt,status)
             VALUES(?,?,?,?,?,?,?,?,'open')`,randomUUID(),id,entry.key,entry.title,entry.why,entry.ask,entry.link || null,now)
@@ -78,6 +80,7 @@ export class BotSuggestions {
     }
     if (this.db.db.isTransaction) write()
     else this.db.transaction(write)
+    return added
   }
   markSeen(id, through) {
     if (!Number.isSafeInteger(through)) return

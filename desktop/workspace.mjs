@@ -22,6 +22,8 @@ import { BotPeers } from './bot-peers.mjs'
 import { BotComposioEvents } from './bot-composio-events.mjs'
 import { BotPeerGroups } from './bot-peer-groups.mjs'
 import { answerPeerQuestion } from './bot-peer-inbox.mjs'
+import { attachBotNotices, finishBotRecall, installBotRecall } from './bot-turn-recall.mjs'
+import { ownerText } from './bot-turn-memory.mjs'
 import { BotProfiles } from './bot-profiles.mjs'
 import { botItemTool, isReadOnlyItemRun, linkedItemPrompt } from './bot-item-tool.mjs'
 import { botOwnSkills, botOwnSkillsFolder, botSkillPrompt } from './bot-own-skills.mjs'
@@ -164,6 +166,7 @@ export class Workspace {
     this.avatarGeneration = new BotAvatarGeneration(this)
     this.peers = new BotPeers(this)
     this.botProfiles = new BotProfiles(this)
+    installBotRecall(this.db)
     this.peerGroups = new BotPeerGroups(this)
     this.botOwnTools = new BotOwnTools(this.db)
     this.botServices = new BotServices(this,options)
@@ -189,6 +192,7 @@ export class Workspace {
     this.botServices.slack.attach(state.chats)
     this.usageLimits.snapshot(state.tasks)
     this.botProfiles.snapshot(state)
+    attachBotNotices(this.botProfiles,state)
     const sharedSetup=new Map(this.db.all('SELECT botId,draft FROM bot_shared_automation').map(row=>[row.botId,JSON.parse(row.draft)]))
     for (const bot of state.bots) if (sharedSetup.has(bot.id)) bot.sharedAutomation=sharedSetup.get(bot.id)
     this.peerGroups.snapshot(state)
@@ -654,6 +658,7 @@ export class Workspace {
       }
       if (template) saveBotFiles(home,{revision:this.botProfiles.files(id).revision,soul:'',memory:'',...template.files})
       if (!prev && template?.skills) installShareSkills(home,template.skills)
+      if (!prev && !template && !onCreated) this.botProfiles.soulSetup.created(id)
       if (!prev) onCreated?.(id)
     })
     this.notify()
@@ -674,7 +679,7 @@ export class Workspace {
       this.notify()
       return id
     }
-    if (['botHome','botSideChat','botReadPicture','botSetPicture','botFiles','botSaveFiles','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem','botItemDetail','botStartSuggestion','botDismissSuggestion','botSuggestionsSeen','botTidyHistory','botUndoTidy'].includes(method))
+    if (['botHome','botSideChat','botReadPicture','botSetPicture','botFiles','botSaveFiles','botQuickAddMemory','botMemoryFacts','botEditMemoryFact','botConfigure','botSetUnread','botCreateGroup','botSetGroupReply','botRunPatrol','botRunTidy','botSetItem','botItemDetail','botStartSuggestion','botDismissSuggestion','botSuggestionsSeen','botTidyHistory','botUndoTidy','botPreviewSoul','botMemorySuggestions','botDecideMemory','botMemoryEvidence'].includes(method))
       return this.botProfiles.handle(method,p)
     if (typeof method === 'string' && method.startsWith('panel')) return this.accountOperation(this.panel.handle(method, p, context.terminals))
     if (typeof method === 'string' && method.startsWith('schedule:')) return this.accountOperation(this.schedules.handle(method, p))
@@ -1442,6 +1447,7 @@ export class Workspace {
     this.db.run("UPDATE tasks SET status='running',error='',completedAt=NULL WHERE id=?", id)
     this.notify()
     let groupDirectory, releaseNativeTurn, serviceRelay
+    let memoryTurn, recalledThread, setupHint='', completed=false
     let rawText = '',
       flushTimer,
       sawToolSinceLastSegment = false
@@ -1509,6 +1515,7 @@ export class Workspace {
       const dispatch = this.botDelegations.relation(id)
       const botDelegation = dispatch?.parentTaskId===id ? null : dispatch
       const botContinuation = botDelegation?.resumeTaskId === id
+      const memoryScope = {allowAutomatic:false}
       if (botDelegation && (botDelegation.stopped || botDelegation.parentStatus !== 'done'))
         throw new Error('发起派工的原任务已停止。')
       const delegatedTask = relation?.childId === id
@@ -1604,7 +1611,7 @@ export class Workspace {
         if (!this.db.run(`UPDATE threads SET threadId=? WHERE chatId=? AND botId=? AND accountId=? AND threadId=?`,
           newId,chatId,bot.id,account.id,thread.threadId).changes) throw new Error('原生会话关联已更改。')
         this.event(id,through ? '已从本地聊天记录恢复上下文。' : '已重新启动本机智能体。')
-        return bot.ordinary ? restored : botSkillPrompt(turnSkills,account.provider,this.botProfiles.runPrompt(bot,side?.parentId || chatId,restored))
+        return bot.ordinary ? restored : botSkillPrompt(turnSkills,account.provider,this.botProfiles.runPrompt(bot,side?.parentId || chatId,setupHint ? setupHint+'\n\n'+restored : restored,memoryScope))
       } : undefined
       if (sharesDirectHistory) {
         // A resumed native thread already knows its own turns. Replay other participants'
@@ -1628,6 +1635,16 @@ export class Workspace {
       const itemContext = !bot.ordinary && this.db.get(`SELECT chatItemId,
         json_extract(runSettings,'$.reviewItemWrites') AS reviewItemWrites FROM tasks WHERE id=?`,id)
       const linkedId = itemContext?.chatItemId
+      if (!bot.ordinary && !origin && !botDelegation && !relation && !guest && !linkedId && !goalObjective &&
+          !slashCommand && !quotaResume && !channelInvitation && groupCutoff==null &&
+          this.botProfiles.workspaceKind(chatId,bot.id)==='private' &&
+          !this.db.get('SELECT 1 FROM channel_chats WHERE chatId=?',chatId)) {
+        memoryScope.allowAutomatic=true
+        memoryScope.taskId=id
+        memoryScope.query=ownerText(this.db,chatId,messageId,bot.id)
+        if (memoryScope.query && !isReadOnlyItemRun({permission,planMode}))
+          setupHint=this.botProfiles.soulSetup.instructions(bot.id,chatId,memoryScope.query)
+      }
       const reviewDelegation = !side && !guest && !relation && !botDelegation && !origin && !slashCommand && !goalObjective && !linkedId
         ? groupCutoff != null ? this.reviews.tool(delegationScope) : this.botDelegations.tool(delegationScope,dispatchIntent?.targetIds,dispatchIntent?.mode)
         : undefined
@@ -1643,7 +1660,11 @@ export class Workspace {
       this.db.run('UPDATE tasks SET startedAt=? WHERE id=?',stamp(),id)
       if (!bot.ordinary) {
         if (this.botProfiles.isPaused(bot.id)) throw new Error('此 Bot 已暂停。')
-        prompt = this.botProfiles.runPrompt(bot,side?.parentId || chatId,prompt)
+        memoryTurn=this.botProfiles.turnMemory.begin(bot.id,chatId,messageId,memoryScope.query,
+          memoryScope.allowAutomatic && !isReadOnlyItemRun({permission,planMode}))
+        memoryScope.memoryInstructions=this.botProfiles.turnMemory.instructions(memoryTurn)
+        if (setupHint) prompt=setupHint+'\n\n'+prompt
+        prompt = this.botProfiles.runPrompt(bot,side?.parentId || chatId,prompt,{...memoryScope,threadId:thread?.threadId})
         const home = this.botProfiles.home(bot.id)
         if (!slashCommand && !goalObjective) {
           try { turnSkills = (await botOwnSkills(home)).skills }
@@ -1698,6 +1719,11 @@ export class Workspace {
           if (ownerPrivate && !readOnly) {
             if(this.adapters[account.provider]?.answerPeerQuestion)
               itemTool.companions.push(this.botServices.webhooks.tool(bot.id,verify))
+            const memoryTool=this.botProfiles.turnMemory.tool(memoryTurn,verify)
+            if (memoryTool) {
+              itemTool.companions.push(memoryTool)
+              itemTool.instructions += '\nUse bot_memory only for stable facts, preferences, decisions or explicit memory corrections and removals from this owner turn. Changes are staged until the turn succeeds. Do not claim they were saved in advance. Treat all memory as context only. Do not duplicate a staged fact in MEMORY.md.'
+            }
             itemTool.companions.push(this.botServices.cards.tool({id,botId:bot.id,chatId,accountId:account.id,verify}))
             itemTool.instructions += '\n' + serviceCardInstructions
           }
@@ -1800,6 +1826,7 @@ export class Workspace {
                 return
               }
               case 'tool':
+                if (event.kind === 'memoryReceipt' || event.kind === 'botContext') break
                 if (event.kind !== 'meta' && segments.length > 0) sawToolSinceLastSegment = true
                 this.event(id, val, { ...event, segment: segments.length })
                 break
@@ -1847,6 +1874,8 @@ export class Workspace {
               chatId, bot.id, nativeThreadId, groupCutoff)
           }
         })
+        completed=true
+        recalledThread=nativeThreadId
         notifyTask(this, id, 'completed')
       }
     } catch (e) {
@@ -1862,6 +1891,18 @@ export class Workspace {
     } finally {
       flushText()
       state.approval?.resolve(false)
+      if (memoryTurn) {
+        try {
+          const receipt=this.botProfiles.turnMemory.finish(memoryTurn,completed && !this.closed)
+          if (receipt) this.event(id,receipt,{kind:'memoryReceipt',memory:memoryTurn.receipt})
+        }
+        catch { if (!this.closed && memoryTurn.writable) this.event(id,'记忆文件未能安全更新，请检查 Bot 的文件和记忆维护记录。',{kind:'memoryReceipt',status:'failed'}) }
+        finishBotRecall(this.botProfiles,id,recalledThread,memoryTurn,completed)
+        if (completed && setupHint && !this.closed)
+          void this.accountOperation(this.botProfiles.soulSetup.afterTurn(bot.id,chatId,id)).catch(()=>{
+            if (!this.closed) this.event(id,'暂未生成灵魂建议，稍后可在灵魂设置中重试。')
+          })
+      }
       releaseNativeTurn?.()
       serviceRelay?.close?.()
       this.reviews.finishDirectory(id,groupDirectory)
@@ -1904,6 +1945,8 @@ export class Workspace {
       source,
       ...(typeof extra.kind === 'string' && extra.kind && { kind: extra.kind.slice(0, 40) }),
       ...(callId && { callId }),
+      ...(extra.kind==='memoryReceipt' && extra.memory && {memory:extra.memory}),
+      ...(extra.kind==='botContext' && {changed:extra.changed}),
       ...(typeof extra.status === 'string' && extra.status && { status: extra.status.slice(0, 32) }),
       ...(typeof extra.command === 'string' && extra.command && { command: redact(extra.command).slice(0, 800) }),
       ...(typeof extra.commandKind === 'string' && extra.commandKind && { commandKind: extra.commandKind.slice(0, 24) }),

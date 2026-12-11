@@ -2,6 +2,50 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readPatrolWorkspaces } from '../desktop/bot-patrol-workspaces.mjs'
 
+async function inspectRepository(readGitHub) {
+  const db = {all: () => [{chatId:'chat', cwd:'/repo'}]}
+  const read = async (bin, args) => {
+    if (bin === 'gh') return readGitHub(args)
+    if (args.includes('rev-parse')) return '/repo'
+    if (args.includes('remote')) return 'https://github.com/example/fork.git'
+    return 'main'
+  }
+  return readPatrolWorkspaces(db, 'bot', Date.now(), new AbortController().signal, read)
+}
+
+test('a repository with issues disabled has no assignments and retains both pull request queries', async () => {
+  const info = await inspectRepository(args => {
+    if (args[0] === 'issue') throw Object.assign(new Error('Command failed: gh issue list'), {
+      stderr: "the 'example/fork' repository has disabled issues\n",
+    })
+    return JSON.stringify([{number: args.includes('--author') ? 2 : 1, title:'PR'}])
+  })
+  assert.deepEqual(info.failures, [])
+  assert.deepEqual(info.repositories[0].issues, [])
+  assert.equal(info.repositories[0].reviews[0].number, 1)
+  assert.equal(info.repositories[0].ownPulls[0].number, 2)
+})
+
+test('GitHub patrol failures are classified once per repository without exposing CLI output', async () => {
+  for (const [code, details] of [
+    ['github_cli_missing', {code:'ENOENT'}],
+    ['github_auth', {stderr:'To get started with GitHub CLI, please run: gh auth login'}],
+    ['github_auth', {stderr:'HTTP 401: Bad credentials'}],
+    ['github_access', {stderr:"GraphQL: Could not resolve to a Repository with the name 'example/fork'."}],
+    ['github_timeout', {code:'ABORT_ERR'}],
+    ['github_unavailable', {stderr:'HTTP 403: API rate limit exceeded'}],
+    ['github_unavailable', {stderr:'Unexpected error'}],
+  ]) {
+    const info = await inspectRepository(() => {
+      throw Object.assign(new Error('Command failed: gh …'), details, {stderr: (details.stderr || '') + ' private-data'})
+    })
+    assert.equal(info.failures.length, 1)
+    assert.equal(info.failures[0].source, 'GitHub example/fork')
+    assert.equal(info.failures[0].code, code)
+    assert.doesNotMatch(JSON.stringify(info.failures), /private-data|Command failed/)
+  }
+})
+
 test('patrol reads a bounded list of owner reviews, assigned issues and checks, and isolates failures',async()=>{
   const db={all:()=>[{chatId:'chat',cwd:'/repo',unowned:1}]}
   const calls=[]

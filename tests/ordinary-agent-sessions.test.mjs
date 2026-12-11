@@ -171,7 +171,8 @@ test('an ordinary chat invites specific Bots per turn and shares replies without
   assert.deepEqual(calls.map(c=>c.botId),[guest,actor])
   assert.deepEqual(calls.map(c=>c.cwd),[files.homePath,project])
   assert.equal(calls[0].permission,'default')
-  assert.match(calls[0].prompt,/Answer as Fern\.[\s\S]*Use my favourite format\./)
+  assert.match(calls[0].prompt,/Answer as Fern\./)
+  assert.doesNotMatch(calls[0].prompt,/Use my favourite format\./)
   assert.match(calls[1].prompt,/Answer to @Fern first by Fern/)
   assert.doesNotMatch(calls[1].prompt,/favourite format/)
   const sendAndWait = async (text,recipients) => { await send(text,recipients); await Promise.all(app.lanes.values()) }

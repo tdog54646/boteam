@@ -35,6 +35,26 @@ function githubRepo(origin) {
   return path && !path.split('/').some(segment=>['.','..'].includes(segment)) ? path : null
 }
 
+const githubMessages = {
+  github_cli_missing: '找不到 GitHub CLI。',
+  github_auth: '请检查 GitHub CLI 的登录状态。',
+  github_access: '仓库不存在或当前 GitHub CLI 账号无权访问。',
+  github_timeout: '读取 GitHub 活动超时。',
+  github_unavailable: '无法读取此仓库的 GitHub 活动。',
+}
+
+function githubFailureCode(error, diagnostic) {
+  if (error?.code === 'ENOENT') return 'github_cli_missing'
+  if (error?.code === 'ABORT_ERR' || /timed? out|timeout|deadline exceeded/i.test(diagnostic))
+    return 'github_timeout'
+  if (/gh auth login|HTTP 401|bad credentials|authentication required/i.test(diagnostic))
+    return 'github_auth'
+  if (/rate limit/i.test(diagnostic)) return 'github_unavailable'
+  if (/HTTP (403|404)|could not resolve to a repository|resource not accessible|repository not found/i.test(diagnostic))
+    return 'github_access'
+  return 'github_unavailable'
+}
+
 async function readCommand(bin,args,cwd,signal) {
   const env=nativeEnv({GIT_TERMINAL_PROMPT:'0',GH_PROMPT_DISABLED:'1',GH_PAGER:'cat',GH_HOST:'github.com'})
   if (bin==='gh') {
@@ -79,7 +99,18 @@ export async function readPatrolWorkspaces(db,botId,now,signal,read=readCommand)
             number,title:String(title).slice(0,180),url,
             ...(statusCheckRollup && {failedChecks:statusCheckRollup.filter(c=>['FAILURE','ERROR','TIMED_OUT'].includes(c.conclusion || c.state)).length})
           }))
-        } catch {failures.push({source:'GitHub '+repo,message:'无法读取此仓库的 GitHub 活动。'})}
+        } catch (error) {
+          // gh issue list exits nonzero for forks with Issues disabled. PRs are independent.
+          const diagnostic = String(error?.stderr || error?.message || '')
+          if (key === 'issues' && /repository has disabled issues|issues are disabled (?:for|in) this repo/i.test(diagnostic)) {
+            record.issues = []
+            return
+          }
+          const source = 'GitHub ' + repo
+          const code = githubFailureCode(error, diagnostic)
+          if (!failures.some(entry => entry.source === source && entry.code === code))
+            failures.push({source, code, message:githubMessages[code]})
+        }
       }))
     } catch {failures.push({source:'Git',message:'部分工作区记录暂不可用。'})}
   }))

@@ -67,7 +67,8 @@ test('Bot mute, event preferences and unread chat state are independent and surv
     isChatVisible: id => visible === id,
     adapters: { codex: { async run({emit,prompt}) {
       emit({type:'identity',key:'owner',value:'owner'})
-      if (prompt === 'fail') throw new Error('fixture')
+      // A new thread can include Soul and recent private context before this message.
+      if (prompt.split('\n').at(-1) === 'fail') throw new Error('fixture')
       emit({type:'text',value:'ok'})
     } } },
   }

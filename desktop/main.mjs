@@ -222,6 +222,10 @@ else {
         await shell.openExternal(url.href)
       },
     })
+    const onSuspend = () => workspace.botProfiles.maintenance.onSuspend()
+    const onResume = () => workspace.botProfiles.maintenance.onResume()
+    electron.powerMonitor.on('suspend', onSuspend)
+    electron.powerMonitor.on('resume', onResume)
     let dataOperation = null
     let restoring = false
     const updates = new AgentUpdates({locate:provider => workspace.accounts.locateSystem(provider), notify})
@@ -408,6 +412,15 @@ else {
         clipboard.writeText(payload.text)
         return
       }
+      if (method === 'botRunPatrol' || method === 'botRunTidy') {
+        // Recorded failures already appear in the corresponding schedule, including
+        // when started from Suggestions. Keep transport and validation errors visible.
+        try { await workspace.handle(method,payload,context); return {ok:true} }
+        catch (error) {
+          if (error.code==='MAINTENANCE_RECORDED') return {ok:false}
+          throw error
+        }
+      }
       if (method === 'chatOpenTargets') return chatOpenTargets()
       if (method === 'openChatLink') return openLink(payload.url)
       if (!['openChatWindow', 'showChatDirectory', 'openChatDirectory', 'copyChat', 'shareChat'].includes(method))
@@ -479,6 +492,8 @@ else {
     app.on('before-quit', (event) => {
       if (readyToQuit) return
       event.preventDefault()
+      electron.powerMonitor.off('suspend', onSuspend)
+      electron.powerMonitor.off('resume', onResume)
       clearTimeout(refresh)
       clearHtmlPreviews()
       for (const context of windows.values()) context.terminals.close()

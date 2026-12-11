@@ -23,7 +23,7 @@ const supportedTables = new Set((
   'members messages tasks subagent_entries threads group_delivery composer_settings context_usage token_metrics ' +
   'pending_chat_goals quota_usage attachments attachment_folders fork_attachments fork_member_context ' +
   'chat_title_requests native_fork_attachments schedules schedule_runs channel_chats channel_deliveries channel_events ' +
-  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_item_events bot_item_requests bot_item_links bot_item_journal_pending bot_suggestions bot_shared_automation bot_memory_tidy_runs bot_side_chats chat_agent_permissions agent_terminal_chats ' +
+  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_item_events bot_item_requests bot_item_links bot_item_journal_pending bot_suggestions bot_shared_automation bot_memory_tidy_runs bot_memory_suggestions bot_side_chats chat_agent_permissions agent_terminal_chats ' +
   'agent_sessions agent_composer_settings agent_pending_goals agent_fork_context panel_side_chats panel_side_requests'
 ).split(' '))
 const allowedSetting = key => ['onboarded', 'scheduleLocalZone'].includes(key) || /^notification\./.test(key)

@@ -160,7 +160,7 @@ test('editing membership switches between the project workspace and the invited 
   await drain()
   assert.equal(calls.at(-1).cwd,peer.homePath)
   assert.equal(calls.at(-1).threadId,null)
-  assert.match(calls.at(-1).prompt,/Peer private memory/)
+  assert.doesNotMatch(calls.at(-1).prompt,/Peer private memory/)
   await w.handle('editGroup',{id:room,members})
   await send(room,'member again',[peer.id])
   await drain()
