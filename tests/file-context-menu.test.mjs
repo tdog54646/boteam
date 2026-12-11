@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { showFileMenu } from '../desktop/file-context-menu.mjs'
+
+async function fixture(t, name = 'notes.md', bytes = '你好\n') {
+  const root = await mkdtemp(join(tmpdir(), 'boteam-filemenu-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const absolute = join(root, name), dest = join(root, 'copy')
+  await writeFile(absolute, bytes)
+  const payload = { chatId:'chat', botId:'guest', path:name, line:9 }
+  const calls = [], targets = [{ id:'first', label:'Editor', icon:{} }, { id:'second', label:'Other' }]
+  const panel = { async resolveFileTarget(p) {
+    assert.equal(p, payload)
+    return { absolute, isDirectory:false, size:Buffer.byteLength(bytes) }
+  } }
+  const services = {
+    Menu:{ buildFromTemplate(items) {
+      return { popup({callback}) {
+        services.items = items
+        callback() // macOS can dismiss the menu before dispatching the click
+        services.select?.(items)?.click()
+      } }
+    } },
+    fileOpenTargets: async () => targets,
+    openFileWithTarget: async (path, id, options) => { calls.push([path,id,options.line]) },
+    clipboard:{writeText:text => calls.push(text)},
+    shell:{showItemInFolder:path => calls.push(path)},
+    dialog:{showSaveDialog:async () => ({filePath:dest})},
+  }
+  const show = select => {
+    services.select = select
+    return showFileMenu(panel, {}, payload, services)
+  }
+  return {show, calls, services, panel, absolute, dest, payload, targets}
+}
+
+test('native menu keeps preview separate and uses the first per-file target as its shortcut', async t => {
+  const {show, calls, services, absolute, targets} = await fixture(t)
+  services.nativeImage = {}
+  services.fileOpenTargets = async (path, options) => {
+    assert.equal(options.nativeImage, services.nativeImage)
+    return targets
+  }
+  assert.equal(await show(), null)
+  assert.deepEqual(services.items.map(i => i.label || i.type),
+    ['打开文件','在 Editor 中打开','打开方式','separator','另存为…','复制路径','复制文件内容','在 Finder 中显示'])
+  assert.deepEqual(services.items[2].submenu.map(i=>i.label), ['Editor','Other'])
+  assert.equal(services.items[1].icon, targets[0].icon)
+  assert.equal(await show(items=>items[0]), 'preview')
+  assert.deepEqual(calls, [])
+  await show(items=>items[1])
+  await show(items=>items[2].submenu[1])
+  await show(items=>items[5])
+  await show(items=>items[6])
+  await show(items=>items[7])
+  assert.deepEqual(calls, [[absolute,'first',9],[absolute,'second',9],absolute,'你好\n',absolute])
+})
+
+test('Save As preserves binary bytes, respects cancellation and cannot overwrite through a symlink', async t => {
+  const data = Buffer.from([0, 255, 1, 4])
+  const {show, services, absolute, dest} = await fixture(t, 'clip.mp4', data)
+  await show(items=>items[4])
+  assert.equal(services.items[6].enabled, false)
+  assert.deepEqual(await readFile(dest),data)
+  services.dialog.showSaveDialog = async () => ({canceled:true,filePath:dest})
+  await writeFile(dest, 'keep')
+  await show(items=>items[4])
+  assert.equal(await readFile(dest,'utf8'),'keep')
+  const alias = dest + '.link'
+  await symlink(absolute, alias)
+  services.dialog.showSaveDialog = async () => ({filePath:alias})
+  await assert.rejects(show(items=>items[4]))
+  assert.deepEqual(await readFile(absolute),data)
+})
+
+test('actions recheck the authorized file after menu and save dialog, including when the scope changes',async t => {
+  const {show, panel, services, calls, dest} = await fixture(t)
+  const resolve = panel.resolveFileTarget
+  const deny = async () => { throw new Error('scope changed') }
+  await assert.rejects(show(items => { panel.resolveFileTarget = deny; return items[1] }), /scope changed/)
+  panel.resolveFileTarget = resolve
+  services.dialog.showSaveDialog = async () => { panel.resolveFileTarget = deny; return {filePath:dest} }
+  await assert.rejects(show(items=>items[4]), /scope changed/)
+  await assert.rejects(readFile(dest), {code:'ENOENT'})
+  assert.deepEqual(calls, [])
+})

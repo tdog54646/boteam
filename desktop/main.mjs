@@ -14,11 +14,13 @@ import { platformById } from './channels/catalog.mjs'
 import { Workspace } from './workspace.mjs'
 import { applyWorkspaceRestore, exportWorkspaceBackup, readStorageUsage, stageWorkspaceRestore } from './settings-data.mjs'
 import { configurePanelBrowser } from './panel-browser.mjs'
+import { webLinkUrl } from '../shared/web-link.mjs'
 import { PanelTerminals } from './panel-terminals.mjs'
 import { chatText, linkedChatId, requireChat } from './chat-transfer.mjs'
 import { botShareLink, prepareBotShare, readBotTemplate, templateFromLink, writeBotTemplate } from './bot-sharing.mjs'
 import { BotCloudSettings } from './bot-cloud-settings.mjs'
 import { chatOpenTargets, openChatDirectory } from './chat-open-targets.mjs'
+import { showFileMenu } from './file-context-menu.mjs'
 import { installAntigravityCli } from './antigravity-install.mjs'
 import { clearHtmlPreviews, registerPreviewScheme, setupPreviewProtocol, stageHtmlPreview } from './preview-protocol.mjs'
 
@@ -71,6 +73,13 @@ else {
     const context = { window, initialChatId, botImport, terminals: new PanelTerminals() }
     windows.set(contents, context)
     configurePanelBrowser(contents)
+    contents.on('context-menu', (event, params) => {
+      if (!params.frameURL?.startsWith('boteam-preview://frame/')) return
+      const url = webLinkUrl(params.linkURL)
+      if (!url) return
+      event.preventDefault()
+      contents.send('workspace:previewLinkMenu', {url,x:params.x,y:params.y})
+    })
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.on('will-navigate', (event, url) => {
       if (url !== page) event.preventDefault()
@@ -421,7 +430,14 @@ else {
           throw error
         }
       }
+      if (method === 'panelFileMenu') return showFileMenu(workspace.panel, context.window, payload, electron)
       if (method === 'chatOpenTargets') return chatOpenTargets()
+      if (method === 'openExternalLink' || method === 'copyWebLink') {
+        const url = webLinkUrl(payload.url)
+        if (!url) throw new Error('请选择有效的 HTTP 或 HTTPS 网页链接。')
+        if (method === 'copyWebLink') return clipboard.writeText(url)
+        return shell.openExternal(url)
+      }
       if (method === 'openChatLink') return openLink(payload.url)
       if (!['openChatWindow', 'showChatDirectory', 'openChatDirectory', 'copyChat', 'shareChat'].includes(method))
         return workspace.handle(method, payload, context)

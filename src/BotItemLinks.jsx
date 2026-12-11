@@ -19,6 +19,7 @@ export function BotItemLinks({links = [],onOpenChat,onOpenUrl}) {
     {shown.map(link=>{
       const worker=link.kind==="dispatch", Icon=worker ? MessagesSquare : GitPullRequest;
       return <button type="button" key={link.kind+":"+link.ref} title={[link.title,link.ref,link.state].filter(Boolean).join(" · ")}
+        data-web-link={worker ? undefined : prUrl(link)}
         onClick={()=>worker ? onOpenChat(link.chatId) : onOpenUrl(prUrl(link))}>
         <Icon size={14} aria-hidden="true"/><span>{link.title || link.ref}</span></button>;
     })}

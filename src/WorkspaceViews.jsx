@@ -1,4 +1,6 @@
+import { useFileMenu } from "./fileMenu";
 import { useLanguage } from "./preferences";
+import { webLinkUrl } from "../shared/web-link.mjs";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight,
@@ -33,6 +35,7 @@ function Loading({ load }) {
 
 export function FilesView({ initialPath = "", rootLabel, call, open }) {
   const tr = useLanguage();
+  const fileMenu = useFileMenu(call);
   const [path, setPath] = useState(initialPath);
   const load = usePanelLoad(() => call("panelFiles", { path }), [call, path]);
   const parent = path.split("/").slice(0, -1).join("/");
@@ -50,8 +53,9 @@ export function FilesView({ initialPath = "", rootLabel, call, open }) {
       {load.data?.entries.map((entry) => {
         const directory = entry.kind === "directory";
         const Icon = directory ? Folder : File;
+        const preview = () => directory ? setPath(entry.path) : open({ type: "file", path: entry.path });
         return <button className="wp-list-row" key={entry.path}
-          onClick={() => directory ? setPath(entry.path) : open({ type: "file", path: entry.path })}>
+          onClick={preview} onContextMenu={event => fileMenu(event, { path: entry.path }, preview)}>
           <Icon size={16} /><span>{entry.name}</span>{directory && <ChevronRight size={13} />}
         </button>;
       })}
@@ -77,7 +81,7 @@ function DiffView({ path, call, version }) {
   </div>;
 }
 
-export function ChangesView({ call, active }) {
+export function ChangesView({ call, active, open }) {
   const tr = useLanguage();
   const load = usePanelLoad(() => active ? call("panelChanges") : null, [call, active]);
   const [selected, setSelected] = useState("");
@@ -98,6 +102,7 @@ export function ChangesView({ call, active }) {
       {load.data?.repo && !load.data.files.length && <p className="wp-empty"><Check size={16} /> {tr("工作区没有变更", "No workspace changes")}</p>}
       {load.data?.files.map((file) => <React.Fragment key={file.path}>
         <button className="wp-list-row" aria-expanded={selected === file.path}
+          onContextMenu={event => open({ type: "file", path: file.path }, event)}
           onClick={() => setSelected(selected === file.path ? "" : file.path)}>
           <ChevronRight size={14} className={selected === file.path ? "wp-turned" : ""} />
           <span title={file.path}>{file.path}</span>
@@ -163,28 +168,8 @@ function Editor({ file, draft, directory, call, onSaved, onDraft, onCancel }) {
   </div>;
 }
 
-function resolveRelativePreviewPath(baseFilePath, targetPath, resolvedDir) {
-  if (!targetPath) return "";
-  if (targetPath.startsWith("/")) return targetPath;
-  if (resolvedDir) {
-    const dirParts = String(resolvedDir).split("/").filter(Boolean);
-    for (const seg of String(targetPath).split("/")) {
-      if (!seg || seg === ".") continue;
-      if (seg === "..") dirParts.pop();
-      else dirParts.push(seg);
-    }
-    return "/" + dirParts.join("/");
-  }
-  const baseParts = String(baseFilePath || "").split("/").slice(0, -1).filter(Boolean);
-  for (const seg of String(targetPath).split("/")) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") baseParts.pop();
-    else baseParts.push(seg);
-  }
-  return baseParts.join("/");
-}
-
 export function DocumentView({ tab, call, open, onSaved, onDraft }) {
+  const fileMenu = useFileMenu(call);
   const [edit, setEdit] = useState(tab.type === "file" && Boolean(tab.draft));
   const [viewMode, setViewMode] = useState(() => (tab.line != null ? "source" : "preview"));
   const [zoom, setZoom] = useState(1);
@@ -206,6 +191,7 @@ export function DocumentView({ tab, call, open, onSaved, onDraft }) {
   }, [tab.path]);
   useEffect(() => {
     if (tab.line != null) setViewMode("source");
+    if (tab.jumpSeq && load.error) load.reload();
   }, [tab.line, tab.endLine, tab.jumpSeq]);
 
   const original = tab.draft?.file || load.data;
@@ -222,7 +208,8 @@ export function DocumentView({ tab, call, open, onSaved, onDraft }) {
   return <>
     <div className="wp-tools">
       <FileCategoryGlyph filePath={displayTitle} size={15} />
-      <span className="wp-tool-title" title={displayTitle}>{displayTitle}</span>
+      <span className="wp-tool-title" title={displayTitle}
+        onContextMenu={event => fileMenu(event, { path: tab.path, line: tab.line, column: tab.column }, load.reload)}>{displayTitle}</span>
       <FilePreviewToolbarControls
         file={file}
         viewMode={viewMode}
@@ -252,21 +239,12 @@ export function DocumentView({ tab, call, open, onSaved, onDraft }) {
           scrollTrigger={tab.jumpSeq}
           onReveal={revealFile}
           onOpenUrl={(url) => open?.({ type: "url", url })}
-          onOpenFile={(ref) => {
-            const nextPath = resolveRelativePreviewPath(
-              file.path || tab.path,
-              ref.path,
-              file.resolvedDir,
-            );
-            if (nextPath) {
-              open?.({
-                type: "file",
-                path: nextPath,
-                line: ref.line,
-                endLine: ref.endLine,
-                allowWorkspaceAbsolute: true,
-              });
-            }
+          onOpenFile={(ref, event) => {
+            const absolute = /^(?:\/|~\/|[a-z]:[\\/])/i.test(ref.path);
+            const path = absolute ? ref.path : `${file.resolvedDir}/${ref.path}`;
+            const preview = () => open?.({ type: "file", ...ref, path, allowWorkspaceAbsolute: true });
+            if (event) fileMenu(event, { ...ref, path }, preview);
+            else preview();
           }}
         />
       )}
@@ -279,10 +257,7 @@ export function webAddress(value) {
   if (!raw || /\s/.test(raw)) return null;
   const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(raw);
   if (!/^https?:\/\//i.test(raw) && !local && !/^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(raw)) return null;
-  try {
-    const url = new URL(/^https?:\/\//i.test(raw) ? raw : (local ? "http://" : "https://") + raw);
-    return !url.username && !url.password && ["http:", "https:"].includes(url.protocol) ? url.href : null;
-  } catch { return null; }
+  return webLinkUrl(/^https?:\/\//i.test(raw) ? raw : (local ? "http://" : "https://") + raw);
 }
 
 export function BrowserView({ url, onNavigate, setTitle }) {

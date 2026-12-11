@@ -1,3 +1,4 @@
+import { FileMenuError } from "./fileMenu";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CircleAlert,
@@ -16,6 +17,7 @@ import { ChatActionMenu } from "./ChatActionMenu";
 import { ChatActionDialog, useChatActions } from "./ChatActions";
 import "./chat-management.css";
 import { SelectionActions } from "./SelectionActions";
+import { useWebLinkMenu, WebLinkMenu } from "./WebLinkMenu";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { BotWorkbench } from "./BotWorkbench";
 import { BotGroupItemsPanel } from "./BotGroupItemsPanel";
@@ -105,6 +107,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
+  const [fileError, setFileError] = useState("");
   const [page, setPage] = useState(
     () => normalizePage(navigationStorage.getItem("boteam:page") || initialChat || "home"),
   );
@@ -466,6 +469,8 @@ export default function App() {
   useEffect(() => { document.title = chat ? chat.name + " · BoTeam" : "BoTeam"; }, [chat?.name]);
   const workPage = ready && Boolean(chat || draft || page === "home");
   const panelKey = chat?.id || draft?.id || "home";
+  useEffect(() => setFileError(""), [panelKey]);
+  const [linkMenu, closeLinkMenu] = useWebLinkMenu(workPage && !dialog && panelKey);
   const chatBotId = chat?.homeBotId || chat?.sideBotId || draft?.sideBotId;
   const chatBot = state.bots.find(bot => bot.id === chatBotId && !bot.archived && !chat?.archived);
   const inspectorBot = workPage && panel?.kind === "bot" && (panel.key === panelKey || panel.botId === chatBot?.id)
@@ -520,6 +525,7 @@ export default function App() {
     projectId: initialProjectId, onSelect: selectInitialProject, onCreate: createInitialProject, disabled: projectBusy,
   };
   function showPanel(request, key = panelKey) {
+    if (request?.type === "file") setFileError("");
     setPanel({ key, visible: true, expanded: false,
       request: request && { ...request, id: ++panelSequence.current } });
   }
@@ -608,6 +614,7 @@ export default function App() {
   return (
     <div ref={shellRef} className={shellClasses} style={shellStyle}
       data-can-select-region={canAnnotate || undefined}>
+      <FileMenuError.Provider value={setFileError}>
       <WorkspaceNavigation section={section} select={select} settingsPage={section === "settings" && !profilePage ? settingsPage : lastSettingsPage.current}
         disabled={!ready} accounts={state.accounts} quotas={state.quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}/>
       {hasSecondary && (
@@ -691,14 +698,14 @@ export default function App() {
               workspaceVisible={panelVisible} toggleWorkspace={showChatPanel} openWorkspace={showPanel} />}
           </div>
         </header>
-        {error && (
+        {(error || fileError) && (
           <div className="global-error" role="alert">
             <CircleAlert size={16} />
-            <span>{error}</span>
+            <span>{error || fileError}</span>
             <IconButton
               label={t("关闭提示", "Dismiss")}
               icon={X}
-              onClick={() => setError("")}
+              onClick={() => error ? setError("") : setFileError("")}
             />
           </div>
         )}
@@ -795,7 +802,9 @@ export default function App() {
           />
         )}
       </main>
-      {canAnnotate &&
+      {linkMenu && <WebLinkMenu menu={linkMenu} onClose={closeLinkMenu} invoke={invoke} onError={setError}
+        onNewTab={url => showPanel({ type: "url", url, newTab: true })} />}
+      {canAnnotate && !linkMenu &&
         <SelectionActions key={annotationScope} scope={annotationScope} canAsk={Boolean(chat) && activePanelMember}
           onAsk={showPanel} onError={setError} />}
       {workPage && panelVisible && !panel?.expanded && (
@@ -938,6 +947,7 @@ export default function App() {
           newBot={draft => setDialog({ type: "bot", returnTo: { ...dialog, ...draft } })}
         />
       )}
+      </FileMenuError.Provider>
     </div>
   );
 }

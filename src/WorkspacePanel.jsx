@@ -1,3 +1,4 @@
+import { useFileMenu } from "./fileMenu";
 import { useLanguage } from "./preferences";
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -8,6 +9,7 @@ import { SourceAttachmentView } from "./SourceAttachmentView";
 import { SubagentsPanel } from "./Subagents";
 import { WorkspaceSideChat, sideChatDraftScope } from "./WorkspaceSideChat";
 import { addComposerAnnotation } from "./composerDrafts";
+import { parseFileReference } from "../desktop/file-preview-rules.mjs";
 import { errorText, IconButton, Spinner } from "./ui";
 import {
   BrowserView, ChangesView, DocumentView, FilesView, webAddress,
@@ -45,10 +47,15 @@ function Launcher({ call, open, sideChatAvailable }) {
   const menuRef = useRef(null);
   const inputRef = useRef(null);
   const value = query.trim();
+  let fileRef = null;
+  if (/^file:\/\//i.test(value)) fileRef = parseFileReference(value);
+  else if (/^(?:\/|~\/|\.\.?\/|[a-z]:[\\/])/i.test(value)) fileRef = { path: value };
+  const fileTab = fileRef && { type: "file", ...fileRef, allowWorkspaceAbsolute: true };
   const url = webAddress(value);
   const explicitUrl = /^https?:\/\//i.test(value) && url;
+  const searchFiles = Boolean(value && !explicitUrl && !fileRef);
   useEffect(() => {
-    if (!value || explicitUrl) return;
+    if (!searchFiles) return;
     let current = true;
     const timer = setTimeout(() => {
       call("panelSearch", { query: value }).then(
@@ -57,7 +64,7 @@ function Launcher({ call, open, sideChatAvailable }) {
       );
     }, 140);
     return () => { current = false; clearTimeout(timer); };
-  }, [call, value, explicitUrl]);
+  }, [call, value, searchFiles]);
   useEffect(() => {
     if (!menu) return;
     function outside(event) { if (!menuRef.current?.contains(event.target)) setMenu(false); }
@@ -71,6 +78,7 @@ function Launcher({ call, open, sideChatAvailable }) {
   async function submit(event) {
     event.preventDefault();
     if (!value) return;
+    if (fileTab) { open(fileTab); return; }
     if (explicitUrl) { open({ type: "url", url }); return; }
     let matches = entries;
     if (result?.value !== value) {
@@ -100,15 +108,19 @@ function Launcher({ call, open, sideChatAvailable }) {
           {query && <IconButton label={tr("清除搜索", "Clear search")} icon={X} onClick={() => setQuery("")} />}
         </form>
         {value && <div className="wp-search-results" aria-label={tr("工作区搜索结果", "Workspace search results")}>
+          {fileTab && <button onClick={() => open(fileTab)} onContextMenu={event => open(fileTab, event)}>
+            <File size={14} /><span>{tr("打开", "Open")} {fileTab.path}</span>
+          </button>}
           {url && <button onClick={() => open({ type: "url", url })}><Globe2 size={14} /><span>{tr("打开", "Open")} {url}</span></button>}
-          {!explicitUrl && (result?.value !== value ? <p><Spinner size={14} /> {tr("正在搜索…", "Searching…")}</p> :
+          {searchFiles && (result?.value !== value ? <p><Spinner size={14} /> {tr("正在搜索…", "Searching…")}</p> :
             result.error ? <p role="alert">{result.error}</p> :
             entries.length ? entries.map((entry) =>
-              <button key={entry.path} onClick={() => choose(entry)} title={entry.path}>
+              <button key={entry.path} onClick={() => choose(entry)} title={entry.path}
+                onContextMenu={event => open({ type: "file", path: entry.path }, event)}>
                 {entry.kind === "directory" ? <Folder size={14} /> : <File size={14} />}
                 <span>{entry.path}</span>
               </button>) : <p>{tr("没有找到相关文件", "No matching files")}</p>)}
-          {!explicitUrl && result?.value === value && result.truncated && <p>{tr("可输入更完整的路径缩小范围。", "Enter a more specific path to narrow the search.")}</p>}
+          {searchFiles && result?.value === value && result.truncated && <p>{tr("可输入更完整的路径缩小范围。", "Enter a more specific path to narrow the search.")}</p>}
         </div>}
       </div>
       <div className="wp-launcher-heading">
@@ -156,7 +168,13 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
     }
     if (Boolean(draft) !== Boolean(tab.dirty)) patchTab(tab.id, { dirty: Boolean(draft), draft: undefined });
   }
-  const open = (details) => openTab({ botId: tab.botId, fileTaskId: tab.fileTaskId, ...details }, tab.type === "home" ? tab.id : null);
+  const fileMenu = useFileMenu(invoke);
+  function open(details, event) {
+    const next = { botId: tab.botId, fileTaskId: tab.fileTaskId, ...details };
+    const preview = () => openTab(next, tab.type === "home" ? tab.id : null);
+    if (event && next.type === "file") fileMenu(event, { ...next, chatId, expectedProjectCwd: initialProjectCwd }, preview);
+    else preview();
+  }
   let view;
   switch (tab.type) {
     case "sidechat": {
@@ -169,9 +187,9 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
     case "agents": view = <SubagentsPanel agents={agents} agentKey={tab.agentKey} chatId={chatId} invoke={invoke} activeTab={active}
       open={open} select={agentKey => patchTab(tab.id, { agentKey })} />; break;
     case "attachment": view = <SourceAttachmentView chatId={chatId} attachmentId={tab.attachmentId}
-      title={tab.title} invoke={invoke} />; break;
+      title={tab.title} invoke={invoke} onOpenUrl={url => open({type:"url",url})} />; break;
     case "files": view = <FilesView initialPath={tab.path} call={call} open={open} />; break;
-    case "changes": view = <ChangesView active={active} call={call} />; break;
+    case "changes": view = <ChangesView active={active} call={call} open={open} />; break;
     case "terminal": view = <Suspense fallback={<div className="wp-empty"><Spinner /> {tr("正在打开终端…", "Opening terminal…")}</div>}>
       <TerminalView active={active} call={call} />
     </Suspense>; break;
@@ -202,6 +220,7 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
 export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, bots = [], agents = [], invoke, visible = true, expanded = false,
   onToggleExpanded, onClose, onBotHome, request, state }) {
   const tr = useLanguage();
+  const fileMenu = useFileMenu(invoke);
   const [tabs, setTabs] = useState(() => {
     const drafts = draftsByScope.get(draftScope);
     return drafts?.size ? [...drafts.values()] : [newTab({ botId })];
@@ -238,6 +257,10 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
     if (details.type === "url") {
       details.url = webAddress(details.url || "");
       if (!details.url) return;
+      if (details.newTab) {
+        openTab({ type: "url", url: details.url });
+        return;
+      }
     }
     const current = tabs.find((tab) => tab.id === selected);
     if (details.type === "sidechat") {
@@ -253,6 +276,7 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
       if (details.type === "file") {
         patchTab(existing.id, {
           line: details.line ?? null,
+          column: details.column ?? null,
           endLine: details.endLine ?? null,
           allowWorkspaceAbsolute: Boolean(existing.allowWorkspaceAbsolute || details.allowWorkspaceAbsolute),
           jumpSeq: id,
@@ -294,6 +318,9 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
             <button className="wp-tab-select" role="tab" aria-selected={selected === tab.id}
               id={"wp-tab-" + tab.id} aria-controls={"wp-panel-" + tab.id} title={name}
               tabIndex={selected === tab.id ? 0 : -1} onClick={() => select(tab.id)}
+              onContextMenu={tab.type === "file" ? event => fileMenu(event, {
+                chatId, botId: tab.botId, path: tab.path, line: tab.line, column: tab.column, fileTaskId: tab.fileTaskId, expectedProjectCwd: initialProjectCwd,
+              }, () => select(tab.id)) : undefined}
               onKeyDown={(event) => {
                 if (event.key === "Delete") { event.preventDefault(); closeTab(tab.id); return; }
                 const target = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length,

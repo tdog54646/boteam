@@ -1,5 +1,5 @@
 import { useLanguage } from "./preferences";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Check, Copy, ExternalLink, FileCode2, FileSpreadsheet, FileText, Image as ImageIcon, Presentation } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -144,15 +144,63 @@ function flattenText(children) {
   return out;
 }
 
+// Code spans often illustrate a path that does not exist. Resolve a short
+// reference only against this answer, or verify it in the author's workspace.
+function useInlineFiles(text, knownFiles, checkFiles) {
+  const { references, pending } = useMemo(() => {
+    const references = new Map();
+    if (!checkFiles) return { references, pending: "" };
+    const files = new Set([...knownFiles || []].filter(path => typeof path === "string"));
+    for (const [, href] of text.matchAll(/(?<!!)\[[^\]\n]*\]\(([^)\s]+)\)/g)) {
+      const ref = parseFileReference(href);
+      if (ref) files.add(ref.path);
+    }
+    const unresolved = new Set();
+    for (const [, code] of text.matchAll(/(?<!`)`([^`\n]{1,240})`(?!`)/g)) {
+      const ref = parseFileReference(code);
+      if (!ref || references.has(ref.path) || unresolved.has(ref.path)) continue;
+      const path = ref.path;
+      if (files.has(path)) { references.set(path, path); continue; }
+      if (/^(?:\/|~\/|\.\.\/|[a-z]:[\\/])/i.test(path) || !/\.[a-z0-9]{1,8}$/i.test(path)) continue;
+      const suffix = "/" + path.replace(/^\.\//, "");
+      const matches = [...files].filter(file => file.endsWith(suffix));
+      if (matches.length === 1) references.set(path, matches[0]);
+      else if (path.includes("/") || ref.line || matches.length) unresolved.add(path);
+    }
+    return { references, pending: [...unresolved].slice(0, 64).join("\n") };
+  }, [text, knownFiles, checkFiles]);
+  const [verified, setVerified] = useState(null);
+  useEffect(() => {
+    if (!pending) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      checkFiles(pending.split("\n")).then(paths => {
+        if (current) setVerified({ pending, checkFiles, paths: new Set(paths) });
+      }).catch(() => {}); // A closed chat or unavailable workspace leaves plain code.
+    }, 100);
+    return () => { current = false; clearTimeout(timer); };
+  }, [checkFiles, pending]);
+  return ref => {
+    if (!ref) return null;
+    const path = references.get(ref.path);
+    if (path) return { ...ref, path };
+    if (verified?.pending === pending && verified.checkFiles === checkFiles && verified.paths.has(ref.path)) return ref;
+    const explicit = /^(?:\/|~\/|\.\.\/|[a-z]:[\\/])/i.test(ref.path);
+    return (explicit || (!checkFiles && (ref.path.includes("/") || ref.line))) && /\.[a-z0-9]{1,8}$/i.test(ref.path) ? ref : null;
+  };
+}
+
 export function MarkdownContent({
   text,
   onOpenChatLink,
   onOpenFile,
   onOpenUrl,
   knownFiles,
+  checkFiles,
 }) {
   const tr = useLanguage();
   const normalizedText = useMemo(() => normalizeMarkdownMath(text), [text]);
+  const inlineFile = useInlineFiles(normalizedText, knownFiles, checkFiles);
   function renderPlainTokens(value) {
     if (typeof value !== "string" || !value) return value;
     if (!value.toLowerCase().includes("boteam://")) return value;
@@ -202,19 +250,15 @@ export function MarkdownContent({
             const content = flattenText(children);
             const inline = !className && !content.includes("\n");
             if (inline && onOpenFile && content.length <= 240) {
-              const parsed = parseFileReference(content);
-              if (
-                parsed &&
-                (knownFiles?.has(parsed.path) ||
-                  knownFiles?.has(fileBasename(parsed.path)) ||
-                  ((parsed.path.includes("/") || parsed.line != null) && /\.[a-z0-9]{1,8}$/i.test(parsed.path)))
-              ) {
+              const parsed = inlineFile(parseFileReference(content));
+              if (parsed) {
                 return (
                   <button
                     type="button"
                     className="md-inline-file-code"
-                    title={content}
+                    title={parsed.path === content ? content : parsed.path + (parsed.line ? ":" + parsed.line : "")}
                     onClick={() => onOpenFile(parsed)}
+                    onContextMenu={event => onOpenFile(parsed, event)}
                   >
                     <code>{children}</code>
                   </button>
@@ -293,6 +337,7 @@ export function MarkdownContent({
                   className="md-file-link"
                   title={tooltip}
                   onClick={() => onOpenFile(fileRef)}
+                  onContextMenu={event => onOpenFile(fileRef, event)}
                 >
                   <FileCategoryGlyph filePath={fileRef.path} size={13} />
                   <span>{displayLabel}</span>

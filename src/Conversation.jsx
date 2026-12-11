@@ -1,3 +1,4 @@
+import { useFileMenu } from "./fileMenu";
 import { isMetaTaskEvent, turnTailSegment } from "../shared/turn-final-answer.mjs";
 import { usageLimitWords } from "./usageLimitWords";
 import { useLanguage } from "./preferences";
@@ -418,13 +419,11 @@ function buildTurnModel(message, task, agentsByKey) {
     allToolEvents.push(norm);
     if (norm.filePath) {
       knownFiles.add(norm.filePath);
-      knownFiles.add(fileBasename(norm.filePath));
     }
     if (Array.isArray(norm.files)) {
       for (const f of norm.files) {
         if (!f?.path) continue;
         knownFiles.add(f.path);
-        knownFiles.add(fileBasename(f.path));
         if (norm.kind === "fileChange") {
           if (f.kind === "deleted") changedFilesMap.delete(f.path);
           else changedFilesMap.set(f.path, { path: f.path, action: f.kind || "modified" });
@@ -623,7 +622,9 @@ export function ToolActivityCard({ events, taskRunning, onOpenFile, onOpenUrl })
                       type="button"
                       className={`codex-tool-row ${interactive ? "is-interactive" : ""} ${ev.status === "running" && taskRunning ? "is-running" : ""}`}
                       disabled={!interactive}
+                      data-web-link={!singleFile && interactive ? ev.url : undefined}
                       onClick={interactive ? handleRowClick : undefined}
+                      onContextMenu={singleFile && interactive ? event => onOpenFile?.({ path: singleFile, line: ev.line || null }, event) : undefined}
                       title={rowLabel}
                     >
                       <ToolRowIcon event={ev} />
@@ -664,6 +665,7 @@ export function ToolActivityCard({ events, taskRunning, onOpenFile, onOpenUrl })
                                 type="button"
                                 disabled={f.kind === "deleted"}
                                 onClick={() => onOpenFile?.({ path: f.path })}
+                                onContextMenu={event => onOpenFile?.({ path: f.path }, event)}
                               >
                                 <FileText size={12} />
                                 <span>{f.path}</span>
@@ -876,20 +878,28 @@ function AssistantTurnBody({
   const canStopBatch = dispatch && !dispatch.stopped && (isRunning || (delegatedWork?.length && !dispatch.resumeTaskId));
   const stopBatchLabel = tr("停止整批派工", "Stop all delegated work");
 
+  const fileMenu = useFileMenu(invoke);
+  const checkFiles = useCallback(paths => invoke("panelExistingFiles", {
+    paths, chatId: message?.chatId || task?.chatId, botId: fileBotId || botId, fileTaskId,
+  }), [invoke, message?.chatId, task?.chatId, fileBotId, botId, fileTaskId]);
   const handleOpenFile = useCallback(
-    (ref) => {
+    (ref, event) => {
       if (!ref?.path) return;
-      openWorkspace?.({
+      const file = {
         type: "file",
         path: ref.path,
         line: ref.line ?? null,
+        column: ref.column ?? null,
         endLine: ref.endLine ?? null,
         allowWorkspaceAbsolute: true,
         botId: fileBotId || botId,
         fileTaskId,
-      });
+      };
+      const preview = () => openWorkspace?.(file);
+      if (event) fileMenu(event, { ...file, chatId: message?.chatId || task?.chatId }, preview);
+      else preview();
     },
-    [openWorkspace, botId, fileBotId, fileTaskId],
+    [openWorkspace, botId, fileBotId, fileTaskId, fileMenu, message?.chatId, task?.chatId],
   );
 
   const handleOpenUrl = useCallback(
@@ -934,6 +944,7 @@ function AssistantTurnBody({
       onOpenFile={handleOpenFile}
       onOpenUrl={handleOpenUrl}
       knownFiles={knownFiles}
+      checkFiles={checkFiles}
     />
   );
 
@@ -1054,6 +1065,7 @@ function AssistantTurnBody({
                       onOpenFile={handleOpenFile}
                       onOpenUrl={handleOpenUrl}
                       knownFiles={knownFiles}
+                      checkFiles={checkFiles}
                     />
                   </div>
                 );
@@ -1101,7 +1113,7 @@ function AssistantTurnBody({
               key={item.path}
               filePath={item.path}
               action={item.action}
-              onOpen={() => handleOpenFile({ path: item.path })}
+              onOpen={event => handleOpenFile({ path: item.path }, event)}
             />
           ))}
           {totalChangedFiles > outputFiles.length && (

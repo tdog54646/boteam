@@ -138,13 +138,11 @@ export function buildSubagentTurns(entries, agentRunning) {
         allToolEvents.push(norm);
         if (norm.filePath) {
           knownFiles.add(norm.filePath);
-          knownFiles.add(fileBasename(norm.filePath));
         }
         if (Array.isArray(norm.files)) {
           for (const f of norm.files) {
             if (!f?.path) continue;
             knownFiles.add(f.path);
-            knownFiles.add(fileBasename(f.path));
             if (norm.kind === "fileChange") {
               if (f.kind === "deleted") changedFilesMap.delete(f.path);
               else changedFilesMap.set(f.path, { path: f.path, action: f.kind || "modified" });
@@ -208,6 +206,7 @@ function SubagentTurnView({
   emptyReply,
   waiting,
   onOpenFile,
+  checkFiles,
   onOpenUrl,
   onOpenChatLink,
 }) {
@@ -244,6 +243,7 @@ function SubagentTurnView({
               onOpenFile={onOpenFile}
               onOpenUrl={onOpenUrl}
               knownFiles={turn.knownFiles}
+              checkFiles={checkFiles}
             />
           </div>
         </article>
@@ -321,6 +321,7 @@ function SubagentTurnView({
                             onOpenFile={onOpenFile}
                             onOpenUrl={onOpenUrl}
                             knownFiles={turn.knownFiles}
+                            checkFiles={checkFiles}
                           />
                         </div>
                       );
@@ -350,6 +351,7 @@ function SubagentTurnView({
                   onOpenFile={onOpenFile}
                   onOpenUrl={onOpenUrl}
                   knownFiles={turn.knownFiles}
+                  checkFiles={checkFiles}
                 />
               </div>
             )}
@@ -361,7 +363,7 @@ function SubagentTurnView({
                     key={item.path}
                     filePath={item.path}
                     action={item.action}
-                    onOpen={() => onOpenFile?.({ path: item.path })}
+                    onOpen={event => onOpenFile?.({ path: item.path }, event)}
                   />
                 ))}
               </div>
@@ -467,17 +469,20 @@ function AgentTranscript({ agent, chatId, invoke, activeTab, open, back }) {
     setShowScrollBottom(dist > 160);
   }, [result, isAgentActive]);
 
+  const checkFiles = useCallback(paths => invoke("panelExistingFiles", { paths, chatId, botId: agent.botId }),
+    [invoke, chatId, agent.botId]);
   const handleOpenFile = useCallback(
-    (ref) => {
+    (ref, event) => {
       if (!ref?.path) return;
       open?.({
         type: "file",
         botId: agent.botId,
         path: ref.path,
         line: ref.line ?? null,
+        column: ref.column ?? null,
         endLine: ref.endLine ?? null,
         allowWorkspaceAbsolute: true,
-      });
+      }, event);
     },
     [open, agent.botId],
   );
@@ -575,6 +580,7 @@ function AgentTranscript({ agent, chatId, invoke, activeTab, open, back }) {
                   emptyReply={noReply ? emptyReply : ""}
                   waiting={waiting}
                   onOpenFile={handleOpenFile}
+                  checkFiles={checkFiles}
                   onOpenUrl={handleOpenUrl}
                   onOpenChatLink={handleOpenChatLink}
                 />

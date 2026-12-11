@@ -1,3 +1,4 @@
+import { useFileMenu } from "./fileMenu";
 import { BotItemQuestions } from "./BotItemQuestions";
 import React, { useEffect, useMemo, useState, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -277,6 +278,7 @@ function EventHistory({item,bot,attachments,onOpenAttachment,markdownProps,onCho
 
 export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBack,onOpenItem,onOpenChat,onOpenItemResource}) {
   const t = useLanguage();
+  const fileMenu = useFileMenu(invoke);
   const summary = bot.items?.find(item => item.id === itemId);
   const [loaded,setLoaded] = useState(null);
   const [loadError,setLoadError] = useState("");
@@ -322,7 +324,12 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
     <Button onClick={() => setAttempt(n => n+1)}>{t("重试","Retry")}</Button></> : <Spinner/>}</div>;
   const status = item.storedStatus || item.status;
   const markdownProps = {
-    onOpenFile:ref => onOpenItemResource(item.chatId,{type:"file",...ref,allowWorkspaceAbsolute:true,botId:bot.id}),
+    onOpenFile:(ref, event) => {
+      const file = {type:"file",...ref,allowWorkspaceAbsolute:true,botId:bot.id};
+      const preview = () => onOpenItemResource(item.chatId,file);
+      if (event) fileMenu(event, {...file,chatId:item.chatId}, preview);
+      else preview();
+    },
     onOpenUrl:url => onOpenItemResource(item.chatId,{type:"url",url,botId:bot.id}),
     onOpenChatLink:url => act("openChatLink",{url}),
   };

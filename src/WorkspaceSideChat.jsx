@@ -88,7 +88,7 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, ope
           {message.attachments?.map(file => <AttachmentPreview key={file.id} file={file} scope={thread.chatId}/>)}</div>;
         return <div key={message.id} className="wp-side-answer">
           {message.text && <MarkdownContent text={message.text}
-            onOpenFile={ref => open({type:"file",...ref,allowWorkspaceAbsolute:true})}
+            onOpenFile={(ref, event) => open({type:"file",...ref,allowWorkspaceAbsolute:true}, event)}
             onOpenUrl={url => open({type:"url",url})} />}
           {job && ["running","queued"].includes(job.status) && <span className="wp-side-status"><Spinner size={13}/>{tr("正在回复", "Replying")}</span>}
           {job?.error && <p className="wp-side-error" role="status">{job.error}</p>}

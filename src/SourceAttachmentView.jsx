@@ -5,12 +5,12 @@ import { FilePreviewBody, FilePreviewToolbarControls } from "./FilePreviewView";
 import { IconButton, Notice, Spinner } from "./ui";
 import { usePanelLoad } from "./WorkspaceViews";
 
-export function SourceAttachmentView({ chatId, attachmentId, title, invoke }) {
+export function SourceAttachmentView({ chatId, attachmentId, title, invoke, onOpenUrl }) {
   return <AttachmentContents key={chatId + "/" + attachmentId}
-    chatId={chatId} attachmentId={attachmentId} title={title} invoke={invoke} />;
+    chatId={chatId} attachmentId={attachmentId} title={title} invoke={invoke} onOpenUrl={onOpenUrl} />;
 }
 
-function AttachmentContents({ chatId, attachmentId, title, invoke }) {
+function AttachmentContents({ chatId, attachmentId, title, invoke, onOpenUrl }) {
   const tr = useLanguage();
   const [trail, setTrail] = useState([]);
   const [viewMode, setViewMode] = useState("preview");
@@ -63,6 +63,7 @@ function AttachmentContents({ chatId, attachmentId, title, invoke }) {
       {isFile && (
         <FilePreviewBody
           file={preview}
+          onOpenUrl={onOpenUrl}
           sourceId={`attachment:${chatId}/${attachmentId}/${path}`}
           sourceLabel={label || preview.name}
           regionMode={regionMode}

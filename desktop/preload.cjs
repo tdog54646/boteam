@@ -25,6 +25,11 @@ contextBridge.exposeInMainWorld('boteam', {
     ipcRenderer.on('workspace:openChat', open)
     return () => ipcRenderer.removeListener('workspace:openChat', open)
   },
+  onPreviewLinkMenu(callback) {
+    const show = (_event, link) => callback(link)
+    ipcRenderer.on('workspace:previewLinkMenu', show)
+    return () => ipcRenderer.removeListener('workspace:previewLinkMenu', show)
+  },
   invoke(method, payload = {}) {
     return ipcRenderer.invoke('workspace:invoke', method, payload)
   },
