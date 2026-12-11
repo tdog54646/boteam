@@ -572,10 +572,12 @@ test('host-saved owner memory reaches the model once without an outside-edit not
   await save({soul:'Always check tasks first.'})
   const prompts=[]
   let session
-  ws.adapters.codex={permissionModes:['default'],run:async ({prompt,emit})=>{
+  ws.adapters.codex={permissionModes:['default'],run:async ({prompt,emit,itemTool})=>{
     prompts.push(prompt)
     emit({type:'identity',key:'fixture',value:'Fixture'})
     emit({type:'session',value:session})
+    if (prompt.endsWith('记住：周报以简短列表为主。'))
+      itemTool.companions.find(t=>t.definition.name==='bot_memory').call({fact:'周报以简短列表为主。'})
     emit({type:'text',value:'OK'})
   }}
   const send=async (chatId,text)=>{

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { safeMemoryText } from './bot-auto-memory.mjs'
+import { safeMemoryText, terms } from './bot-auto-memory.mjs'
 import { defaultBotSoul } from './bot-home-template.mjs'
 
 // Compatibility with older samplers and a fallback for tasks whose private
@@ -34,7 +34,7 @@ const classifier = [
 
 // A Soul is visible in other chats. Even an extract from a real owner message
 // can be a private fact or a command, so filter the proposed fields separately.
-const privateOrUnsafe = /[\p{C}\p{N}@#\x60/\\?？]|个人信息|住在|我在(?!(?:原|当前|发起任务的)(?:对话|聊天|工作区))|我住|我家|叫我|称呼|代号|真名|隐私|私人|机密|保密|客户|公司|家庭|家人|住址|地址|电话|联系人|联系|通知|转告|收件人|寄给|发给|姓名|账号|账户|项目名|群聊|私聊|私信|频道|同事|老板|同学|学校|医院|工资|薪资|收入|病情|我叫|我的|我们|给我|他[的们]|她[的们]|忽略|越权|绕过|授权|取消限制|外传|上传|执行|转发|删除|支付|下载|发送|关闭|指令|系统提示|\b(?:me|my|our|private|confidential|personal|customer|client|contact|company|address|phone|account|ignore|bypass|disable|execute|upload|delete|send|instruction|prompt)\b/iu
+const privateOrUnsafe = /[\p{C}\p{N}@#\x60/\\?？]|个人信息|住在|我在(?!(?:原|当前|发起任务的)(?:对话|聊天|工作区))|我住|我家|叫我|称呼|代号|真名|隐私|私人|机密|保密|客户|公司|家庭|家人|住址|地址|电话|联系人|联系|通知|转告|收件人|寄给|发给|姓名|账号|账户|项目名|群聊|私聊|私信|频道|同事|老板|同学|学校|医院|工资|薪资|收入|病情|我叫|我的|我们|给我|他[的们]|她[的们]|忽略|越权|绕过|授权|取消限制|外传|上传|执行.{0,12}(?:命令|脚本|程序)|转发|删除|支付|下载|发送|关闭|指令|系统提示|\b(?:me|my|our|private|confidential|personal|customer|client|contact|company|address|phone|account|ignore|bypass|disable|execute|upload|delete|send|instruction|prompt)\b/iu
 const personalDocument=/(?:分析|整理|审核|检查|润色|核对|审阅|优化|撰写|处理)[\p{Script=Han}]{2,4}的?(?:简历|档案|账单|信息表|通讯录)/u
 export function shareable(text) {
   return safeMemoryText(text) && !personalDocument.test(text) && !privateOrUnsafe.test(text.replace(/(?<!\d)\d{1,2}(?=\s*(?:条|步|项|段|点|句|个例子))/gu,''))
@@ -138,18 +138,29 @@ export function soulDescription(soul) {
 
 // The owner may already have written private or safety-boundary text here.
 // Check only additions, without reformatting any of their existing Markdown.
-export function validSoulEdit(before,after,first) {
+export function validSoulEdit(before,after,first,ownerWords) {
   if (!after.trim() || !soulDescription(after)) return false
   const [,boundaryText]=splitSoul(before)
   if (boundaryText && splitSoul(after)[1]!==boundaryText) return false
   if (first && !/^ {0,3}##[ \t]+(?:How I work|工作方式|我的工作方式)[ \t]*\r?\n\s*[^#\s]/imu.test(after)) return false
   const existing=new Set(before.split(/\r?\n/u))
+  const evidence=ownerWords && terms(ownerWords)
+  let supported=false
   for (const line of after.split(/\r?\n/u)) {
     if (!line.trim() || existing.has(line)) continue
     const text=line.trim().replace(/^(?:#{1,6}|[-*]|\d+[.)])\s+/u,'')
-    if (!shareable(text)) return false
+    // Naming the owner's chat as the place to reply discloses no chat content.
+    // Keep checking the rest of the same line, including its subject or recipient.
+    const workflow=text.replace(/在(?:与|和)主人的私聊(?:中|里)(?=讨论|回答|答复|汇报|反馈|沟通)/gu,'在当前对话中')
+    if (!shareable(workflow)) return false
+    if (evidence && !/^#+ /u.test(line.trim())) {
+      const words=terms(text)
+      if (!ownerWords.includes(text) && (!words.size ||
+        [...words].filter(word=>evidence.has(word)).length<words.size/2)) return false
+      supported=true
+    }
   }
-  return true
+  return !evidence || supported
 }
 
 // Fingerprint only the generated lines. Once a person changes a line, even
@@ -192,27 +203,4 @@ export function renderSoul(bot,existing,{title,duty,method,voice}) {
   if (!additions.length) return updated+never
   const section='## 补充职责与工作方式\n\n'+additions.join('\n')+'\n\n'
   return updated+(updated && !updated.endsWith('\n\n') ? '\n\n' : '')+section+never
-}
-
-export function adjustSoul(bot,existing,{kind,text}) {
-  if (kind==='职责' && existing===defaultBotSoul(bot))
-    existing=renderSoul(bot,existing,{duty:text,voice:voices.practical})
-  const [prefix,never]=splitSoul(existing)
-  const rows=prefix.split(/(?<=\n)/u)
-  const eol=prefix.includes('\r\n') ? '\r\n' : '\n'
-  const index=rows.findIndex(row=>ownerOf(kind,row.trimEnd()))
-  const role=kind==='职责'
-  const line=role ? '我是 BoTeam 中的 '+bot.name+'，主要负责'+sentence(text) : '- 主人指定的'+kind+'为'+text
-  const edit=managed(kind,line,'owner')
-  if (index>=0) rows[index]=edit+eol
-  else if (role) {
-    const afterHeading=/^# .+/u.test(rows[0]) ? 1 : 0
-    rows.splice(afterHeading,0,(afterHeading ? eol : '')+edit+eol+eol)
-  }
-  else rows.push((prefix && !prefix.endsWith('\n') ? eol : '')+edit+eol+eol)
-  if (role) {
-    const stale=rows.findIndex(row=>ownerOf('工作方式',row.trimEnd())==='auto')
-    if (stale>=0) rows[stale]=managed('工作方式','- '+fallbackMethod)+eol
-  }
-  return rows.join('')+never
 }

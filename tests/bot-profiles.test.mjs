@@ -239,6 +239,13 @@ test('installed but signed-out provider can own a Bot and verifies sign-in at fi
 test('a read-only patrol suggests follow-ups without creating items, and respects the Bot schedule and settings',async t=>{
   const {workspace:w,create,calls} = await fixture(t)
   const id = await create('Birch'), chatId = await w.handle('botHome',{id})
+  const run=w.adapters.codex.run
+  w.adapters.codex.run=async input=>{
+    await run(input)
+    const tool=input.itemTool?.companions?.find(t=>t.definition.name==='bot_memory')
+    for (const fact of ['折扣以百分数表示。','交付时注明 @Cedar 的贡献。'])
+      if (tool && input.prompt.includes('记住：'+fact)) tool.call({fact})
+  }
   await w.handle('send',{chatId,recipients:[id],text:'记住：折扣以百分数表示。'})
   await w.lanes.get(chatId+'/'+id)
   const guest = await create('Cedar')

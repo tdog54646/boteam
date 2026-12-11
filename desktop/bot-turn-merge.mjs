@@ -29,6 +29,13 @@ export function readTurnAdditions(turn,current,explicit,blocked) {
     // matching owner words before attaching this message as their evidence.
     const shared=[...terms(text)].filter(term=>source.has(term))
     if (!turn.query.includes(text) && shared.length<2 && !shared.some(term=>term.length>=4)) continue
+    // A paraphrase could blend details from the excluded part of a mixed
+    // message. In that case keep only the independently verified owner quote.
+    if (turn.quoteOnly) {
+      const quote=(explicit || turn.query).trim(), quoteKey=memoryKey(quote)
+      if (known.has(quoteKey) || previous.has(quoteKey) || blocked.has(quoteKey)) continue
+      return [{line:quote,text:quote,key:quoteKey}]
+    }
     known.add(key)
     fresh.push({line,text,key})
   }

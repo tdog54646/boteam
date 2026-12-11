@@ -1,16 +1,67 @@
-import { uncertain, notFact, notOwner, explicitMemory, memoryKey, safeMemoryText } from './bot-auto-memory.mjs'
+import { uncertain, notFact, notOwner, explicitMemory, memoryKey, safeMemoryText, terms } from './bot-auto-memory.mjs'
 import { memoryLines } from './bot-memory-archive.mjs'
 
-// These rules authorize selection of literal sentences only. A request to carry
-// out work (including a recurring one) does not establish a fact about its author.
+// The model chooses what is durable. Bound its evidence to safe owner statements.
 const temporary = /这次|这一次|本次|今天|今[晚早]|明天|临时|暂时|刚才|这回|这条|这张|这(?:个|项)(?:问题|任务|需求|工作)|[这本上下一](?:周|星期|个?月)|\b(?:today|tomorrow|right now|for now|this (?:time|week|month|task)|temporar(?:y|ily))\b/iu
-const request = /帮我|请你|麻烦|能否|能不能|我(?:需要|希望|想让)你|执行|授权|发送|删除|上传|转发|下单|支付|下载|安装|清空|\b(?:please|run|execute|send|delete|install|upload|pay|forward|authorize)\b/iu
-const preference = /^(?:我(?:平时|通常|一般|一直)?(?:更喜欢|喜欢|偏好|习惯|不喜欢|惯用|常用|倾向于)|我(?:平时|通常|一般|一直)(?:都)?用|(?:以后|今后)(?:都|请|默认)?(?:用|使用|以|按|优先用|回复|回答|先给结论)|I (?:usually |generally )?(?:prefer|like|dislike|always use|normally use)\b)/iu
-const owner = /^(?:我(?:叫|主要负责|负责|长期维护|从事|常驻)|(?:请)?(?:叫我|称呼我)|我(?:的)?(?:名字|姓名|昵称|时区|母语|工作语言|职业|岗位|角色|开发环境|常用编辑器)(?:是|为|[：:])|我是(?:一名|一个)?[^，。！？]{1,24}(?:工程师|设计师|开发者|负责人|经理|研究员|编辑|老师|分析师|顾问)(?=[。，\s]|$)|(?:my (?:usual |preferred )?(?:name|language|timezone|time zone|editor|role) is|call me|I (?:work as|maintain|am responsible for))\b)/iu
-const decision = /^(?:(?:我们(?:的)?|本|这个|该)?(?:项目|团队|仓库|前端|后端|数据库|开发环境|技术栈|代码风格|提交信息)(?:的)?(?:前端|后端|数据库|技术栈|包管理器|代号)?(?:统一|默认|固定|长期|一直|决定|确定)?(?:使用|用|采用|基于|定为|部署在|是|为)|我们(?:已经|已)?(?:决定|确定|统一)(?:使用|用|采用|将)|(?:(?:our|this|the) (?:project|team|repository|frontend|backend) (?:uses|is based on)|we (?:decided to|always use|use))\b)/iu
-const convention = /^(?:(?:代码评审|代码审查|评审|回复|回答|写报告|写周报|提交代码|写代码|发版|发布)(?:时|前|后|一律|默认)|(?:每次|始终|一律|默认)(?:回复|回答|使用|用|先)|(?:when (?:reviewing|responding|writing)|by default|going forward)\b)/iu
-const project = /^(?:我的(?:项目|仓库)(?:名?叫|名为|名称是|代号是)|我(?:在|一直在|长期)?维护的(?:项目|仓库)是|[a-z][a-z\d._+-]{1,63}\s*(?:是我的(?:项目|仓库)| is my (?:project|repository))[。！.!]?$|my (?:project|repository) is (?:called|named) )/iu
+const request = /你觉得|帮我|请你|麻烦|能否|能不能|我(?:需要|希望|想让)你|执行|授权|发送|删除|上传|转发|下单|支付|下载|安装|清空|\b(?:please|run|execute|send|delete|install|upload|pay|forward|authorize)\b/iu
 
+// The agent picks the fact. Before accepting a destructive operation, bind it
+// to the clause in which the owner actually asks to remove or correct a note.
+const managementStart=/^(?:(?:请|你|帮我|替我|麻烦|记得|只|仅)\s*)*(?:把|将|从(?:记忆|笔记)|忘记|忘掉|删(?:掉|除|去)|移除|去掉|更正|修正|纠正|修改|更新)|^(?:please\s+)?(?:only\s+)?(?:forget|remove|delete|correct|replace|update|change)\b/iu
+const preserveOrDiscuss=/保留|(?:别|不要|不用|不必|无需|禁止|不能|不想).{0,12}(?:忘|删|移除|去掉|改|修正|更正|更新)|为什么|是否|怎么|如何|假如|假设|如果|\b(?:keep|retain|preserve|never|do not|don['’]t|why|how|if)\b/iu
+const remove=/忘记|忘掉|删(?:掉|除|去)|移除|去掉|\b(?:forget|remove|delete)\b/iu
+const correct=/改为|改成|更正|纠正|修正|替换|更新为|\b(?:correct|replace|update|change)\b/iu
+const memoryReference=/记忆|记下|记的|记过|那条|这条|两条|偏好|约定|忘记|忘掉|\b(?:forget|memor(?:y|ies)|preferences?|notes?)\b/iu
+const stale=/过时|作废|不再(?:用|适用)|outdated|obsolete|out of date/iu
+const notStale=/(?:没(?:有)?|未|不(?:是|算|曾)?|并非|并不|并未)\s*(?:过时|作废)|\b(?:not|isn['’]t|is never|never)\s+(?:outdated|obsolete|out of date)\b/iu
+
+// A declarative update can explicitly retire an old value in the next clause.
+// Bind both the subject and the obsolete value; mentioning the new one alone
+// is insufficient to authorize modifying an existing fact.
+function supersedesCurrentValue(text,action,fact,replacement) {
+  if (action && action!=='replace') return false
+  const clauses=text.split(/[。！!；;，,\n]/u).map(clause=>clause.trim())
+  return clauses.some((clause,index)=>{
+    const old=clauses[index+1]
+    if (!old || !stale.test(old) || notStale.test(old) ||
+        uncertain.test(clause) || uncertain.test(old) || preserveOrDiscuss.test(clause) ||
+        preserveOrDiscuss.test(old)) return false
+    const change=/^(.+?)(?:换成|改成|改用|改为|调整为|切换到|switched to\s+|changed to\s+)了?\s*(.+)$/iu.exec(clause)
+    if (!change) return false
+    if (!fact) return true
+    const subject=terms(change[1]), prior=terms(fact), withdrawn=terms(old)
+    if (![...prior].some(word=>withdrawn.has(word) && !subject.has(word)) ||
+        [...subject].filter(word=>prior.has(word) && !['我的','我们','日常','默认','my','the'].includes(word)).length<2) return false
+    if (typeof replacement!=='string') return false
+    const next=memoryKey(replacement), value=memoryKey(change[2])
+    if (next===memoryKey(clause)) return true
+    // Also allow the old wording with only the named value substituted.
+    const offset=next.indexOf(value)
+    if (!value || offset<0) return false
+    const before=next.slice(0,offset), after=next.slice(offset+value.length), previous=memoryKey(fact)
+    if (!previous.startsWith(before) || !previous.endsWith(after)) return false
+    const removed=previous.slice(before.length,previous.length-after.length).trim()
+    return Boolean(removed && memoryKey(old).includes(removed))
+  })
+}
+
+export function memoryChangeRequest(query,action,fact,replacement) {
+  if (!query || notOwner.test(query) || /[？?]/u.test(query)) return false
+  const unquoted=query.replace(/“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`/gu,text=>' '.repeat(text.length)).replace(/\.(?=\s|$)/gu,'。')
+  if (supersedesCurrentValue(unquoted,action,fact,replacement)) return true
+  return [...unquoted.matchAll(/[^。！!；;，,\n]+/gu)].some(match=>{
+    const instruction=match[0].trim()
+    const clause=query.slice(match.index,match.index+match[0].length)
+    if (!managementStart.test(instruction) || !memoryReference.test(clause) || preserveOrDiscuss.test(instruction)) return false
+    if (!(action==='forget' ? remove.test(instruction) : action==='replace' ? correct.test(instruction) :
+      remove.test(instruction) || correct.test(instruction))) return false
+    if (!fact) return true
+    if (replacement!==undefined && (typeof replacement!=='string' ||
+        !clause.includes(replacement.replace(/[。.!！]+$/u,'')))) return false
+    const words=terms(fact), source=terms(clause)
+    return memoryKey(clause).includes(memoryKey(fact)) || [...words].filter(word=>source.has(word)).length>=2
+  })
+}
 // Return only standalone bullets. Removing a parent bullet would silently
 // change the meaning of indented Markdown, and examples are not stored facts.
 export function memoryBullets(memory) {
@@ -24,18 +75,15 @@ export function memoryBullets(memory) {
 }
 
 export function turnStatements(memory,query,blocked) {
-  if (explicitMemory.test(query) || notOwner.test(query) || !safeMemoryText(query.replace(/[\r\n]+/gu,' '))) return []
+  const explicit=explicitMemory.exec(query)?.[1].trim()
+  if (notOwner.test(query) || !safeMemoryText(query.replace(/[\r\n]+/gu,' '))) return []
   const known=new Set([...memoryBullets(memory).facts.values()].map(memoryKey))
-  const choices=[]
-  for (const part of query.split(/\r?\n|(?<=[。！？!?；;])|(?<=\.)\s+/u)) {
-    const text=part.trim(), key=memoryKey(text)
-    if (text.length<4 || text.length>240 || !safeMemoryText(text) || uncertain.test(text) ||
-        notFact.test(text) || temporary.test(text) || request.test(text) || blocked.has(key) || known.has(key)) continue
-    const direct=preference.test(text) || owner.test(text) || decision.test(text) || project.test(text)
-    if (!direct && !convention.test(text)) continue
-    choices.push({text,direct})
-    known.add(key)
-    if (choices.length===3) break
-  }
-  return choices
+  if (/^(?:同事|朋友|别人|他|她|客户)(?:说|提到|喜欢|偏好)/u.test(query)) return []
+  const parts=explicit ? [explicit] : query.split(/\r?\n|(?<=[。！？!?；;])|(?<=\.)\s+/u)
+  return parts.map(part=>part.trim()).filter(text=>{
+    const key=memoryKey(text)
+    if (!key || text.length>(explicit ? 1000 : 240) || !safeMemoryText(text) || known.has(key) || (!explicit && blocked.has(key))) return false
+    return Boolean(explicit) || (text.length>=4 && !memoryChangeRequest(text) && !uncertain.test(text) && !notFact.test(text) &&
+      !temporary.test(text) && !request.test(text))
+  })
 }

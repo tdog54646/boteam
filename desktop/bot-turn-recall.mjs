@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 import { defaultBotMemory, defaultBotSoul } from './bot-home-template.mjs'
-import { maskMemory, explicitMemory, memoryKey, originalText, safeMemoryText } from './bot-auto-memory.mjs'
+import { maskMemory, explicitMemory, memoryKey, originalText, safeMemoryText, declinesRetention } from './bot-auto-memory.mjs'
 import { indexUpdate } from './bot-recall-index.mjs'
 import { closeTopicWindow, openTopicWindow, topicFilter } from './bot-topic-guard.mjs'
 import { datePrefix, memoryLines } from './bot-memory-archive.mjs'
@@ -184,7 +184,7 @@ function recentChats(db,bot,chatId,cutoff,blocked) {
       since:new Date(Date.now()-48*3600000).toISOString(),optIn:cutoff?.at || '',seq:cutoff?.seq || 0})
   const recent = []
   for (const row of rows) {
-    if (blocked.sources.has(row.messageId)) continue
+    if (blocked.sources.has(row.messageId) || declinesRetention.test(row.text)) continue
     const owner=originalText(row)
     if (blocked.facts.has(memoryKey(explicitMemory.exec(owner)?.[1] || owner))) continue
     const request = excerpt(owner,80)
