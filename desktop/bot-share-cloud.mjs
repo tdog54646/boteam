@@ -1,7 +1,4 @@
 import { previewShareSkills } from './bot-share-skills.mjs'
-import { isOrcaShareLink,orcaShareOrigin as publicOrigin } from '../shared/bot-share-service.mjs'
-// Versioned package routes used by Orca 1.4.285. Publishing credentials belong to
-// this installation and the explicitly configured API origin only.
 import { randomUUID } from 'node:crypto'
 import { buildShareArchive, packageName, readShareArchive, sha256 } from './bot-share-archive.mjs'
 import { prepareBotShare } from './bot-sharing.mjs'
@@ -24,12 +21,12 @@ function transferUrl(raw, origins) {
     throw new Error('分享文件的传输地址不属于当前服务。')
   return url.href
 }
-export function shareIdFromInput(raw, origin = publicOrigin) {
+export function shareIdFromInput(raw, origin) {
   const value = String(raw || '').trim()
   if (idPattern.test(value)) return value
-  const url = new URL(value)
-  const appLink = ['orca:','boteam:'].includes(url.protocol) && url.host === 'bots'
-  if (url.username || url.password || (!appLink && !isOrcaShareLink(value) && url.origin !== origin))
+  const url = URL.parse(value)
+  const appLink = url?.protocol === 'boteam:' && url.host === 'bots'
+  if (!url || url.username || url.password || url.search || url.hash || (!appLink && (url.protocol !== 'https:' || url.origin !== origin)))
     throw new Error('请输入来自当前服务的 Bot 分享链接。')
   return id((appLink ? url.host + url.pathname : url.pathname.slice(1)).match(/^bots\/share\/([A-Za-z0-9_-]{1,128})\/?$/)?.[1])
 }
@@ -48,11 +45,15 @@ async function bytesOf(response, limit) {
 export class BotShareCloud {
   constructor(options = {}) {
     const {env = process.env,fetcher = fetch} = options
-    this.origin = originOf(env.BOTEAM_BOT_SHARE_API_URL || publicOrigin)
-    this.token = env.BOTEAM_BOT_SHARE_API_URL && env.BOTEAM_BOT_SHARE_TOKEN || null
+    this.origin = env.BOTEAM_BOT_SHARE_API_URL ? originOf(env.BOTEAM_BOT_SHARE_API_URL) : null
+    this.token = this.origin && env.BOTEAM_BOT_SHARE_TOKEN || null
     this.fetch = fetcher
     this.transferOrigins = new Set([this.origin,'https://storage.googleapis.com',
       ...(env.BOTEAM_BOT_SHARE_STORAGE_ORIGINS || '').split(',').filter(Boolean).map(x => originOf(x.trim()))])
+  }
+  requireOrigin() {
+    if (!this.origin) throw new Error('请先连接分享服务，或输入完整的 HTTPS 分享链接。')
+    return this.origin
   }
   async request(path, {method = 'GET',body,owner = false,key} = {}) {
     if (owner && !this.token) throw new Error('当前资料库尚未配置云分享账号。')
@@ -60,7 +61,7 @@ export class BotShareCloud {
     if (owner) headers.authorization = 'Bearer ' + this.token
     if (key) headers['idempotency-key'] = key
     if (body !== undefined) headers['content-type'] = 'application/json'
-    const response = await this.fetch(this.origin + path,{method,headers,body:JSON.stringify(body),
+    const response = await this.fetch(this.requireOrigin() + path,{method,headers,body:JSON.stringify(body),
       redirect:'error',signal:AbortSignal.timeout(30_000)})
     if (!response.ok) {
       const message = {401:'云分享登录已失效。',403:'云分享账号没有此权限。',404:'此分享已停止或不存在。',
@@ -104,7 +105,7 @@ export class BotShareCloud {
     if (!policy.fields || (policy.expiresAt && !(Date.parse(policy.expiresAt) > Date.now()))) throw new Error('上传授权已过期。')
     const form = new FormData()
     for (const [name,value] of Object.entries(policy.fields)) form.append(name,value)
-    form.append('file',new Blob([archive],{type:'application/vnd.orca.skill+tar+gzip'}),'package.tar.gz')
+    form.append('file',new Blob([archive],{type:'application/gzip'}),'package.tar.gz')
     const uploaded = await this.fetch(transferUrl(policy.url,this.transferOrigins),{
       method:'POST',body:form,redirect:'error',signal:AbortSignal.timeout(120_000)})
     if (!uploaded.ok) throw new Error('分享文件上传失败。')
@@ -127,7 +128,7 @@ export class BotShareCloud {
     await this.request('/v1/bot-shares/' + share.id,{method:'DELETE',owner:true})
   }
   async receive(input) {
-    const path = '/v1/bot-shares/' + shareIdFromInput(input,this.origin)
+    const path = '/v1/bot-shares/' + shareIdFromInput(input,this.requireOrigin())
     const {share} = await this.request(path)
     const versionId = id(share.version.versionId)
     const {grant,version} = await this.request(path + '/download-grants',{method:'POST',body:{versionId}})

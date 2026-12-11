@@ -8,7 +8,7 @@ import {
 
 const app = key => connectorApps.find(item => item.key === key)
 
-test('the Add apps grid follows Orca reading order and every direct app has a bundled mark', () => {
+test('the Add apps grid follows the catalog order and every direct app has a bundled mark', () => {
   assert.deepEqual(connectorApps.map(item => item.key), [
     'github', 'vercel', 'cloudflare', 'supabase', 'neon', 'netlify', 'gitlab', 'context7',
     'slack', 'sentry', 'datadog', 'posthog', 'linear', 'atlassian', 'notion', 'clickup',

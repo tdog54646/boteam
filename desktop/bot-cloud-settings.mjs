@@ -1,4 +1,4 @@
-import { isOrcaShareLink,selfHostedShareOrigin,orcaShareOrigin } from '../shared/bot-share-service.mjs'
+import { selfHostedShareOrigin } from '../shared/bot-share-service.mjs'
 import { BotShareCloud } from './bot-share-cloud.mjs'
 
 export class BotCloudSettings {
@@ -18,9 +18,8 @@ export class BotCloudSettings {
   }
   receive(link,serviceOrigin) {
     if (serviceOrigin && selfHostedShareOrigin(link)!==serviceOrigin) throw new Error('链接与已确认的分享服务不一致。')
-    const origin=isOrcaShareLink(link) ? orcaShareOrigin : serviceOrigin
-    if (!origin) return this.client({publicOnly:true}).receive(link)
-    const client=new BotShareCloud({env:{BOTEAM_BOT_SHARE_API_URL:origin},fetcher:this.fetcher})
+    if (!serviceOrigin) return this.client({publicOnly:true}).receive(link)
+    const client=new BotShareCloud({env:{BOTEAM_BOT_SHARE_API_URL:serviceOrigin},fetcher:this.fetcher})
     return client.receive(link)
   }
   async connect({origin,token}) {
@@ -34,6 +33,7 @@ export class BotCloudSettings {
   }
   disconnect() {
     const origin=this.client({publicOnly:true}).origin
+    if (!origin) return
     this.workspace.db.run("INSERT OR REPLACE INTO bot_cloud_account VALUES(1,?,X'')",origin)
   }
 }

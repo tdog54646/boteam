@@ -4,10 +4,12 @@ import {randomUUID} from 'node:crypto'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {gunzipSync} from 'node:zlib'
 import {Workspace} from '../desktop/workspace.mjs'
 import {BotCloudSettings} from '../desktop/bot-cloud-settings.mjs'
 import {BotShareCloud} from '../desktop/bot-share-cloud.mjs'
 import {buildShareArchive,readShareArchive,sha256} from '../desktop/bot-share-archive.mjs'
+import {selfHostedShareOrigin} from '../shared/bot-share-service.mjs'
 
 const safeStorage={isEncryptionAvailable:()=>true,encryptString:text=>Buffer.from(text),decryptString:bytes=>bytes.toString()}
 async function fixture(t,root) {
@@ -47,8 +49,10 @@ test('HTTPS pair with one invitation, deploy once across retries, restart host a
   assert.equal(reopened.peers.config().enabled,0)
 })
 const template={format:'boteam.bot',version:1,name:'Cedar',provider:'codex',files:{soul:'A guide.',memory:'Two notes.'}}
-test('Orca transport verifies content hashes before importing and prevents publishing secret-bearing text',()=>{
+test('BoTeam archives verify content hashes before importing and prevent publishing secret-bearing text',()=>{
   const {archive,manifest}=buildShareArchive(template,randomUUID())
+  assert.equal(gunzipSync(archive).subarray(0,100).toString().split('\0')[0],'boteam.bot-sharing/manifest.json')
+  assert.ok(manifest.files.some(file=>file.path==='boteam.bot-sharing/bot.json'))
   const version={versionId:manifest.versionId,packageId:manifest.packageId,archiveSha256:sha256(archive),
     packageDigest:manifest.botDigest,compressedBytes:archive.length}
   assert.deepEqual(readShareArchive(archive,version),{...template,omitted:[]})
@@ -66,9 +70,10 @@ test('cloud owner writes canonical link, receives without credentials, moves pin
     if(url.origin===storage){
       assert.ok(!init.headers?.authorization)
       if(method==='POST'){
+        assert.equal(init.body.get('file').type,'application/gzip')
         archive=Buffer.from(await init.body.get('file').arrayBuffer())
         assert.equal(sha256(archive),lastKey)
-        const {gunzipSync}=await import('node:zlib'), bytes=gunzipSync(archive)
+        const bytes=gunzipSync(archive)
         manifest=JSON.parse(bytes.subarray(512,512+parseInt(bytes.toString('ascii',124,135),8)))
         return new Response(null,{status:201})
       }
@@ -122,13 +127,28 @@ test('cloud owner writes canonical link, receives without credentials, moves pin
 })
 test('anonymous import chooses the explicitly linked service independently of the publishing account',async t=>{
   const ws=await fixture(t)
-  const ownerOrigin='https://owner.example.test',publicOrigin='https://share.onorca.dev',external='https://visitor.example.test'
+  const ownerOrigin='https://owner.example.test',external='https://visitor.example.test'
   const calls=[]
   const settings=new BotCloudSettings(ws,{env:{BOTEAM_BOT_SHARE_API_URL:ownerOrigin,BOTEAM_BOT_SHARE_TOKEN:'private'},
     fetcher:async (url,{headers})=>{assert.equal(headers.authorization,undefined);calls.push(new URL(url).origin);return new Response(null,{status:404})}})
-  for (const link of ['https://app.orca.dev/bots/share/demo','orca://bots/share/demo', 'demo','boteam://bots/share/demo'])
+  for (const link of ['demo','boteam://bots/share/demo'])
     await assert.rejects(settings.receive(link),/已停止/)
+  for (const link of ['other://bots/share/demo',external+'/bots/share/demo',ownerOrigin+'/bots/share/demo?token=oops'])
+    await assert.rejects(settings.receive(link),/当前服务/)
   await assert.rejects(settings.receive(external+'/bots/share/demo',external),/已停止/)
   assert.throws(()=>settings.receive(external+'/bots/share/demo',ownerOrigin),/不一致/)
-  assert.deepEqual(calls,[publicOrigin,publicOrigin,ownerOrigin,ownerOrigin,external])
+  assert.deepEqual(calls,[ownerOrigin,ownerOrigin,external])
+})
+test('a fresh workspace has no default public sharing service and only previews confirmed HTTPS links',async t=>{
+  const ws=await fixture(t), calls=[]
+  const settings=new BotCloudSettings(ws,{env:{BOTEAM_BOT_SHARE_TOKEN:'orphan'},fetcher:async url=>{
+    calls.push(url)
+    return new Response(null,{status:404})
+  }})
+  const link='https://visitor.example.test/bots/share/demo'
+  assert.deepEqual(await settings.client().status('bot'),{signedIn:false})
+  for (const input of ['demo','boteam://bots/share/demo',link]) await assert.rejects(settings.receive(input),/分享服务/)
+  assert.deepEqual(calls,[])
+  await assert.rejects(settings.receive(link,selfHostedShareOrigin(link)),/已停止/)
+  assert.deepEqual(calls,['https://visitor.example.test/v1/bot-shares/demo'])
 })

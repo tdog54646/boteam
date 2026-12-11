@@ -39,17 +39,19 @@ test('GitHub accepts signed permitted comments and assignments only on the conne
   const key='github-test-signing-key',grant=ws.botServices.nativeConnectors
   ws.db.run('INSERT INTO bot_github_registration VALUES(?,?)',bot,grant.seal({slug:'alpha-test'}))
   const view=await action('github','21','configureEvents',{secret:key})
+  assert.equal(view.mention,'@alpha-test')
   assert.ok(view.url.startsWith('https://boteam.example/hooks/github/'))
   assert.ok(!JSON.stringify(view).includes(key))
   const outsider=await action('github','52','configureEvents',{secret:'other-bot-signing-secret'},other)
+  assert.equal(outsider.mention,'@boteam-bots '+outsider.handle)
   const comment={action:'created',installation:{id:37},sender:{id:21,type:'User'},repository:{id:12},issue:{id:9,number:4,title:'Question'},
-    comment:{id:41,user:{id:21},body:'@orca-bots '+view.handle+' please read the question',html_url:'https://github.com/acme/repo/issues/4#issuecomment-41'}}
+    comment:{id:41,user:{id:21},body:'@boteam-bots '+view.handle+' please read the question',html_url:'https://github.com/acme/repo/issues/4#issuecomment-41'}}
   const id=randomUUID()
   assert.equal(await send(view,'wrong-key','issue_comment',comment),401)
   assert.equal(await send(outsider,key,'issue_comment',comment),401)
   assert.equal(await send(view,key,'issue_comment',{...comment,installation:{id:99}}),202)
   assert.equal(await send(view,key,'issue_comment',{...comment,sender:{id:52,type:'User'},comment:{...comment.comment,user:{id:52}}}),202)
-  assert.equal(await send(view,key,'issue_comment',{...comment,comment:{...comment.comment,body:'@orca-bots '+view.handle+'Else'}}),202)
+  assert.equal(await send(view,key,'issue_comment',{...comment,comment:{...comment.comment,body:'@boteam-bots '+view.handle+'Else'}}),202)
   assert.equal(calls().length,0)
   assert.equal(await send(view,key,'issue_comment',comment,id),202)
   assert.equal(await send(view,key,'issue_comment',comment,id),202)
@@ -89,6 +91,7 @@ test('Linear checks its signed timestamp, workspace, account, mention, changed l
   const owner=randomUUID(),issue=randomUUID(),org=randomUUID(),labelId=randomUUID(),key='linear-test-signing-key'
   connected(bot,'linear',owner)
   const view=await action('linear',owner,'configureEvents',{secret:key,labelId})
+  assert.equal(view.mention,'@BoTeam '+view.handle)
   await action('linear',owner,'eventSettingsPage')
   assert.deepEqual(opened,['https://linear.app/settings/api'])
   const payload={type:'Issue',action:'update',actor:{type:'user',id:owner},data:{id:issue,title:'Release',labelIds:[labelId]},updatedFrom:{labelIds:[]},organizationId:org,webhookTimestamp:Date.now()}
@@ -100,7 +103,7 @@ test('Linear checks its signed timestamp, workspace, account, mention, changed l
   assert.equal(await send(view,key,'Issue',payload),202)
   assert.equal(await send(view,key,'Issue',payload),202)
   assert.equal(calls().length,1)
-  const comment={...payload,type:'Comment',action:'create',data:{id:randomUUID(),issueId:issue,body:'@Orca '+view.handle+' review this'},updatedFrom:undefined}
+  const comment={...payload,type:'Comment',action:'create',data:{id:randomUUID(),issueId:issue,body:'@BoTeam '+view.handle+' review this'},updatedFrom:undefined}
   assert.equal(await send(view,key,'Comment',{...comment,organizationId:randomUUID()}),202)
   assert.equal(calls().length,1)
   assert.equal(await send(view,key,'Comment',comment),202)
@@ -143,10 +146,11 @@ test('GitHub organization registration posts a private manifest with public even
   await ws.handle('botServices',{id:bot,action:'nativeConnector',provider:'github',operation:'register',organization:'acme'})
   connected(bot,'github','11',[{id:'42'}])
   const view=await action('github','11','eventStatus')
+  assert.equal(view.mention,'@org-bot')
   assert.equal(view.url,hook.url)
   assert.equal(view.enabled,true)
   assert.ok(!JSON.stringify(view).includes(secret))
-  assert.deepEqual(await send(view,secret,'issues',{action:'opened',sender:{type:'User',id:11},installation:{id:42},repository:{id:13},issue:{number:4,body:'@org-bot read me'}}),202)
+  assert.deepEqual(await send(view,secret,'issues',{action:'opened',sender:{type:'User',id:11},installation:{id:42},repository:{id:13},issue:{number:4,body:view.mention+' read me'}}),202)
   assert.equal(calls().length,1)
 })
 
@@ -165,7 +169,7 @@ test('outbound GitHub replies use the signed subject with its own grant, ignore 
     return Response.json(url.pathname==='/graphql' ? {data:{addComment:{commentEdge:{node:{id:'test-comment'}}}}} : {id:102})
   }
   const event={action:'created',installation:{id:37},sender:{id:21,type:'User'},repository:{id:12,full_name:'acme/repo'},issue:{node_id:'I_kwFixture',number:4},
-    comment:{id:41,user:{id:21},body:'@orca-bots '+view.handle+' read',html_url:'https://example.org/untrusted-url'}}
+    comment:{id:41,user:{id:21},body:view.mention+'[bot] read',html_url:'https://example.org/untrusted-url'}}
   assert.equal(await send(view,key,'issue_comment',event),202)
   async function wait(count){for(let i=0;i<200 && posts.length<count;i++)await sleep(10);assert.equal(posts.length,count)}
   await wait(1)
@@ -210,7 +214,7 @@ test('outbound Linear negotiates the official comment tool and submits only the 
     await server.connect(transport)
     try{return await transport.handleRequest(new Request(raw,{method:init.method,headers:init.headers,body:init.body}))}finally{await server.close()}
   }
-  const payload={type:'Comment',action:'create',actor:{type:'user',id:owner},data:{id:randomUUID(),issueId:issue,parentId:parent,body:'@Orca '+view.handle+' ask'},
+  const payload={type:'Comment',action:'create',actor:{type:'user',id:owner},data:{id:randomUUID(),issueId:issue,parentId:parent,body:'@BoTeam '+view.handle+' ask'},
     url:'https://example.org/other-thread',organizationId:org,webhookTimestamp:Date.now()}
   assert.equal(await send(view,key,'Comment',payload),202)
   for(let i=0;i<200 && !commands.length;i++)await sleep(10)
@@ -243,7 +247,7 @@ test('an unlinked GitHub user gets only one fixed access reply per explicitly ad
     return Response.json({data:{addComment:{commentEdge:{node:{id:'fixed-notice'}}}}})
   }
   const comment={action:'created',installation:{id:37},sender:{id:52,type:'User'},repository:{id:12},issue:{number:4,node_id:'I_kwDenied'},
-    comment:{id:11,user:{id:52},body:'@orca-bots '+view.handle+' confidential external input'}}
+    comment:{id:11,user:{id:52},body:'@boteam-bots '+view.handle+' confidential external input'}}
   await send(view,'unrelated','issue_comment',comment)
   await send(view,key,'issue_comment',{...comment,installation:{id:44}})
   await send(view,key,'issue_comment',{...comment,comment:{...comment.comment,body:'not addressed'}})

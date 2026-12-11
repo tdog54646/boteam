@@ -13,6 +13,8 @@ const literal = value => value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
 const mention = (body,address) => new RegExp('(?:^|[^\\p{L}\\p{N}_@-])'+literal(address)+'(?![\\p{L}\\p{N}_-])','iu').test(text(body))
 const changed = (event,key) => event.action==='create' || Object.hasOwn(event.updatedFrom || {},key)
 const source = provider => provider==='github' ? 'GitHub' : 'Linear'
+const githubAlias = handle => '@boteam-bots '+handle
+const linearAlias = handle => '@BoTeam '+handle
 
 function gitHubEvent(kind,p,account,handle,slug) {
   const issue=p.issue || p.pull_request
@@ -21,7 +23,7 @@ function gitHubEvent(kind,p,account,handle,slug) {
   const isIssue=kind==='issues' || kind==='pull_request'
   if (!isIssue && !isComment) return
   const body=text(isComment ? p.comment?.body : issue.body)
-  const address=mention(body,'@orca-bots '+handle) || (slug && (mention(body,'@'+slug) || mention(body,'@'+slug+'[bot]')))
+  const address=mention(body,githubAlias(handle)) || (slug && (mention(body,'@'+slug) || mention(body,'@'+slug+'[bot]')))
   const newComment=isComment && p.action==='created' && String(p.comment?.user?.id)===String(p.sender.id)
   const newBody=isIssue && (p.action==='opened' || (p.action==='edited' && p.changes?.body))
   const assigned=isIssue && p.action==='assigned' && String(p.assignee?.id)===account
@@ -38,7 +40,7 @@ function linearEvent(p,account,handle,labelId) {
   if (!uuid.test(issueId))return
   const field=comment ? 'body' : 'description'
   const body=text(d[field])
-  const mentioned=changed(p,field) && mention(body,'@Orca '+handle)
+  const mentioned=changed(p,field) && mention(body,linearAlias(handle))
   const assigned=!comment && changed(p,'assigneeId') && d.assigneeId===account
   const oldIds=p.updatedFrom?.labelIds || []
   const label='bot:'+handle
@@ -123,7 +125,8 @@ export class ProviderEvents {
       this.db.run('UPDATE bot_provider_hooks SET enabled=1,generation=generation+1 WHERE id=? AND enabled=0',row.id)
     } else if(operation!=='eventStatus')throw Error('未知的事件设置。')
     const latest=this.db.get('SELECT enabled,secret IS NOT NULL AS configured,labelId FROM bot_provider_hooks WHERE id=?',row.id)
-    return {...endpoint,replyEnabled:this.replies.enabled(row.id,accountId),enabled:!!latest?.enabled,configured:!!latest?.configured,labelId:latest?.labelId,handle,slug:registration?.slug}
+    const address=provider==='github' ? (registration?.slug ? '@'+registration.slug : githubAlias(handle)) : linearAlias(handle)
+    return {...endpoint,replyEnabled:this.replies.enabled(row.id,accountId),enabled:!!latest?.enabled,configured:!!latest?.configured,labelId:latest?.labelId,handle,slug:registration?.slug,mention:address}
   }
   allows(row,account,actor,installation) {
     return this.host.nativePeople.allows(row.botId,row.provider,account,actor,installation)

@@ -1,4 +1,4 @@
-// Catalog order, MCP endpoints and bilingual copy follow Orca 1.4.285.
+// Connector catalog and bilingual copy adapted from Lovecast Inc. (1.4.285).
 export const connectorCategories = {
   all: ["全部", "All"],
   coding: ["编程", "Coding"],

@@ -23,7 +23,7 @@ export function BotNativeEventSettings({provider,accountId,request,paused,accoun
     {view && (view.url ? <>
       <p>{github ? t("此 Bot 的 GitHub App 共用一个事件入口。你可以在 Issue 或 PR 中提及","This bot’s GitHub App shares one endpoint. Mention it in an issue or pull request using")
         : t("工作区管理员可在 Linear 的 API 设置创建 Webhook，选择 Issues 和 Issue comments。在议题中提及","A workspace admin can add a webhook for Issues and Issue comments in Linear API settings. Mention the bot in an issue using")}{" "}
-        <code>{(github ? "@orca-bots " : "@Orca ")+view.handle}</code>。</p>
+        <code>{view.mention}</code>。</p>
       <label>{t("公网 Webhook 地址","Public webhook URL")}<input readOnly value={view.url} onFocus={event=>event.target.select()}/></label>
       <p>{t("HTTPS 反向代理应转发到本机端口","Forward the HTTPS reverse proxy to local port")} <code>{view.port}</code>。</p>
       <Button disabled={busy} icon={ExternalLink} onClick={()=>perform("eventSettingsPage")}>{github?t("打开 GitHub App 设置","Open GitHub App settings"):t("打开 Linear API 设置","Open Linear API settings")}</Button>

@@ -5,8 +5,8 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 import { botTemplate } from './bot-sharing.mjs'
 import { scanBotText, withoutUnsafeText } from './bot-share-text.mjs'
 
-const manifestPath = 'dev.orca.bot-sharing/manifest.json'
-const botPath = 'dev.orca.bot-sharing/bot.json'
+const manifestPath = 'boteam.bot-sharing/manifest.json'
+const botPath = 'boteam.bot-sharing/bot.json'
 const memoryPath = 'memory/memory.md'
 const maxExpanded = 34 * 1024 * 1024
 const invalid = () => new Error('分享包的清单或文件校验失败。')
@@ -101,7 +101,10 @@ function readEntries(archive) {
 export function readShareArchive(archive, version) {
   if (archive.length !== version.compressedBytes || sha256(archive) !== version.archiveSha256) throw invalid()
   const entries = readEntries(archive)
-  const json = path => JSON.parse(textDecoder.decode(entries.get(path)))
+  const json = path => {
+    if (!entries.has(path)) throw invalid()
+    return JSON.parse(textDecoder.decode(entries.get(path)))
+  }
   const manifest = json(manifestPath)
   if (manifest.kind !== 'bot' || manifest.schemaVersion !== 1 || manifest.packageId !== version.packageId ||
       manifest.versionId !== version.versionId || manifest.botDigest !== version.packageDigest ||

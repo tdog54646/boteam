@@ -38,7 +38,7 @@ export function botTemplate(value) {
 
 export function prepareBotShare(workspace, {id, revision, includeSoul, includeMemory, includePicture, pictureRevision, serviceSelection, automationSelection}) {
   const bot = workspace.bot(id)
-  const files = workspace.botProfiles.files(id)
+  const files = workspace.botProfiles.trustedFiles(id)
   if (revision !== files.revision) throw new Error('Bot 文件已更改，请重新预览分享内容。')
   let appearance
   if (includePicture) {

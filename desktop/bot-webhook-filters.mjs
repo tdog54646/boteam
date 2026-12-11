@@ -1,4 +1,4 @@
-/* Webhook matching from Orca 1.4.285 (022b68a).
+/* Webhook matching adapted from Lovecast Inc. (022b68a).
 MIT License
 
 Copyright (c) 2026 Lovecast Inc.
