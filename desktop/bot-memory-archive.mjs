@@ -26,7 +26,7 @@ export function tidyCopies(review,extraction,now) {
   const retired=new Map(review?.retired.map(item=>[item.line,item.reason]))
   const merged=new Set(review?.mergedFacts.flatMap(item=>item.archived))
   const today=memoryDate(now)
-  const rows=[...(copies.archive || []),...(extraction?.replaced || []).map(change=>'- [自动记忆] '+change.before)]
+  const rows=[...(copies.archive || []),...(extraction?.replaced || []).map(change=>change.originalLine ?? '- [自动记忆] '+change.before)]
   if (rows.length) copies.archive=rows.map(line=>{
     if (merged.has(line)) return line.trimEnd()+' · merged '+today
     if (retired.has(line)) return line.trimEnd()+' · retired ('+retired.get(line)+') '+today

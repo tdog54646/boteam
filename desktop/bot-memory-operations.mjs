@@ -1,7 +1,7 @@
 import { readOperations } from './bot-memory-reply.mjs'
 import { createHash } from 'node:crypto'
 import { memoryKey, privateTurnContext, safeMemoryText } from './bot-auto-memory.mjs'
-import { datePrefix, memoryLines, readStoredMemory, topicName } from './bot-memory-archive.mjs'
+import { datePrefix, memoryDate, memoryLines, readStoredMemory, topicName } from './bot-memory-archive.mjs'
 export { appendMemoryCopies } from './bot-memory-archive.mjs'
 
 const ownerRule = /\b(?:rules?|prefers?|preferences?|decided|always|never|from now on|going forward|for all future|don['’]?t|do not|must|only|stop|instead of|owner (?:said|says|wants)|use [^.;]{1,160} instead|usually|by default|like|dislike)\b|规则|约定|偏好|决定|必须|务必|一律|禁止|不要|总是|永远|以后都|从今以后|请记住|默认|习惯|喜欢|统一|始终|每次/iu
@@ -81,6 +81,25 @@ function related(a,b,merge) {
   const x=keywords(a.key), y=keywords(b.key)
   const shared=[...x].filter(term=>y.has(term)).length
   return shared>0 && shared*3>=Math.min(x.size,y.size)
+}
+
+// Only a regular maintenance pass offers these dated notes to the extractor.
+// Share the review's protection and removal budget across both model requests.
+export function datedCorrectionTargets(review, organized) {
+  const limit=Math.max(1,Math.floor(review.facts.length/4))-(organized.copies.archive?.length ?? 0)
+  if (limit<=0) return
+  const eligible=new Set(review.facts.filter(f=>!f.fixed).map(f=>f.line))
+  const facts=snapshot(organized.memory).facts.filter(f=>!f.fixed && datePrefix.test(f.line) && eligible.has(f.line))
+    .slice(-80).map(f=>({...f,text:f.line.replace(datePrefix,'')}))
+  if (!facts.length) return
+  return {facts,limit,supports:supportsDatedCorrection}
+}
+
+function supportsDatedCorrection(fact,text,entries) {
+  return related(fact,{key:memoryKey(text)},false) && entries.some(entry=>{
+    const time=Date.parse(entry.createdAt)
+    return Number.isFinite(time) && memoryDate(time)>=fact.date && related(fact,{key:memoryKey(entry.text)},false)
+  })
 }
 
 const opNames=new Set(['replace','retire','merge','demote'])

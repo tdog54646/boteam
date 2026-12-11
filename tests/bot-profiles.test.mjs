@@ -514,7 +514,8 @@ test('maintenance reports keep failures private and separate from successful no-
   w.db.run('UPDATE tasks SET createdAt=? WHERE botId=?',new Date(now-3*86400000).toISOString(),id)
   const profile = ()=>w.snapshot().bots.find(bot=>bot.id===id)
   let calls = 0
-  w.adapters.codex.followupSuggestion = async ()=>{
+  w.adapters.codex.followupSuggestion = async ({transcript})=>{
+    if (JSON.parse(transcript).turns) return '[]'
     calls++
     throw Object.assign(new Error('Command failed: --system-prompt PRIVATE'),{code:'CLAUDE_TIMEOUT'})
   }

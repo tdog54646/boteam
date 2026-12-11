@@ -29,6 +29,137 @@ async function setup(t) {
   return {ws,id,other,adapter,home,side,group,say,run,files,profile,history}
 }
 
+const selectLiteralCandidates=async ({transcript})=>JSON.stringify(
+  JSON.parse(transcript).candidates.map(({ref})=>({op:'learn',ref})))
+
+test('a single short preference outside the literal rules reaches the model and only changes MEMORY.md',async t=>{
+  const {adapter,files,say,run}=await setup(t)
+  const before=files()
+  const owner='结论放在前面我看起来轻松些'
+  say(owner)
+  let sampled=0
+  adapter.followupSuggestion=async ({transcript})=>{
+    const {turns,candidates}=JSON.parse(transcript)
+    assert.deepEqual(candidates.map(item=>item.text),[owner])
+    assert.equal(turns[0].owner,owner)
+    sampled++
+    return JSON.stringify([{op:'distill',refs:[turns[0].ref],kind:'preference',text:'结论放在前面更轻松。'}])
+  }
+  await run()
+  assert.equal(sampled,1)
+  assert.match(files().memory,/结论放在前面更轻松/)
+  assert.equal(files().soul,before.soul)
+})
+
+test('a weak paraphrase can use only a model-selected exact sentence from its cited owner turns',async t=>{
+  const {adapter,files,say,run,history}=await setup(t)
+  say('把你的工作方式改为先给结论，再列依据')
+  const basis=say('结论放在前面我看起来轻松些')
+  say('排版使用双栏可以看得清楚')
+  adapter.followupSuggestion=async()=>JSON.stringify([
+    {op:'distill',refs:['U0','U1'],kind:'preference',text:'我偏好先看结论，再看依据。',fallback:'M2'},
+    {op:'distill',refs:['U0','U1'],kind:'preference',text:'我偏好先看结论，再看 Nimbus 的依据。',fallback:'M1'},
+    {op:'distill',refs:['U0','U1'],kind:'preference',text:'合约必须打印。',fallback:'M1'},
+    {op:'distill',refs:['U0','U1'],kind:'preference',text:'我偏好先看结论，再看依据。',fallback:'M1'},
+  ])
+  await run()
+  assert.match(files().memory,/结论放在前面我看起来轻松些/)
+  assert.doesNotMatch(files().memory,/排版|先看结论|Nimbus|合约/)
+  const [change]=await history()
+  assert.deepEqual(change.evidence[0].messageIds,[basis])
+})
+
+test('a model-enabled tidy may decline an explicit request without a parallel rule writing it',async t=>{
+  const {adapter,files,say,run}=await setup(t)
+  const before=files()
+  const owner='你记住，前端开发默认派给哈吉米'
+  say(owner)
+  let sampled=0
+  adapter.followupSuggestion=async ({transcript})=>{
+    assert.equal(JSON.parse(transcript).turns[0].owner,owner)
+    sampled++
+    return '[]'
+  }
+  await run()
+  assert.equal(sampled,1)
+  assert.equal(files().memory,before.memory)
+  assert.equal(files().soul,before.soul)
+})
+
+test('a sampler may select explicit standing if-then instructions while suppositions stay ineligible',async t=>{
+  const {ws,id,adapter,files,say,run}=await setup(t)
+  const initial=files()
+  say('你记住如果我让你写前端，你就派哈吉米去写')
+  say('你记住如果reviewer后端代码，你就要亲自去，你的后端能力很强')
+  say('你记住如果明年预算可能增加，你就考虑更换主机')
+  say('你记住如果我是项目负责人，你就会得到预算')
+  adapter.followupSuggestion=async ({transcript})=>{
+    assert.deepEqual(JSON.parse(transcript).candidates.map(item=>item.text),[
+      '如果我让你写前端，你就派哈吉米去写',
+      '如果reviewer后端代码，你就要亲自去，你的后端能力很强',
+    ])
+    return '[]'
+  }
+  await run()
+  assert.equal(files().memory,initial.memory)
+  // A fresh pass with different owner turns also checks the host's evidence gate.
+  say('你记住如果我让你写前端，你就派哈吉米去写')
+  say('你记住如果reviewer后端代码，你就要亲自去，你的后端能力很强')
+  say('你记住如果明年预算可能增加，你就考虑更换主机')
+  say('你记住如果我是项目负责人，你就会得到预算')
+  adapter.followupSuggestion=async()=>JSON.stringify([
+    {op:'learn',ref:'M0'},
+    {op:'distill',kind:'decision',refs:['U1'],text:'reviewer后端代码时，你就要亲自去。'},
+    {op:'distill',kind:'fact',refs:['U1'],text:'你已亲自reviewer后端代码。'},
+    {op:'distill',kind:'decision',refs:['U1'],text:'你就要亲自去，亲自去。'},
+    {op:'distill',kind:'decision',refs:['U2'],text:'明年预算增加就更换主机。'},
+    {op:'distill',kind:'decision',refs:['U3'],text:'项目负责人已得到预算。'},
+  ])
+  await run()
+  const after=ws.botProfiles.files(id)
+  assert.match(after.memory,/如果我让你写前端，你就派哈吉米去写/)
+  assert.match(after.memory,/reviewer后端代码时，你就要亲自去。/)
+  assert.doesNotMatch(after.memory,/你已亲自|亲自去，亲自去|预算|主机/)
+  assert.equal(after.soul,initial.soul)
+})
+
+test('without a background model only explicit owner requests are committed',async t=>{
+  const {files,say,run}=await setup(t)
+  say('我偏好用中文看代码评审')
+  say('你记住，前端开发默认派给哈吉米')
+  await run()
+  assert.doesNotMatch(files().memory,/中文看代码评审/)
+  assert.match(files().memory,/前端开发默认派给哈吉米/)
+})
+
+test('a standing conditional can be followed by the request to remember it',async t=>{
+  const {adapter,files,say,run}=await setup(t)
+  const rule='如果轮到我做演示，就在最后留一页答疑。'
+  say(rule+'请记下这个约定。')
+  adapter.followupSuggestion=async({transcript})=>{
+    const {turns,candidates}=JSON.parse(transcript)
+    assert.deepEqual(candidates.map(item=>item.text),[rule])
+    return JSON.stringify([{op:'distill',kind:'decision',refs:[turns[0].ref],text:rule}])
+  }
+  await run()
+  assert.ok(files().memory.includes(rule))
+})
+
+test('a new explicit request after a manual removal can restore its exact target through model selection',async t=>{
+  const {ws,id,adapter,files,say,run}=await setup(t)
+  const owner='你记住，前端开发默认派给哈吉米'
+  adapter.followupSuggestion=selectLiteralCandidates
+  say(owner)
+  await run()
+  assert.match(files().memory,/- 前端开发默认派给哈吉米/)
+  const saved=files()
+  await ws.handle('botSaveFiles',{id,revision:saved.revision,memory:saved.memory.replace('- 前端开发默认派给哈吉米\n','')})
+  const next=say(owner)
+  ws.db.run('UPDATE messages SET createdAt=? WHERE id=?',new Date(Date.now()+1000).toISOString(),next)
+  await run()
+  assert.match(files().memory,/- 前端开发默认派给哈吉米/)
+})
+
 test('the first automatic run reads only the latest 100 private owner messages, then only new ones, including after undo',async t=>{
   const {ws,id,adapter,home,side,group,say,run,files,profile,history} = await setup(t)
   say('我喜欢很久以前的旧版界面。')
@@ -93,7 +224,7 @@ test('only safe original statements can be selected, not quotes, secrets, one-of
   assert.doesNotMatch(files().memory,/invented|PRIVATE|临时|机器人|橙色/)
 })
 
-test('local extraction, explicit memory and disabling extraction work independently',async t=>{
+test('explicit memory still works with learning off, and an unavailable model leaves the batch retryable',async t=>{
   const {ws,id,say,files,profile,run,history,adapter}=await setup(t)
   assert.equal(profile().tidyUp.autoLearn,true)
   await assert.rejects(ws.handle('botConfigure',{id,tidyUp:{autoLearn:1}}))
@@ -107,6 +238,11 @@ test('local extraction, explicit memory and disabling extraction work independen
   say('我喜欢用简短的中文回复。')
   say('我喜欢用简短的中文回复。')
   adapter.followupSuggestion=async ()=>null
+  const checkpoint=ws.botProfiles.row(id).memoryCheckpoint
+  await assert.rejects(run(),/暂不可用/)
+  assert.equal(ws.botProfiles.row(id).memoryCheckpoint,checkpoint)
+  assert.doesNotMatch(files().memory,/简短的中文/)
+  adapter.followupSuggestion=selectLiteralCandidates
   await run()
   assert.equal(files().memory.match(/我喜欢/g)?.length,1)
   assert.doesNotMatch(files().memory,/Markdown/)
@@ -162,7 +298,8 @@ test('a newer fact may supersede an automatic line, never a hand-written note, a
 })
 
 test('a burst of new messages drains in order without losing the tail, also when timestamps tie',async t=>{
-  const {ws,id,say,run,profile,files}=await setup(t)
+  const {ws,id,say,run,profile,files,adapter}=await setup(t)
+  adapter.followupSuggestion=selectLiteralCandidates
   await run()
   for (let n=0;n<100;n++) say('OK')
   say('我喜欢用中文回复。')
@@ -177,7 +314,8 @@ test('a burst of new messages drains in order without losing the tail, also when
 })
 
 test('turning extraction off and back on does not import messages from the opt-out period',async t=>{
-  const {ws,id,say,run,files}=await setup(t)
+  const {ws,id,say,run,files,adapter}=await setup(t)
+  adapter.followupSuggestion=selectLiteralCandidates
   await ws.handle('botConfigure',{id,tidyUp:{autoLearn:false}})
   say('我喜欢冰咖啡。')
   await ws.handle('botConfigure',{id,tidyUp:{autoLearn:true}})
@@ -234,7 +372,8 @@ test('local-only bots can skip ambiguous text and still commit explicit requests
 })
 
 test('reenabling learning still works after deleted messages release their SQLite row ids',async t=>{
-  const {ws,id,say,run,files}=await setup(t)
+  const {ws,id,say,run,files,adapter}=await setup(t)
+  adapter.followupSuggestion=selectLiteralCandidates
   await ws.handle('botConfigure',{id,tidyUp:{autoLearn:false}})
   const removed = say('我喜欢冰咖啡。')
   ws.db.run('UPDATE messages SET rowid=5000 WHERE id=?',removed)

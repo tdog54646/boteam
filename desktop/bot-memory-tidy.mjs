@@ -7,8 +7,8 @@ import { recentReadds, reverseMemoryChange } from './bot-memory-ledger.mjs'
 import { saveBotFiles } from './bot-files.mjs'
 import { readAgentSettings } from './agent-settings.mjs'
 import { isSystemAccount } from './auth-errors.mjs'
-import { memoryReviewInput, applyMemoryOperations, appendMemoryCopies, readMemoryContext } from './bot-memory-operations.mjs'
-import { maskMemory, explicitMemory, originalText, extractionInput, extractionRequest, applyExtraction, memoryKey, safeMemoryText } from './bot-auto-memory.mjs'
+import { memoryReviewInput, applyMemoryOperations, appendMemoryCopies, readMemoryContext, datedCorrectionTargets } from './bot-memory-operations.mjs'
+import { maskMemory, explicitMemory, originalText, extractionInput, extractionRequest, applyExtraction, memoryKey, safeMemoryText, declinesRetention } from './bot-auto-memory.mjs'
 
 const tooLate = () => new Error('记忆已修改，无法撤销这次整理。请查看当前 MEMORY.md。')
 const day = 86_400_000
@@ -453,7 +453,7 @@ export class BotMemoryTidy {
       const hash=digest(text)
       const skip=withdrawn.has(key) || (removedAt.has(key) && Date.parse(entry.createdAt)<=removedAt.get(key)) ||
         handled.get(entry.id)===hash || (explicit && remembered.has(hash))
-      return {...entry,text:skip?'':text}
+      return {...entry,text:skip?'':text,reply:declinesRetention.test(entry.text) ? '' : entry.reply}
     }).reverse()
     for (const key of withdrawn) suppressed.add(key)
     const last = this.db.get('SELECT id,state,beforeMemory,afterMemory,summary FROM bot_memory_tidy_runs WHERE botId=? ORDER BY at DESC,rowid DESC LIMIT 1',id)
@@ -462,12 +462,23 @@ export class BotMemoryTidy {
     // Do not bring back old explicit requests that were undone or manually removed.
     const fresh=entries.filter(e=>!e.proposalOnly && (row.memoryCheckpoint ||
       e.seq>(e.chatId===row.homeChatId ? row.memoryCursor : row.sideMemoryCursor)))
-    const draft = draftMemory(files.memory,recheck ? [] : fresh,recheck || restored)
-    const eligible = settings.autoLearn ? entries.filter(entry=>entry.text && afterOptIn(entry,autoLearnAfter)) : []
+    const ws = this.profiles.workspace, bot = ws.bot(id), account = this.db.account(bot.accountId)
+    const sample = ws.adapters[account.provider]?.followupSuggestion
+    const canLearn = sample && settings.autoLearn
+    const explicitOnly = fresh.filter(entry=>!canLearn || !afterOptIn(entry,autoLearnAfter))
+    const draft = draftMemory(files.memory,recheck ? [] : explicitOnly,recheck || restored)
+    const eligible = canLearn ? entries.filter(entry=>entry.text && afterOptIn(entry,autoLearnAfter) &&
+      (!explicitMemory.test(entry.text) || (!recheck && fresh.includes(entry)))) : []
     const context=readMemoryContext(files.homePath,draft.memory,withdrawals(this.db,id,{onlyForgotten:true}).facts)
     const hidden=hiddenTopicNames(this.profiles,id,files.homePath,context.topics)
     context.topics=context.topics.filter(topic=>!hidden.has(topic.name))
     for (const key of keysIn(context.archive)) suppressed.add(key)
+    // A later explicit request can restore these exact words. Entries from
+    // before the withdrawal were already removed from the batch above.
+    for (const entry of eligible) {
+      const fact=explicitMemory.exec(entry.text)?.[1]
+      if (fact) suppressed.delete(memoryKey(fact))
+    }
     // A failed reply does not invalidate the owner's request as corroboration
     // for a suggestion. Never use it alone, for a fact, or for an index edit.
     const completed=eligible.filter(entry=>!entry.proposalOnly)
@@ -476,11 +487,9 @@ export class BotMemoryTidy {
       input.addOnly=recheck
       for (const item of this.pending(id)) input.known.add(memoryKey(item.text))
     }
-    const review = !recheck && (!restored || entries.length) && memoryReviewInput(draft.memory,completed,context,suppressed,automaticDates)
+    const review = sample && !recheck && (!restored || entries.length) && memoryReviewInput(draft.memory,completed,context,suppressed,automaticDates)
     let semantic, extraction
     if (input || review) {
-      const ws = this.profiles.workspace, bot = ws.bot(id), account = this.db.account(bot.accountId)
-      const sample = ws.adapters[account.provider]?.followupSuggestion
       const revision = ws.bindingRevisions.get(account.id)
       const current = ()=>{
         if (ws.closed || ws.bot(id).accountId!==account.id || revision!==ws.bindingRevisions.get(account.id) ||
@@ -495,29 +504,30 @@ export class BotMemoryTidy {
       if (ws.accounts.updating.has(account.id) || readAgentSettings(this.db).agents[account.provider]?.enabled===false)
         throw new Error('此 Bot 的智能体暂时不可用。')
       const requestSignal=()=>AbortSignal.any([ws.lifetime.signal,AbortSignal.timeout(55_000),...(awake?[awake]:[])])
-      if (sample && isSystemAccount(account))
+      if (isSystemAccount(account))
         await bounded(requestSignal(),()=>ws.accounts.current(account))
       const request = async ({instructions,transcript,prompt})=>{
         const signal = requestSignal()
         const response = await bounded(signal,()=>sample({account,bot,prompt,instructions,transcript,signal}))
         signal.throwIfAborted()
+        if (response==null) throw new Error('此 Bot 的智能体暂时不可用。')
         return response
       }
       if (!current()) return
-      if (review && sample) {
+      if (review) {
         const response = await request(review)
         if (!current()) return
         semantic = applyMemoryOperations(draft.memory,review.facts,response)
         draft.memory = semantic.memory
         draft.merged += semantic.merged
+        if (input) input.datedCorrections=datedCorrectionTargets(review,semantic)
       }
       if (input) {
-        const response = sample ? await request(extractionRequest(input)) : null
+        const response = await request(extractionRequest(input))
         if (!current()) return
-        if (sample && response==null && (account.managed || isSystemAccount(account)))
-          throw new Error('此 Bot 的智能体暂时不可用。')
         extraction = applyExtraction(draft.memory,input,response)
         draft.memory = extraction.memory
+        draft.learned.push(...extraction.learned)
       }
     }
     let homeCursor = row.memoryCursor, sideCursor = row.sideMemoryCursor

@@ -203,6 +203,11 @@ test('same-night forgetting wins over earlier requests and manual history never 
   await run()
   assert.equal(files().memory,content)
   say('记住：我喜欢深蓝色。')
+  adapter.followupSuggestion=async ({transcript})=>{
+    const {candidates,turns}=JSON.parse(transcript)
+    assert.deepEqual(turns.map(turn=>turn.owner),['记住：我喜欢深蓝色。'])
+    return JSON.stringify([{op:'learn',ref:candidates[0].ref}])
+  }
   await run()
   assert.match(files().memory,/深蓝色/)
 })
@@ -320,7 +325,7 @@ test('a private request whose reply failed can corroborate a pending pattern but
     const input=JSON.parse(transcript)
     assert.doesNotMatch(transcript,/failed reply/)
     assert.equal(input.turns[0].proposalOnly,true)
-    assert.equal(input.candidates.length,0)
+    assert.deepEqual(input.candidates.map(item=>item.text),['把会议纪要整理为中文列表。'])
     return JSON.stringify([
       {op:'distill',kind:'fact',text:'我的工作语言是英文。',refs:['U1']},
       {op:'suggest',text:'偏好使用中文列表。',refs:['U0','U2']},
@@ -332,4 +337,193 @@ test('a private request whose reply failed can corroborate a pending pattern but
   assert.doesNotMatch(files().memory,/英文|列表/)
   const [proposal]=memory.pending(id)
   assert.deepEqual(memory.evidence(id,{suggestionId:proposal.id}).map(x=>x.id),[first,second])
+})
+
+test('a maintenance pass can replace an eligible dated fact from a grounded owner clarification and archive the original',async t=>{
+  const {ws,id,memory,say,adapter,run,files}=await fixture(t)
+  const old='- 2025-02-02 图表导出使用 PNG。'
+  const original=['# Memory',old,'- 2025-02-02 音频采样率是 48 kHz。','- 2025-02-02 默认保留插图。','- 插图由我制作。','- 2025-02-02 多行说明。','  第二行','```', '- 2025-02-02 这是示例。','```',''].join('\n')
+  await writeFile(join(files().homePath,'MEMORY.md'),original)
+  const updated='PNG 仅用于图表预览，交付使用 SVG。'
+  const message=say(updated)
+  let observed
+  adapter.followupSuggestion=async ({transcript})=>{
+    const input=JSON.parse(transcript)
+    if (input.facts) return '[]'
+    observed=input.dated ?? []
+    const target=observed.find(f=>f.text===old)
+    if (!target) return '[]'
+    return JSON.stringify([{op:'distill',kind:'correction',refs:[input.turns[0].ref],text:updated,replaces:target.ref}])
+  }
+  await run()
+  assert.deepEqual(observed.map(x=>x.text),[old,'- 2025-02-02 音频采样率是 48 kHz。'])
+  assert.ok(!files().memory.includes(old))
+  assert.ok(files().memory.includes(updated))
+  assert.ok(files().memory.includes(original.slice(original.indexOf('- 2025-02-02 音频'))))
+  const archive=join(files().homePath,'memory','archive.md')
+  assert.match(await readFile(archive,'utf8'),/- 2025-02-02 ~~图表导出使用 PNG。~~ · replaced /u)
+  const [change]=memory.history(id)
+  assert.deepEqual(change.evidence[0].messageIds,[message])
+  await ws.close()
+  const reopened=new Workspace({root:ws.root,adapters:{codex:adapter}})
+  try {
+    const ledger=reopened.botProfiles.maintenance.memory
+    assert.equal(ledger.history(id)[0].id,change.id)
+    assert.ok(reopened.botProfiles.files(id).memory.includes(updated))
+    ledger.undo(id,change.id)
+    assert.equal(reopened.botProfiles.files(id).memory,original)
+  } finally { await reopened.close() }
+})
+
+test('dated corrections reject unrelated or stale evidence and cannot run during an add-only recheck',async t=>{
+  const {id,memory,say,adapter,run,files}=await fixture(t)
+  const original='# Memory\n- 2025-01-01 图表采用 PNG。\n- 2099-01-01 会议室位于西楼。\n'
+  await writeFile(join(files().homePath,'MEMORY.md'),original)
+  const value='会议室已搬到东楼。'
+  say(value)
+  let ref
+  adapter.followupSuggestion=async ({transcript})=>{
+    const input=JSON.parse(transcript)
+    if (input.facts) return '[]'
+    if (input.dated) ref=input.dated[0].ref
+    return JSON.stringify((input.dated?.map(row=>row.ref) ?? [ref]).map(replaces=>({
+      op:'distill',kind:'correction',refs:[input.turns[0].ref],text:value,replaces,
+    })))
+  }
+  assert.deepEqual((await run()).skipped.map(row=>row.reason),['unrelated','unrelated'])
+  assert.equal(files().memory,original)
+  const recheck=await memory.collect(id,Date.now(),{recheck:true})
+  assert.equal(recheck.skipped[0].reason,'protected')
+  assert.equal(files().memory,original)
+})
+
+test('an external index edit during the correction request wins over a stale model result',async t=>{
+  const {say,adapter,run,files}=await fixture(t)
+  const path=join(files().homePath,'MEMORY.md')
+  const original='# Memory\n- 2025-02-02 图表导出使用 PNG。\n'
+  await writeFile(path,original)
+  const text='图表导出改用 SVG。'
+  say(text)
+  const edited=original+'- 手工补充一行。\n'
+  adapter.followupSuggestion=async ({transcript})=>{
+    const input=JSON.parse(transcript)
+    if (input.facts) return '[]'
+    await writeFile(path,edited)
+    return JSON.stringify([{op:'distill',kind:'correction',refs:[input.turns[0].ref],text,replaces:input.dated[0].ref}])
+  }
+  await assert.rejects(run(),/整理期间记忆已修改/u)
+  assert.equal(files().memory,edited)
+  await assert.rejects(readFile(join(files().homePath,'memory','archive.md'),'utf8'),{code:'ENOENT'})
+})
+
+test('dated corrections share the removal budget with the initial review',async t=>{
+  const {say,adapter,run,files}=await fixture(t)
+  const old='- 2025-02-02 图表交付使用 PNG。'
+  const index=['# Memory',old,'- 2025-02-02 临时场地已标注。','- 2025-02-02 构建工具为 Make。','- 2025-02-02 计划表属于小林。',''].join('\n')
+  await writeFile(join(files().homePath,'MEMORY.md'),index)
+  const change='图表交付改用 SVG。'
+  say(change)
+  let stale
+  adapter.followupSuggestion=async ({transcript})=>{
+    const input=JSON.parse(transcript)
+    if (input.facts) {
+      stale=input.facts[0].ref
+      return JSON.stringify([{op:'retire',line:input.facts[1].ref,reason:'done'}])
+    }
+    assert.equal(input.dated,undefined)
+    return JSON.stringify([{op:'distill',kind:'correction',refs:['U0'],text:change,replaces:stale}])
+  }
+  const result=await run()
+  assert.equal(result.changes,1)
+  assert.ok(files().memory.includes(old))
+  assert.ok(!files().memory.includes('临时场地'))
+  assert.ok(!files().memory.includes('SVG'))
+})
+
+test('a verified dated correction can retain old details while the new scope requires evidence in the cited turn',async t=>{
+  const {say,adapter,run,files}=await fixture(t)
+  const old='- 2020-12-01 我的日常开发编辑器是 Vim。'
+  await writeFile(join(files().homePath,'MEMORY.md'),'# Memory\n'+old+'\n')
+  say('关于构建环境，之前的 Vim 只指我的编辑器，别把它写成团队规定。')
+  const supported='Vim 是我的日常开发编辑器，仅是个人选择，不是团队的构建环境规定。'
+  adapter.followupSuggestion=async ({transcript})=>{
+    const data=JSON.parse(transcript)
+    if (data.facts) return '[]'
+    const replace=text=>({op:'distill',kind:'correction',refs:['U0'],text,replaces:data.dated[0].ref})
+    return JSON.stringify([
+      replace('Vim 是我的日常开发编辑器，偏爱青柠。'),
+      replace(supported+' 团队使用 Unix。'),
+      replace(supported+' 我喜欢绘画。'),
+      replace(supported),
+    ])
+  }
+  const result=await run()
+  assert.equal(result.changes,1)
+  assert.deepEqual(result.skipped.map(x=>x.reason),['ungrounded','ungrounded','ungrounded'])
+  assert.ok(files().memory.includes('我的日常开发编辑器是 Vim。'))
+  assert.ok(files().memory.includes('之前的 Vim 只指我的编辑器'))
+  assert.ok(!files().memory.includes(old))
+  assert.match(await readFile(join(files().homePath,'memory','archive.md'),'utf8'),/2020-12-01 ~~我的日常开发编辑器是 Vim。~~ · replaced/u)
+})
+
+test('a qualification persists only an exact selected owner sentence alongside the relevant old fact',async t=>{
+  const {say,adapter,run,files}=await fixture(t)
+  const old='测试预览的插图采用 PNG。', quoted='PNG 只用于测试预览，交付另行约定。'
+  await writeFile(join(files().homePath,'MEMORY.md'),'# Memory\n- 2020-01-01 '+old+'\n')
+  say(quoted)
+  adapter.followupSuggestion=async ({transcript})=>{
+    const input=JSON.parse(transcript)
+    if(input.facts)return '[]'
+    return JSON.stringify([{op:'qualify',replaces:input.dated[0].ref,ref:input.candidates[0].ref}])
+  }
+  assert.equal((await run()).changes,1)
+  assert.ok(files().memory.includes(old))
+  assert.ok(files().memory.includes(quoted))
+  assert.match(await readFile(join(files().homePath,'memory','archive.md'),'utf8'),/2020-01-01 ~~测试预览的插图采用 PNG。~~/)
+})
+
+test('different rendered scope qualifiers from a cited correction store the same verified words',async t=>{
+  const owner='关于构建环境，之前的 Vim 只指我的编辑器，别把它写成团队规定。'
+  const old='我的日常开发编辑器是 Vim。'
+  for(const wording of ['仅是个人选择','仅代表个人选择']){
+    const {say,adapter,run,files}=await fixture(t)
+    await writeFile(join(files().homePath,'MEMORY.md'),'# Memory\n- 2020-01-01 '+old+'\n')
+    say(owner)
+    adapter.followupSuggestion=async ({transcript})=>{
+      const input=JSON.parse(transcript)
+      if(input.facts)return '[]'
+      return JSON.stringify([{op:'distill',refs:['U0'],kind:'correction',
+        text:'Vim 是我的日常开发编辑器，'+wording+'，不是团队的构建环境规定。',replaces:input.dated[0].ref}])
+    }
+    assert.equal((await run()).changes,1)
+    assert.ok(files().memory.includes(owner))
+    assert.ok(files().memory.includes(old))
+    assert.ok(!files().memory.includes(wording))
+  }
+})
+
+test('scope qualifications reject hypothetical framing, injected prose, unrelated notes and ambiguous source references',async t=>{
+  const {say,adapter,run,files}=await fixture(t)
+  const original='# Memory\n- 2020-02-01 图表使用 PNG。\n- 2020-02-01 会议室位于西楼。\n'
+  await writeFile(join(files().homePath,'MEMORY.md'),original)
+  say('假设有人问我。PNG 只用于图表预览。')
+  say('PNG 只用于图表交付。')
+  adapter.followupSuggestion=async ({transcript})=>{
+    const input=JSON.parse(transcript)
+    if(input.facts)return '[]'
+    const [first,second]=input.dated
+    const a=input.candidates.find(c=>c.text.includes('图表预览')).ref
+    const b=input.candidates.find(c=>c.text.includes('图表交付')).ref
+    return JSON.stringify([
+      {op:'qualify',ref:a,replaces:first.ref},
+      {op:'qualify',ref:b,replaces:first.ref,text:'附加新的个人偏好'},
+      {op:'qualify',ref:b,replaces:second.ref},
+      {op:'qualify',ref:b,replaces:first.ref,refs:['U0','U1']},
+      {op:'qualify',ref:'U99',replaces:first.ref},
+    ])
+  }
+  const result=await run()
+  assert.equal(result.changes,0)
+  assert.equal(result.skipped.length,5)
+  assert.equal(files().memory,original)
 })
