@@ -30,8 +30,8 @@ function copyTimeline(db, sourceId, chatId, nativeForks, cutoff) {
   const messageIds = new Map(messages.map(m => [m.id, randomUUID()]))
   const taskIds = new Map(tasks.map(t => [t.id, randomUUID()]))
   const copyMessage = db.db.prepare(`INSERT INTO messages
-    (id,chatId,botId,author,name,text,createdAt,recipients,taskId,publishSeq,nativeThreadId,segments,terminalParts)
-    SELECT ?,?,botId,author,name,text,createdAt,recipients,?,publishSeq,?,segments,
+    (id,chatId,botId,author,name,text,createdAt,recipients,taskId,publishSeq,nativeThreadId,segments,inputMeta,terminalParts)
+    SELECT ?,?,botId,author,name,text,createdAt,recipients,?,publishSeq,?,segments,inputMeta,
       CASE WHEN terminalParts IS NOT NULL THEN '[]' END FROM messages WHERE id=?`)
   const linkAttachments = db.db.prepare(`INSERT INTO fork_attachments(messageId,attachmentId)
     SELECT ?,attachmentId FROM message_attachments WHERE messageId=?`)
@@ -144,10 +144,11 @@ export function directForkPrompt(db, attachmentsDirectory, chatId, throughId, pr
     SELECT id,messageId FROM tasks WHERE chatId=? AND status='done'
     ${guest ? "AND json_extract(runSettings,'$.slashCommand') IS NULL AND json_extract(runSettings,'$.goalObjective') IS NULL" : ''})
     SELECT m.id,m.name,substr(m.text,-?) AS text,length(m.text)>? AS clipped
-    FROM messages m WHERE m.chatId=? AND m.rowid<=(SELECT rowid FROM messages WHERE id=? AND chatId=?)
-    ${seen ? 'AND m.rowid>(SELECT rowid FROM messages WHERE id=?) AND m.botId IS NOT ?' : ''}
+    FROM message_timeline m WHERE m.chatId=? AND (m.position,m.atPosition,m.arrival)<=
+      (SELECT position,atPosition,arrival FROM message_timeline WHERE id=? AND chatId=?)
+    ${seen ? 'AND (m.position,m.atPosition,m.arrival)>(SELECT position,atPosition,arrival FROM message_timeline WHERE id=?) AND m.botId IS NOT ?' : ''}
     AND (m.terminalParts IS NOT NULL OR m.id IN (SELECT messageId FROM completed) OR m.taskId IN (SELECT id FROM completed))
-    ORDER BY m.rowid DESC`)
+    ORDER BY m.position DESC,m.atPosition DESC,m.arrival DESC`)
   const files = db.db.prepare(`SELECT a.id,a.name FROM message_attachments ma JOIN attachments a ON a.id=ma.attachmentId
     WHERE ma.messageId=? ORDER BY a.rowid`)
   const blocks = []

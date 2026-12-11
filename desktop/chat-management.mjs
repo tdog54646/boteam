@@ -56,18 +56,25 @@ function move(db, chatId, sectionId) {
     ON CONFLICT(chatId) DO UPDATE SET sectionId=excluded.sectionId,pinned=0`, chatId, sectionId)
 }
 
-function deleteRecords(db, chatId) {
-  const messages = 'SELECT id FROM messages WHERE chatId=?'
-  db.run(`DELETE FROM fork_attachments WHERE messageId IN (${messages})`, chatId)
-  db.run('DELETE FROM native_fork_attachments WHERE chatId=?', chatId)
+// Remove the selected message links first, then transfer ownership to surviving
+// forks. The caller discards unreferenced snapshot directories only after commit.
+export function releaseMessageAttachments(db, messageIds) {
+  if (!messageIds.length) return []
+  const ids = JSON.stringify(messageIds)
+  db.run('DELETE FROM fork_attachments WHERE messageId IN (SELECT value FROM json_each(?))', ids)
+  return releaseSnapshots(db, 'a.messageId IN (SELECT value FROM json_each(?))', ids)
+}
+
+function releaseSnapshots(db, condition, ...bindings) {
   const assets = db.all(`SELECT a.id,(
     SELECT f.messageId FROM fork_attachments f WHERE f.attachmentId=a.id ORDER BY f.rowid LIMIT 1
   ) AS survivor,EXISTS(SELECT 1 FROM native_fork_attachments n WHERE n.attachmentId=a.id) AS nativeOwner
-    FROM attachments a WHERE a.messageId IN (${messages}) OR (a.scope IN (?, ?, '') AND a.messageId IS NULL)`, chatId, chatId, 'crop:'+chatId)
+    FROM attachments a WHERE ${condition}`, ...bindings)
   const unlinked = []
   for (const { id, survivor, nativeOwner } of assets) {
     if (survivor) {
-      db.run('UPDATE attachments SET scope=(SELECT chatId FROM messages WHERE id=?),messageId=? WHERE id=?', survivor, survivor, id)
+      db.run(`UPDATE attachments SET scope=(CASE WHEN scope LIKE 'crop:%' THEN 'crop:' ELSE '' END)
+        || (SELECT chatId FROM messages WHERE id=?),messageId=? WHERE id=?`, survivor, survivor, id)
       db.run('DELETE FROM fork_attachments WHERE messageId=? AND attachmentId=?', survivor, id)
     } else if (nativeOwner) {
       // This immutable file is still addressed by path in a native-only /fork
@@ -78,6 +85,15 @@ function deleteRecords(db, chatId) {
       unlinked.push(id)
     }
   }
+  return unlinked
+}
+
+function deleteRecords(db, chatId) {
+  const messages = 'SELECT id FROM messages WHERE chatId=?'
+  db.run(`DELETE FROM fork_attachments WHERE messageId IN (${messages})`, chatId)
+  db.run('DELETE FROM native_fork_attachments WHERE chatId=?', chatId)
+  const unlinked = releaseSnapshots(db, `a.messageId IN (${messages}) OR (a.scope IN (?, ?, '') AND a.messageId IS NULL)`,
+    chatId, chatId, 'crop:'+chatId)
   db.run('DELETE FROM chat_forks WHERE sourceChatId=? OR chatId=?', chatId, chatId)
   for (const table of ['fork_member_context','tasks','messages','group_delivery','threads','members','composer_settings','context_usage','token_metrics'])
     db.run('DELETE FROM ' + table + ' WHERE chatId=?', chatId)

@@ -375,17 +375,25 @@ export class AttachmentStore {
     }
   }
   // Called inside the send transaction after its user message has been inserted.
-  claim({ chatId, homeBotId, draftScope, messageId, ids = [], imageIds = [], imageScope }) {
-    if (!Array.isArray(ids) || ids.length > maxFiles || new Set(ids).size !== ids.length)
+  claim({ chatId, homeBotId, draftScope, messageId, ids = [], imageIds = [], imageScope, reuseMessageId }) {
+    if (!Array.isArray(ids) || !Array.isArray(imageIds) || ids.length > maxFiles || imageIds.length > maxFiles)
       throw new Error('附件列表无效。')
     const allIds = [...ids, ...imageIds]
     if (allIds.length > maxFiles || new Set(allIds).size !== allIds.length) throw new Error('附件列表无效。')
+    const reuse = reuseMessageId !== undefined
+    if (reuse && (reuseMessageId !== messageId ||
+        !this.db.get("SELECT 1 FROM messages WHERE id=? AND chatId=? AND author='user'", messageId, chatId)))
+      throw new Error('找不到要编辑的消息。')
     const budget = { text: 32 * 1024 }
     const attachments = [], manifest = []
     for (const id of allIds) {
       if (typeof id !== 'string' || !uuid.test(id)) throw new Error('附件无效。')
       const row = this.db.get('SELECT * FROM attachments WHERE id=?', id)
-      if (imageIds.includes(id)) {
+      if (reuse) {
+        if (!row || row.scope.startsWith('crop:') !== imageIds.includes(id) ||
+            !this.db.get('SELECT 1 FROM message_attachments WHERE messageId=? AND attachmentId=?', messageId, id))
+          throw new Error('附件不属于要编辑的消息。')
+      } else if (imageIds.includes(id)) {
         if (!row || row.scope !== 'crop:' + imageScope) throw new Error('框选裁图不在当前聊天中，请重新框选。')
       } else if (!row || row.messageId || row.scope.startsWith('crop:') || (draftScope ? row.scope !== draftScope :
           row.scope !== chatId && (!homeBotId || row.scope !== 'home:' + homeBotId)))
@@ -404,9 +412,11 @@ export class AttachmentStore {
         ...(text !== undefined ? { text } : {}) })
       if (text !== undefined) budget.text -= row.size
     }
-    for (const id of allIds) {
-      const claimed = this.db.run('UPDATE attachments SET messageId=? WHERE id=? AND messageId IS NULL', messageId, id)
-      if (!claimed.changes) this.db.run('INSERT INTO fork_attachments(messageId,attachmentId) VALUES(?,?)', messageId, id)
+    if (!reuse) {
+      for (const id of allIds) {
+        const claimed = this.db.run('UPDATE attachments SET messageId=? WHERE id=? AND messageId IS NULL', messageId, id)
+        if (!claimed.changes) this.db.run('INSERT INTO fork_attachments(messageId,attachmentId) VALUES(?,?)', messageId, id)
+      }
     }
     const context = manifest.length
       ? '用户为本条消息添加了附件。顶层 path 是本机快照的绝对路径。文件夹 entries 中的路径相对于该快照，additionalEntries 表示未展开的条目数，可在快照中读取。text 是小型文本文件内容。\n' + JSON.stringify(manifest)

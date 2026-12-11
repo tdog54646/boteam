@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { Database } from '../desktop/database.mjs'
 import { AttachmentStore } from '../desktop/attachments.mjs'
+import { releaseMessageAttachments } from '../desktop/chat-management.mjs'
+
+const cropPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOYkNABAAL8AXmZYPM0AAAAAElFTkSuQmCC'
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-attachments-'))
@@ -21,7 +24,7 @@ async function fixture(t) {
     await rm(root, { recursive: true, force: true })
   })
   return {
-    root, get store() { return store }, snapshot() { return db.snapshot() },
+    root, get store() { return store }, get db() { return db }, snapshot() { return db.snapshot() },
     restart() {
       db.db.close()
       db = new Database(root)
@@ -171,4 +174,59 @@ test('home drafts may only be claimed for the chosen direct bot and partial clai
   assert.deepEqual(f.store.list('home:b').map(x=>x.id), [a.id,b.id])
   f.claim('first', [a.id], 'b')
   assert.deepEqual(f.store.list('home:b').map(x=>x.id), [b.id])
+})
+
+test('editing reuses only the original message’s snapshots and preserves the crop manifest', async t => {
+  const f = await fixture(t)
+  const source = join(f.root, 'project')
+  await mkdir(source)
+  await writeFile(join(source, 'notes.md'), 'original notes')
+  const [folder] = await f.store.pick('first', async () => [source])
+  const crop = await f.store.stageAnnotationImage('first', cropPng)
+  const [draft] = await f.store.add('first', [{name:'draft.txt', text:'draft'}])
+  const original = {chatId:'first', messageId:'first-msg', ids:[folder.id], imageIds:[crop.id], imageScope:'first'}
+  const sent = f.db.transaction(() => f.store.claim(original))
+  await rm(source, {recursive:true})
+  f.restart()
+  const reuse = changes => f.db.transaction(() => f.store.claim({...original, reuseMessageId:'first-msg', ...changes}))
+  assert.deepEqual(reuse(), sent)
+  assert.match(sent.context, /original notes/)
+  assert.match(sent.context, /"screenshot":1/)
+  assert.throws(() => reuse({chatId:'second'}))
+  assert.throws(() => reuse({reuseMessageId:'second-msg'}))
+  assert.throws(() => reuse({messageId:'second-msg', chatId:'second', reuseMessageId:'second-msg'}))
+  assert.throws(() => reuse({ids:[draft.id]}))
+  assert.throws(() => reuse({ids:[crop.id], imageIds:[]}))
+  assert.throws(() => reuse({ids:[], imageIds:[folder.id]}))
+  assert.deepEqual(f.store.list('first'), [draft])
+  assert.equal(f.snapshot().messages[0].attachments.length, 2)
+})
+
+test('truncating history keeps drafts, forked crops and native-only snapshots', async t => {
+  const f = await fixture(t)
+  const [orphan, native, draft] = await f.store.add('first', [
+    {name:'old.txt', text:'discard'}, {name:'native.txt', text:'native fork'}, {name:'draft.txt', text:'keep'},
+  ])
+  const crop = await f.store.stageAnnotationImage('first', cropPng)
+  const draftCrop = await f.store.stageAnnotationImage('first', cropPng)
+  f.db.transaction(() => f.store.claim({chatId:'first', messageId:'first-msg',
+    ids:[orphan.id, native.id], imageIds:[crop.id], imageScope:'first'}))
+  f.db.run("INSERT INTO fork_attachments VALUES('second-msg',?)", crop.id)
+  f.db.run("INSERT INTO native_fork_attachments VALUES('second','b',?)", native.id)
+  const editBranch = () => f.store.claim({chatId:'second', messageId:'second-msg', reuseMessageId:'second-msg', imageIds:[crop.id]})
+  assert.match(editBranch().context, /"screenshot":1/)
+  const removed = f.db.transaction(() => {
+    const ids = releaseMessageAttachments(f.db, ['first-msg'])
+    f.db.run("DELETE FROM messages WHERE id='first-msg'")
+    return ids
+  })
+  assert.deepEqual(removed, [orphan.id])
+  assert.match(editBranch().context, /"screenshot":1/)
+  assert.deepEqual(f.store.list('first'), [draft])
+  assert.equal(f.db.get('SELECT scope FROM attachments WHERE id=?', draftCrop.id).scope, 'crop:first')
+  assert.equal(f.db.get('SELECT scope FROM attachments WHERE id=?', native.id).scope, '')
+  assert.equal(await readFile(join(f.store.dir, orphan.id, orphan.name), 'utf8'), 'discard')
+  await f.store.discardSnapshots(removed)
+  await assert.rejects(stat(join(f.store.dir, orphan.id)), {code:'ENOENT'})
+  assert.equal(await readFile(join(f.store.dir, native.id, native.name), 'utf8'), 'native fork')
 })

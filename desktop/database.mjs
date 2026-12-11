@@ -147,6 +147,7 @@ export class Database {
         approval TEXT,createdAt TEXT NOT NULL,verifiedKey TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX IF NOT EXISTS tasks_by_context ON tasks(chatId,botId,status);
+      CREATE INDEX IF NOT EXISTS tasks_by_message ON tasks(messageId);
       CREATE TABLE IF NOT EXISTS subagent_entries(
         taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
         agentId TEXT NOT NULL,entryId TEXT NOT NULL,role TEXT NOT NULL,text TEXT NOT NULL,
@@ -307,7 +308,7 @@ export class Database {
       if (!messageColumns.includes('segments')) {
         this.db.exec('ALTER TABLE messages ADD COLUMN segments TEXT')
       }
-      for (const column of ['terminalParts','terminalBefore'])
+      for (const column of ['terminalParts','terminalBefore','inputMeta'])
         if (!messageColumns.includes(column)) this.db.exec('ALTER TABLE messages ADD COLUMN '+column+' TEXT')
       // A terminal exchange recovered after an upgrade belongs before the next
       // desktop message. Keep physical rowids stable for existing activity cursors.
@@ -457,7 +458,7 @@ export class Database {
         members: byChat.get(c.id) || [],
       })),
       messages: this.all(`SELECT id,chatId,botId,author,name,text,createdAt,recipients,taskId,
-        publishSeq,replyToMessageId,nativeThreadId,segments FROM message_timeline
+        publishSeq,replyToMessageId,nativeThreadId,segments,inputMeta,terminalParts IS NOT NULL AS terminalInput FROM message_timeline
         ORDER BY position,atPosition,arrival`).map(m => ({
         ...m,
         attachments: byMessage.get(m.id) || [],

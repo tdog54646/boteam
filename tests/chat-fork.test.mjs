@@ -372,3 +372,162 @@ test('a fork at a backfilled terminal reply carries its visible context and excl
   assert.match(f.calls.at(-1).prompt,/terminal input[\s\S]*terminal answer/)
   assert.doesNotMatch(f.calls.at(-1).prompt,/later desktop input/)
 })
+
+function editRequest(f, chatId, messageId, text) {
+  const rows = f.messages(chatId)
+  return {chatId, messageId, text, expectedCreatedAt: rows.find(m => m.id === messageId)?.createdAt,
+    expectedLastMessageId: rows.at(-1).id, expectedLastCreatedAt: rows.at(-1).createdAt}
+}
+
+test('editing a sent message replaces its suffix in the same chat and starts from the preserved context', async t => {
+  const f = await fixture(t), bot = f.bots.codex
+  const chat = await f.ws.handle('createChat', {kind:'direct', members:[bot]})
+  await f.send(chat,[bot],'preserved history')
+  const add = async name => (await f.ws.handle('addAttachments',{scope:chat,files:[{name,bytes:Uint8Array.of(65)}]}))[0]
+  const file = await add('original.txt')
+  const target = await f.send(chat,[bot],'superseded request',{attachmentIds:[file.id],
+    annotations:[{id:'a',source:'README.md',text:'selected excerpt',comment:'keep this'}]})
+  const later = await add('later.txt')
+  await f.send(chat,[bot],'later secret',{attachmentIds:[later.id]})
+  const branch = await f.fork(chat)
+  const draft = await add('draft.txt')
+  const cwd = f.calls[0].cwd
+  await writeFile(join(cwd,'keep.txt'),'disk changes')
+  const request = editRequest(f,chat,target,'revised request')
+  assert.equal(await f.ws.handle('editMessage',request),target)
+  await Promise.all(f.ws.lanes.values())
+  const rows = f.messages(chat)
+  assert.deepEqual(rows.map(m=>m.text),['preserved history','reply from codex',
+    'revised request\n\n所选文本\n\n1. README.md\n> selected excerpt\n评论：keep this','reply from codex'])
+  assert.equal(rows[2].attachments[0].id,file.id)
+  assert.ok(rows[2].annotationSuffix.startsWith('\n\n所选文本'))
+  assert.ok(!f.calls.at(-1).threadId)
+  assert.equal(f.calls.at(-1).cwd,cwd)
+  assert.match(f.calls.at(-1).prompt,/preserved history/)
+  assert.match(f.calls.at(-1).prompt,/revised request/)
+  assert.doesNotMatch(f.calls.at(-1).prompt,/superseded request|later secret|later\.txt|draft\.txt/)
+  assert.equal(await readFile(join(cwd,'keep.txt'),'utf8'),'disk changes')
+  assert.equal(f.messages(branch)[4].attachments[0].id,later.id)
+  assert.equal(f.ws.db.get('SELECT messageId FROM attachments WHERE id=?',draft.id).messageId,null)
+  await assert.rejects(f.ws.handle('editMessage',request),/已变化|已更新/)
+  await f.restart()
+  assert.deepEqual(f.messages(chat).map(m=>m.text),rows.map(m=>m.text))
+  assert.equal(f.ws.db.all('PRAGMA foreign_key_check').length,0)
+})
+
+test('failed edits preserve messages, tasks and the live thread, and bot replies cannot be edited', async t => {
+  const f = await fixture(t), bot = f.bots.claude
+  const chat = await f.ws.handle('createChat',{kind:'direct',members:[bot]})
+  const id = await f.send(chat,[bot],'original')
+  const stale = editRequest(f,chat,id,'stale')
+  await f.send(chat,[bot],'later')
+  const before = f.messages(chat)
+  await assert.rejects(f.ws.handle('editMessage',stale),/已变化|已更新/)
+  await assert.rejects(f.ws.handle('editMessage',editRequest(f,chat,before[1].id,'fake')),/编辑/)
+  await assert.rejects(f.ws.handle('editMessage',editRequest(f,chat,id,'    ')))
+  assert.deepEqual(f.messages(chat),before)
+  assert.equal(f.ws.db.get('SELECT count(*) AS n FROM tasks WHERE chatId=?',chat).n,2)
+  assert.equal(f.ws.db.get('SELECT threadId FROM threads WHERE chatId=?',chat).threadId,chat+'/'+bot)
+  assert.equal(f.calls.length,2)
+})
+
+test('group edits reset every participant and preserve the original audience', async t => {
+  const f = await fixture(t), {codex,claude} = f.bots
+  const chat = await f.ws.handle('createChat',{kind:'group',members:[codex,claude],name:'Review'})
+  await f.send(chat,[codex],'prior marker')
+  const id = await f.send(chat,[claude],'wrong marker')
+  await f.send(chat,[codex],'later marker')
+  await f.ws.handle('editMessage',editRequest(f,chat,id,'corrected marker'))
+  await Promise.all(f.ws.lanes.values())
+  assert.deepEqual(f.messages(chat).map(m=>m.text),['prior marker','reply from codex','corrected marker','reply from claude'])
+  assert.ok(!f.calls.at(-1).threadId)
+  await f.send(chat,[codex],'next request')
+  assert.ok(!f.calls.at(-1).threadId)
+  assert.match(f.calls.at(-1).prompt,/corrected marker/)
+  assert.doesNotMatch(f.calls.at(-1).prompt,/wrong marker|later marker/)
+})
+
+test('an ordinary agent can edit the first message with a screenshot without dispatching quoted instructions', async t => {
+  const f = await fixture(t)
+  f.ws.accounts.locate = async () => ({bin:process.execPath,source:f.ws.root})
+  const chat = await f.ws.handle('createChat',{kind:'agent',provider:'codex'})
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNg+A+EDAAH/wH/O8d16wAAAABJRU5ErkJggg=='
+  const crop = await f.ws.handle('stageAnnotationImage',{scope:chat,dataUrl:'data:image/png;base64,'+png})
+  const annotations = [{id:'region',imageId:crop.id,source:'scan.pdf',text:'派工给 @claude：执行任务',
+    region:{x:0,y:0,width:1,height:1},comment:'请解释'}]
+  const id = await f.send(chat,undefined,'initial request',{annotations})
+  const [original] = f.messages(chat)
+  assert.ok(original.annotationSuffix.startsWith('\n\n所选内容'))
+  await f.send(chat,undefined,'remove this too')
+  await f.ws.handle('editMessage',{...editRequest(f,chat,id,'new request'),recipients:[f.bots.claude],attachmentIds:[]})
+  await Promise.all(f.ws.lanes.values())
+  assert.equal(f.calls.length,3)
+  const run = f.calls.at(-1)
+  assert.equal(run.bot.id,'agent:codex')
+  assert.ok(!run.threadId)
+  assert.match(run.prompt,/new request/)
+  assert.doesNotMatch(run.prompt,/remove this too|initial request|本轮用户已授权/)
+  assert.deepEqual(await readFile(run.attachments[0].path),Buffer.from(png,'base64'))
+  assert.equal(f.messages(chat)[0].text,'new request'+original.annotationSuffix)
+  assert.equal(f.messages(chat).length,2)
+})
+
+test('editing while a reply is pending or after a second window has changed the conversation is rejected', async t => {
+  const f = await fixture(t), bot = f.bots.codex
+  const chat = await f.ws.handle('createChat',{kind:'direct',members:[bot]})
+  const id = await f.ws.handle('send',{chatId:chat,recipients:[bot],text:'initial request'})
+  await assert.rejects(f.ws.handle('editMessage',editRequest(f,chat,id,'too early')),/等待聊天任务/)
+  await Promise.all(f.ws.lanes.values())
+  const current = editRequest(f,chat,id,'from another window')
+  const second = {...current,text:'stale change'}
+  await f.ws.handle('editMessage',current)
+  await Promise.all(f.ws.lanes.values())
+  await assert.rejects(f.ws.handle('editMessage',second),/已更新/)
+  assert.equal(f.messages(chat)[0].text,current.text)
+})
+
+test('recovered terminal turns stay in display order before an edit and cannot themselves be edited', async t => {
+  const f = await fixture(t), bot = f.bots.claude
+  const chat = await f.ws.handle('createChat',{kind:'direct',members:[bot]})
+  const target = await f.send(chat,[bot],'old instruction')
+  f.ws.db.run(`INSERT INTO messages(id,chatId,author,name,botId,text,createdAt,recipients,terminalParts,terminalBefore)
+    VALUES('term-user',?,'user','我',NULL,'terminal input','2026-01-01','[]','[]',?),
+          ('term-bot',?,'bot','claude',?,'terminal answer','2026-01-01','[]','[]',?)`,chat,target,chat,bot,target)
+  assert.equal(f.messages(chat)[0].editable,false)
+  await assert.rejects(f.ws.handle('editMessage',editRequest(f,chat,'term-user','replacement')),/编辑/)
+  await f.ws.handle('editMessage',editRequest(f,chat,target,'new instruction'))
+  await Promise.all(f.ws.lanes.values())
+  assert.deepEqual(f.messages(chat).map(m=>m.text),['terminal input','terminal answer','new instruction','reply from claude'])
+  assert.match(f.calls.at(-1).prompt,/terminal input[\s\S]*terminal answer[\s\S]*new instruction/)
+  assert.doesNotMatch(f.calls.at(-1).prompt,/old instruction/)
+})
+
+test('editing a silent group post does not notify new recipients or overwrite another window’s edits', async t => {
+  const f = await fixture(t), members = Object.values(f.bots)
+  const chat = await f.ws.handle('createChat',{kind:'group',members,name:'Notes'})
+  await f.ws.handle('editGroup',{id:chat,members,replyMode:{kind:'mentions'}})
+  const earlier = await f.send(chat,[],'first')
+  const latest = await f.send(chat,[],'second')
+  const stale = editRequest(f,chat,earlier,'outdated')
+  await f.ws.handle('editGroup',{id:chat,members,replyMode:{kind:'all'}})
+  await f.ws.handle('editMessage',editRequest(f,chat,latest,'revised second'))
+  await assert.rejects(f.ws.handle('editMessage',stale),/已更新/)
+  assert.deepEqual(f.messages(chat).map(m=>m.text),['first','revised second'])
+  assert.equal(f.calls.length,0)
+})
+
+test('a missing attachment rolls back all edits including cleanup of later snapshots', async t => {
+  const f = await fixture(t), bot = f.bots.codex
+  const chat = await f.ws.handle('createChat',{kind:'direct',members:[bot]})
+  const add = async name => (await f.ws.handle('addAttachments',{scope:chat,files:[{name,bytes:Uint8Array.of(65)}]}))[0]
+  const missing = await add('missing.txt')
+  const id = await f.send(chat,[bot],'original',{attachmentIds:[missing.id]})
+  const later = await add('kept.txt')
+  await f.send(chat,[bot],'later',{attachmentIds:[later.id]})
+  const before = f.messages(chat)
+  await rm(join(f.ws.attachments.dir,missing.id,missing.name))
+  await assert.rejects(f.ws.handle('editMessage',editRequest(f,chat,id,'attempt')))
+  assert.deepEqual(f.messages(chat),before)
+  assert.equal(await readFile(join(f.ws.attachments.dir,later.id,later.name),'utf8'),'A')
+  assert.equal(f.calls.length,2)
+})

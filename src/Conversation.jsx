@@ -8,11 +8,11 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
-  Copy,
   FileDiff,
   FileText,
   KeyRound,
   Paperclip,
+  Pencil,
   Plug,
   Search,
   ShieldCheck,
@@ -36,6 +36,7 @@ import { EndResourceCard } from "./FilePreviewView";
 import { MarkdownContent } from "./MarkdownContent";
 import { MessageNavigator } from "./MessageNavigator";
 import { MessageQuote } from "./MessageQuote";
+import { MessageCopyButton, SentMessageEditor } from "./SentMessage";
 import SubagentGlyph, { subagentAccentColor } from "./SubagentGlyph";
 import { activeAgentStates, agentStatusLabel, subagentKey } from "./subagentStatus";
 import { TurnActions } from "./TurnActions";
@@ -843,7 +844,6 @@ function AssistantTurnBody({
 }) {
   const tr = useLanguage();
   const [stepsOverride, setStepsOpen] = useState(null);
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [taskActionError, setTaskActionError] = useState("");
   const [confirmStop, setConfirmStop] = useState(false);
@@ -924,16 +924,6 @@ function AssistantTurnBody({
     } finally {
       setBusy(false);
     }
-  }
-
-  async function copyReply() {
-    const raw = message?.text || finalSegment?.text || "";
-    if (!raw) return;
-    try {
-      await navigator.clipboard.writeText(raw);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {}
   }
 
   const slashSuffix = task?.runSettings?.slashCommand ? ` · /${task.runSettings.slashCommand}` : "";
@@ -1194,17 +1184,7 @@ function AssistantTurnBody({
       {/* Codex-style subtle message action bar */}
       {(message?.text || !isRunning) && (
         <div className="codex-msg-actions">
-          {message?.text && (
-            <button
-              type="button"
-              className="codex-action-icon"
-              aria-label={copied ? tr("已复制回复", "Reply copied") : tr("复制回复", "Copy reply")}
-              title={copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
-              onClick={copyReply}
-            >
-              {copied ? <Check size={13.5} /> : <Copy size={13.5} />}
-            </button>
-          )}
+          {message?.text && <MessageCopyButton text={message.text} reply onError={onError} />}
           {!isRunning && message?.author !== "system" && <TurnActions task={task} onFork={onFork} />}
 
         </div>
@@ -1288,10 +1268,40 @@ export function Conversation({
   const follow = useRef(true);
   const navigatorScrollTop = useRef(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [edit, setEdit] = useState(null);
+  const editingId = edit && log.some(m => m.id === edit.messageId) ? edit.messageId : null;
+  const sentTime = useMemo(() => new Intl.DateTimeFormat(tr("zh-CN", "en"), {
+    weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false,
+  }), [tr]);
+
+  function beginEdit(message) {
+    const last = messages.findLast(m => m.chatId === chat.id);
+    setEdit({
+      chatId: chat.id,
+      messageId: message.id,
+      expectedCreatedAt: message.createdAt,
+      expectedLastMessageId: last?.id,
+      expectedLastCreatedAt: last?.createdAt,
+    });
+  }
+
+  function cancelEdit() {
+    setEdit(null);
+    requestAnimationFrame(() => {
+      const article = document.getElementById(`message-${editingId}`);
+      article?.querySelector(".sent-edit-button")?.focus({ preventScroll: true });
+    });
+  }
+
+  async function sendEdit(text) {
+    await invoke("editMessage", { ...edit, text });
+    setEdit(null);
+    jumpToConversationBottom();
+  }
 
   useEffect(() => {
-    if (follow.current) bottom.current?.scrollIntoView({ block: "end" });
-  }, [messages, tasks]);
+    if (follow.current && !editingId) bottom.current?.scrollIntoView({ block: "end" });
+  }, [messages, tasks, editingId]);
 
   const focusTask = useCallback((taskId) => {
     const turn = document.getElementById(`delegation-assignment-${taskId}`)
@@ -1403,6 +1413,9 @@ export function Conversation({
                   && task.totalTokens == null && isAntigravityLocationWarning(m.text)
                   && !(Array.isArray(m.segments) && m.segments.some(segment => segment?.phase === "final_answer"));
                 const sender = user && m.name && m.name !== "我" ? m.name : null;
+                const own = user && !sender && !chat.channelBotId;
+                const editing = editingId === m.id;
+                const editable = own && !chat.archived && !pausedBot && m.editable !== false;
                 const quoted = publicMessages.get(m.replyToMessageId);
                 const annotationSource = !chat.archived && !pausedBot && m.author !== "system" ? {
                   "data-annotation-source": sender || (user ? tr("你的消息", "Your message") : m.name || bot?.name || "Bot"),
@@ -1426,7 +1439,8 @@ export function Conversation({
                       </div>
                     ) : user ? (
                       <>
-                        <div className="user-bubble" aria-label={sender ? tr(sender + "的消息", "Message from " + sender) : tr("你的消息", "Your message")}>
+                        <div className={editing ? "sent-edit-context" : "user-bubble"}
+                          aria-label={sender ? tr(sender + "的消息", "Message from " + sender) : tr("你的消息", "Your message")}>
                           {sender && <div className="channel-sender-name">{sender}</div>}
                           <ItemCommentLabel receipt={itemReceipts.comments.get(m.id)} onOpen={openBotItem} />
                           {group && !itemReceipts.comments.has(m.id) && m.recipients?.length > 0 && (
@@ -1472,8 +1486,23 @@ export function Conversation({
                               ))}
                             </div>
                           )}
-                          <div {...annotationSource}>{linkChatText(m.text)}</div>
+                          {!editing && <div {...annotationSource}>{linkChatText(m.text)}</div>}
                         </div>
+                        {editing ? (
+                          <SentMessageEditor message={m} hasLater={edit.expectedLastMessageId !== m.id}
+                            disabled={!editable} onCancel={cancelEdit} onSend={sendEdit} />
+                        ) : own && (m.text || editable) && (
+                          <div className="sent-message-actions">
+                            {Number.isFinite(Date.parse(m.createdAt)) &&
+                              <time dateTime={m.createdAt}>{sentTime.format(new Date(m.createdAt))}</time>}
+                            {m.text && <MessageCopyButton text={m.text} onError={onError} />}
+                            {editable && <button type="button" className="codex-action-icon sent-edit-button"
+                              aria-label={tr("编辑消息", "Edit message")} title={tr("编辑", "Edit")}
+                              disabled={Boolean(editingId)} onClick={() => beginEdit(m)}>
+                              <Pencil size={13.5} />
+                            </button>}
+                          </div>
+                        )}
                         {m.peerAsks?.map(ask => <div key={ask.id} className="peer-group-status" role="status">
                           <strong>{ask.name}</strong> · {ask.state==='done' ? tr(ask.computer+' 已回复','Replied on '+ask.computer) :
                             ask.state==='sent' ? tr('已在 '+ask.computer+' 提问','Asked on '+ask.computer) :

@@ -53,6 +53,7 @@ import { botDispatchIntent } from '../shared/bot-dispatch-intent.mjs'
 import { initMemberWorktrees, memberWorktree, resolveMemberWorktree } from './member-worktrees.mjs'
 import { groupRunDirectory, leaseGroupCheckout } from './group-working-directory.mjs'
 import { groupPrompt } from './group-context.mjs'
+import { attachEditState, editMessage } from './message-edit.mjs'
 import { forkConversation, directForkPrompt } from './chat-fork.mjs'
 import { manageChat, requireSettledBotDelegations } from './chat-management.mjs'
 import { agentEntries, agentSummary, saveAgentEntries } from './subagents.mjs'
@@ -61,7 +62,7 @@ import { readAntigravityChildren } from './adapters/antigravity-subagents.mjs'
 import { agentActivity } from './adapters/chat-activity.mjs'
 import { draftProjectCwd, chatProjectCwd, configureNewChatProject, inheritProject, manageProject, projectDirectories, projectWorktrees } from './projects.mjs'
 
-const sessionActions = new Set(['send','composerActions','setComposerSettings','slashInfo','threadGoal','refreshQuota','forkChat','forkChatInWorktree','panelSideChatSend'])
+const sessionActions = new Set(['send','editMessage','composerActions','setComposerSettings','slashInfo','threadGoal','refreshQuota','forkChat','forkChatInWorktree','panelSideChatSend'])
 const active = "('queued','running','approval')"
 const stamp = () => new Date().toISOString()
 function catalogKey(account) {
@@ -206,6 +207,7 @@ export class Workspace {
     labelLegacySubagents(this.db, state.tasks, state.messages)
     for (const account of state.accounts) account.bindingRevision = this.bindingRevisions.get(account.id) || 0
     this.subscriptions.attach(state.accounts)
+    attachEditState(state)
     splitSideChatState(this.db,state)
     return { ...state, permissionModes, channels: this.channels.snapshot(), schedules: this.schedules.snapshot(), nativeThreads: this.db.all('SELECT chatId,botId,threadId,cwd FROM threads') }
   }
@@ -935,6 +937,8 @@ export class Workspace {
         })
         break
       }
+      case 'editMessage':
+        return this.accountOperation(editMessage(this,p))
       case 'sendDraft':
         if (p.replyToMessageId != null) throw new Error('群聊已移除消息引用。')
         return this.accountOperation(this.sendDraft(p))
@@ -1120,9 +1124,9 @@ export class Workspace {
     return prepared.map(entry => entry.messageId)
   }
   prepareMessage({ chatId, recipients, mentionedBotIds = [], text = '', annotations, attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd },
-    {goalObjective, slash, first, origin, delivery, itemComment, itemVersion, itemSubmission, itemAskId, itemPlain, sideChat}) {
-    const messageId = first ? first.draft.id : randomUUID()
-    const now = stamp()
+    {goalObjective, slash, first, origin, delivery, itemComment, itemVersion, itemSubmission, itemAskId, itemPlain, sideChat, edit}) {
+    const messageId = edit?.messageId ?? (first ? first.draft.id : randomUUID())
+    const now = edit?.createdAt ?? stamp()
     if (first) {
       if (first.draft.sideBotId) this.botProfiles.insertSideChat(chatId, first.draft.sideBotId)
       else this.insertChat(chatId, first.draft)
@@ -1185,7 +1189,10 @@ export class Workspace {
     }
     let bots
     let peerTargets=[]
-    if (session) {
+    if (edit && chat.kind === 'group' && !recipients.length) {
+      // An originally silent group post must stay silent even after a reply mode change.
+      bots = []
+    } else if (session) {
       const agentSettings = readAgentSettings(this.db)
       if (agentSettings.agents[session.provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
       if (recipients == null || (Array.isArray(recipients) && recipients.length===1 && recipients[0]===actor.id)) bots = [actor]
@@ -1230,6 +1237,8 @@ export class Workspace {
     }
     const hasContent = attachmentIds.length || bots.length > 0 && bots.every(bot => extensionIdsByBot.get(bot.id)?.length)
     // Only the typed instruction above can select recipients or authorize a dispatch.
+    const typed = text
+    if (edit?.annotationSuffix) text = [text,edit.annotationSuffix.trimStart()].filter(Boolean).join('\n\n')
     if (annotations !== undefined) {
       if (slash || goalObjective || origin || delivery)
         throw new Error('请在普通消息中添加注释。')
@@ -1249,8 +1258,19 @@ export class Workspace {
     if (replyToMessageId !== null && (!ordinaryGroup || typeof replyToMessageId !== 'string' ||
         !this.db.get('SELECT 1 FROM messages WHERE chatId=? AND id=? AND publishSeq IS NOT NULL', chatId, replyToMessageId)))
       throw new Error('只能引用本群已发布的文字消息，请重新选择。')
-    this.db.run(
-      'INSERT INTO messages(id,chatId,author,botId,name,text,createdAt,recipients,replyToMessageId) VALUES(?,?,?,?,?,?,?,?,?)',
+    const imageIds = edit?.imageIds ?? [...new Set((annotations || []).map(item => item.imageId).filter(Boolean))]
+    const inputMeta = JSON.stringify({
+      ...(mentions.size && {mentionedBotIds}),
+      ...(imageIds.length && {imageIds}),
+      ...((annotations?.length || edit?.annotationSuffix) && {annotationLength:message.length - redact(typed.trim()).length}),
+    })
+    const audience = JSON.stringify([...bots,...peerTargets].map(b => b.id))
+    if (edit) {
+      // Keep the stable attachment owner and timeline anchor while replacing the turn.
+      this.db.run(`UPDATE messages SET text=?,createdAt=?,recipients=?,publishSeq=NULL,replyToMessageId=NULL,
+        nativeThreadId=NULL,inputMeta=? WHERE chatId=? AND id=?`,message,now,audience,inputMeta,chatId,messageId)
+    } else this.db.run(
+      'INSERT INTO messages(id,chatId,author,botId,name,text,createdAt,recipients,replyToMessageId,inputMeta) VALUES(?,?,?,?,?,?,?,?,?,?)',
       messageId,
       chatId,
       delivery ? (delivery.sender ? 'bot' : 'system') : 'user',
@@ -1258,8 +1278,9 @@ export class Workspace {
       delivery ? (delivery.systemSender || delivery.sender?.name || 'BoTeam') : origin?.senderName || '我',
       message,
       now,
-      JSON.stringify([...bots,...peerTargets].map((b) => b.id)),
+      audience,
       replyToMessageId,
+      inputMeta,
     )
     if (sideChat) this.db.run('INSERT INTO panel_side_requests(chatId,requestId,messageId) VALUES(?,?,?)',chatId,sideChat.requestId,messageId)
     origin?.onEnqueued(messageId)
@@ -1270,11 +1291,10 @@ export class Workspace {
     if (ordinaryGroup) {
       groupCutoff = message && !channelInvitation ? this.db.publishGroupMessage(chatId, messageId) : this.db.groupBoundary(chatId)
     }
-    const imageIds = [...new Set((annotations || []).map(item => item.imageId).filter(Boolean))]
     if (ordinaryGroup && !channel && !delivery && !origin && !itemComment)
       this.peerGroups.record(chatId,messageId,peerTargets,message,attachmentIds.length,imageIds)
     const attached = attachmentIds.length || imageIds.length ? this.attachments.claim({
-      chatId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
+      chatId, reuseMessageId:edit?.messageId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
       homeBotId: chat.kind === 'direct' ? owner : null, messageId, ids: attachmentIds, imageIds,
       imageScope: sideChat?.parentId || first?.scope || chatId,
     }) : null
@@ -1593,7 +1613,7 @@ export class Workspace {
           WHERE m.chatId=? AND m.botId=? AND t.status='done' AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
           AND json_extract(t.runSettings,'$.slashCommand') IS NULL AND json_extract(t.runSettings,'$.goalObjective') IS NULL
           ORDER BY m.rowid DESC LIMIT 1`,chatId,bot.id,messageId)
-        const through = priorReply(seen) || seed
+        const through = seed || priorReply(seen)
         if (through) prompt = withHistory(through,seen)
       } else if (seed) prompt = directForkPrompt(this.db, this.attachments.dir, chatId, seed, prompt)
       if (groupCutoff != null) {

@@ -396,6 +396,13 @@ else {
         clipboard.writeText(workspace.botProfiles.home(bot.id))
         return
       }
+      if (method === 'copyMessageText') {
+        const text = payload?.text
+        if (typeof text !== 'string' || !text.length) throw new Error('没有可复制的消息文本。')
+        if (Buffer.byteLength(text, 'utf8') > 4 * 1024 * 1024) throw new Error('单次最多可复制 4 MB 的消息文本。')
+        await clipboard.writeText(text)
+        return true
+      }
       if (method === 'copyProfileSummary') {
         if (typeof payload.text !== 'string' || payload.text.length > 2000) throw new Error('个人资料摘要无效。')
         clipboard.writeText(payload.text)
