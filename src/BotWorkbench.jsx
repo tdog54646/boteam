@@ -13,7 +13,7 @@ const tabs = [
   ["files", Files, "文件", "Files"],
 ];
 
-export function BotWorkbench({ bot, tab, section, settingsProps, onTab, onClose, onOpenWorkspace,
+export function BotWorkbench({ bot, tab, section, profileRequest, settingsProps, onTab, onClose, onOpenWorkspace,
   onOpenHome, onOpenChat, onOpenItemResource, onNewChat, onConfigureChannel, onOpenAgent }) {
   const t = useLanguage();
   const id = useId();
@@ -42,7 +42,8 @@ export function BotWorkbench({ bot, tab, section, settingsProps, onTab, onClose,
       <IconButton icon={PanelRightClose} label={t("关闭 Bot 面板", "Close bot panel")} onClick={onClose}/>
     </header>
     <div className="bot-workbench-content" id={id + "-content"} aria-labelledby={id + active} role="tabpanel">
-      {tab === "settings" ? <BotSettings key={section || "main"} {...settingsProps} embedded initialSection={section}
+      {tab === "settings" ? <BotSettings key={(section || "main") + (profileRequest || "")} {...settingsProps} embedded
+        onOpenProfileFile={filename => onTab("files", filename)} initialSection={section}
         onBack={() => onTab("home")}/> :
         <BotWorkbenchTabs tab={tab} section={section} bot={bot} snapshot={settingsProps.state} invoke={settingsProps.invoke}
           onTab={onTab} onSettings={onSettings} onRefresh={settingsProps.refresh}

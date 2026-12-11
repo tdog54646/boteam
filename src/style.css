@@ -61,7 +61,7 @@
   box-sizing: border-box;
 }
 /* Keep interface text regular. Rendered content owns its typography. */
-@scope (body) to (.markdown, .fp-doc-page, .fp-slide-card, .fp-sheet-table, .fp-mermaid-svg, .xterm) {
+@scope (body) to (.bot-profile-page, .markdown, .fp-doc-page, .fp-slide-card, .fp-sheet-table, .fp-mermaid-svg, .xterm) {
   *,
   *::before,
   *::after {

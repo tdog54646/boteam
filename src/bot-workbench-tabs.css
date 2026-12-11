@@ -16,6 +16,7 @@
 .bwt-heading { margin: 0 2px 10px; }
 .bwt-identity h2, .bwt-heading h2 { margin: 0; font-size: 15px; line-height: 21px; overflow-wrap: anywhere; font-weight: 500; }
 .bwt-identity small, .bwt-copy small, .bwt-value, .bwt-empty { font-size: 12px; color: var(--muted); }
+.bwt-home-issue { display: block; margin-top: 2px; overflow-wrap: anywhere; }
 .bwt-actions { margin: 12px 0; flex-wrap: wrap; }
 .bwt-section { margin-top: 17px; }
 .bwt-section > header { padding-inline: 8px; margin-bottom: 4px; }
@@ -38,6 +39,10 @@
 .bwt-task, .bwt-item { gap: 2px; padding-inline-end: 6px; }
 .bwt-task .icon-btn, .bwt-task .bwt-text { flex: none; }
 .bwt-task .bwt-row, .bwt-item .bwt-row { flex: 1; }
+.bwt-schedules .bwt-copy > small {
+  display: flex; flex-wrap: wrap; column-gap: 8px; white-space: normal; line-height: 1.45; overflow-wrap: anywhere;
+}
+.bwt-schedules time { font-variant-numeric: tabular-nums; }
 .bot-workbench-page button:focus-visible, .bwt-rows button:focus-visible { outline-offset: -2px; }
 .bwt-text, .bwt-more { color: var(--accent); font-size: 12px; padding: 5px; }
 .bwt-more { width: 100%; padding: 8px; }

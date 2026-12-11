@@ -1,0 +1,85 @@
+.bot-soul-page, .bot-soul-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 360px;
+}
+.bot-soul-page {
+  gap: 10px;
+  --soul-label: color-mix(in srgb, var(--fg) 64%, var(--canvas));
+  --soul-rule: color-mix(in srgb, var(--fg) 6%, transparent);
+}
+.bot-soul-card {
+  border-radius: 10px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--fg) 3.5%, var(--under));
+}
+.bot-soul-card[data-editing=true] { background: var(--canvas); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.bot-soul-card:has(textarea:focus) { box-shadow: inset 0 0 0 1px var(--accent); }
+.soul-top, .soul-stats, .soul-modes, .soul-top [role=status], .soul-open,
+.soul-loading, .soul-message, .soul-suggest, .soul-suggest button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--soul-label);
+  font-size: 11px;
+  line-height: 16px;
+}
+.soul-top, .soul-stats { flex: none; padding-inline: 12px; }
+.soul-top { min-height: 40px; border-bottom: 1px solid var(--soul-rule); }
+.soul-top code { font: 12px var(--mono); color: var(--fg); margin-inline-end: 4px; }
+.soul-top [role=status] { min-width: 0; overflow: hidden; white-space: nowrap; }
+.soul-modes { margin-inline-start: auto; border-radius: 8px; padding: 2px; gap: 0; background: var(--soul-rule); }
+.soul-modes button { height: 24px; padding: 0 10px; border-radius: 5px; white-space: nowrap; }
+.soul-modes button[aria-selected=true] { color: var(--fg); background: var(--surface); box-shadow: 0 1px 2px #0001; }
+.soul-open { flex: none; justify-content: center; width: 24px; height: 24px; border-radius: 5px; }
+.soul-open:enabled:hover, .soul-suggest button:hover:enabled, .soul-message button:hover { color: var(--fg); background: var(--hover); }
+.soul-modes button:enabled:hover { color: var(--fg); }
+.soul-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.soul-body textarea, .markdown.bot-soul-reader {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+  font: 13px/20px var(--sans);
+  scrollbar-width: thin;
+  color: color-mix(in srgb, var(--fg) 92%, var(--canvas));
+}
+.soul-body textarea {
+  font-family: var(--mono);
+  resize: none;
+  background: transparent;
+  border: 0;
+  padding-block: 14px;
+  outline: none;
+}
+.markdown.bot-soul-reader :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, hr) { margin-block: 0; }
+.markdown.bot-soul-reader > :nth-child(n+2) { margin-top: 12px; }
+.markdown.bot-soul-reader :is(h1, h2, h3, h4, h5, h6) { font-size: 13px; font-weight: 600; line-height: 20px; }
+.markdown.bot-soul-reader h1 { font-size: 16px; letter-spacing: -.025em; }
+.markdown.bot-soul-reader h2 {
+  padding-top: 4px;
+  color: var(--soul-label);
+  font-size: 11px;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.markdown.bot-soul-reader p { white-space: pre-wrap; }
+.markdown.bot-soul-reader :is(ul, ol) { padding-inline-start: 13px; }
+.markdown.bot-soul-reader ol { padding-inline-start: 22px; }
+.markdown.bot-soul-reader li::marker { color: var(--subtle); }
+.markdown.bot-soul-reader li + li { margin-top: 6px; }
+.markdown.bot-soul-reader :not(pre) > code { padding: 1px 4px; font-size: 12px; background: var(--selected); }
+.soul-stats { min-height: 32px; justify-content: space-between; border-top: 1px solid var(--soul-rule); font-variant-numeric: tabular-nums; }
+.soul-empty, .soul-loading { color: var(--soul-label); font-size: 12px; }
+.soul-loading { min-height: 96px; justify-content: center; }
+.soul-suggest, .soul-message { flex-wrap: wrap; padding: 5px 8px; gap: 6px; }
+.soul-suggest { border-top: 1px solid var(--soul-rule); }
+.soul-suggest button, .soul-message button { border-radius: 5px; min-height: 24px; padding: 0 6px; font-size: 12px; color: var(--fg); }
+.soul-suggest span { min-width: 85px; flex: 1; }
+.soul-suggest .soul-save { margin-inline-start: auto; background: var(--hover); }
+.soul-message { background: var(--hover); border-radius: 8px; padding: 9px; overflow-wrap: anywhere; font-size: 12px; }
+.soul-message span { flex-basis: 100%; }
+.soul-message button { background: var(--surface); }

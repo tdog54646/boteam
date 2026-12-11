@@ -548,6 +548,7 @@ export default function App() {
       onRemove: () => setDialog({ type: "removeBot", id: bot.id }),
       onReauthorize: id => setDialog({ type: "login", id }),
       onOpenChat: () => openBotHome(bot.id),
+      onOpenProfileFile: filename => openBotHome(bot.id, "files", filename),
     };
   }
   useEffect(() => {

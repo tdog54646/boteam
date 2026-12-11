@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { BotItemsHome, BotItemDetail } from "./BotItemsPanel";
 import { BotSuggestions } from "./BotSuggestions";
+import { MaintenanceSummary } from "./BotMaintenanceResults";
 import { BotAvatar } from "./BotAvatar";
 import { delegationStatusLabel, delegationViews, delegationWorkStatus } from "./botDelegationViews";
 import { dispatchModeLabel } from "./botDispatchDraft";
@@ -57,7 +58,9 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
   return <div className="bwt-scroll" hidden={hidden}>
     <div className="bwt-identity">
       <BotAvatar bot={bot} size={44}/>
-      <div><h2>{bot.name}</h2><small>{providerName(account?.provider)} · {bot.paused ? t("已暂停","Paused") : t("已启用","Enabled")}</small></div>
+      <div><h2>{bot.name}</h2><small>{providerName(account?.provider)} · {bot.paused ? t("已暂停","Paused") : t("已启用","Enabled")}</small>
+        {bot.homeError === true && <small className="bwt-home-issue">{t("无法访问 Bot 目录，请检查目录权限。","Can’t access the bot folder. Check its permissions.")}</small>}
+      </div>
       {bot.items?.length > 0 && <IconButton icon={ListFilter} aria-pressed={needsYouOnly}
         label={t("只看需要你的事项","Show only items that need you")} onClick={() => setNeedsYouOnly(value => !value)}/>}
       <IconButton icon={Settings} label={t("Bot 设置","Bot settings")} onClick={() => onSettings()}/>
@@ -77,13 +80,13 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
       {tasks.length > taskLimit && <button className="bwt-more" onClick={() => setTaskLimit(n => n+10)}>{t("更多活动","More activity")}</button>}
     </Section>
     <Section title={t("计划","Schedule")}>
-      {[[t("巡视","Look around"), "lookAround", "botRunPatrol", bot.lastPatrol],
-        [t("记忆维护","Memory upkeep"), "tidyUp", "botRunTidy", bot.lastTidy]].filter(([,key]) =>
-          key !== "lookAround" || ["codex","claude"].includes(account?.provider)).map(([label,key,method,last]) =>
-          <div className="bwt-task" key={key}>
-            <ActionRow icon={CalendarClock} title={label} detail={last ? t("上次运行","Last run") + " · " + formatTime(last,t) : undefined}
+      {[[t("巡视","Look around"), "lookAround", "botRunPatrol", bot.patrolRunning],
+        [t("记忆维护","Memory upkeep"), "tidyUp", "botRunTidy", bot.tidyRunning]].filter(([,key]) =>
+          key !== "lookAround" || ["codex","claude"].includes(account?.provider)).map(([label,key,method,running]) =>
+          <div className="bwt-task bwt-schedules" key={key}>
+            <ActionRow icon={CalendarClock} title={label} detail={<MaintenanceSummary bot={bot} patrol={key === "lookAround"}/>}
               value={bot[key]?.on ? t("已开启","On") : t("已关闭","Off")} onClick={() => onSettings(key)}/>
-            <IconButton icon={Play} label={t("立即运行","Run now") + " · " + label} disabled={bot.paused || busy}
+            <IconButton icon={Play} label={t("立即运行","Run now") + " · " + label} disabled={bot.paused || busy || running}
               onClick={() => act(method, {id:bot.id})}/>
           </div>)}
       {jobs.map(job => <ActionRow key={job.id} icon={CalendarClock} title={job.name}
@@ -91,7 +94,6 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
     </Section>
     <BotImportedAutomations bot={bot} snapshot={snapshot} invoke={invoke} onSchedule={onOpenSchedule}/>
     <BotSuggestions {...{bot,hidden,reveal,invoke,onOpenChat,onOpenItemResource}}/>
-    <Notice>{bot.maintenanceError}</Notice>
   </div>;
 }
 
@@ -177,26 +179,37 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
 // Preserve in-progress edits when switching sidebar tabs or visiting another bot.
 const fileDrafts = new Map();
 
-function BotFiles({bot, invoke}) {
+function BotFiles({bot, invoke, profileFile}) {
   const t = useLanguage();
-  const [view, setView] = useState(() => fileDrafts.get(bot.id) || {type:"files", path:""});
+  const [view, setView] = useState(() => {
+    const drafts = fileDrafts.get(bot.id);
+    if (profileFile) return drafts?.get(profileFile) || {type:"file", path:profileFile};
+    return drafts ? [...drafts.values()].at(-1) : {type:"files", path:""};
+  });
+  function remember(view, dirty) {
+    const drafts = fileDrafts.get(bot.id) || new Map();
+    const key = view.path || "";
+    drafts.delete(key);
+    if (dirty) drafts.set(key, view);
+    if (drafts.size) fileDrafts.set(bot.id, drafts);
+    else fileDrafts.delete(bot.id);
+  }
   const [discard,setDiscard] = useState(false);
   const call = useCallback((method, payload) => invoke(method, {...payload, botId:bot.id, botWorkspace:true}),[invoke,bot.id]);
   const directory = view.directory || "";
   const open = next => {
     if (next.type === "url" && !webAddress(next.url)) return;
-    const parent = next.type === "file" ? next.path.split("/").slice(0,-1).join("/") : directory;
-    setView({...next, directory:next.directory ?? parent});
+    const parent = view.type === "files" && next.type === "file" ? next.path.split("/").slice(0,-1).join("/") : directory;
+    setView((next.type === "file" && fileDrafts.get(bot.id)?.get(next.path)) || {...next, directory:next.directory ?? parent});
   };
   const back = () => {
-    fileDrafts.delete(bot.id);
+    remember(view, false);
     setDiscard(false);
     setView({type:"files",path:directory});
   };
   function draft(next) {
     const updated = {...view, draft:next};
-    if (next) fileDrafts.set(bot.id,updated);
-    else fileDrafts.delete(bot.id);
+    remember(updated, next);
     setView(updated);
   }
   return <div className="bwt-files">
@@ -213,7 +226,7 @@ function BotFiles({bot, invoke}) {
       </div>}
       {view.type === "url" ? <BrowserView url={view.url} onNavigate={url => setView(current => ({...current,url}))} setTitle={() => {}}/> :
         <DocumentView key={view.path || "new"} tab={view} call={call} open={open} onDraft={draft}
-          onSaved={path => { fileDrafts.delete(bot.id); open({type:"file",path}); }}/>}
+          onSaved={path => open({type:"file",path})}/>}
     </>}
   </div>;
 }
@@ -248,6 +261,6 @@ export default function BotWorkbenchTabs({tab, section, onTab, bot, snapshot, in
       onOpenItem={openItem} {...{bot,snapshot,invoke,onOpenChat,onOpenItemResource,act,busy}}/>}
     {tab === "chats" && <ChatList {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onOpenAgent}}/>}
     {tab === "connectors" && <BotConnectors key={bot.id} {...{bot,invoke,snapshot,onConfigureChannel,onOpenChat,act,busy}}/>}
-    {tab === "files" && <BotFiles key={bot.id} {...{bot,invoke}}/>}
+    {tab === "files" && <BotFiles key={bot.id} {...{bot,invoke}} profileFile={["SOUL.md","MEMORY.md"].includes(section) ? section : null}/>}
   </div>;
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   Activity, BookOpen, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen,
   Hourglass, Laptop, MessageSquare, Moon, Pencil, Plug, Share2, Shield, Smile, Trash2, Users, Wrench,
@@ -10,7 +10,10 @@ import { BotIdentitySettings } from "./BotIdentitySettings";
 import { BotOwnToolsSettings } from "./BotOwnToolsSettings";
 import { BotPeerSettings } from "./BotPeerSettings";
 import { BotSharing } from "./BotSharing";
+import { BotMemoryPage } from "./BotMemoryPage";
+import { BotSoulPage } from "./BotSoulPage";
 import { BotTidyReview } from "./BotTidyReview";
+import { BotMaintenanceHistory } from "./BotMaintenanceResults";
 import { BotAvatar } from "./BotAvatar";
 import { PlatformIcon, statusLabel } from "./ChannelPlatform";
 import { permissionInfo } from "./ComposerActionMenu";
@@ -80,58 +83,22 @@ function Switch({ label, checked, onChange, disabled }) {
     className="settings-switch" disabled={disabled} onClick={onChange}><span/></button>;
 }
 
-function BotFile({ bot, kind, invoke }) {
-  const t = useLanguage();
-  const [file, setFile] = useState(null);
-  const [draft, setDraft] = useState("");
-  const [revision, setRevision] = useState(0);
-  const [pending, setPending] = useState(true);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    setPending(true);
-    setError("");
-    invoke("botFiles", { id: bot.id }).then(data => {
-      if (active) { setFile(data); setDraft(data[kind]); }
-    }).catch(err => { if (active) setError(errorText(err)); })
-      .finally(() => { if (active) setPending(false); });
-    return () => { active = false; };
-  }, [bot.id, kind, revision, invoke]);
-  async function save() {
-    setPending(true);
-    setError("");
-    try {
-      const data = await invoke("botSaveFiles", { id: bot.id, revision: file.revision, [kind]: draft });
-      setFile(data);
-      setDraft(data[kind]);
-    } catch (err) { setError(errorText(err)); }
-    finally { setPending(false); }
-  }
-  const filename = kind === "soul" ? "SOUL.md" : "MEMORY.md";
-  return <section className="bot-file">
-    <p className="bot-settings-note">{kind === "soul"
-      ? t("写下 Bot 的职责、语气和工作方式。", "Describe the bot’s role, voice and approach to work.")
-      : t("写下 Bot 在私聊和内部群组中可使用的事实和偏好。", "Keep facts and preferences the bot can use in private chats and internal groups.")}</p>
-    <label htmlFor="bot-file-text">{filename}</label>
-    <textarea id="bot-file-text" disabled={!file || pending} value={draft} spellCheck={false} onChange={e => setDraft(e.target.value)}/>
-    {file && <small className="bot-file-path">{file.homePath}/{filename}</small>}
-    <Notice>{error}</Notice>
-    <div className="form-actions">
-      {error && <Button disabled={pending} onClick={() => setRevision(n => n + 1)}>{t("重新读取文件", "Reload file")}</Button>}
-      <Button busy={pending} variant="primary" disabled={!file || draft === file[kind]} onClick={save}>{t("保存", "Save")}</Button>
-    </div>
-  </section>;
-}
-
-function ScheduleDetails({ bot, kind, setting, configure, run, busy, invoke }) {
+function ScheduleDetails({ bot, kind, setting, configure, run, busy, invoke, onEditMemory }) {
   const t = useLanguage();
   const patrol = kind === "lookAround";
   const [focus, setFocus] = useState(setting.focus || "");
-  const last = patrol ? bot.lastPatrol : bot.lastTidy;
+  const running = patrol ? bot.patrolRunning : bot.tidyRunning;
+  const autoLearn = setting.autoLearn !== false;
+  const autoLearnLabel = t("自动提取记忆", "Extract memories automatically");
   return <>
     <p className="bot-settings-note">{patrol
-      ? t("巡视会查看此 Bot 的近期工作，把可以跟进的事列在主页的建议中。", "Look around checks recent work and suggests follow-ups on the bot’s home page.")
-      : t("从此 Bot 的主聊天和独立聊天收集你要求记住的内容。Bot 也会整理带日期的记忆，将过时记录和主题细节归档。", "Collect what you ask this bot to remember in its private chats. The bot can organize dated notes and file stale information or topic details.")}</p>
+      ? t("巡视默认在工作日的 8、12、16、20 点检查近期工作。需要跟进的事项会出现在主页的「建议」里。",
+          "By default, this bot checks recent work at 8 am, noon, 4 pm and 8 pm on weekdays. Follow-ups appear under Suggestions on its home page.")
+      : t("开启后，Bot 可在私聊结束时记下明确偏好和项目约定。默认每天凌晨 3 至 4 点整理，睡眠期间错过的任务会在唤醒后补跑。首次检查最近 100 条私聊消息，之后只检查新增消息。群聊和频道不参与。",
+          "Bots can save clear preferences and decisions after a private turn. Upkeep runs between 3 and 4 am by default and catches up after sleep. The first pass covers your last 100 private messages, then only new ones. Groups and channels are excluded.")}</p>
+    {!patrol && bot.tidyStopped && <p className="bot-settings-note">
+      {t("连续 10 次整理失败，已暂停定时维护。请查看最近运行，解决问题后重新开启自动运行。", "Scheduled upkeep paused after 10 consecutive failures. Review recent runs, resolve the issue, then turn automatic runs back on.")}
+    </p>}
     <Group title={t("安排", "Schedule")}>
       <Row label={t("自动运行", "Run automatically")}><Switch label={t("自动运行", "Run automatically")} checked={setting.on}
         disabled={busy} onChange={() => configure({ [kind]: { on: !setting.on } })}/></Row>
@@ -142,18 +109,33 @@ function ScheduleDetails({ bot, kind, setting, configure, run, busy, invoke }) {
       {patrol && <Row label={t("仅工作日", "Weekdays only")}><Switch label={t("仅工作日", "Weekdays only")} checked={setting.weekdaysOnly}
         disabled={busy} onChange={() => configure({ lookAround: { weekdaysOnly: !setting.weekdaysOnly } })}/></Row>}
     </Group>
+    {!patrol && <Group title={t("记忆", "Memory")}>
+      <Row label={<>{autoLearnLabel}<small>{t("适用于私聊、定时和立即运行。关闭后仍会整理已有记忆，并保存你用「请记住」明确指定的内容。",
+        "Applies to private turns, scheduled and manual runs. When off, upkeep still organizes memories and saves explicit “Remember that…” requests.")}</small></>}>
+        <Switch label={autoLearnLabel} checked={autoLearn} disabled={busy || running}
+          onChange={() => configure({ tidyUp: { autoLearn: !autoLearn } })}/>
+      </Row>
+      <Row label={t("编辑记忆", "Edit memory")} value="MEMORY.md" open={onEditMemory}/>
+    </Group>}
     {patrol && <div className="bot-settings-form">
       <Field label={t("关注内容", "Focus")} hint={t("留空使用默认巡视范围。", "Leave blank to use the default scope.")}>
         <input value={focus} maxLength={500} onChange={e => setFocus(e.target.value)}/>
       </Field>
       <Button disabled={busy || focus === (setting.focus || "")} onClick={() => configure({ lookAround: { focus } })}>{t("保存", "Save")}</Button>
     </div>}
-    <div className="bot-run-now"><small>{last ? t("上次运行", "Last run") + " · " + new Date(last).toLocaleString()
-      : t("尚未运行", "Hasn’t run yet")}</small>
-      <Button disabled={busy || bot.paused} onClick={() => run(patrol ? "botRunPatrol" : "botRunTidy", { id: bot.id })}>
-        {t("立即运行", "Run now")}
+    <div className="bot-run-now"><small>{bot.paused ? t("Bot 已暂停", "Bot paused")
+      : patrol ? t("巡视只提供建议，不会自动执行。", "The bot suggests follow-ups and waits for you to start them.")
+      : t("自动提取的记忆仅用于你与此 Bot 的私聊，可在「最近的整理」中撤销。", "Extracted memories are only used in your private chats with this bot. Undo changes in Recent tidy-ups.")}</small>
+      <Button busy={running} disabled={busy || bot.paused} onClick={() => run(patrol ? "botRunPatrol" : "botRunTidy", { id: bot.id })}>
+        {running ? t("运行中", "Running") : t("立即运行", "Run now")}
       </Button></div>
-    <Notice>{bot.maintenanceError}</Notice>
+    {!patrol && autoLearn && <div className="bot-run-now">
+      <small>{t("补查已处理过的私聊，保留原有进度和撤销记录。", "Revisit recent private messages without resetting your progress or undo history.")}</small>
+      <Button disabled={busy || running || bot.paused} onClick={() => run("botRunTidy", { id: bot.id, recheck: true })}>
+        {t("重新检查最近 100 条", "Recheck last 100")}
+      </Button>
+    </div>}
+    <BotMaintenanceHistory bot={bot} patrol={patrol}/>
     {!patrol && <BotTidyReview key={bot.id} bot={bot} invoke={invoke}/>}
   </>;
 }
@@ -198,10 +180,11 @@ function AccessSettings({ platforms, activeConnectors, access, configure, busy }
   </>;
 }
 
-function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenChat, onEdit, onRemove, onReauthorize, embedded, initialSection }) {
+function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenChat, onEdit, onRemove, onReauthorize, embedded, initialSection, memoryRunId, onOpenProfileFile }) {
   const t = useLanguage();
   const [section, setSection] = useState(Object.hasOwn(pageNames, initialSection) ? initialSection : "main");
   const scroller = useRef(null);
+  const requestedChange = useRef(memoryRunId);
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -220,6 +203,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
   const activeConnectors = boundChannels.filter(c => connectors.includes(c.id)).map(c => c.id);
   const patrolSupported = provider === "claude" || provider === "codex";
   function goto(next) {
+    requestedChange.current = null;
     setError("");
     setSection(next);
     scroller.current?.scrollTo(0, 0);
@@ -240,10 +224,12 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
     return option ? t(option[1], option[2]) : "";
   };
   const accessLabel = accessModes.find(([mode]) => mode === access.mode) || accessModes[0];
-  return <div className={"page-scroll bot-settings-scroll" + (embedded ? " embedded" : "")} ref={scroller}><article className="settings-page bot-settings" aria-label={bot.name + " · " + label(section)}>
+  const profile = section === "soul" || section === "memory";
+  return <div className={"page-scroll bot-settings-scroll" + (embedded ? " embedded" : "") + (profile ? " bot-profile-page" : "")} ref={scroller}><article className="settings-page bot-settings" aria-label={bot.name + " · " + label(section)}>
     <header className="bot-settings-crumb">
       <IconButton icon={ChevronLeft} label={t("返回", "Back")} onClick={section === "main" ? onBack : () => goto("main")}/>
       {section === "main" ? <span>{bot.name}</span> : <button type="button" onClick={() => goto("main")}>{bot.name}</button>}
+      {profile && <><span aria-hidden="true">/</span><button type="button" onClick={() => goto("main")}>{label("main")}</button></>}
       <span aria-hidden="true">/</span><h1>{label(section)}</h1>
     </header>
     <Notice>{error}</Notice>
@@ -326,8 +312,11 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       <Row icon={FolderOpen} label={t("原有会话的备用工作目录", "Fallback directory for existing chats")} value={bot.cwd || t("默认", "Default")} open={() => goto("agent")}/>
     </Group><BotPeerSettings invoke={invoke}/></>}
     {(section === "lookAround" || section === "tidyUp") && <ScheduleDetails key={section} kind={section}
-      setting={section === "lookAround" ? lookAround : tidyUp} bot={bot} configure={configure} run={run} busy={busy} invoke={invoke}/>}
-    {(section === "soul" || section === "memory") && <BotFile key={section} bot={bot} kind={section} invoke={invoke}/>}
+      setting={section === "lookAround" ? lookAround : tidyUp} bot={bot} configure={configure} run={run} busy={busy} invoke={invoke}
+      onEditMemory={() => goto("memory")}/>}
+    {section === "soul" && <BotSoulPage bot={bot} invoke={invoke} onOpenFile={() => onOpenProfileFile("SOUL.md")}/>}
+    {section === "memory" && <BotMemoryPage bot={bot} invoke={invoke} memoryRunId={requestedChange.current}
+      onOpenFile={() => onOpenProfileFile("MEMORY.md")}/>}
     {section === "connectors" && <>
       <Group title={t("绑定到此 Bot 的频道", "Channels assigned to this bot")}>
         {platforms.filter(p => boundChannels.some(c => c.id === p.id)).map(p => {
