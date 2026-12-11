@@ -5,13 +5,14 @@ import { useLanguage } from "./preferences";
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
-  Check,
+  Brain,
   ChevronDown,
   ChevronRight,
   CircleAlert,
   FileDiff,
   FileText,
   KeyRound,
+  Notebook,
   Paperclip,
   Pencil,
   Plug,
@@ -819,6 +820,50 @@ function DelegationTurnHeader({task, bot, account, showName, duration, expanded,
   </div>;
 }
 
+function BotContextNote({ event, onOpen }) {
+  const tr = useLanguage();
+  const changed = event.changed;
+  if (!Array.isArray(changed) || !changed.length) return null;
+  const text = changed.map(key => key === "soul"
+    ? tr("已应用更新后的灵魂", "Updated soul applied")
+    : tr("记忆已在此聊天之外编辑", "Memory edited outside this chat")).join(" · ");
+  return <div className="bot-context-note">
+    <Notebook size={14} aria-hidden="true"/>
+    <button type="button" title={text} onClick={() => onOpen(changed.length === 1 ? changed[0] : "main")}>{text}</button>
+  </div>;
+}
+
+function BotTidyNote({ note, onOpen }) {
+  const tr = useLanguage();
+  const count = tr(`${note.changes} 项更改`, `${note.changes} ${note.changes === 1 ? "change" : "changes"}`);
+  return <p className="bot-tidy-note">
+    {tr("已整理记忆", "Tidied memory")} · <button type="button" aria-label={tr("查看 ", "Review ") + count}
+      onClick={() => onOpen(note.runId)}>{count}</button>
+  </p>;
+}
+
+function MemoryReceipt({ event, onOpen }) {
+  const tr = useLanguage();
+  const data = event.memory;
+  if (!data) return <p className="memory-receipt" role="status"><CircleAlert size={14}/> {event.text}</p>;
+  const { added, removed, topics, soul } = data;
+  const memory = added.length + removed.length + topics.length > 0;
+  const summary = [
+    soul && tr("已更新灵魂设置", "Soul updated"),
+    memory && tr("记忆已更新", "Memory updated"),
+    added.length > 0 && tr(`新增 ${added.length} 条`, `${added.length} added`),
+    removed.length > 0 && tr(`移除 ${removed.length} 条`, `${removed.length} removed`),
+    topics.length > 0 && tr(`变更 ${topics.length} 份笔记`, `${topics.length} notes changed`),
+  ].filter(Boolean).join(" · ");
+  return <details className="memory-receipt">
+    <summary><Brain size={14}/>{summary}<ChevronRight size={13}/></summary>
+    {[[tr("新增", "Added"), added], [tr("移除", "Removed"), removed], [tr("笔记", "Notes"), topics]].map(([label, rows]) =>
+      rows.length > 0 && <ul key={label}>{rows.map((line, i) => <li key={i}><small>{label}</small>{line}</li>)}</ul>)}
+    {memory && <button type="button" className="text-btn" onClick={() => onOpen("memory")}>{tr("查看记忆", "Open memory")}</button>}
+    {soul && <button type="button" className="text-btn" onClick={() => onOpen("soul")}>{tr("查看灵魂", "Open soul")}</button>}
+  </details>;
+}
+
 function AssistantTurnBody({
   message,
   task,
@@ -1047,6 +1092,9 @@ function AssistantTurnBody({
         }}>{stopBatchLabel}</button>
       </div>}
 
+      {task?.events?.filter(event => event.kind === "botContext").map((event, index) =>
+        <BotContextNote key={index} event={event} onOpen={section => openWorkspace?.({ type: "botProfile", botId, section })}/>)}
+
       {/* Chronological intermediate commentary, subagents, & tool activity groups */}
       {hasIntermediateSteps && (
         <div
@@ -1127,6 +1175,9 @@ function AssistantTurnBody({
           )}
         </div>
       )}
+
+      {task?.events?.filter(event => event.kind === "memoryReceipt").map((event, index) =>
+        <MemoryReceipt key={index} event={event} onOpen={section => openWorkspace?.({ type: "botProfile", botId, section })}/>)}
 
       {/* Errors, re-auth, & interactive approval / NativeQuestions */}
       {task?.status === "quota" && task.usageLimit && <div className="usage-limit-notice" role="status">
@@ -1377,7 +1428,16 @@ export function Conversation({
       chips.concat(labels.map((label) => prefix + label)),
     );
   }
-  const empty = !log.length && !jobs.length && !chat.sourceChatId;
+  // Tidy notes are anchored alongside messages. They must never become copy,
+  // quote, replay, navigation, or edit targets themselves.
+  const tidyByMessage = new Map();
+  for (const note of chat.tidyNotes || []) {
+    const anchor = parentIds.has(note.after) ? note.after : null;
+    if (!tidyByMessage.has(anchor)) tidyByMessage.set(anchor, []);
+    tidyByMessage.get(anchor).push(<BotTidyNote key={note.runId} note={note}
+      onOpen={memoryRunId => openWorkspace?.({ type: "botProfile", botId: chat.homeBotId, section: "memory", memoryRunId })}/>);
+  }
+  const empty = !log.length && !jobs.length && !chat.sourceChatId && !tidyByMessage.size;
   const directAccount = !group && accounts.find((a) => a.id === members[0]?.accountId);
 
   function jumpToConversationBottom() {
@@ -1412,6 +1472,7 @@ export function Conversation({
                   </button>
                 </p>
               )}
+              {tidyByMessage.get(null)}
               {log.map((m) => {
                 const bot = bots.find((b) => b.id === m.botId) || chat.peerMembers?.find(b=>b.id===m.botId);
                 const task = m.taskId && jobs.find((t) => t.id === m.taskId);
@@ -1436,8 +1497,8 @@ export function Conversation({
                 } : undefined;
 
                 return (
+                  <React.Fragment key={m.id}>
                   <article
-                    key={m.id}
                     id={`message-${m.id}`}
                     tabIndex={-1}
                     className={`message ${user ? "user-message" : "bot-message"}`}
@@ -1557,6 +1618,8 @@ export function Conversation({
                     )}
                     {jobs.filter((t) => t.messageId === m.id && !replied.has(t.id)).map(renderPendingTask)}
                   </article>
+                  {tidyByMessage.get(m.id)}
+                  </React.Fragment>
                 );
               })}
               {jobs
@@ -1573,6 +1636,8 @@ export function Conversation({
                 <p>{tr("此 Bot 已归档", "This bot is archived")}</p>
               ) : directAccount?.note ? (
                 <p>{directAccount.note}</p>
+              ) : chat.homeBotId && members[0]?.soulPending ? (
+                <p>{tr("你好，想让我先做什么？", "Hi, what should I start with?")}</p>
               ) : null}
               {group && (
                 <div className="empty-member-strip">

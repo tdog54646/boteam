@@ -1926,3 +1926,55 @@
   overflow-wrap: anywhere;
 }
 .peer-group-status small { display: block; margin-top: 4px; }
+
+.memory-receipt {
+  margin: 10px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.memory-receipt summary, p.memory-receipt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.memory-receipt summary { width: fit-content; cursor: pointer; list-style: none; }
+.memory-receipt summary::-webkit-details-marker { display: none; }
+.memory-receipt summary svg { flex: none; }
+.memory-receipt[open] summary svg:last-child { transform: rotate(90deg); }
+.memory-receipt ul { list-style: none; margin: 6px 0; padding: 0 0 0 20px; user-select: text; }
+.memory-receipt li { margin: 4px 0; }
+.memory-receipt li small { margin-right: 8px; font-size: inherit; }
+.memory-receipt button { margin-left: 20px; font-size: inherit; }
+
+.bot-context-note,
+.bot-tidy-note {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 20px;
+}
+.bot-context-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 12px;
+}
+.bot-context-note svg { flex: none; }
+.bot-context-note button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-tidy-note { margin: 0; }
+.message + .bot-tidy-note { margin-top: -12px; }
+.bot-tidy-note button, .bot-context-note button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 3px;
+}
+.bot-tidy-note button { text-decoration: underline; text-underline-offset: 2px; }
+.bot-context-note button:is(:hover, :focus-visible),
+.bot-tidy-note button:is(:hover, :focus-visible) { color: var(--fg); }

@@ -525,6 +525,17 @@ export default function App() {
     projectId: initialProjectId, onSelect: selectInitialProject, onCreate: createInitialProject, disabled: projectBusy,
   };
   function showPanel(request, key = panelKey) {
+    if (request?.type === "botProfile") {
+      // An archived private chat can still link to its active Bot's settings.
+      if (!request.botId || request.botId !== chatBotId ||
+          !state.bots.some(bot => bot.id === request.botId && !bot.archived)) {
+        setError(t("此聊天的 Bot 已不可用。", "This chat’s bot is no longer available."));
+        return;
+      }
+      setPanel({ kind: "bot", key, botId: request.botId, tab: "settings", section: request.section,
+        memoryRunId: request.memoryRunId, profileRequest: ++panelSequence.current });
+      return;
+    }
     if (request?.type === "file") setFileError("");
     setPanel({ key, visible: true, expanded: false,
       request: request && { ...request, id: ++panelSequence.current } });
@@ -833,7 +844,7 @@ export default function App() {
         onOpenWorkspace={() => showPanel()} onClose={() => setPanel({kind:"closed",key:panelKey})}/>}
       {inspectorBot && <BotWorkbench key={inspectorBot.id} bot={inspectorBot} tab={panel.tab} section={panel.section}
         onOpenItemResource={(chatId, request) => { select(chatId); showPanel(request, chatId); }}
-        settingsProps={botSettingsProps(inspectorBot)} onTab={showBotTab}
+        settingsProps={{...botSettingsProps(inspectorBot), memoryRunId:panel.memoryRunId}} profileRequest={panel.profileRequest} onTab={showBotTab}
         onClose={() => setPanel(null)} onOpenWorkspace={() => showPanel()}
         onOpenHome={openBotHome} onOpenChat={(id, taskId) => taskId ? finishChat(id, taskId) : select(id)}
         onNewChat={() => startDraft({ kind:"direct", members:[inspectorBot.id] })}

@@ -1,7 +1,7 @@
 // The native task stores each tool's position as the number of text segments seen.
 export function isMetaTaskEvent(event) {
   if (!event) return false
-  if (event.kind === 'meta') return true
+  if (event.kind === 'meta' || event.kind === 'memoryReceipt' || event.kind === 'botContext') return true
   if (event.kind || event.callId || event.command || event.filePath || event.files?.length || event.url || event.agent) return false
   const text = typeof event.text === 'string' ? event.text : typeof event.value === 'string' ? event.value : ''
   return /^(?:Antigravity 已采用 |模型 \S+.*思考强度 |(?:Codex|Claude|Antigravity) 原生命令 · )/.test(text.trim())
