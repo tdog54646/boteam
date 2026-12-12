@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -137,6 +137,55 @@ test('canceling a backup keeps the previous export and abandons staged recovery'
   } finally { db.db.close() }
 })
 
+for (const timing of ['before', 'during']) test(`backup restores only trusted Bot files when a native writer starts ${timing} export`, async t => {
+  const { Workspace } = await import('../desktop/workspace.mjs')
+  const temp = mkdtempSync(join(tmpdir(),'boteam-profile-backup-'))
+  const root = join(temp,'app'), backup = join(temp,'workspace.boteam')
+  const options = {root, adapters:{codex:{}}}
+  let workspace = new Workspace(options)
+  t.after(async () => { await workspace.close(); rmSync(temp,{recursive:true,force:true}) })
+  workspace.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('a','codex','fixture','{}')")
+  const id = await workspace.handle('createBot',{accountId:'a',name:'Cedar'})
+  const chat = await workspace.handle('botHome',{id})
+  const manager = workspace.botProfiles.turnMemory
+  const begin = () => manager.begin(id,chat,'request','',false)
+  let turn = timing === 'before' ? begin() : null
+  const {revision,homePath} = await workspace.handle('botFiles',{id})
+  await workspace.handle('botSaveFiles',{id,revision,soul:'# 可信设定\n',memory:'- Confirmed.\r\n'})
+  const expected = await workspace.handle('botFiles',{id})
+  const rewrite = () => {
+    writeFileSync(join(homePath,'SOUL.md'),'UNVERIFIED-ROLE')
+    writeFileSync(join(homePath,'MEMORY.md'),'UNVERIFIED-MEMORY')
+  }
+  if (turn) rewrite()
+  // Enter deterministically after the SQLite snapshot starts, before the directory walk.
+  await exportWorkspaceBackup(root,backup,{throwIfAborted() {
+    if (!turn) { turn = begin(); rewrite() }
+  }})
+  assert.equal(readFileSync(join(homePath,'MEMORY.md'),'utf8'),'UNVERIFIED-MEMORY')
+  const saved = readFileSync(backup)
+  assert.equal(saved.includes(Buffer.from('UNVERIFIED-')),false)
+  const directory = join(root,'bot-profile-recovery')
+  if (timing === 'before') {
+    const pending = join(directory,readdirSync(directory).find(name => name.endsWith('.pending')))
+    const original = readFileSync(pending)
+    writeFileSync(pending,JSON.stringify({soul:'forged',memory:''}))
+    await assert.rejects(exportWorkspaceBackup(root,backup),/恢复副本/)
+    assert.deepEqual(readFileSync(backup),saved)
+    writeFileSync(pending,original)
+  }
+  manager.finish(turn,false)
+  // A recovery record belonging to the replaced workspace must not override the restored pair.
+  manager.recovery.checkpoint(id,{soul:'# Local role',memory:'- Local fact.'})
+  await stageWorkspaceRestore(root,backup)
+  await workspace.close()
+  await applyWorkspaceRestore(root)
+  workspace = new Workspace(options)
+  assert.deepEqual(workspace.db.all('SELECT * FROM bot_profile_pending'),[])
+  assert.equal(readdirSync(directory).some(name => name.endsWith('.pending')),false)
+  assert.deepEqual(await workspace.handle('botFiles',{id}),expected)
+})
+
 test('restoring Bot homes rolls back a failed swap, replaces managed content and preserves sibling folders', async t => {
   const { Workspace } = await import('../desktop/workspace.mjs')
   const temp = mkdtempSync(join(tmpdir(), 'boteam-home-restore-'))
@@ -150,6 +199,11 @@ test('restoring Bot homes rolls back a failed swap, replaces managed content and
     const {homePath} = await workspace.handle('botFiles', {id})
     assert.equal(homePath, join(root, 'bots', 'Cedar'))
     const journal = join(homePath, 'memory', 'journal', '2023-04.md')
+    const nested = join(homePath, 'memory', 'SOUL.md')
+    const caseVariant = join(homePath, 'memory.md')
+    const distinct = !existsSync(caseVariant)
+    writeFileSync(nested, 'Unrelated note')
+    if (distinct) writeFileSync(caseVariant, 'Case-sensitive note')
     const usageBefore = await readStorageUsage(root)
     writeFileSync(journal, 'Archived note')
     assert.equal((await readStorageUsage(root)).workspaces - usageBefore.workspaces, 'Archived note'.length)
@@ -172,6 +226,8 @@ test('restoring Bot homes rolls back a failed swap, replaces managed content and
     const files = await workspace.handle('botFiles', {id})
     assert.equal(files.homePath, homePath)
     assert.equal(readFileSync(journal, 'utf8'), 'Archived note')
+    assert.equal(readFileSync(nested, 'utf8'), 'Unrelated note')
+    if (distinct) assert.equal(readFileSync(caseVariant, 'utf8'), 'Case-sensitive note')
     assert.equal(existsSync(join(homePath, 'later.md')), false)
     assert.equal(existsSync(join(homePath, 'unmanaged-link')), false)
     assert.equal(readFileSync(join(outside, 'note.txt'), 'utf8'), 'Private sibling')

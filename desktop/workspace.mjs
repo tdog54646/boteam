@@ -5,7 +5,7 @@ import { BotAvatarGeneration } from './bot-avatar-generation.mjs'
 import { agentActor, composerTable, forkContextTable, goalTable } from './agent-sessions.mjs'
 import { agentCatalog, agentsById } from './agent-catalog.mjs'
 import { chatPermission, readAgentSettings, saveAgentSettings, surfacePermission } from './agent-settings.mjs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createBotTerminal } from './agent-terminal.mjs'
 import { ClaudeTerminalSync } from './claude-terminal-sync.mjs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
@@ -100,6 +100,14 @@ function validateDraft(draft) {
     !Array.isArray(draft.members) || draft.members.length !== 1 || draft.members[0] !== draft.sideBotId ||
     draft.projectId != null || draft.folder != null || draft.legacyHome || draft.terminal
   )) throw new Error('Bot 聊天草稿必须使用该 Bot 的工作区和成员。')
+}
+// Preserve array order (attachments, recipients) but ignore object key order
+// when the renderer rebuilds a request after losing an IPC response.
+function draftDigest(request) {
+  const json = JSON.stringify(request, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+    : value)
+  return createHash('sha256').update(json).digest('hex')
 }
 function slashName(name) {
   if (typeof name !== 'string' || name.length > 200 || !commandName.test(name))
@@ -1040,9 +1048,18 @@ export class Workspace {
     validateDraft(draft)
     if (p.chatId != null) throw new Error('请选择草稿或已有会话。')
     const chatId = draft.id
-    // The first user message shares the draft UUID. Retrying after a lost IPC
-    // reply can recover the committed result without submitting another turn.
-    const committed = () => this.db.get("SELECT id FROM messages WHERE chatId=? AND id=? AND author='user'", chatId, chatId)
+    // The UUID identifies the draft, not the submitted content. Only an
+    // identical request may recover success, even after an asynchronous check.
+    const digest = draftDigest(p)
+    const committed = () => {
+      const row = this.db.get(`SELECT CASE WHEN json_valid(inputMeta) THEN json_extract(inputMeta,'$.draftDigest') END AS digest
+        FROM messages WHERE chatId=? AND id=? AND author='user'`, chatId, chatId)
+      if (!row) return false
+      // Older and subsequently edited messages cannot prove a matching retry.
+      if (row.digest !== digest)
+        throw new Error('此草稿已创建会话。本次内容未发送，请在已创建的会话中核对后重新发送。')
+      return true
+    }
     const result = { chatId, messageId: chatId }
     if (committed()) return result
     let bots
@@ -1098,7 +1115,7 @@ export class Workspace {
     if (bots.some((bot, i) => catalogKey(this.db.account(bot.accountId)) !== bindings[i]))
       throw new Error('账号配置已变化，请重新确认草稿设置。')
     const scope = draft.legacyHome === true && draft.kind === 'direct' ? 'home:' + bots[0].id : 'draft:' + chatId
-    this.send(submission, objective, slash, { draft, scope, apply: () => {
+    this.send(submission, objective, slash, { draft, scope, digest, apply: () => {
       for (const save of saves) save(chatId)
       for (const [actor, goal] of goals)
         this.db.run(`INSERT INTO ${goalTable(actor)} VALUES(?,?,?)`, chatId, actor.id, goal)
@@ -1265,6 +1282,7 @@ export class Workspace {
       throw new Error('只能引用本群已发布的文字消息，请重新选择。')
     const imageIds = edit?.imageIds ?? [...new Set((annotations || []).map(item => item.imageId).filter(Boolean))]
     const inputMeta = JSON.stringify({
+      ...(first && {draftDigest:first.digest}),
       ...(mentions.size && {mentionedBotIds}),
       ...(imageIds.length && {imageIds}),
       ...((annotations?.length || edit?.annotationSuffix) && {annotationLength:message.length - redact(typed.trim()).length}),
@@ -1667,7 +1685,9 @@ export class Workspace {
         const turnMemory=this.botProfiles.turnMemory
         const memoryWritable=memoryScope.allowAutomatic && !isReadOnlyItemRun({permission,planMode}) &&
           (!quotaResume || !isReadOnlyItemRun(this.composer.read(chatId,bot)))
-        memoryTurn=turnMemory.begin(bot.id,chatId,messageId,memoryScope.query,memoryWritable)
+        // A plan collaboration mode alone need not restrict the native sandbox.
+        memoryTurn=turnMemory.begin(bot.id,chatId,messageId,memoryScope.query,memoryWritable,
+          {readOnly:isReadOnlyItemRun({permission})})
         if (quotaResume) {
           if (memoryWritable) turnMemory.resume(memoryTurn,quotaMemory)
         } else {
@@ -1909,6 +1929,8 @@ export class Workspace {
           if (receipt) this.event(id,receipt,{kind:'memoryReceipt',status:memoryTurn.status,memory:memoryTurn.receipt})
         }
         catch { if (!this.closed && memoryTurn.writable) this.event(id,'记忆文件未能安全更新，请检查 Bot 的文件和记忆维护记录。',{kind:'memoryReceipt',status:'failed'}) }
+        if (!this.closed && memoryTurn.recoveredFiles?.length)
+          this.event(id,'未核实的文件改动已保存在应用数据目录的 bot-profile-recovery 中，请在 7 天内核对。'+memoryTurn.recoveredFiles.join('、'))
         finishBotRecall(this.botProfiles,id,recalledThread,memoryTurn,completed)
         if (completed && setupHint && !this.closed)
           void this.accountOperation(this.botProfiles.soulSetup.afterTurn(bot.id,chatId,id)).catch(()=>{

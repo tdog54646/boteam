@@ -21,7 +21,7 @@ export function eligibleOwnerStatements(query) {
     .filter(text=>isMemoryStatement(text,Boolean(explicit),explicit ? 1000 : 240))
 }
 
-function sentenceParts(text) {
+export function sentenceParts(text) {
   return text.split(/\r?\n|(?<=[。！？!?；;])|(?<=\.)\s+/u).map(part=>part.trim())
 }
 

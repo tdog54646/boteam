@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Workspace } from '../desktop/workspace.mjs'
+import { finishComposerDraft, getComposerDraft, recoverComposerDraft, setComposerDraft, switchComposerDraft } from '../src/composerDrafts.js'
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-chat-draft-')))
@@ -40,6 +41,135 @@ async function fixture(t) {
   return { root, runs, lookups, quotas, one, two, get app() { return app }, call: (method, p) => app.handle(method, p),
     async restart() { await app.close(); app = new Workspace(options) } }
 }
+
+test('a draft UUID only acknowledges the exact submission that committed, including after restart', async t => {
+  const f = await fixture(t)
+  const draft = {id:randomUUID(), kind:'direct', members:[f.one], sideBotId:f.one}
+  const first = {draft, text:'first draft A', recipients:[f.one]}
+  const send = input => f.call('sendDraft', input)
+  const submissions = [first, {...first, text:'different draft B'}]
+  const outcomes = await Promise.allSettled(submissions.map(send))
+  assert.equal(outcomes.filter(row => row.status === 'fulfilled').length, 1)
+  assert.match(outcomes.find(row => row.status === 'rejected').reason.message, /草稿/)
+  const index = outcomes.findIndex(row => row.status === 'fulfilled')
+  const sent = submissions[index]
+  await Promise.all(f.app.lanes.values())
+  assert.deepEqual(f.app.snapshot().messages.filter(m => m.author === 'user').map(m => m.text), [sent.text])
+  await f.restart()
+  assert.deepEqual(await send({text:sent.text, recipients:[f.one], draft}), outcomes[index].value)
+  for (const change of [
+    {text:'a third draft'}, {recipients:[f.two]}, {attachmentIds:[randomUUID()]},
+    {settings:{[f.one]:{permission:'read-only'}}}, {goalObjective:'new goal'},
+    {annotations:[{id:'quote', source:'a.md', text:'other context'}]},
+  ]) await assert.rejects(send({...sent,...change}), /草稿/)
+  // A legacy or edited first message has no proof of its original submission.
+  for (const meta of ['{}', null, 'malformed']) {
+    f.app.db.run("UPDATE messages SET inputMeta=? WHERE id=?",meta,draft.id)
+    await assert.rejects(send(sent), /草稿/)
+  }
+  assert.equal(f.runs.length,1)
+})
+
+test('a late acknowledgement moves newer input to the saved chat without erasing it on retry', () => {
+  const chat = randomUUID(), scope = 'draft:' + chat
+  const note = {id:'first',source:'readme.md',text:'a',comment:'initial'}
+  setComposerDraft(scope,{text:'first',annotations:[note]})
+  const sent = getComposerDraft(scope)
+  const newer = {text:'@Fern second',botMentions:[{id:'bot',name:'Fern',start:0}],annotations:[{...note,comment:'updated'}]}
+  setComposerDraft(scope,newer)
+  finishComposerDraft(scope,chat,sent)
+  assert.equal(getComposerDraft(scope),undefined)
+  for (const [key,value] of Object.entries(newer)) assert.deepEqual(getComposerDraft(chat)[key],value)
+  finishComposerDraft(scope,chat,sent)
+  assert.equal(getComposerDraft(chat).text,newer.text)
+  const next = getComposerDraft(chat)
+  setComposerDraft(chat,{...next,annotations:[...next.annotations,{...note,id:'second'}]})
+  finishComposerDraft(chat,chat,next)
+  assert.equal(getComposerDraft(chat).text,'')
+  assert.deepEqual(getComposerDraft(chat).annotations,[{...note,id:'second'}])
+  finishComposerDraft(chat,chat,getComposerDraft(chat))
+  assert.equal(getComposerDraft(chat),undefined)
+})
+
+test('reload after commit keeps an unsent successor but not a copy of the submitted message', () => {
+  const chatId = randomUUID(), scope = 'draft:' + chatId
+  const first = {chatId, text:'sent'}
+  setComposerDraft(scope,{text:first.text})
+  recoverComposerDraft(scope,first)
+  assert.equal(getComposerDraft(scope),undefined)
+  assert.equal(getComposerDraft(chatId),undefined)
+  setComposerDraft(scope,{text:'still composing'})
+  recoverComposerDraft(scope,first)
+  assert.equal(getComposerDraft(scope),undefined)
+  assert.equal(getComposerDraft(chatId)?.text,'still composing')
+  setComposerDraft(chatId,null)
+})
+
+for (const path of ['late reply', 'reload']) test(path + ' keeps both unsent drafts separate when the new chat already has input', () => {
+  const chatId = randomUUID(), scope = 'draft:' + chatId
+  const first = {chatId, text:'sent', recipients:['one']}
+  const note = {id:'shared',source:'readme.md',text:'passage'}
+  const source = {text:'second',selected:['two'],annotations:[{...note,comment:'source'}]}
+  const destination = {text:'third',selected:['one'],annotations:[{...note,comment:'destination'}]}
+  setComposerDraft(scope,source)
+  setComposerDraft(chatId,destination)
+  if (path === 'reload') recoverComposerDraft(scope,first)
+  else finishComposerDraft(scope,chatId,first)
+  assert.equal(getComposerDraft(scope),undefined)
+  for (const [key,value] of Object.entries(destination)) assert.deepEqual(getComposerDraft(chatId)[key],value)
+  switchComposerDraft(chatId)
+  for (const [key,value] of Object.entries(source)) assert.deepEqual(getComposerDraft(chatId)[key],value)
+  finishComposerDraft(chatId,chatId,source)
+  switchComposerDraft(chatId)
+  for (const [key,value] of Object.entries(destination)) assert.deepEqual(getComposerDraft(chatId)[key],value)
+  finishComposerDraft(chatId,chatId,destination)
+  assert.equal(getComposerDraft(chatId),undefined)
+})
+
+test('reload keeps identical text addressed to a different recipient', () => {
+  const chatId = randomUUID(), scope = 'draft:' + chatId
+  const first = {chatId, text:'same text', recipients:['one']}
+  setComposerDraft(scope,{text:first.text,selected:['one']})
+  recoverComposerDraft(scope,first)
+  assert.equal(getComposerDraft(chatId),undefined)
+  setComposerDraft(scope,{text:first.text,selected:['two']})
+  recoverComposerDraft(scope,first)
+  assert.equal(getComposerDraft(chatId)?.text,first.text)
+  assert.deepEqual(getComposerDraft(chatId).selected,['two'])
+  setComposerDraft(chatId,null)
+})
+
+test('first and ordinary sends see edits persisted before the storage event is delivered', async t => {
+  const saved = new Map()
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{
+    getItem:key => saved.get(key), setItem:(key,value) => saved.set(key,value), removeItem:key => saved.delete(key),
+  }})
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis,'localStorage',previous)
+    else delete globalThis.localStorage
+  })
+  const sender = await import('../src/composerDrafts.js?sender')
+  const other = await import('../src/composerDrafts.js?other')
+  const chat = randomUUID(), scope = 'draft:' + chat
+  sender.setComposerDraft(scope,{text:'first'})
+  other.setComposerDraft(scope,{text:'another window'})
+  sender.finishComposerDraft(scope,chat,{text:'first'})
+  const restored = await import('../src/composerDrafts.js?restored')
+  assert.equal(restored.getComposerDraft(chat)?.text,'another window')
+  assert.equal(restored.getComposerDraft(scope),undefined)
+  sender.setComposerDraft(chat,{text:'ordinary'})
+  restored.setComposerDraft(chat,{text:'newer ordinary'})
+  sender.finishComposerDraft(chat,chat,{text:'ordinary'})
+  const reopened = await import('../src/composerDrafts.js?reopened')
+  assert.equal(reopened.getComposerDraft(chat)?.text,'newer ordinary')
+  // Another window can save a successor while the reloading window awaits its snapshot.
+  reopened.setComposerDraft(scope,{text:'late source'})
+  sender.recoverComposerDraft(scope,{chatId:chat,text:'first'})
+  const recovered = await import('../src/composerDrafts.js?recovered')
+  assert.equal(recovered.getComposerDraft(chat)?.text,'newer ordinary')
+  assert.equal(recovered.switchComposerDraft(chat)?.text,'late source')
+})
 
 test('first send atomically claims group attachments, saves member settings, and queues the addressed member once', async t => {
   const f = await fixture(t)

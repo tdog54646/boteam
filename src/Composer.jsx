@@ -46,10 +46,11 @@ import { ComposerAnnotations } from "./ComposerAnnotations";
 import { FirstChatProject } from "./FirstChatProject";
 import {
   composerScope,
-  deleteComposerDraft,
+  finishComposerDraft,
   getComposerDraft,
   setComposerDraft,
   subscribeComposerDraft,
+  switchComposerDraft,
 } from "./composerDrafts";
 
 export function Composer({
@@ -76,6 +77,7 @@ export function Composer({
   const [checkingDraftPermission, setCheckingDraftPermission] = useState(false);
   const [pausedGoals, setPausedGoals] = useState(() => getComposerDraft(scope)?.pausedGoals || {});
   const [text, setText] = useState(() => getComposerDraft(scope)?.text || "");
+  const alternateDrafts = getComposerDraft(scope)?.alternates;
   const [annotations, setAnnotations] = useState(() => getComposerDraft(scope)?.annotations || []);
   const [selected, setSelected] = useState(
     () => getComposerDraft(scope)?.selected || [],
@@ -166,19 +168,17 @@ export function Composer({
       hasAttachments: filesReady && files.length > 0,
     });
   }, [scope, text, selected, botMentions, extensions, slashMember, annotations, settingsByBot, pausedGoals, filesReady, files.length]);
-  useEffect(() => {
-    return subscribeComposerDraft(scope, (remote) => {
-      setAnnotations(remote?.annotations || []);
-      if (sendLock.current) return;
-      setText(remote?.text || "");
-      setSelected(remote?.selected || []);
-      setBotMentions(remote?.botMentions || []);
-      setExtensions(remote?.extensions || {});
-      setSlashMember(remote?.slashMember);
-      setSettingsByBot(remote?.settingsByBot || {});
-      setPausedGoals(remote?.pausedGoals || {});
-    });
-  }, [scope]);
+  function displayDraft(remote) {
+    setAnnotations(remote?.annotations || []);
+    setText(remote?.text || "");
+    setSelected(remote?.selected || []);
+    setBotMentions(remote?.botMentions || []);
+    setExtensions(remote?.extensions || {});
+    setSlashMember(remote?.slashMember);
+    setSettingsByBot(remote?.settingsByBot || {});
+    setPausedGoals(remote?.pausedGoals || {});
+  }
+  useEffect(() => subscribeComposerDraft(scope, displayDraft), [scope]);
   useEffect(() => {
     let current = true;
     invoke("listAttachments", { scope })
@@ -318,7 +318,8 @@ export function Composer({
     const removed = new Set(items.map(item => item.id));
     const retained = annotations.filter(item => !removed.has(item.id));
     setAnnotations(retained);
-    const keptImages = new Set(retained.map(item => item.imageId));
+    const keptImages = new Set([...retained, ...(alternateDrafts || []).flatMap(item => item.annotations || [])]
+      .map(item => item.imageId));
     for (const imageId of new Set(items.map(item => item.imageId).filter(Boolean))) {
       if (!keptImages.has(imageId)) {
         invoke("discardAnnotationImage", { scope, id: imageId }).catch(error => setError(errorText(error)));
@@ -734,9 +735,7 @@ export function Composer({
     if (action === "set" && status === "active") {
       const result = await firstMessage({ recipients: [botId], goalObjective: objective });
       suppressDraftSave.current = true;
-      if (text || annotations.length || selected.length || Object.keys(extensions).length)
-        setComposerDraft(result.chatId, { text, annotations, selected, botMentions, extensions, slashMember });
-      deleteComposerDraft(scope);
+      finishComposerDraft(scope, result.chatId);
       return result.chatId;
     }
     setPausedGoals(previous => {
@@ -748,6 +747,7 @@ export function Composer({
   }
   async function sendMessage(command) {
     if (!canSend || sendLock.current || fileLock.current) return;
+    const submitted = { text, selected, botMentions, extensions, slashMember, annotations, settingsByBot, pausedGoals };
     sendLock.current = true;
     setBusy(true);
     setError("");
@@ -780,26 +780,12 @@ export function Composer({
       let chatId = chat?.id;
       if (draft) ({ chatId } = await firstMessage(message));
       else await invoke("send", { ...message, chatId });
-      suppressDraftSave.current = true;
-      const sentAnnotations = new Map(annotations.map(item => [item.id, JSON.stringify(item)]));
-      const remaining = (getComposerDraft(scope)?.annotations || []).filter(item =>
-        sentAnnotations.get(item.id) !== JSON.stringify(item),
-      );
-      deleteComposerDraft(scope);
-      if (remaining.length) setComposerDraft(chatId, { annotations: remaining });
-      setAnnotations(remaining);
+      suppressDraftSave.current = Boolean(draft);
+      displayDraft(finishComposerDraft(scope, chatId, submitted));
       setFiles([]);
       setPopup(null);
-      setText("");
-      setSlashMember(null);
-      setSelected([]);
-      setBotMentions([]);
-      setExtensions({});
-      setSettingsByBot({});
-      setPausedGoals({});
       setOpen(false);
       setMention(null);
-      suppressDraftSave.current = false;
       ref.current?.focus();
       await onSent?.(chatId);
     } catch (e) {
@@ -813,6 +799,10 @@ export function Composer({
     <div className={`composer-area${draft ? " home-composer" : ""}`}>
       <div className="composer-wrap" ref={root}>
         {chat?.slackMirror && <SlackMirrorControl key={chat.id} chat={chat} invoke={invoke}/>}
+        {alternateDrafts && <Button disabled={busy || workingFiles} onClick={() => {
+          displayDraft(switchComposerDraft(scope));
+          ref.current?.focus();
+        }}>{tr("切换到另一份未发送的草稿", "Switch to another unsent draft")}</Button>}
         {firstProject && <div className="composer-project-row">
           <FirstChatProject projects={state.projects} {...firstProject} disabled={firstProject.disabled || busy} />
         </div>}

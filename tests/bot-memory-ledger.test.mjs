@@ -68,6 +68,61 @@ test('undo of a forget restores the old line outside fenced examples without dro
   assert.equal(files().memory,notes+'- Newer\n')
 })
 
+test('partial undo reverses surviving corrections as pairs and keeps their identity across redo',async t=>{
+  const {ws,id,ledger,files,change,adapter}=await fixture(t)
+  const lang='周报默认语言是中文。', format='周报默认格式是表格。'
+  const newLang='周报默认语言是英文。', newFormat='周报默认格式是列表。'
+  const latestFormat='周报默认格式是图表。'
+  const before='# Reports\r\n* 2026-12-01 '+lang+' · from: Private\r\n- '+format+'\n'
+  change(before)
+  const liveIds=()=>ws.db.all('SELECT factId FROM bot_memory_versions WHERE botId=? AND deletedAt IS NULL ORDER BY factId',id)
+  const originalIds=liveIds()
+  adapter.permissionModes=['default','full']
+  adapter.run=async ({itemTool,emit})=>{
+    emit({type:'identity',key:'fixture',value:'Fixture'})
+    const tool=itemTool.companions.find(tool=>tool.definition.name==='bot_memory')
+    for(const [fact,replacement] of [[lang,newLang],[format,newFormat]])
+      tool.call({action:'replace',fact,replacement})
+    emit({type:'text',value:'Done'})
+  }
+  const chatId=await ws.handle('botHome',{id})
+  await ws.handle('send',{chatId,recipients:[id],permission:'full',
+    text:'请把记忆「'+lang+'」改为「'+newLang+'」。请把记忆「'+format+'」改为「'+newFormat+'」。'})
+  await Promise.all(ws.lanes.values())
+  const [turn]=ledger.history(id)
+  assert.equal(files().memory,before.replace(lang,newLang).replace(format,newFormat))
+  assert.deepEqual(liveIds(),originalIds)
+  const updated=files().memory.replace(newFormat,latestFormat)
+  change(updated)
+  const currentIds=liveIds()
+  const undo=ledger.undo(id,turn.id)
+  assert.equal(files().memory,updated.replace(newLang,lang))
+  assert.deepEqual(liveIds(),currentIds)
+  assert.deepEqual(ledger.history(id)[0].change,{added:[lang],removed:[newLang]})
+  change(files().memory+'- Another\r\n')
+  ledger.undo(id,undo)
+  assert.equal(files().memory,updated+'- Another\r\n')
+})
+
+test('a legacy batch without correction identities cannot partially remove a surviving replacement',async t=>{
+  const {id,ledger,files,change}=await fixture(t)
+  change('- A\n- B\n')
+  const edit=change('- C\n- D\n',{source:'turn'})
+  change('- C\n- E\n')
+  assert.throws(()=>ledger.undo(id,edit),/撤销/)
+  assert.equal(files().memory,'- C\n- E\n')
+})
+
+test('a later case-only rewrite and revert supersede a correction even if the normalized key never changed',async t=>{
+  const {id,ledger,files,change}=await fixture(t)
+  change('- package A\n')
+  const edit=change('- package B\n',{_ownerRow:true})
+  change('- package b\n')
+  change('- package B\n')
+  assert.throws(()=>ledger.undo(id,edit),/撤销/)
+  assert.equal(files().memory,'- package B\n')
+})
+
 test('a reviewed turn is not learned again from its original words on scheduled and manual checks',async t=>{
   const {id,ledger,files,change,say,adapter}=await fixture(t)
   const requests=[

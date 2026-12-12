@@ -79,6 +79,8 @@ export class Schedules {
         startedAt INTEGER NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX IF NOT EXISTS schedule_run_history ON schedule_runs(scheduleId,startedAt DESC);
+      CREATE INDEX IF NOT EXISTS schedule_run_pending ON schedule_runs(scheduleId)
+        WHERE status IN ${activeRuns} OR status='quota';
       CREATE TRIGGER IF NOT EXISTS schedule_run_progress AFTER UPDATE OF status,error ON tasks
       WHEN NEW.messageId=NEW.chatId BEGIN
         UPDATE schedule_runs SET status=NEW.status,error=NEW.error WHERE id=NEW.messageId;
@@ -110,9 +112,41 @@ export class Schedules {
     this.localZone = zone
   }
 
+  // A continuation keeps status 'quota' until it enters its chat's execution
+  // lane. Reserve the schedule as soon as it is queued, including manual retries.
+  // Idle automatic waits hold off new runs, but must not deadlock one another
+  // when an older workspace already has multiple waits for the same schedule.
+  busySchedules({ scheduleId = null, resuming = false, now = Date.now() } = {}) {
+    const limits = this.workspace.usageLimits
+    const rows = this.db.all(`SELECT r.scheduleId,r.status,u.taskId,u.resetsAt,u.endedAt,u.chain,u.autoCanceled,o.archived
+      FROM schedule_runs r
+      LEFT JOIN tasks t ON r.status='quota' AND t.messageId=r.id AND t.status='quota'
+      LEFT JOIN usage_limit_runs u ON u.taskId=t.id
+      LEFT JOIN chat_organization o ON o.chatId=t.chatId
+      WHERE (r.status IN ${activeRuns} OR r.status='quota') AND (? IS NULL OR r.scheduleId=?)`, scheduleId, scheduleId)
+    const busy = new Set()
+    for (const row of rows) {
+      if (row.status === 'quota') {
+        const waiting = row.taskId && !resuming && !row.archived && limits.enabled(row, now)
+        if (!waiting && !limits.queued.has(row.taskId)) continue
+      }
+      busy.add(row.scheduleId)
+    }
+    return busy
+  }
+
+  canResume(messageId) {
+    const run = this.db.get('SELECT scheduleId FROM schedule_runs WHERE id=?', messageId)
+    return !run || !this.busySchedules({ scheduleId: run.scheduleId, resuming: true }).has(run.scheduleId)
+  }
+
   snapshot() {
-    return this.db.all('SELECT * FROM schedules ORDER BY rowid DESC').map(row => ({
+    const jobs = this.db.all('SELECT * FROM schedules ORDER BY rowid DESC')
+    if (!jobs.length) return []
+    const busy = this.busySchedules()
+    return jobs.map(row => ({
       ...jobFromRow(row),
+      busy: busy.has(row.id),
       runs: this.db.all(`SELECT r.id,r.startedAt,r.source,r.status,r.error,c.id AS chatId
         FROM schedule_runs r LEFT JOIN chats c ON c.id=r.id WHERE r.scheduleId=?
         ORDER BY r.startedAt DESC,r.rowid DESC LIMIT 20`, row.id),
@@ -182,7 +216,7 @@ export class Schedules {
           WHERE id=? AND enabled=1 AND nextRunAt<=?`, next, Number(next !== null), job.id, now)
         if (!update.changes) return false
       }
-      const busy = this.db.get(`SELECT 1 FROM schedule_runs WHERE scheduleId=? AND status IN ${activeRuns} LIMIT 1`, job.id)
+      const busy = this.busySchedules({ scheduleId: job.id, now }).has(job.id)
       if (busy && source === 'manual') throw new Error('此任务正在运行，可在运行记录中查看。')
       // Sleeping through multiple intervals produces one catch-up run. If the
       // previous run still needs approval, do not queue behind it indefinitely.

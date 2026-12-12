@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToApp } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, lstatSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { botAvatarBytes } from '../shared/bot-avatar.mjs'
@@ -10,6 +10,8 @@ import { automationParts } from './bot-shared-automations.mjs'
 import { restoredBotPicture } from './bot-pictures.mjs'
 import { recoverRecentItemClosures } from './bot-item-journal.mjs'
 import { botHomesRoot, isBotHomeFolderName, legacyBotFolder, registeredBotHome } from './bot-home-storage.mjs'
+import { botFiles } from './bot-files.mjs'
+import { readProfileCheckpoint } from './bot-profile-recovery.mjs'
 
 const database = 'workspace.sqlite3'
 const folders = ['attachments', 'workspaces']
@@ -41,7 +43,7 @@ function managedHomes(db, root) {
   const homes = []
   for (const {botId,homeFolder} of storedHomes(db)) {
     const home = registeredBotHome(root, botId, homeFolder)
-    if (home) homes.push({home, folder:basename(home), legacy:legacyBotFolder(root, botId)})
+    if (home) homes.push({botId, home, folder:basename(home), legacy:legacyBotFolder(root, botId)})
   }
   return homes
 }
@@ -53,12 +55,47 @@ async function currentHomes(root) {
   try { return managedHomes(db, root) } finally { db.close() }
 }
 
+const archivedHome = botId => legacyBotFolder('',botId).split(sep).join('/')
+const profileNames = {soul:'SOUL.md',memory:'MEMORY.md'}
+
 function checkArchivedHomes(db, archive) {
   const directory = archive.prepare("SELECT 1 FROM files WHERE path=? AND kind='directory'")
   for (const {botId} of storedHomes(db)) {
-    const path = legacyBotFolder('',botId).split(sep).join('/')
-    if (!directory.get(path)) throw new Error('备份缺少 Bot 的工作目录，请检查 Bot 文件后重试。')
+    if (!directory.get(archivedHome(botId))) throw new Error('备份缺少 Bot 的工作目录，请检查 Bot 文件后重试。')
   }
+}
+
+function stableBotFiles(home) {
+  const paths = Object.values(profileNames).map(name => join(home,name))
+  const before = paths.map(path => lstatSync(path))
+  if (before.some(stat => !stat.isFile())) throw new Error('备份期间 Bot 文件路径已变化。')
+  const profile = botFiles(home)
+  for (const [index,path] of paths.entries()) {
+    const after = lstatSync(path), stat = before[index]
+    if (stat.dev !== after.dev || stat.ino !== after.ino || stat.ctimeMs !== after.ctimeMs || stat.mtimeMs !== after.mtimeMs)
+      throw new Error('备份期间 Bot 文件已变化，请在编辑结束后重试。')
+  }
+  return profile
+}
+
+// Freeze each bounded pair before yielding to the app. A native writer may start
+// or settle while we stream the rest of the workspace, even within one backup.
+function snapshotBotProfiles(root, homes, pending, archive) {
+  const revisions = new Map(pending.map(row => [row.botId,row.revision]))
+  const insert = archive.prepare("INSERT INTO files VALUES(?,'file',?,?,0)")
+  const put = archive.prepare('INSERT INTO chunks VALUES(?,0,?)')
+  for (const {botId,home} of homes) {
+    const profile = revisions.has(botId)
+      ? readProfileCheckpoint(root,botId,revisions.get(botId)) : stableBotFiles(home)
+    revisions.delete(botId)
+    for (const [key,name] of Object.entries(profileNames)) {
+      const path = archivedHome(botId) + '/' + name
+      const bytes = Buffer.from(profile[key])
+      insert.run(path,bytes.length,createHash('sha256').update(bytes).digest('hex'))
+      if (bytes.length) put.run(path,bytes)
+    }
+  }
+  if (revisions.size) throw new Error('备份缺少待确认的 Bot 工作目录，请检查 Bot 文件后重试。')
 }
 
 function safeAccount(info, provider, identity) {
@@ -126,7 +163,7 @@ function safeIdentifier(id) {
   return safeRelative(id) && !/[\\/:\x00-\x1f]/.test(id)
 }
 
-async function walkSnapshot(target, path, archive, signal) {
+async function walkSnapshot(target, path, archive, signal, botHome = false) {
   signal?.throwIfAborted()
   const stat = await optionalStat(target)
   if (!stat || stat.isSymbolicLink() || !(stat.isDirectory() || stat.isFile())) return
@@ -134,8 +171,12 @@ async function walkSnapshot(target, path, archive, signal) {
   const insert = archive.prepare('INSERT INTO files(path,kind,size,digest,executable) VALUES(?,?,?,?,?)')
   if (stat.isDirectory()) {
     insert.run(path, 'directory', 0, '', 0)
-    for (const name of await readdir(target)) {
+    const entries = await readdir(target)
+    for (const name of entries) {
       if ((path === 'workspaces' && name === '.catalog') || (path === 'workspaces/.bots' && name === '.owners')) continue
+      // A case-sensitive volume may also hold an unrelated lowercase note.
+      const profile = botHome && Object.values(profileNames).find(file => file.toLowerCase() === name.toLowerCase())
+      if (profile && (name === profile || !entries.includes(profile))) continue
       await walkSnapshot(join(target, name), path + '/' + name, archive, signal)
     }
     return
@@ -186,13 +227,16 @@ export async function exportWorkspaceBackup(root, destination, signal) {
     archive.prepare('INSERT INTO metadata VALUES(?)').run(root)
     source.exec('BEGIN')
     const homes = managedHomes(source, root)
+    const names = tables(source)
+    const pending = names.includes('bot_profile_pending') ? source.prepare('SELECT * FROM bot_profile_pending').all() : []
+    snapshotBotProfiles(root, homes, pending, archive)
     // Encode managed cwd values through the portable legacy path understood by older snapshots.
     const portablePaths = homes.flatMap(({home,folder,legacy}) =>
       [home, join(botHomesRoot(profileRoot),folder), join(profileRoot,relative(root,legacy))]
       .map(path => [path,legacy]))
     const put = archive.prepare('INSERT INTO records VALUES(?,?)')
     let processed = 0
-    for (const name of tables(source).filter(name => supportedTables.has(name))) {
+    for (const name of names.filter(name => supportedTables.has(name))) {
       for (const row of source.prepare('SELECT * FROM ' + sqlName(name) + ' ORDER BY rowid').iterate()) {
         if (name === 'bot_pictures' && row.png !== null) {
           if (!(row.png instanceof Uint8Array) || row.png.length > botAvatarBytes) throw corrupt()
@@ -214,8 +258,8 @@ export async function exportWorkspaceBackup(root, destination, signal) {
     }
     for (const path of folders) await walkSnapshot(join(root, path), path, archive, signal)
     // Snapshot verified physical homes under their portable keys; never follow filesystem links.
-    for (const {home,legacy} of homes)
-      await walkSnapshot(home, relative(root, legacy).split(sep).join('/'), archive, signal)
+    for (const {home,botId} of homes)
+      await walkSnapshot(home, archivedHome(botId), archive, signal, true)
     checkArchivedHomes(source, archive)
     const storedFile = archive.prepare('SELECT kind,size FROM files WHERE path=?')
     for (const row of source.prepare('SELECT id,name,kind,size FROM attachments').iterate()) {

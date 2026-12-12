@@ -1,6 +1,7 @@
 import { memoryKey, maskMemory, originalText, safeMemoryText } from './bot-auto-memory.mjs'
 import { memoryLines } from './bot-memory-archive.mjs'
 import { memoryFact } from './bot-memory-facts.mjs'
+import { factDigest } from './bot-memory-versions.mjs'
 
 // Only standalone facts can be reversed in a newer document. Never delete a
 // heading, a fenced example, a credential, or the parent of an indented list.
@@ -21,33 +22,80 @@ function facts(text,ownerRow) {
   return {result,repeated}
 }
 
+function keysByDigest(snapshot) {
+  const keys=new Map()
+  for (const [key,{line,index}] of snapshot.result) {
+    const fact=memoryFact(line,index)
+    if (fact) keys.set(factDigest(fact.text),key)
+  }
+  return keys
+}
+
 // Invert the surviving part of one history entry. An old wording may only be
 // restored if its replacement still belongs to this entry. A later edit and
 // revert counts as a new owner's decision, even if the file now looks identical.
-export function reverseMemoryChange(before,after,current,touched,ownerRow=false) {
+export function reverseMemoryChange(before,after,current,touched,ownerRow=false,transfers) {
   const prior=facts(before,ownerRow), next=facts(after,ownerRow), live=facts(current,ownerRow)
   // A settings edit or a legacy Bot replacement that created a duplicate can
   // otherwise restore the prior wording and leave the duplicate behind.
   if ([...next.repeated].some(key=>!prior.repeated.has(key))) return null
+  // A verified correction has two inseparable halves. Restore the original
+  // line in place, or leave both sides to the later editor. Only carry applied
+  // pairs into the inverse ledger entry so Undo of Undo is also independent.
+  const pairedBefore=new Set(), pairedAfter=new Set(), replace=new Map(), applied=[]
+  if (transfers?.length) {
+    const oldKeys=keysByDigest(prior), newKeys=keysByDigest(next)
+    for (const [from,to] of transfers) {
+      const oldKey=oldKeys.get(from), newKey=newKeys.get(to)
+      if (!oldKey || !newKey || pairedBefore.has(oldKey) || pairedAfter.has(newKey) ||
+          prior.repeated.has(oldKey) || next.repeated.has(newKey)) return null
+      // A chain where one target is also a source cannot be split safely.
+      if (oldKey!==newKey && (next.result.has(oldKey) || prior.result.has(newKey))) return null
+      pairedBefore.add(oldKey)
+      pairedAfter.add(newKey)
+      const hit=live.result.get(newKey)
+      if (!hit || hit.line!==next.result.get(newKey).line || live.repeated.has(newKey) ||
+          touched.has(oldKey) || touched.has(newKey) || (oldKey!==newKey && live.result.has(oldKey))) continue
+      replace.set(hit.index,prior.result.get(oldKey).line)
+      applied.push([from,to])
+    }
+  }
   const remove=new Set(), restore=[]
   let superseded=false
   for (const [key,value] of next.result) {
-    if (prior.result.has(key)) continue
+    if (prior.result.has(key) || pairedAfter.has(key)) continue
     const hit=live.result.get(key)
     if (!hit || touched.has(key) || live.repeated.has(key) || hit.line!==value.line) superseded=true
     else remove.add(hit.index)
   }
-  if (!superseded) for (const [key,value] of prior.result) {
-    if (!next.result.has(key) && !touched.has(key) && !live.result.has(key) &&
-        !prior.repeated.has(key)) restore.push(value)
+  const missing=[...prior.result].filter(([key])=>!next.result.has(key) && !pairedBefore.has(key))
+  // With multiple old facts and no identity mapping, a surviving addition
+  // could be another correction. Never remove it while skipping the originals.
+  if (superseded && !transfers && missing.length>1 && remove.size) return null
+  if (!superseded || transfers) for (const [key,value] of missing) {
+    if (!touched.has(key) && !live.result.has(key) && !prior.repeated.has(key)) restore.push(value)
   }
   // An untracked rewrite of a duplicate cannot be reversed by fact identity.
   if ([...prior.repeated].some(key=>!next.repeated.has(key))) return null
-  if (!remove.size && !restore.length) return null
+  if (!remove.size && !restore.length && !replace.size) return null
+  const updated=current.split(/(?<=\n)/u).map((line,index)=>{
+    if (remove.has(index)) return ''
+    return replace.has(index) ? replace.get(index)+(line.match(/\r?\n$/u)?.[0] || '') : line
+  }).join('')
+  const result=restore.length ? restoreLines(updated,restore) : updated
+  if (result===null) return null
+  // Reject an ambiguous placement instead of claiming to restore an invisible line.
+  const checked=facts(result,ownerRow).result
+  if (restore.some(({line})=>!checked.has(memoryKey(line)))) return null
+  for (const line of replace.values()) if (checked.get(memoryKey(line))?.line!==line) return null
+  return {memory:result,transfers:transfers && applied}
+}
+
+function restoreLines(current,restore) {
   const newline=current.includes('\r\n')?'\r\n':'\n'
-  const lines=current.split(/\r?\n/u).filter((_,index)=>!remove.has(index))
-  const {lines:visible,opener,secret}=memoryLines(lines.join('\n'))
-  if (secret && restore.length) return null
+  const lines=current.split(/\r?\n/u)
+  const {lines:visible,opener,secret}=memoryLines(current)
+  if (secret) return null
   const anchors=new Map()
   for (const [index,line] of visible.entries()) if (line?.trim()) anchors.set(line,index)
   const tail=opener>=0 ? opener : lines.length-Number(lines.at(-1)==='')
@@ -66,11 +114,7 @@ export function reverseMemoryChange(before,after,current,touched,ownerRow=false)
     if(insertions.has(i)) out.push(...insertions.get(i))
     if(i<lines.length) out.push(lines[i])
   }
-  const result=out.join(newline)
-  // Reject an ambiguous placement instead of claiming to restore an invisible line.
-  const checked=facts(result,ownerRow).result
-  if (restore.some(({line})=>!checked.has(memoryKey(line)))) return null
-  return result
+  return out.join(newline)
 }
 
 const noise=new Set('a an the and or but of to in on at for by with from as is are was were be been being it its this that these those then than so if into over under via per their they them our we you your i he she his her has have had also just there here which who what when where how all any each every one'.split(' '))

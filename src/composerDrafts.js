@@ -1,4 +1,4 @@
-import { validAnnotation } from "../shared/chat-annotations.mjs";
+import { annotationMessage, validAnnotation } from "../shared/chat-annotations.mjs";
 
 export const composerDraftStorageKey = "boteam:composer-inputs";
 
@@ -9,7 +9,7 @@ function isNonEmptyObject(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0);
 }
 
-function sanitizeEntry(raw) {
+function sanitizeEntry(raw, includeAlternates = true) {
   if (!raw || typeof raw !== "object") return null;
   const text = typeof raw.text === "string" ? raw.text.slice(0, maxDraftTextLength) : "";
   const selected = Array.isArray(raw.selected)
@@ -42,12 +42,15 @@ function sanitizeEntry(raw) {
       ? raw.pausedGoals
       : {};
   const hasAttachments = Boolean(raw.hasAttachments);
+  const alternates = includeAlternates && Array.isArray(raw.alternates)
+    ? raw.alternates.map(entry => sanitizeEntry(entry, false)).filter(Boolean) : [];
 
   if (
     !text &&
     !selected.length &&
     !isNonEmptyObject(extensions) &&
     !annotations.length &&
+    !alternates.length &&
     !isNonEmptyObject(settingsByBot) &&
     !isNonEmptyObject(pausedGoals) &&
     !hasAttachments
@@ -61,13 +64,14 @@ function sanitizeEntry(raw) {
     extensions,
     ...(slashMember && { slashMember }),
     ...(annotations.length && { annotations }),
+    ...(alternates.length && { alternates }),
     settingsByBot,
     pausedGoals,
     ...(hasAttachments && { hasAttachments: true }),
   };
 }
 
-function loadFromStorage() {
+function loadFromStorage(fallback) {
   const map = new Map();
   try {
     const raw = localStorage.getItem(composerDraftStorageKey);
@@ -79,11 +83,12 @@ function loadFromStorage() {
       const clean = sanitizeEntry(entry);
       if (clean) map.set(scope, clean);
     }
-  } catch {}
+  } catch { return fallback || map; }
   return map;
 }
 
 let cache = loadFromStorage();
+let persisted = true;
 const subscribers = new Map();
 const annotationSubscribers = new Map();
 
@@ -93,13 +98,18 @@ function notifyAnnotations(scope, before, after) {
   for (const listener of listeners) listener(after || []);
 }
 
+function allAnnotations(entry) {
+  return [entry, ...(entry?.alternates || [])].flatMap(item => item?.annotations || []);
+}
+
 function dropUnusedDraft(scope) {
-  const annotations = cache.get(scope)?.annotations;
+  const entry = cache.get(scope);
+  const annotations = allAnnotations(entry);
   cache.delete(scope);
-  notifyAnnotations(scope, annotations, []);
-  if (!annotations?.some(item => item.imageId) || !globalThis.window?.boteam) return;
+  notifyAnnotations(scope, entry?.annotations, []);
+  if (!annotations.some(item => item.imageId) || !globalThis.window?.boteam) return;
   const source = scope.startsWith("panel-side/") ? scope.slice("panel-side/".length, scope.lastIndexOf("/")) : scope;
-  const retained = new Set([...cache.values()].flatMap(entry => entry.annotations?.map(item => item.imageId) || []));
+  const retained = new Set([...cache.values()].flatMap(allAnnotations).map(item => item.imageId));
   for (const id of new Set(annotations.map(item => item.imageId).filter(Boolean))) {
     if (!retained.has(id)) void window.boteam.invoke("discardAnnotationImage", { scope: source, id }).catch(() => {});
   }
@@ -114,25 +124,30 @@ function persistToStorage() {
   try {
     if (!cache.size) localStorage.removeItem(composerDraftStorageKey);
     else localStorage.setItem(composerDraftStorageKey, JSON.stringify(Object.fromEntries(cache)));
-  } catch {}
+    persisted = true;
+  } catch { persisted = false; }
+}
+
+function syncFromStorage() {
+  const previous = cache;
+  cache = loadFromStorage(previous);
+  for (const scope of annotationSubscribers.keys()) {
+    notifyAnnotations(scope, previous.get(scope)?.annotations, cache.get(scope)?.annotations);
+  }
+  for (const [scope, listeners] of subscribers.entries()) {
+    const beforeJson = JSON.stringify(previous.get(scope) || null);
+    const afterValue = cache.get(scope) || null;
+    if (beforeJson !== JSON.stringify(afterValue)) {
+      for (const fn of listeners) fn(afterValue);
+    }
+  }
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.storageArea !== localStorage) return;
     if (event.key !== null && event.key !== composerDraftStorageKey) return;
-    const previous = cache;
-    cache = loadFromStorage();
-    for (const scope of annotationSubscribers.keys()) {
-      notifyAnnotations(scope, previous.get(scope)?.annotations, cache.get(scope)?.annotations);
-    }
-    for (const [scope, listeners] of subscribers.entries()) {
-      const beforeJson = JSON.stringify(previous.get(scope) || null);
-      const afterValue = cache.get(scope) || null;
-      if (beforeJson !== JSON.stringify(afterValue)) {
-        for (const fn of listeners) fn(afterValue);
-      }
-    }
+    syncFromStorage();
   });
 }
 
@@ -146,14 +161,20 @@ export function getComposerDraft(scope) {
   return scope ? cache.get(scope) : undefined;
 }
 
+// An IPC reply or startup snapshot can beat another window's storage event.
+function latestDraft(scope) {
+  if (persisted) syncFromStorage();
+  return getComposerDraft(scope);
+}
+
 export function hasComposerDraft(scope) {
   return Boolean(scope && cache.has(scope));
 }
 
 export function setComposerDraft(scope, value) {
   if (!scope) return;
-  const clean = sanitizeEntry(value);
   const previous = cache.get(scope);
+  const clean = sanitizeEntry(value && { alternates: previous?.alternates, ...value });
   const prevJson = JSON.stringify(previous || null);
   const nextJson = JSON.stringify(clean);
   if (prevJson === nextJson) return;
@@ -161,6 +182,18 @@ export function setComposerDraft(scope, value) {
   if (clean) cache.set(scope, clean);
   persistToStorage();
   notifyAnnotations(scope, previous?.annotations, clean?.annotations);
+}
+
+// Keep different recipients and annotations separate. Files belong to the chat
+// and remain visible whichever text draft is active.
+export function switchComposerDraft(scope) {
+  const current = latestDraft(scope);
+  if (!current?.alternates?.length) return current;
+  const [next, ...others] = current.alternates;
+  const active = sanitizeEntry({ ...current, hasAttachments: false }, false);
+  if (active) others.push(active);
+  setComposerDraft(scope, { ...next, alternates: others, hasAttachments: current.hasAttachments });
+  return getComposerDraft(scope);
 }
 
 // A suggestion is an explicit edit from the Bot panel, including when Home is already open.
@@ -189,6 +222,58 @@ export function deleteComposerDraft(scope) {
   cache.delete(scope);
   persistToStorage();
   notifyAnnotations(scope, previous?.annotations, null);
+}
+
+// A first send can finish after the draft was reopened and edited. Acknowledge
+// only what was submitted, moving unsent input to the newly created chat.
+// Starting a goal submits no composer text or annotations.
+export function finishComposerDraft(scope, chatId, sent) {
+  return acknowledgeDraft(scope, chatId, latestDraft(scope), sent);
+}
+
+function acknowledgeDraft(scope, chatId, current, sent) {
+  if (!current) return getComposerDraft(chatId);
+  const snapshot = sanitizeEntry(sent);
+  const submitted = new Map(snapshot?.annotations?.map(item => [item.id, JSON.stringify(item)]));
+  const annotations = (current.annotations || []).filter(item => submitted.get(item.id) !== JSON.stringify(item));
+  const retainInput = !snapshot || current.text !== snapshot.text ||
+    ["selected", "botMentions", "extensions", "slashMember", "settingsByBot", "pausedGoals"].some(key =>
+      JSON.stringify(current[key]) !== JSON.stringify(snapshot[key]));
+  const remaining = retainInput
+    ? { ...current, annotations, settingsByBot: {}, pausedGoals: {}, hasAttachments: false }
+    : { annotations };
+  if (scope === chatId) setComposerDraft(chatId, remaining);
+  else {
+    // Persist the move in one localStorage write so a reload can't lose input.
+    const clean = sanitizeEntry(remaining);
+    const previous = getComposerDraft(chatId);
+    cache.delete(scope);
+    if (clean && !previous) cache.set(chatId, clean);
+    else if (clean) {
+      const alternates = previous.alternates || [];
+      const serialized = JSON.stringify(clean);
+      const known = [sanitizeEntry(previous, false), ...alternates].some(item => JSON.stringify(item) === serialized);
+      if (!known) cache.set(chatId, { ...previous, alternates: [...alternates, clean] });
+    }
+    persistToStorage();
+    notifyAnnotations(scope, current.annotations, null);
+    const next = getComposerDraft(chatId);
+    notifyAnnotations(chatId, previous?.annotations, next?.annotations);
+    if (next !== previous) for (const listener of subscribers.get(chatId) || []) listener(next);
+  }
+  return getComposerDraft(chatId);
+}
+
+// A reload may replace the IPC acknowledgement. Keep any different text or
+// annotations for review in the saved chat, without sending them automatically.
+export function recoverComposerDraft(scope, first) {
+  const current = latestDraft(scope);
+  if (!current || !first) return;
+  const picked = new Set([...current.selected, ...(current.botMentions || []).map(item => item.id)]);
+  if (current.slashMember) picked.add(current.slashMember);
+  const matches = annotationMessage(current.text, current.annotations || []) === first.text &&
+    (!picked.size || (picked.size === first.recipients?.length && first.recipients.every(id => picked.has(id))));
+  acknowledgeDraft(scope, first.chatId, current, matches ? current : undefined);
 }
 
 export function pruneComposerDrafts(validChatIds, validDraftKeys) {

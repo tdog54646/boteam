@@ -379,6 +379,38 @@ function editRequest(f, chatId, messageId, text) {
     expectedLastMessageId: rows.at(-1).id, expectedLastCreatedAt: rows.at(-1).createdAt}
 }
 
+test('rewinding protects a file referenced by an item comment on a different message', async t => {
+  const f = await fixture(t), bot = f.bots.codex
+  const chat = await f.ws.handle('botSideChat',{id:bot})
+  const run = f.codex.run
+  let item
+  f.codex.run = async scope => {
+    await run(scope)
+    item = await scope.itemTool.call({action:'create',title:'Delivery',status:'working'})
+  }
+  await f.send(chat,[bot],'Create an item')
+  f.codex.run = run
+  const target = await f.send(chat,[bot],'Earlier request')
+  const [file] = await f.ws.handle('addAttachments',{scope:chat,files:[{name:'evidence.txt',text:'Evidence'}]})
+  f.codex.run = async scope => {
+    await run(scope)
+    await scope.itemTool.call({action:'comment',itemId:item.id,text:'Evidence',attachmentIds:[file.id]})
+  }
+  const upload = await f.send(chat,[bot],'Reference file on item',{attachmentIds:[file.id]})
+  f.codex.run = run
+  const event = f.ws.botProfiles.items.get(bot,item.id).activity.at(-1)
+  assert.notEqual(event.messageId,upload)
+  assert.deepEqual(event.attachmentIds,[file.id])
+  const before = f.messages(chat)
+  await assert.rejects(f.ws.handle('editMessage',editRequest(f,chat,target,'Revised')), /事项正在使用的附件/)
+  assert.deepEqual(f.messages(chat),before)
+  assert.equal((await f.ws.handle('attachmentPreview',{chatId:chat,attachmentId:file.id})).content,'Evidence')
+  // Editing the upload itself retains its files and is still a safe operation.
+  await f.ws.handle('editMessage',editRequest(f,chat,upload,'Revised upload'))
+  await Promise.all(f.ws.lanes.values())
+  assert.equal((await f.ws.handle('attachmentPreview',{chatId:chat,attachmentId:file.id})).content,'Evidence')
+})
+
 test('editing a sent message replaces its suffix in the same chat and starts from the preserved context', async t => {
   const f = await fixture(t), bot = f.bots.codex
   const chat = await f.ws.handle('createChat', {kind:'direct', members:[bot]})

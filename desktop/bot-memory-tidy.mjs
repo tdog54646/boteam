@@ -1,4 +1,5 @@
-import { isMemoryStatement, preferenceKey } from './bot-turn-statements.mjs'
+import { isMemoryStatement, preferenceKey, sentenceParts } from './bot-turn-statements.mjs'
+import { parseManagement } from './bot-turn-management.mjs'
 import { MemoryVersions, transfer } from './bot-memory-versions.mjs'
 import { bounded } from './bot-background.mjs'
 import { randomUUID, createHash } from 'node:crypto'
@@ -10,7 +11,7 @@ import { saveBotFiles } from './bot-files.mjs'
 import { readAgentSettings } from './agent-settings.mjs'
 import { isSystemAccount } from './auth-errors.mjs'
 import { memoryReviewInput, applyMemoryOperations, appendMemoryCopies, readMemoryContext, datedCorrectionTargets } from './bot-memory-operations.mjs'
-import { maskMemory, explicitMemory, originalText, extractionInput, extractionRequest, applyExtraction, memoryKey, safeMemoryText, declinesRetention } from './bot-auto-memory.mjs'
+import { maskMemory, explicitMemory, originalText, ownerMessageText, extractionInput, extractionRequest, applyExtraction, memoryKey, safeMemoryText, declinesRetention } from './bot-auto-memory.mjs'
 
 const tooLate = () => new Error('记忆已修改，无法撤销这次整理。请查看当前 MEMORY.md。')
 const day = 86_400_000
@@ -19,6 +20,22 @@ const keysIn = memory=>new Set(memoryLines(maskMemory(memory)).lines
   .filter((line,index)=>line && line!=='[已隐藏]' && memoryFact(line,index)).map(memoryKey))
 const afterOptIn=(entry,cutoff)=>!cutoff || entry.createdAt>cutoff.at || (entry.createdAt===cutoff.at && entry.seq>cutoff.seq)
 const forgetRequest=/^(?:请)?(?:忘记|忘掉|删除记忆|forget)(?:[：:]\s*|\s+)(.{1,1000})$/iu
+// The sampler sees both individual candidates and full turns. Exclude a
+// withdrawn sentence from both while retaining independent owner statements.
+function withoutWithdrawals(text,withdrawn) {
+  if (!text) return ''
+  const explicit=explicitMemory.exec(text)?.[1], body=explicit || text
+  if (withdrawn(body)) return ''
+  const parts=sentenceParts(body).filter(Boolean)
+  if (parts.length<2) return text
+  const kept=parts.filter(part=>!withdrawn(part))
+  if (!kept.length) return ''
+  if (kept.length===parts.length) return text
+  const remaining=kept.join(' ')
+  if (explicit) return text.slice(0,-body.length)+remaining
+  // Removing context must not turn an ordinary sentence into a command.
+  return explicitMemory.test(remaining) ? '' : remaining
+}
 const excerptSegments=new Intl.Segmenter(undefined,{granularity:'grapheme'})
 function excerpt(text) {
   let result=''
@@ -141,6 +158,9 @@ export class BotMemoryTidy {
       else this.db.run('DELETE FROM bot_memory_tidy_runs WHERE id=?',run.id)
       throw tooLate()
     }
+    // Advance the recovery baseline before marking this change applied. An
+    // interruption on either side can still replay the pending ledger entry.
+    this.profiles.turnMemory?.trustedMemory(run.botId,to)
     this.db.transaction(() => {
       this.versions.sync(run.botId,to,{at:run.at,ownerOrder:summary._ownerOrder,
         transfers:undoing ? [] : summary._transfers})
@@ -155,7 +175,6 @@ export class BotMemoryTidy {
           WHERE botId=? AND id=?`,run.id,run.at,run.botId,summary.undoOf)
       }
     })
-    this.profiles.turnMemory?.trustedMemory(run.botId,to)
   }
   recover(id) {
     const run = this.db.get("SELECT * FROM bot_memory_tidy_runs WHERE botId=? AND state IN('applying','undoing')",id)
@@ -225,11 +244,16 @@ export class BotMemoryTidy {
     for (const {summary} of later) {
       const entry=JSON.parse(summary)
       for (const key of [...(entry._added || []),...(entry._removed || [])]) touched.add(key)
+      // A rewrite that changes only case or punctuation leaves the normalized
+      // key set unchanged but still supersedes the prior correction.
+      for (const text of [...(entry.change?.added || []),...(entry.change?.removed || [])]) touched.add(memoryKey(text))
     }
     const target=!later.length && files.memory===run.afterMemory
-      ? run.beforeMemory : reverseMemoryChange(run.beforeMemory,run.afterMemory,files.memory,touched,_ownerRow)
-    if (target===null || target===files.memory || target.includes('\0')) throw tooLate()
-    return this.commitChange(id,files,target,{source:'undo',undoOf:run.id,_ownerRow,_transfers:_transfers?.map(([a,b])=>[b,a])})
+      ? {memory:run.beforeMemory,transfers:_transfers}
+      : reverseMemoryChange(run.beforeMemory,run.afterMemory,files.memory,touched,_ownerRow,_transfers)
+    if (!target || target.memory===files.memory || target.memory.includes('\0')) throw tooLate()
+    return this.commitChange(id,files,target.memory,{source:'undo',undoOf:run.id,_ownerRow,
+      _transfers:target.transfers?.map(([a,b])=>[b,a])})
   }
   // Tidy-up can retire a fact while an older chat still knows it. Preserve
   // reappearing lines in the archive before omitting them from the index.
@@ -411,7 +435,7 @@ export class BotMemoryTidy {
     const byId=new Map(entries.map(entry=>[entry.id,entry]))
     let added=0
     for (const item of suggestions) {
-      const proof=item.messageIds.map(key=>({id:key,hash:digest(byId.get(key).text)}))
+      const proof=item.messageIds.map(key=>({id:key,hash:digest(originalText(byId.get(key)))}))
       added+=this.db.run(`INSERT OR IGNORE INTO bot_memory_suggestions(id,botId,at,text,factKey,proof,state)
         VALUES(?,?,?,?,?,?,'pending')`,randomUUID(),id,now,item.text,memoryKey(item.text),JSON.stringify(proof)).changes
     }
@@ -454,17 +478,29 @@ export class BotMemoryTidy {
     // Process withdrawals newest first. A later explicit request may restore a
     // fact, but an earlier unprocessed one must not bring it back overnight.
     const withdrawn=new Set()
+    const version=this.versions.cursor(id)
+    const withdrawnAfter=this.versions.withdrawalFilter(id,batch.entries[0])
     const recorded=new Set([...keysIn(files.memory)].map(preferenceKey))
     const entries = [...batch.entries].reverse().map(entry=>{
-      const remove=!entry.proposalOnly && forgetRequest.exec(entry.text.trim())?.[1]
-      if (remove && originalText({...entry,text:remove})===remove.trim()) withdrawn.add(memoryKey(remove))
-      const text=originalText(entry)
+      if (!entry.proposalOnly) {
+        const owner=ownerMessageText(entry)
+        // Resolve exact withdrawals against an empty index, including old
+        // messages from before per-fact versions were recorded.
+        const targets=parseManagement(owner,'')?.withdrawals
+        if (targets?.length) for (const fact of targets) withdrawn.add(memoryKey(fact))
+        else {
+          const remove=forgetRequest.exec(owner)?.[1]
+          if (remove && originalText({text:remove})===remove.trim()) withdrawn.add(memoryKey(remove))
+        }
+      }
+      const original=originalText(entry), hash=digest(original)
+      const text=withoutWithdrawals(original,fact=>withdrawn.has(memoryKey(fact)) || withdrawnAfter(fact,entry))
       const explicit=explicitMemory.exec(text)?.[1], key=memoryKey(explicit || text)
-      const hash=digest(text)
       const skip=(explicit && (!isMemoryStatement(explicit,true) || recorded.has(preferenceKey(explicit)))) ||
-        withdrawn.has(key) || (removedAt.has(key) && Date.parse(entry.createdAt)<=removedAt.get(key)) ||
+        (removedAt.has(key) && Date.parse(entry.createdAt)<=removedAt.get(key)) ||
         handled.get(entry.id)===hash || (explicit && remembered.has(hash))
-      return {...entry,text:skip?'':text,reply:declinesRetention.test(entry.text) ? '' : entry.reply}
+      return {...entry,text:skip?'':text,
+        reply:text!==original || declinesRetention.test(entry.text) ? '' : entry.reply}
     }).reverse()
     for (const key of withdrawn) suppressed.add(key)
     const last = this.db.get('SELECT id,state,beforeMemory,afterMemory,summary FROM bot_memory_tidy_runs WHERE botId=? ORDER BY at DESC,rowid DESC LIMIT 1',id)
@@ -509,7 +545,7 @@ export class BotMemoryTidy {
         if (config.paused || JSON.stringify(config.autoLearnAfter)!==JSON.stringify(autoLearnAfter) || config.tidyUp.autoLearn!==settings.autoLearn || (settings.on && !config.tidyUp.on)) return false
         if (this.profiles.files(id).revision !== files.revision) throw new Error('整理期间记忆已修改，已保留当前文件。')
         // Recheck the sampled range for edits and deletions without canceling on new arrivals.
-        return updated.memoryCheckpoint===row.memoryCheckpoint &&
+        return this.versions.cursor(id)===version && updated.memoryCheckpoint===row.memoryCheckpoint &&
           JSON.stringify(this.batch(windowFor(updated),batch.checkpoint).entries)===JSON.stringify(batch.entries)
       }
       if (ws.accounts.updating.has(account.id) || readAgentSettings(this.db).agents[account.provider]?.enabled===false)
@@ -550,7 +586,7 @@ export class BotMemoryTidy {
     const diagnostics=skipped.length ? {skipped} : {}
     const suggestions=extraction?.suggestions || []
     if (draft.memory === files.memory) {
-      const added=this.propose(id,now,suggestions,eligible)
+      const added=this.propose(id,now,suggestions,batch.entries)
       if (!recheck) this.setCursors(id,now,homeCursor,sideCursor,batch.checkpoint)
       return {checked:entries.length,changes:0,...added,...diagnostics}
     }
@@ -569,7 +605,7 @@ export class BotMemoryTidy {
         filed:semantic?.filed || [],replaced:[...(semantic?.replaced || []),...(extraction?.replaced || [])],retired:semantic?.retired || [],mergedFacts:semantic?.mergedFacts || [],
         chats:new Set(entries.map(e=>e.chatId)).size,
         tookMs:Math.max(0,Date.now()-now),learned:draft.learned,merged:draft.merged},files)
-    const added=this.propose(id,now,suggestions,eligible)
+    const added=this.propose(id,now,suggestions,batch.entries)
     return {checked:entries.length,...added,...diagnostics,changes}
   }
 }

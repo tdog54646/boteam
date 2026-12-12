@@ -38,6 +38,12 @@ export function readTurnAdditions(turn,current,explicit,blocked) {
     if (!literal.length && excludedTerms.some(wordSet=>supportedBy(unverified,wordSet))) continue
     const matched=literal.length ? literal : sources.filter(source=>supportedBy(details,source.terms))
     if (!matched.length) continue
+    // A fuzzy match identifies a possible source, not an equivalent value.
+    // Do not let it consume the de-duplication key of a verified tool pick.
+    // Canonical reporting equivalents and independent file additions still merge.
+    const canonical=key!==memoryKey(text)
+    if (matched.some(source=>turn.picks?.has(source.text) && source.text!==text &&
+        (!canonical || source.key!==key))) continue
     const evidence=new Set(matched.map(source=>source.text))
     // A paraphrase could blend details from the excluded part of a mixed
     // message. In that case keep only the independently verified owner quote.

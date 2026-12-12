@@ -43,7 +43,7 @@ import { IntegrationSettings } from "./IntegrationSettings";
 import { useAccountTokenUsage } from "./accountTokenUsage";
 import { useLanguage, usePreferences } from "./preferences";
 import { shortcutFromEvent } from "./shortcuts";
-import { composerScope, hasComposerDraft, pruneComposerDrafts } from "./composerDrafts";
+import { composerScope, hasComposerDraft, pruneComposerDrafts, recoverComposerDraft } from "./composerDrafts";
 import {
   PANEL_MAX_WIDTH,
   PANEL_MIN_WIDTH,
@@ -192,6 +192,8 @@ export default function App() {
         const savedIds = new Set(snapshot.chats.map(chat => chat.id));
         for (const [key, candidate] of Object.entries(draftPages.current)) {
           if (!savedIds.has(candidate.id)) continue;
+          const first = snapshot.messages.find(m => m.chatId === candidate.id && m.id === candidate.id && m.author === "user");
+          recoverComposerDraft(composerScope(null, candidate), first || { chatId: candidate.id });
           updateDraft(key, null);
           if (currentPage.current === key || (currentPage.current === "home" && key === homeKey)) {
             trail.current = [candidate.id];

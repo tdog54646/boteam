@@ -5,6 +5,7 @@ import { declinesRetention, explicitMemory, memoryKey, originalText, ownerMessag
 import { isManagementRequest, parseManagement, resolveChange } from './bot-turn-management.mjs'
 import { memoryBullets, preferenceKey, turnStatements } from './bot-turn-statements.mjs'
 import { profileRevision, saveBotFiles } from './bot-files.mjs'
+import { BotProfileRecovery } from './bot-profile-recovery.mjs'
 
 const notices={
   conflict:'记忆已在其他操作中更新，已跳过冲突的变更。',
@@ -51,29 +52,38 @@ export class BotTurnMemory {
     this.profiles=profiles
     this.active=new Map()
     this.soulVersions=new Map()
+    this.recovery=new BotProfileRecovery(profiles)
   }
   trustedMemory(id,memory) {
     const record=this.active.get(id)
-    if (record) record.memory=memory
+    if (record?.writers) {
+      this.recovery.checkpoint(id,{soul:record.soul,memory})
+      record.memory=memory
+    }
   }
   trustedSoul(id,soul) {
     this.soulVersions.set(id,(this.soulVersions.get(id) || 0)+1)
     const record=this.active.get(id)
-    if (record) record.soul=soul
+    if (record?.writers) {
+      this.recovery.checkpoint(id,{soul,memory:record.memory})
+      record.soul=soul
+    }
   }
   forRecall(id,files) {
     const active=this.active.get(id)
-    if (!active || (active.memory===files.memory && active.soul===files.soul)) return files
+    if (!active?.writers || (active.memory===files.memory && active.soul===files.soul)) return files
     return {...files,memory:active.memory,soul:active.soul,revision:profileRevision(active)}
   }
-  begin(id,chatId,messageId,query,writable) {
+  begin(id,chatId,messageId,query,writable,{readOnly=false}={}) {
     const p=this.profiles
     let record=this.active.get(id)
-    if (!record) {
+    if (!record?.writers) {
       const {memory,soul,homePath}=p.files(id)
-      this.active.set(id,record={memory,soul,homePath,count:0,active:new Set()})
+      record ??= {count:0,writers:0,active:new Set()}
+      Object.assign(record,{memory,soul,homePath,indexed:false})
+      this.active.set(id,record)
     }
-    const turn={id,chatId,messageId,query,writable,record,initialSoul:record.soul,initialMemory:record.memory,picks:new Set(),changes:new Map()}
+    const turn={id,chatId,messageId,query,writable,readOnly,record,initialSoul:record.soul,initialMemory:record.memory,picks:new Set(),changes:new Map()}
     if (query) {
       const row=p.db.get('SELECT text,inputMeta FROM messages WHERE id=? AND chatId=?',messageId,chatId)
       turn.quoteOnly=Boolean(row && separateRetention(ownerMessageText(row)))
@@ -85,12 +95,14 @@ export class BotTurnMemory {
         turn.status=turn.plan?.status
       }
       beginTopicTurn(p,turn)
+      if (!readOnly && !record.writers) this.recovery.checkpoint(id,record)
     }
     catch (error) {
       if (!record.count) this.active.delete(id)
       throw error
     }
     record.count++
+    if (!readOnly) record.writers++
     for (const other of record.active) turn.overlap=other.overlap=true
     record.active.add(turn)
     return turn
@@ -215,6 +227,9 @@ export class BotTurnMemory {
     const {id,record}=turn
     let confirmed=false
     try {
+      // A read-only adapter cannot be the author of an external editor's
+      // changes. In particular it must not roll back a concurrent writer.
+      if (turn.readOnly) return
       // Each attempt is synchronous on the main thread. External editors can
       // race the replace, so re-read and rebase instead of forcing a stale file.
       for (let attempt=0; ;attempt++) {
@@ -234,6 +249,7 @@ export class BotTurnMemory {
       } finally {
         record.active.delete(turn)
         if (--record.count===0) this.active.delete(id)
+        if (!turn.readOnly && --record.writers===0 && confirmed) this.recovery.settled(id)
       }
     }
   }
@@ -245,17 +261,31 @@ export class BotTurnMemory {
     let current=p.files(id)
     const editedSoul=current.soul!==record.soul
     const acceptedSoul=editedSoul && !turn.resumed && authorized && alone && !turn.quoteOnly && p.soulSetup.acceptEdit(turn,current.soul)
+    const preserve=(name,content)=>{
+      turn.conflicts ??= new Set()
+      const key=digest(name+content)
+      if (turn.conflicts.has(key)) return
+      const file=this.recovery.preserve(name,content)
+      turn.conflicts.add(key)
+      turn.recoveredFiles ??= []
+      turn.recoveredFiles.push(file)
+    }
     if (acceptedSoul) p.soulSetup.confirmEdit(id,current.soul)
-    else if (editedSoul) current=saveBotFiles(current.homePath,{revision:current.revision,soul:record.soul})
+    else if (editedSoul) {
+      preserve('SOUL.md',current.soul)
+      current=saveBotFiles(current.homePath,{revision:current.revision,soul:record.soul})
+    }
     const initial=record.memory
     const restore=()=>{
-      if (current.memory!==initial)
+      if (current.memory!==initial) {
+        preserve('MEMORY.md',current.memory)
         current=saveBotFiles(current.homePath,{revision:current.revision,memory:initial})
+      }
     }
     if (!authorized) { restore(); return }
     const explicit=!turn.plan && explicitMemory.exec(query)?.[1].trim()
     const enabled=this.enabled(turn)
-    let memory=initial
+    let memory=initial, acceptedFile=initial
     const summary={source:'turn',learned:[],automatic:[],removed:[],evidence:[],_ownerOrder:turn.order,_transfers:[]}
     for (const {change,target} of turn.changes.values()) {
       const {fact,replacement}=change
@@ -300,6 +330,9 @@ export class BotTurnMemory {
         summary.evidence.push({text,kind:requested?'explicit':'statement',messageIds:[messageId]})
       }
       for (const item of proposals) if (!keepOut.has(item.line)) append(item)
+      // Only the newly accepted file lines may differ by a host-added tag.
+      if (current.memory!==initial && lines.length)
+        acceptedFile=appendTurnLines(initial,lines.map(line=>line.replace(/^\[自动记忆\] /u,'')))
       for (const text of turn.picks) {
         if (explicit && remembered.has(digest(query))) continue
         if (this.versions.changed(turn,text)) { turn.status='conflict'; continue }
@@ -313,6 +346,8 @@ export class BotTurnMemory {
         restore()
         throw new Error('整理后的 MEMORY.md 超过 128 KB。')
       }
+      if (current.memory!==initial && current.memory!==memory && current.memory!==acceptedFile)
+        preserve('MEMORY.md',current.memory)
       ledger.commitChange(id,before,memory,summary,current)
       if (p.files(id).memory!==memory) throw new Error('无法核实保存后的记忆。')
     } else restore()

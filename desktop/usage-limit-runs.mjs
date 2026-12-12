@@ -177,6 +177,12 @@ export class UsageLimitRuns {
     const bound = db.get('SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?',cut.chatId,cut.botId)
     if (!separate && (bound?.threadId!==cut.threadId || bound.cwd!==cut.cwd || bound.accountId!==account.id))
       throw new Error('原生会话已变更，无法续跑原任务。')
+    // Check after any asynchronous quota probe and reserve synchronously.
+    // A busy schedule is temporary, so keep automatic continuation enabled.
+    if (!ws.schedules.canResume(cut.messageId)) {
+      if (auto) return this.retryLater(id)
+      throw new Error('此定时任务已有其他轮次正在运行，请在结束后再继续。')
+    }
     this.queued.add(id)
     this.retryAfter.delete(id)
     const context = JSON.parse(cut.context)

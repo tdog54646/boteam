@@ -7,6 +7,7 @@ import {memoryBullets,preferenceKey} from './bot-turn-statements.mjs'
 
 export const digest=text=>createHash('sha256').update(text).digest('hex')
 const exact=text=>digest(text.trim().replace(/\s+/gu,' '))
+export {exact as factDigest}
 const scope=text=>digest(preferenceKey(text))
 
 function indexedFacts(memory) {
@@ -99,6 +100,16 @@ export class MemoryVersions {
     const row=this.db.get(`SELECT factId,version,ownerOrder FROM bot_memory_versions
       WHERE botId=? AND factKey=? AND copies=1 AND deletedAt IS NULL`,turn.id,exact(fact))
     if (row && row.version<=turn.version && row.ownerOrder<=turn.order) return row
+  }
+  // Read the relevant tombstones once per sample, not once per sentence.
+  withdrawalFilter(id,first) {
+    if (!first) return ()=>false
+    const rows=this.db.all(`SELECT scope,max(ownerOrder) AS last FROM bot_memory_versions
+      WHERE botId=? AND deletedAt IS NOT NULL AND ownerOrder>? GROUP BY scope`,
+      id,this.order(first.createdAt,first.seq))
+    if (!rows.length) return ()=>false
+    const latest=new Map(rows.map(row=>[row.scope,row.last]))
+    return (text,entry)=>latest.get(scope(text))>this.order(entry.createdAt,entry.seq)
   }
   changed(turn,text) {
     return Boolean(this.db.get(`SELECT 1 FROM bot_memory_versions

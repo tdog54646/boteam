@@ -14,7 +14,7 @@ const englishDays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const states = {
   queued: ["排队中", "Queued"], running: ["运行中", "Running"], approval: ["等待确认", "Needs approval"],
   done: ["已完成", "Completed"], failed: ["失败", "Failed"], skipped: ["已跳过", "Skipped"],
-  interrupted: ["已中断", "Interrupted"],
+  interrupted: ["已中断", "Interrupted"], quota: ["额度不足", "Usage limit reached"],
 };
 const active = job => job.runs.some(run => ["queued", "running", "approval"].includes(run.status));
 const dateLabel = (at, t) => new Date(at).toLocaleString(t("zh-CN", "en-US"), {
@@ -181,7 +181,7 @@ function ScheduleScreen({ page = "schedules", state, invoke, select, open, refre
       <dt>{t("下次运行", "Next run")}</dt><dd>{job.enabled && job.nextRunAt ? dateLabel(job.nextRunAt, t) : t("已停用", "Inactive")}</dd>
     </dl>
     <div className="schedule-controls">
-      <Button icon={Play} variant="primary" busy={busy} disabled={active(job) || unavailable} onClick={() => act("run", { id: job.id })}>{t("立即运行", "Run now")}</Button>
+      <Button icon={Play} variant="primary" busy={busy} disabled={job.busy || unavailable} onClick={() => act("run", { id: job.id })}>{t("立即运行", "Run now")}</Button>
       <Button icon={job.enabled ? Pause : CalendarClock} disabled={busy || (!job.enabled && unavailable)}
         onClick={() => act("toggle", { id: job.id, enabled: !job.enabled, revision: job.revision })}>{job.enabled ? t("暂停", "Pause") : t("启用", "Enable")}</Button>
       <Button icon={Pencil} disabled={busy} onClick={() => { setError(""); setEditing(job); }}>{t("编辑", "Edit")}</Button>

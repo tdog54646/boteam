@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workspace } from '../desktop/workspace.mjs'
@@ -953,4 +953,76 @@ test('same-topic destructive calls and protected replacements are rejected at th
     tool.call({action:'replace',fact:lang,replacement:'英文'})
   })
   assert.equal(files().memory,before.replace('是中文','是英文'))
+})
+
+test('a file paraphrase must not displace a selected owner sentence or change its value',async t=>{
+  const {files,run,ws}=await setup(t)
+  const pkg='这个项目统一使用 pnpm。', lang='周报默认语言为中文。', other='我喜欢深色主题。'
+  const baseline=files().memory
+  await run(pkg+lang+other,async tool=>{
+    select(pkg,lang)(tool)
+    await writeFile(join(files().homePath,'MEMORY.md'),baseline+
+      '- 这个项目统一使用 yarn。\n- 周报默认语言为英文。\n- '+other+'\n')
+  })
+  assert.deepEqual(receipts(ws)[0].memory.added.sort(),[pkg,lang,other].sort())
+  assert.doesNotMatch(files().memory,/yarn|英文/)
+})
+
+test('maintenance honors quoted and compound withdrawals even when the forget message leaves the batch',async t=>{
+  const {ws,id,run,files}=await setup(t)
+  const home=await ws.handle('botHome',{id}), side=await ws.handle('botSideChat',{id})
+  const manager=ws.botProfiles.turnMemory
+  for(const [key,fact,suffix] of [['a','每周演示安排在周三。',''],['b','每周会议安排在周四。','另请记录：我偏好短报告。']]) {
+    const query='请记住：'+fact
+    ws.db.run("INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,'user','Owner',?,?,?)",
+      key,home,query,new Date().toISOString(),JSON.stringify([id]))
+    const pending=manager.begin(id,home,key,query,true)
+    select(fact)(manager.tool(pending,()=>{}))
+    const target=suffix ? fact+suffix : '「'+fact+'」'
+    await run('请忘记：'+target,tool=>assert.equal(tool.call({action:'forget',fact}).status,'not_found'),side)
+    manager.finish(pending,true)
+    assert.equal(pending.status,'conflict')
+    if (suffix) await ws.handle('deleteChat',{chatId:side})
+    await ws.handle('botRunTidy',{id})
+    assert.ok(!files().memory.includes(fact),fact)
+    await run(query,select(fact))
+    assert.ok(files().memory.includes(fact))
+  }
+})
+
+test('a tool pick preserves case-sensitive values even if the file has the same normalized key',async t=>{
+  const {files,run,ws}=await setup(t)
+  const fact='这个项目统一使用 MyLib。'
+  await run(fact,async tool=>{
+    select(fact)(tool)
+    await writeFile(join(files().homePath,'MEMORY.md'),files().memory+'- '+fact.toLowerCase()+'\n')
+  })
+  assert.deepEqual(receipts(ws)[0].memory.added,[fact])
+})
+
+test('accepted file additions do not leave redundant conflict copies of earlier memories',async t=>{
+  const {files,run,ws}=await setup(t)
+  for (const text of ['我偏好蓝色。','我喜欢简洁的摘要。'])
+    await run(text,()=>writeFile(join(files().homePath,'MEMORY.md'),files().memory+'- '+text+'\n'))
+  assert.deepEqual(await readdir(join(ws.root,'bot-profile-recovery')),[])
+})
+
+test('withdrawal covers one fact in a longer owner message after its chat is gone',async t=>{
+  const {ws,id,run,files}=await setup(t)
+  const home=await ws.handle('botHome',{id}), side=await ws.handle('botSideChat',{id})
+  const manager=ws.botProfiles.turnMemory
+  const fact='每周演示安排在周三。', kept='我的周报统一用中文。', query=fact+kept
+  ws.db.run("INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,'user','Owner',?,?,?)",
+    'long',home,query,new Date().toISOString(),JSON.stringify([id]))
+  const pending=manager.begin(id,home,'long',query,true)
+  select(fact)(manager.tool(pending,()=>{}))
+  await run('请忘记：「'+fact+'」',tool=>assert.equal(tool.call({action:'forget',fact}).status,'not_found'),side)
+  manager.finish(pending,true)
+  assert.equal(pending.status,'conflict')
+  await ws.handle('deleteChat',{chatId:side})
+  ws.adapters.codex.followupSuggestion=async({transcript})=>JSON.stringify(
+    (JSON.parse(transcript).candidates || []).map(({ref})=>({op:'learn',ref})))
+  await ws.handle('botRunTidy',{id})
+  assert.ok(files().memory.includes(kept),files().memory)
+  assert.ok(!files().memory.includes(fact),files().memory)
 })

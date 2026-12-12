@@ -15,6 +15,7 @@ export function protectedNativePaths(root, accounts) {
   const home = homedir()
   const paths = [
     join(root, 'profiles'),
+    join(root, 'bot-profile-recovery'),
     ...['', '-wal', '-shm', '-journal'].map((suffix) => join(root, 'workspace.sqlite3' + suffix)),
     ...[
       '.codex',

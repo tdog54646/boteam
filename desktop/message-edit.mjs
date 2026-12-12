@@ -39,8 +39,13 @@ function rewind(ws, original, later) {
   const requests = JSON.stringify([id,...discarded])
   if (db.get('SELECT 1 FROM bot_peer_group_asks WHERE messageId IN (SELECT value FROM json_each(?)) LIMIT 1',requests))
     throw new Error('后续对话包含已投递到其他电脑的消息，无法在原聊天中重答。')
-  if (db.get(`SELECT 1 FROM message_attachments a JOIN bot_item_events e ON e.messageId=a.messageId
-      WHERE a.messageId IN (SELECT value FROM json_each(?)) AND a.attachmentId IN (SELECT value FROM json_each(e.attachmentIds)) LIMIT 1`,requests))
+  // A Bot's comment belongs to its reply but can cite any upload in this chat.
+  // Only later messages lose their files. The edited message keeps its uploads.
+  if (db.get(`SELECT 1 FROM message_attachments a WHERE a.messageId IN (SELECT value FROM json_each(?))
+      AND a.attachmentId IN (
+        SELECT ref.value FROM bot_items i JOIN bot_item_events e ON e.itemId=i.id
+        JOIN json_each(e.attachmentIds) ref WHERE i.chatId=?
+      ) LIMIT 1`,JSON.stringify(discarded),chatId))
     throw new Error('后续对话包含事项正在使用的附件，无法移除。')
 
   // All participants must forget the removed turns, including group members

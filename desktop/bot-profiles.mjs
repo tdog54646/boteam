@@ -60,15 +60,15 @@ export class BotProfiles {
       this.db.db.exec('ALTER TABLE bot_groups ADD COLUMN usesBotWorkspace INTEGER NOT NULL DEFAULT 1')
     if (!this.db.all('PRAGMA table_info(bot_profiles)').some(column => column.name === 'homeFolder'))
       this.db.db.exec('ALTER TABLE bot_profiles ADD COLUMN homeFolder TEXT')
+    this.turnMemory = new BotTurnMemory(this)
+    installMaintenanceResults(this.db)
+    this.maintenance = new BotMaintenance(this)
     // Give active Bots first choice of the plain name when an archived Bot shares it.
     for (const {id} of this.db.all('SELECT id FROM bots ORDER BY archived,rowid')) {
       try { this.home(id) }
       catch (error) { this.homeErrors.set(id,String(error.message).slice(0,350)) }
     }
     this.db.transaction(() => this.detachArchivedBots())
-    installMaintenanceResults(this.db)
-    this.turnMemory = new BotTurnMemory(this)
-    this.maintenance = new BotMaintenance(this)
     this.soulSetup = new BotSoulSetup(this)
   }
   detachArchivedBots() {
@@ -117,6 +117,11 @@ export class BotProfiles {
             canonical,legacyPath,legacyPath,stat.dev+':'+stat.ino)
       }
       this.db.run('UPDATE bot_profiles SET homeFolder=? WHERE botId=?',folder,id)
+    }
+    const {active,recovery}=this.turnMemory
+    if (recovery.pending.has(id) && !active.get(id)?.writers) {
+      recovery.recover(id,homePath)
+      this.maintenance.memory.recover(id)
     }
     this.homeErrors.delete(id)
     try { flushItemJournal(this.db,id,homePath) }
