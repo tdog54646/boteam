@@ -1,45 +1,60 @@
 // Model edits are proposals. Keep the trusted document (including the owner's
 // Markdown) intact and merge individual facts, never a stale replacement file.
-import { memoryKey, notOwner, originalText, safeMemoryText, terms } from './bot-auto-memory.mjs'
+import { memoryFactDate, memoryKey, originalText, safeMemoryText, terms } from './bot-auto-memory.mjs'
 import { memoryLines } from './bot-memory-archive.mjs'
-import { memoryBullets } from './bot-turn-statements.mjs'
+import { eligibleOwnerStatements, excludedOwnerStatements, isMemoryStatement, memoryBullets, preferenceKey } from './bot-turn-statements.mjs'
 import { memoryFact, ownerFactText } from './bot-memory-facts.mjs'
 
-const words=text=>text.replace(/^(?:\[\d{4}-\d{2}-\d{2}\]|\d{4}-\d{2}-\d{2})\s+/u,'').split(' · from: ')[0].trim()
-const factKeys=text=>new Set([...memoryBullets(text).facts.values()].map(memoryKey))
+const words=text=>text.replace(memoryFactDate,'').split(' · from: ')[0].trim()
+const factKeys=text=>new Set([...memoryBullets(text).facts.values()].map(preferenceKey))
 
 export function readTurnAdditions(turn,current,explicit,blocked) {
   const before=turn.record.memory
   // Concurrent native sessions share the same file. When authorship cannot
   // be determined, use only this turn's verified owner text and tool picks.
-  if (current===before || turn.overlap || notOwner.test(turn.query)) return []
+  if (current===before || turn.overlap) return []
+  const sources=eligibleOwnerStatements(turn.query).map(text=>({text,key:preferenceKey(text),terms:terms(text)}))
+  if (!sources.length) return []
+  const acceptedTerms=new Set(sources.flatMap(source=>[...source.terms]))
+  const excludedTerms=excludedOwnerStatements(turn.query).map(text=>terms(text))
   const known=factKeys(before)
   const previous=factKeys(turn.initialMemory)
+  const suppressed=new Set([...blocked].map(preferenceKey))
+  const explicitKey=preferenceKey(explicit || '')
   const fresh=[]
   const incoming=memoryBullets(current).facts
-  const source=terms(explicit || turn.query)
   for(const raw of incoming.values()) {
     // Strip any purported source attribution. Only the host may attach proof.
     const line=raw.split(' · from: ')[0].trim()
-    const text=words(line),key=memoryKey(text)
-    if (!key || known.has(key) || previous.has(key) || (blocked.has(key) && memoryKey(explicit || '')!==key) ||
-        text.length>1000 || !safeMemoryText(text) || originalText({text})!==text ||
+    const text=words(line),key=preferenceKey(text)
+    if (!key || known.has(key) || previous.has(key) || (suppressed.has(key) && explicitKey!==key) ||
+        !isMemoryStatement(text,Boolean(explicit)) || originalText({text})!==text ||
         /^[-*#>|]|^\[自动记忆\]/u.test(text) || /[?？]$/u.test(text)) continue
-    // A file may also contain notes unrelated to this request. Require
-    // matching owner words before attaching this message as their evidence.
-    const shared=[...terms(text)].filter(term=>source.has(term))
-    if (!turn.query.includes(text) && shared.length<2 && !shared.some(term=>term.length>=4)) continue
+    // Ground each proposal in one eligible owner sentence. Words in a separate
+    // one-off request or someone else's statement provide no evidence.
+    const literal=sources.filter(source=>key===source.key || source.text.includes(text))
+    const details=[...terms(text)]
+    const unverified=details.filter(term=>!acceptedTerms.has(term))
+    if (!literal.length && excludedTerms.some(wordSet=>supportedBy(unverified,wordSet))) continue
+    const matched=literal.length ? literal : sources.filter(source=>supportedBy(details,source.terms))
+    if (!matched.length) continue
+    const evidence=new Set(matched.map(source=>source.text))
     // A paraphrase could blend details from the excluded part of a mixed
     // message. In that case keep only the independently verified owner quote.
     if (turn.quoteOnly) {
-      const quote=(explicit || turn.query).trim(), quoteKey=memoryKey(quote)
-      if (known.has(quoteKey) || previous.has(quoteKey) || blocked.has(quoteKey)) continue
-      return [{line:quote,text:quote,key:quoteKey}]
+      const quote=(explicit || turn.query).trim(), quoteKey=preferenceKey(quote)
+      if (known.has(quoteKey) || previous.has(quoteKey) || suppressed.has(quoteKey)) continue
+      return [{line:quote,text:quote,key:memoryKey(quote),evidence:quote}]
     }
     known.add(key)
-    fresh.push({line,text,key})
+    fresh.push({line,text,key:memoryKey(text),...(evidence.size===1 && {evidence:[...evidence][0]})})
   }
   return fresh
+}
+
+function supportedBy(details,source) {
+  const shared=details.filter(term=>source.has(term))
+  return shared.length>=2 || shared.some(term=>term.length>=4)
 }
 
 export function appendTurnLines(memory,lines) {
@@ -59,10 +74,12 @@ const exactKey=line=>words(line).replace(/\s+/gu,' ')
 export function changeTurnFact(memory,{fact,replacement}) {
   const {lines,facts}=memoryBullets(memory)
   const target=exactKey(fact), removed=[]
+  const merged=Boolean(replacement && [...facts.values()].some(line=>
+    exactKey(line)!==target && exactKey(line)===exactKey(replacement)))
   for (const [i,line] of facts) {
     if (!target || exactKey(line)!==target) continue
     removed.push(words(line))
-    if (!replacement) {
+    if (!replacement || merged) {
       lines[i]=''
       continue
     }
@@ -72,7 +89,7 @@ export function changeTurnFact(memory,{fact,replacement}) {
     lines[i]=before.slice(0,start)+text+before.slice(start+words(line).length)
     break
   }
-  return {memory:lines.join(''),removed}
+  return {memory:lines.join(''),removed,merged}
 }
 
 export function turnFactDiff(before,after) {

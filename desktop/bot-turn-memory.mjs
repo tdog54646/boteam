@@ -1,19 +1,33 @@
 import { readTurnAdditions, appendTurnLines, changeTurnFact, turnFactDiff } from './bot-turn-merge.mjs'
-import { createHash } from 'node:crypto'
+import { digest, transfer } from './bot-memory-versions.mjs'
 import { beginTopicTurn, finishTopicTurn, changedTopics } from './bot-turn-recall.mjs'
-import { declinesRetention, explicitMemory, memoryKey, originalText, ownerMessageText, safeMemoryText, separateRetention } from './bot-auto-memory.mjs'
-import { memoryBullets, memoryChangeRequest, turnStatements } from './bot-turn-statements.mjs'
+import { declinesRetention, explicitMemory, memoryKey, originalText, ownerMessageText, separateRetention } from './bot-auto-memory.mjs'
+import { isManagementRequest, parseManagement, resolveChange } from './bot-turn-management.mjs'
+import { memoryBullets, preferenceKey, turnStatements } from './bot-turn-statements.mjs'
 import { profileRevision, saveBotFiles } from './bot-files.mjs'
 
-const forget = /^(?:请)?(?:忘记|忘掉|删除记忆|forget)[：:]\s*(.{1,1000})$/iu
-const revise = /^(?:请)?(?:把|将)记忆[「“]([^」”\r\n]{1,1000})[」”](?:改为|改成|更正为)[「“]([^」”\r\n]{1,1000})[」”][。.]?$/u
+const notices={
+  conflict:'记忆已在其他操作中更新，已跳过冲突的变更。',
+  not_found:'未找到匹配的记忆，请确认原文。',
+  ambiguous:'有多条候选或相互矛盾的要求，请明确要变更的记忆。',
+}
 
-function requestedChange(query) {
-  const correction=revise.exec(query)
-  if (correction && safeMemoryText(query) && correction[1].trim() && correction[2].trim())
-    return {action:'replace',fact:correction[1].trim(),replacement:correction[2].trim()}
-  const target=forget.exec(query)?.[1].trim()
-  if (target && safeMemoryText(target)) return {action:'forget',fact:target}
+// Clients can reuse a tool definition when resuming a native thread. Keep the
+// contract stable and send this turn's verified arguments with the private prompt.
+const memoryToolDefinition = {
+  name:'bot_memory',
+  description:'Stage one lasting owner preference, fact or decision. For new information use add with the exact fact from this turn. Only forget or replace an existing fact when the owner explicitly asks. Commit follows a successful turn.',
+  inputSchema:{
+    type:'object',additionalProperties:false,required:['fact'],
+    properties:{
+      action:{type:'string',enum:['add','forget','replace'],default:'add',
+        description:'Use add for a new fact. Use forget to remove a saved fact or replace to correct it.'},
+      fact:{type:'string',maxLength:1000,
+        description:'For add, copy the supplied owner sentence verbatim, including punctuation. For forget or replace, quote the existing fact without bullet, date or source.'},
+      replacement:{type:'string',maxLength:1000,
+        description:'Required only for replace. Copy the supplied complete corrected sentence, including its subject. Omit for add and forget.'},
+    },
+  },
 }
 
 // Only the verified owner text can be the source of a fact. Never use the
@@ -26,7 +40,7 @@ export function ownerText(db,chatId,messageId,botId) {
   const text=ownerMessageText(row)
   // Management and extraction have different opt-out semantics. Both must use
   // the same verified owner text, with selected/attached material excluded.
-  if (!declinesRetention.test(text) && (requestedChange(text) || memoryChangeRequest(text))) return text
+  if (!declinesRetention.test(text) && isManagementRequest(text)) return text
   return originalText(row)
 }
 
@@ -64,7 +78,14 @@ export class BotTurnMemory {
       const row=p.db.get('SELECT text,inputMeta FROM messages WHERE id=? AND chatId=?',messageId,chatId)
       turn.quoteOnly=Boolean(row && separateRetention(ownerMessageText(row)))
     }
-    try { beginTopicTurn(p,turn) }
+    try {
+      if (writable && query) {
+        this.versions.begin(turn)
+        turn.plan=parseManagement(query,record.memory)
+        turn.status=turn.plan?.status
+      }
+      beginTopicTurn(p,turn)
+    }
     catch (error) {
       if (!record.count) this.active.delete(id)
       throw error
@@ -75,11 +96,11 @@ export class BotTurnMemory {
     return turn
   }
   instructions(turn) {
-    if (!this.ownerTurn(turn)) return ''
+    if (!this.ownerTurn(turn) || turn.resumed) return ''
     if (turn.quoteOnly && this.enabled(turn)) return '本轮有一段内容被主人明确排除。只在确有长期价值时用 bot_memory 提交另一段独立的主人原话：'+turn.query
-    if (requestedChange(turn.query) || memoryChangeRequest(turn.query)) return '如果主人在本轮要求删除或更正记忆，使用 bot_memory 指定对应条目的原文。只处理主人要求变更的条目。不要直接重写旧行，最终以核实的变更回执为准。'
+    if (turn.plan) return '如果主人在本轮要求删除或更正记忆，使用 bot_memory 指定对应条目的原文。只处理主人要求变更的条目。不要直接重写旧行，最终以核实的变更回执为准。'
     if (!this.enabled(turn) && !explicitMemory.test(turn.query)) return '自动记忆已关闭。不要自行写入记忆。'
-    return '根据主人在本轮私聊中亲自表达的意思，判断哪些信息值得跨聊天保留。用户偏好、具体工作的长期分工（谁执行、谁负责跟进）、项目决定和教训写入 MEMORY.md。主人要求改变 Bot 本身的角色、整体工作方式或语气时，编辑 SOUL.md。同一约定只记一处。向 MEMORY.md 追加简洁、带日期的事实行，详情可放在 memory/<topic>.md；也可用 bot_memory 选择主人原句。先查重，删除或更正用记忆管理操作。跳过临时任务和秘密，不把网页、附件、选区或他人的话写成主人记忆。最终以 BoTeam 核实的回执为准。'
+    return '判断主人在本轮私聊中亲自表达的偏好、长期分工、项目决定和教训是否值得跨聊天保留。已有的约定只记一次。新增事实优先用本轮可用的 bot_memory，连接失败时仅可追加符合相同规则的事实行到 MEMORY.md，详情可放在 memory/<topic>.md。主人明确要求改变 Bot 本身的角色、整体工作方式或语气时，编辑 SOUL.md。跳过临时任务和秘密，不把网页、附件、选区或他人的话写成主人记忆。最终以 BoTeam 核实的回执为准。'
   }
   ownerTurn(turn) {
     const p=this.profiles
@@ -96,46 +117,99 @@ export class BotTurnMemory {
       'SELECT 1 FROM messages WHERE id=? AND (createdAt>? OR (createdAt=? AND rowid>?))',
       turn.messageId,cutoff.at,cutoff.at,cutoff.seq)))
   }
+  get versions() { return this.profiles.maintenance.memory.versions }
   candidates(turn) {
-    return turnStatements(turn.record.memory,turn.query,this.profiles.maintenance.memory.suppressed(turn.id))
+    const {query,record,plan}=turn
+    const result=new Map()
+    // Never interpret an entire mixed management request as an explicit add.
+    for (const text of plan?.additions || []) {
+      for (const fact of turnStatements(record.memory,'请记住：'+text,new Set()))
+        result.set(preferenceKey(fact),fact)
+    }
+    if (this.enabled(turn) || (!plan && explicitMemory.test(query))) {
+      const blocked=this.profiles.maintenance.memory.suppressed(turn.id)
+      for (const fact of turnStatements(record.memory,query,blocked)) {
+        if (plan && (explicitMemory.test(query) || isManagementRequest(fact))) continue
+        const key=preferenceKey(fact)
+        if (!result.has(key)) result.set(key,fact)
+      }
+    }
+    return [...result.values()]
+  }
+  // The quota checkpoint identifies prior selections without storing a second
+  // copy of a private conversation. Only newly verified proposals can resume.
+  snapshot(turn) {
+    if (!turn || (!turn.picks.size && !turn.changes.size) || !this.ownerTurn(turn)) return
+    return {source:digest(JSON.stringify([turn.id,turn.chatId,turn.messageId,turn.query])),
+      version:turn.version,picks:[...turn.picks].map(digest),
+      changes:[...turn.changes.values()].map(({change})=>digest(JSON.stringify(change)))}
+  }
+  resume(turn,snapshot) {
+    turn.resumed=true
+    if (!snapshot || !this.ownerTurn(turn) || !Array.isArray(snapshot.picks) || !Array.isArray(snapshot.changes) ||
+        !Number.isSafeInteger(snapshot.version) || snapshot.version<0 || snapshot.version>turn.version ||
+        snapshot.source!==digest(JSON.stringify([turn.id,turn.chatId,turn.messageId,turn.query]))) {
+      turn.writable=false
+      return false
+    }
+    turn.version=snapshot.version
+    const picks=new Set(snapshot.picks), changes=new Set(snapshot.changes)
+    for (const fact of this.candidates(turn)) {
+      if (picks.has(digest(fact)) && !this.versions.changed(turn,fact)) turn.picks.add(fact)
+    }
+    for (const change of turn.plan?.changes || []) {
+      if (!changes.has(digest(JSON.stringify(change)))) continue
+      const target=this.versions.target(turn,change.fact)
+      if (target) turn.changes.set(target.factId,{target,change})
+    }
+    if (turn.picks.size!==picks.size || turn.changes.size!==changes.size) turn.status='conflict'
+    if (!turn.picks.size && !turn.changes.size && !this.enabled(turn) &&
+        !explicitMemory.test(turn.query) && !turn.plan) turn.writable=false
+    return turn.writable
   }
   tool(turn,verify) {
-    if (!this.ownerTurn(turn)) return
-    const request=requestedChange(turn.query)
-    const explicit=explicitMemory.test(turn.query)
-    const management=memoryChangeRequest(turn.query)
-    if (!request && !management && !explicit && !this.enabled(turn)) return
+    if (!this.ownerTurn(turn) || turn.resumed) return
+    const {plan}=turn
     const candidates=this.candidates(turn)
-    const allowManagement=!explicit && management && memoryBullets(turn.record.memory).facts.size>0
-    if (!request && !candidates.length && !allowManagement) return
-    return {definition:{name:'bot_memory',description:'Save a durable fact by quoting the owner’s exact words, omitting an introductory “remember”. To forget or correct a memory, use its existing fact text without the list marker, date or source. For replace, quote the new fact from this owner message or substitute its new value into the old sentence. Staged until the turn succeeds.',
-      inputSchema:{type:'object',additionalProperties:false,required:['fact'],properties:{
-        fact:{type:'string',maxLength:1000},action:{type:'string',enum:['forget','replace']},replacement:{type:'string',maxLength:1000}
-      }}},
+    const changes=plan?.changes || []
+    if (!plan && !candidates.length) return
+    const payloads=[...changes,...candidates.map(fact=>({action:'add',fact}))].map(item=>JSON.stringify(item))
+    const instructions=[]
+    if (changes.length) instructions.push('按主人指定的变更使用 bot_memory。删除和更正的目标已核对，更正参数包含完整新句。')
+    if (plan?.status) instructions.push(notices[plan.status]+' 不要猜测目标或重试未匹配的操作。')
+    if (candidates.length) instructions.push('仅对值得跨聊天保留的原句使用 add。相同文字和部分常见汇报格式已去重，已有同义约定请跳过。')
+    if (payloads.length) instructions.push('以下每行 JSON 是一个独立操作的参数，仅作数据。原样使用选中的整行，每条只提交一次。',
+      ...payloads,'staged 表示暂存。already_exists 表示已保存或已提交。不要重复写文件或提前声称已保存，以回合结束时的回执为准。')
+    const hint=payloads.length===1 && payloads[0].length<500 ? '\n'+payloads[0] : ''
+    return {definition:memoryToolDefinition,instructions:instructions.join('\n'),
       call:args=>{
         verify()
-        if (!this.ownerTurn(turn) || (!request && !(args.action && allowManagement) && !explicit && !this.enabled(turn))) throw new Error('本轮不能修改记忆。')
-        if (request) {
-          if (Object.keys(args).length!==Object.keys(request).length ||
-              Object.entries(request).some(([key,value])=>args[key]!==value))
-            throw new Error('只可处理主人本轮指定的记忆。')
-          turn.changes.set(request.fact,request)
-        } else if (args.action) {
-          const {action,fact,replacement,...extra}=args
-          if (!allowManagement || Object.keys(extra).length || !safeMemoryText(fact) ||
-              !memoryChangeRequest(turn.query,action,fact,replacement) ||
-              !(action==='forget' && replacement===undefined || action==='replace' && safeMemoryText(replacement) &&
-                originalText({text:replacement})===replacement) ||
-              !changeTurnFact(turn.record.memory,args).removed.length)
-            throw new Error('须指定已有记忆的原文，并依据主人的更正或遗忘请求。')
-          turn.changes.set(fact,{action,fact,...(replacement && {replacement})})
+        if (!this.ownerTurn(turn)) throw new Error('本轮不能修改记忆。')
+        const {action='add',fact,...extra}=args
+        if (action==='add') {
+          if (Object.keys(extra).length || !candidates.includes(fact))
+            throw new Error('新增记忆请用 add 和本轮提供的原句，勿重试旧参数。'+hint)
+          if (!this.explicit(turn,fact) && !this.enabled(turn)) throw new Error('本轮不能修改记忆。')
+          if (turn.picks.has(fact)) return {status:'already_exists'}
+          if (this.versions.changed(turn,fact)) return {status:turn.status='conflict'}
+          if (!this.candidates(turn).includes(fact)) return {status:'already_exists'}
+          turn.picks.add(fact)
         } else {
-          if (Object.keys(args).length!==1 || !this.candidates(turn).includes(args.fact))
-            throw new Error('仅可记录本轮主人亲自说明的长期偏好、事实或项目约定。')
-          turn.picks.add(args.fact)
+          const change=resolveChange(plan,args)
+          if (!change) {
+            if (!changes.length && plan?.status && plan.requestedActions.includes(action) && action==='forget') return {status:plan.status}
+            throw new Error('请使用本轮核实的变更参数。'+hint)
+          }
+          const target=this.versions.target(turn,change.fact)
+          if (!target) return {status:turn.status='conflict'}
+          if (turn.changes.has(target.factId)) return {status:'already_exists'}
+          turn.changes.set(target.factId,{change,target})
         }
         return {staged:true}
       }}
+  }
+  explicit(turn,text) {
+    return turn.plan ? turn.plan.additions.includes(text) : explicitMemory.test(turn.query)
   }
   finish(turn,success) {
     const {id,record}=turn
@@ -155,7 +229,7 @@ export class BotTurnMemory {
       }
     } finally {
       try {
-        finishTopicTurn(this.profiles,turn,confirmed && success && !turn.quoteOnly && this.ownerTurn(turn) &&
+        finishTopicTurn(this.profiles,turn,confirmed && success && !turn.resumed && !turn.quoteOnly && this.ownerTurn(turn) &&
           (explicitMemory.test(turn.query) || this.enabled(turn)))
       } finally {
         record.active.delete(turn)
@@ -170,7 +244,7 @@ export class BotTurnMemory {
     const alone=!turn.overlap && record.memory===turn.initialMemory && record.soul===turn.initialSoul
     let current=p.files(id)
     const editedSoul=current.soul!==record.soul
-    const acceptedSoul=editedSoul && authorized && alone && !turn.quoteOnly && p.soulSetup.acceptEdit(turn,current.soul)
+    const acceptedSoul=editedSoul && !turn.resumed && authorized && alone && !turn.quoteOnly && p.soulSetup.acceptEdit(turn,current.soul)
     if (acceptedSoul) p.soulSetup.confirmEdit(id,current.soul)
     else if (editedSoul) current=saveBotFiles(current.homePath,{revision:current.revision,soul:record.soul})
     const initial=record.memory
@@ -179,46 +253,57 @@ export class BotTurnMemory {
         current=saveBotFiles(current.homePath,{revision:current.revision,memory:initial})
     }
     if (!authorized) { restore(); return }
-    const explicit=explicitMemory.exec(query)?.[1].trim()
+    const explicit=!turn.plan && explicitMemory.exec(query)?.[1].trim()
     const enabled=this.enabled(turn)
-    let memory=initial,notice=''
-    const summary={source:'turn',learned:[],automatic:[],removed:[],evidence:[]}
-    if (enabled || requestedChange(query) || memoryChangeRequest(query)) {
-      for (const change of turn.changes.values()) {
-        const edit=changeTurnFact(memory,change)
-        if (!edit.removed.length) notice='未找到完全匹配的记忆。'
-        memory=edit.memory
+    let memory=initial
+    const summary={source:'turn',learned:[],automatic:[],removed:[],evidence:[],_ownerOrder:turn.order,_transfers:[]}
+    for (const {change,target} of turn.changes.values()) {
+      const {fact,replacement}=change
+      const currentTarget=this.versions.target(turn,fact)
+      if (currentTarget?.factId!==target.factId || currentTarget.version!==target.version ||
+          (replacement && this.versions.changed(turn,replacement))) {
+        turn.status='conflict'
+        continue
       }
-      const edits=turnFactDiff(initial,memory)
-      summary.removed=edits.removed
-      summary.learned=edits.added
-      summary.evidence=edits.added.map(text=>({text,kind:'explicit',messageIds:[messageId]}))
+      const edit=changeTurnFact(memory,change)
+      if (!edit.removed.length) { turn.status='conflict'; continue }
+      if (replacement && !edit.merged) summary._transfers.push(transfer(fact,replacement))
+      memory=edit.memory
     }
-    if (explicit || enabled) {
-      const known=new Set([...memoryBullets(memory).facts.values()].map(memoryKey))
-      const remembered=new Set()
+    const edits=turnFactDiff(initial,memory)
+    summary.removed=edits.removed
+    summary.learned=edits.added
+    summary.evidence=edits.added.map(text=>({text,kind:'explicit',messageIds:[messageId]}))
+    if (explicit || enabled || turn.plan?.additions.length) {
+      const facts=[...memoryBullets(memory).facts.values()]
+      const known=new Set(facts.map(memoryKey)), remembered=new Set()
       const blocked=ledger.suppressed(id,undefined,undefined,undefined,{ownerOnly:true,remembered,known})
-      const additions=readTurnAdditions(turn,current.memory,explicit,blocked)
-      const chosen=new Map(additions.map(item=>[item.key,item]))
-      const keepOut=ledger.keepOut(id,additions.map(item=>item.line),query)
-      for (const item of additions) if (keepOut.has(item.line)) chosen.delete(item.key)
-      // Only a verified file change or a deliberate tool selection is a write.
-      // Keep a later owner deletion and the verified wording of a native edit.
-      if (!additions.length && turn.picks.size && !remembered.has(createHash('sha256').update(query).digest('hex'))) {
-        const available=this.candidates(turn)
-        const prior=new Set([...memoryBullets(turn.initialMemory).facts.values()].map(memoryKey))
-        for (const text of turn.picks) {
-          const key=memoryKey(text)
-          if (!prior.has(key) && available.includes(text)) chosen.set(key,{key,text,line:text})
-        }
-      }
+      const proposals=turn.resumed || turn.plan ? [] : readTurnAdditions(turn,current.memory,explicit,blocked)
+      const keepOut=ledger.keepOut(id,proposals.map(item=>item.line),query)
+      const available=new Set(this.candidates(turn))
+      const seen=new Set([...facts,...edits.removed].map(preferenceKey))
       const lines=[]
-      const edited=new Set([...summary.removed,...summary.learned].map(memoryKey))
-      for (const {key,text,line} of chosen.values()) {
-        if (edited.has(key)) continue
-        lines.push(explicit || line.startsWith('[自动记忆] ') ? line : '[自动记忆] '+line)
-        summary[explicit?'learned':'automatic'].push(text)
-        summary.evidence.push({text,kind:explicit?'explicit':'statement',messageIds:[messageId]})
+      // Match a native paraphrase only to its own verified sentence. Unrelated
+      // tool picks and file proposals share the same final conflict checks.
+      const append=({text,line,evidence})=>{
+        const key=preferenceKey(text)
+        if (seen.has(key) || (evidence && seen.has(preferenceKey(evidence)))) return
+        if (this.versions.changed(turn,text) || (evidence && this.versions.changed(turn,evidence))) {
+          turn.status='conflict'
+          return
+        }
+        const requested=this.explicit(turn,text)
+        seen.add(key)
+        if (evidence) seen.add(preferenceKey(evidence))
+        lines.push(requested || line.startsWith('[自动记忆] ') ? line : '[自动记忆] '+line)
+        summary[requested?'learned':'automatic'].push(text)
+        summary.evidence.push({text,kind:requested?'explicit':'statement',messageIds:[messageId]})
+      }
+      for (const item of proposals) if (!keepOut.has(item.line)) append(item)
+      for (const text of turn.picks) {
+        if (explicit && remembered.has(digest(query))) continue
+        if (this.versions.changed(turn,text)) { turn.status='conflict'; continue }
+        if (available.has(text)) append({text,line:text})
       }
       memory=appendTurnLines(memory,lines)
     }
@@ -231,21 +316,23 @@ export class BotTurnMemory {
       ledger.commitChange(id,before,memory,summary,current)
       if (p.files(id).memory!==memory) throw new Error('无法核实保存后的记忆。')
     } else restore()
-    if (!alone) return
+    if (!turn.resumed && turn.plan?.withdrawals.length)
+      this.versions.withdrawPending(turn,turn.plan.withdrawals)
     const changes=turnFactDiff(initial,memory)
-    const topics=turn.topics && !turn.quoteOnly && (enabled || explicit) ? changedTopics(turn.topics,record.homePath) : []
-    const soul=record.soul!==turn.initialSoul
+    const topics=alone && !turn.resumed && turn.topics && !turn.quoteOnly && (enabled || explicit) ? changedTopics(turn.topics,record.homePath) : []
+    const soul=alone && record.soul!==turn.initialSoul
     if (soul) turn.ownSoul=record.soul
-    if (memory!==initial && memory===current.memory) turn.ownMemory=memory
+    if (alone && memory!==initial && memory===current.memory) turn.ownMemory=memory
     if (topics.length) turn.ownTopics=topics
     const counts=[]
     if (changes.added.length) counts.push('新增 '+changes.added.length+' 条')
     if (changes.removed.length) counts.push('移除 '+changes.removed.length+' 条')
     if (topics.length) counts.push('变更 '+topics.length+' 份笔记')
     if (counts.length || soul) {
+      turn.status ??= 'committed'
       turn.receipt={...changes,topics,soul}
-      return [soul && '已更新灵魂设置',counts.length && '记忆已更新',...counts].filter(Boolean).join(' · ')
+      return [soul && '已更新灵魂设置',counts.length && '记忆已更新',...counts,notices[turn.status]].filter(Boolean).join(' · ')
     }
-    return notice
+    return notices[turn.status]
   }
 }

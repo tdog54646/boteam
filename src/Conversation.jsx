@@ -845,7 +845,12 @@ function BotTidyNote({ note, onOpen }) {
 function MemoryReceipt({ event, onOpen }) {
   const tr = useLanguage();
   const data = event.memory;
-  if (!data) return <p className="memory-receipt" role="status"><CircleAlert size={14}/> {event.text}</p>;
+  const notice = {
+    conflict: tr("记忆已更新，已跳过冲突的变更。", "Skipped a conflicting change to a newer memory."),
+    ambiguous: tr("目标不明确，请指定要变更的记忆。", "Please specify which memory to change."),
+    not_found: tr("未找到匹配的记忆，请确认原文。", "No matching memory found. Check the original wording."),
+  }[event.status];
+  if (!data) return <p className="memory-receipt" role="status"><CircleAlert size={14}/> {notice || event.text}</p>;
   const { added, removed, topics, soul } = data;
   const memory = added.length + removed.length + topics.length > 0;
   const summary = [
@@ -854,6 +859,7 @@ function MemoryReceipt({ event, onOpen }) {
     added.length > 0 && tr(`新增 ${added.length} 条`, `${added.length} added`),
     removed.length > 0 && tr(`移除 ${removed.length} 条`, `${removed.length} removed`),
     topics.length > 0 && tr(`变更 ${topics.length} 份笔记`, `${topics.length} notes changed`),
+    notice,
   ].filter(Boolean).join(" · ");
   return <details className="memory-receipt">
     <summary><Brain size={14}/>{summary}<ChevronRight size={13}/></summary>

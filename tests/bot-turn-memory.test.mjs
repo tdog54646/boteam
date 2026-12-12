@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workspace } from '../desktop/workspace.mjs'
+import { openReviewBridge } from '../desktop/adapters/group-review-tool.mjs'
 
 async function setup(t) {
   const root=await mkdtemp(join(tmpdir(),'boteam-turn-memory-'))
@@ -20,7 +21,7 @@ async function setup(t) {
     let caught
     adapter.run=async ({emit,itemTool})=>{
       emit({type:'identity',key:'fixture',value:'Fixture'})
-      try {await act?.(itemTool?.companions?.find(c=>c.definition.name==='bot_memory'))} catch(e) {caught=e;throw e}
+      try {await act?.(itemTool?.companions?.find(c=>c.definition.name==='bot_memory'),itemTool?.instructions)} catch(e) {caught=e;throw e}
       if (!success) throw new Error('interrupted')
       emit({type:'text',value:'OK'})
     }
@@ -36,6 +37,116 @@ const select=(...facts)=>tool=>{
   assert.ok(tool)
   for (const fact of facts) assert.deepEqual(tool.call({fact}),{staged:true})
 }
+
+function memoryPayloads(instructions) {
+  return instructions.split('\n').filter(line=>line.startsWith('{"action":')).map(line=>JSON.parse(line))
+}
+
+test('a new reporting preference commits once using the supplied payload in a single MCP call',async t=>{
+  const {run,files,ws,history}=await setup(t)
+  const text='你以后为我汇报都要使用表格'
+  const before=files().memory
+  await run(text,async (tool,instructions)=>{
+    const bridge=await openReviewBridge({itemTool:tool})
+    try {
+      const post=async (id,method,params)=>{
+        const response=await fetch(bridge.config.url,{method:'POST',
+          headers:{...bridge.config.headers,'Content-Type':'application/json'},
+          body:JSON.stringify({jsonrpc:'2.0',id,method,params})})
+        assert.equal(response.status,200)
+        return (await response.json()).result
+      }
+      const {tools:[{name,inputSchema}]}=await post(1,'tools/list',{})
+      assert.equal(name,'bot_memory')
+      assert.equal(inputSchema.properties.action.default,'add')
+      assert.ok(inputSchema.properties.action.enum.includes('add'))
+      assert.deepEqual(inputSchema.required,['fact'])
+      assert.equal(inputSchema.additionalProperties,false)
+      const [args]=memoryPayloads(instructions)
+      assert.deepEqual(args,{action:'add',fact:text})
+      const result=await post(2,'tools/call',{name,arguments:args})
+      assert.deepEqual(JSON.parse(result.content[0].text),{staged:true})
+      assert.equal(files().memory,before)
+    } finally { bridge.close() }
+  })
+  assert.deepEqual(receipts(ws).map(event=>event.memory.added),[[text]])
+  assert.equal(files().memory,before+'- [自动记忆] '+text+'\n')
+  await run(text,tool=>assert.equal(tool,undefined))
+  assert.deepEqual(receipts(ws),[])
+  assert.equal((await history()).length,1)
+})
+
+test('add choices include only verified new sentences and reject invalid attempts outside the schema',async t=>{
+  const {run,save,files}=await setup(t)
+  await save('- 平时使用中文。\n')
+  const fact='你以后为我汇报都要使用表格'
+  const paraphrase='主人要求：cc 以后向主人汇报时都要使用表格格式。'
+  await run(fact,tool=>{
+    for (const args of [{action:'forget',fact:paraphrase,replacement:paraphrase},
+      {action:'replace',fact:paraphrase,replacement:paraphrase},{fact:paraphrase}]) {
+      assert.throws(()=>tool.call(args),error=>error.message.includes(JSON.stringify({action:'add',fact})))
+    }
+  })
+  assert.equal(files().memory,'- 平时使用中文。\n')
+  await run('平时使用中文。今天用红色。我喜欢简洁的摘要。我偏好蓝色。我偏好蓝色。',(tool,instructions)=>{
+    const choices=memoryPayloads(instructions)
+    assert.deepEqual(choices,[{action:'add',fact:'我喜欢简洁的摘要。'},{action:'add',fact:'我偏好蓝色。'}])
+    tool.call(choices[1])
+  })
+  assert.equal(files().memory,'- 平时使用中文。\n- [自动记忆] 我偏好蓝色。\n')
+})
+
+test('successive turns provide a directly usable payload for each single preference',async t=>{
+  const {run,ws}=await setup(t)
+  let firstDefinition,previous
+  for (const [message,fact] of [
+    ['请记住：这个项目默认使用 pnpm。','这个项目默认使用 pnpm。'],
+    ['请你以后把所有汇报写成表格','请你以后把所有汇报写成表格'],
+    ['Please format all future summaries as lists.','Please format all future summaries as lists.'],
+  ]) {
+    await run(message,(tool,instructions)=>{
+      const [payload]=memoryPayloads(instructions)
+      assert.ok(payload,message)
+      firstDefinition ??= tool.definition
+      assert.deepEqual(tool.definition,firstDefinition)
+      assert.ok(!JSON.stringify(tool.definition).includes(fact))
+      if (previous) {
+        assert.ok(!instructions.includes(previous))
+        assert.throws(()=>tool.call({fact:previous}),error=>error.message.includes(JSON.stringify(payload)))
+      }
+      assert.deepEqual(payload,{action:'add',fact})
+      assert.deepEqual(tool.call(payload),{staged:true})
+      previous=fact
+    })
+    assert.deepEqual(receipts(ws).map(event=>event.memory.added),[[fact]])
+  }
+  for (const message of ['请你把这份汇报写成表格','Please summarize the report.',
+    'Please explain why all future reports need tables.','请你以后发送每份汇报。']) {
+    await run(message,tool=>assert.equal(tool,undefined))
+  }
+})
+
+test('a resumed client can reuse the same schema for add, replace and forget',async t=>{
+  const {run,ws,files}=await setup(t)
+  const from='这个项目默认使用 pnpm。',to='这个项目默认使用 npm。'
+  let cached
+  for (const [message,args] of [
+    ['请记住：'+from,{action:'add',fact:from}],
+    ['请把记忆「'+from+'」改为「'+to+'」',{action:'replace',fact:from,replacement:to}],
+    ['请忘记：'+to,{action:'forget',fact:to}],
+  ]) {
+    await run(message,(tool,instructions)=>{
+      cached ??= tool.definition
+      assert.deepEqual(tool.definition,cached)
+      assert.ok(cached.inputSchema.properties.action.enum.includes(args.action))
+      assert.deepEqual(memoryPayloads(instructions),[args])
+      if (args.action!=='add') assert.throws(()=>tool.call({fact:args.fact}))
+      assert.deepEqual(tool.call(args),{staged:true})
+    })
+    assert.equal(receipts(ws).length,1)
+  }
+  assert.doesNotMatch(files().memory,/npm/)
+})
 
 test('the active agent can select natural owner statements or leave both files alone',async t=>{
   const {ws,id,run,files}=await setup(t)
@@ -409,7 +520,7 @@ test('overlapping sessions only commit their own verified words, even when a sec
   manager.finish(a,true)
   manager.finish(b,false)
   assert.equal(files().memory,initial+'- 项目使用石楠数据库。\n')
-  assert.equal(a.receipt,undefined)
+  assert.deepEqual(a.receipt.added,['项目使用石楠数据库。'])
   const c=start('c',firstRequest,side),d=start('d',secondRequest,home)
   select(firstRequest.slice(3))(manager.tool(c,()=>{}))
   select(secondRequest.slice(3))(manager.tool(d,()=>{}))
@@ -542,7 +653,7 @@ test('memory management verifies the requested action on the owner’s own claus
     assert.throws(()=>tool.call({action:'replace',fact,replacement:'英文'}))
     tool.call({action:'replace',fact,replacement:'简短中文'})
   })
-  assert.equal(files().memory,'- 简短中文\n- '+other+'\n')
+  assert.equal(files().memory,'- 代码评审偏好简短中文。\n- '+other+'\n')
 })
 
 test('multiple staged operations in one natural request keep their independent file changes',async t=>{
@@ -619,4 +730,227 @@ test('profile editors, suggestions and undo cannot commit an unverified native r
   assert.ok(files().memory.includes(suggestion))
   assert.ok(files().memory.includes('Verified instructions.'))
   assert.doesNotMatch(files().memory,/Unverified/)
+})
+
+test('distinct native and tool additions both commit with one attributable, reversible receipt',async t=>{
+  const {run,ws,id,files,history}=await setup(t)
+  const original=files().memory
+  const a='我偏好蓝色。', b='我喜欢简短的摘要。'
+  await run(a+b,async tool=>{
+    assert.deepEqual(tool.call({action:'add',fact:a}),{staged:true})
+    assert.equal(tool.call({fact:a}).status,'already_exists')
+    await writeFile(join(files().homePath,'MEMORY.md'),original+'- '+b+'\n')
+  })
+  assert.deepEqual(receipts(ws)[0].memory.added.sort(),[a,b].sort())
+  assert.ok(files().memory.includes(a) && files().memory.includes(b))
+  const [entry]=await history()
+  assert.equal(entry.evidence.length,2)
+  await ws.handle('botUndoTidy',{id,runId:entry.id})
+  assert.equal(files().memory,original)
+})
+
+test('a verified native paraphrase and tool pick for the same preference commit once',async t=>{
+  const {run,files,ws}=await setup(t)
+  const text='你以后为我汇报都要使用表格'
+  await run(text,async tool=>{
+    tool.call({fact:text})
+    await writeFile(join(files().homePath,'MEMORY.md'),files().memory+'- 向我汇报时用表格。\n')
+  })
+  assert.deepEqual(receipts(ws)[0].memory.added,['向我汇报时用表格。'])
+  await run(text,tool=>assert.equal(tool,undefined))
+  assert.deepEqual(receipts(ws),[])
+})
+
+test('newer deletion survives older staged adds across chats, deliberate later re-adds remain possible',async t=>{
+  const {ws,id,files,run}=await setup(t)
+  const manager=ws.botProfiles.turnMemory
+  const home=await ws.handle('botHome',{id}), side=await ws.handle('botSideChat',{id})
+  const fact='我希望汇报使用表格。'
+  function stage(key,chat,action) {
+    const text=(action==='add'?'请记住：':'请忘记：')+fact
+    ws.db.run('INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,?,?,?,?,?)',
+      key,chat,'user','Owner',text,new Date().toISOString(),JSON.stringify([id]))
+    const turn=manager.begin(id,chat,key,text,true)
+    assert.deepEqual(manager.tool(turn,()=>{}).call({action,fact}),{staged:true})
+    return turn
+  }
+  const a=stage('first',home,'add')
+  const b=stage('second',side,'add')
+  manager.finish(b,true)
+  assert.ok(files().memory.includes(fact))
+  const c=stage('third',side,'forget')
+  manager.finish(c,true)
+  assert.ok(!files().memory.includes(fact))
+  const note=manager.finish(a,true)
+  assert.ok(!files().memory.includes(fact))
+  assert.match(note,/冲突|更新|变更/)
+  assert.deepEqual(b.receipt.added,[fact])
+  assert.deepEqual(c.receipt.removed,[fact])
+  await run('请记住：'+fact,select(fact))
+  assert.ok(files().memory.includes(fact))
+})
+
+test('a staged forget cannot remove an identically worded note re-created from Settings',async t=>{
+  const {run,files,save,ws}=await setup(t)
+  const fact='周报默认语言是中文。',original='- '+fact+'\n'
+  await save(original)
+  await run('请忘记：'+fact,async tool=>{
+    tool.call({action:'forget',fact})
+    await save('')
+    await save(original)
+  })
+  assert.equal(files().memory,original)
+  assert.equal(receipts(ws)[0]?.status,'conflict')
+})
+
+test('the stored identity follows a verified correction while its version advances',async t=>{
+  const {ws,id,save,run,files}=await setup(t)
+  const from='周报默认语言是中文。',to='周报默认语言是英文。'
+  await save('- '+from+'\n')
+  const live=()=>ws.db.get('SELECT factId,version FROM bot_memory_versions WHERE botId=? AND deletedAt IS NULL',id)
+  const before=live()
+  await run('请把记忆里的周报默认语言改为英文。',(tool,instructions)=>{
+    const [args]=memoryPayloads(instructions)
+    assert.deepEqual(args,{action:'replace',fact:from,replacement:to})
+    assert.deepEqual(tool.call(args),{staged:true})
+  })
+  assert.equal(files().memory,'- '+to+'\n')
+  assert.ok(before.factId && before.factId===live().factId)
+  assert.ok(live().version>before.version)
+  const rows=ws.db.all('SELECT * FROM bot_memory_versions WHERE botId=?',id)
+  assert.ok(rows.some(row=>row.deletedAt))
+  assert.doesNotMatch(JSON.stringify(rows),/周报|中文|英文/)
+})
+
+test('mixed exact forget and explicit addition use independent, prevalidated payloads',async t=>{
+  const {ws,id,save,run,files}=await setup(t)
+  await ws.handle('botConfigure',{id,tidyUp:{autoLearn:false}})
+  const fact='代码评审偏好使用中文。', next='我偏好短报告。'
+  await save('- '+fact+'\n')
+  await run('请忘记：'+fact+'另请记录：'+next,(tool,instructions)=>{
+    const args=memoryPayloads(instructions)
+    assert.deepEqual(args,[{action:'forget',fact},{action:'add',fact:next}])
+    for (const proposal of args) assert.deepEqual(tool.call(proposal),{staged:true})
+  })
+  assert.equal(files().memory,'- '+next+'\n')
+  assert.deepEqual(receipts(ws)[0].memory.removed,[fact])
+  await run('请忘记：我偏好短报告',(tool,instructions)=>{
+    const [args]=memoryPayloads(instructions)
+    assert.equal(args.fact,next)
+    tool.call(args)
+  })
+  assert.equal(files().memory,'')
+  await run('请忘记：我偏好短报告',(tool,instructions)=>{
+    assert.deepEqual(memoryPayloads(instructions),[])
+    assert.equal(tool?.call({action:'forget',fact:next}).status,'not_found')
+  })
+  assert.equal(receipts(ws)[0]?.status,'not_found')
+})
+
+test('replacing into an existing fact coalesces it, and undo preserves unrelated additions',async t=>{
+  const {run,ws,id,files,save,history}=await setup(t)
+  const from='Use a monospace font.',to='Use a serif font.'
+  const before='- '+from+'\n- '+to+'\n'
+  await save(before)
+  await run('请把记忆「'+from+'」改为「'+to+'」',tool=>tool.call({action:'replace',fact:from,replacement:to}))
+  assert.equal(files().memory,'- '+to+'\n')
+  const [entry]=await history()
+  await save(files().memory+'- Other\n')
+  await ws.handle('botUndoTidy',{id,runId:entry.id})
+  assert.equal(files().memory,before+'- Other\n')
+})
+
+test('a legacy bot edit introducing a duplicate cannot claim a partial undo after another edit',async t=>{
+  const {ws,id,save,files}=await setup(t)
+  await save('- A\n- B\n')
+  const runId=ws.botProfiles.maintenance.memory.commitChange(id,files(),'- B\n- B\n',{source:'turn'})
+  await save(files().memory+'- C\n')
+  await assert.rejects(ws.handle('botUndoTidy',{id,runId}),/撤销/)
+  assert.equal(files().memory,'- B\n- B\n- C\n')
+})
+
+test('the nightly explicit fallback cannot reintroduce a filtered task, role or reporting duplicate',async t=>{
+  const {run,save,ws,id,files}=await setup(t)
+  const original='- 向我汇报时用表格。\n'
+  await save(original)
+  for (const request of ['请记住：你以后为我汇报都要使用表格','请记住：你以后担任我的代码审阅员。','请记住：这次用红色。']) {
+    await run(request,tool=>assert.equal(tool,undefined))
+  }
+  await ws.handle('botRunTidy',{id})
+  assert.equal(files().memory,original)
+})
+
+test('a partial management receipt shows successful changes and the unmatched request',async t=>{
+  const {run,ws,save,files}=await setup(t)
+  const a='周报使用蓝色。',b='周报使用法语。'
+  await save('- '+a+'\n')
+  await run('请忘记：'+a+'请忘记：'+b,tool=>tool.call({action:'forget',fact:a}))
+  const [receipt]=receipts(ws)
+  assert.deepEqual(receipt.memory.removed,[a])
+  assert.equal(receipt.status,'not_found')
+  assert.match(receipt.text,/未找到/)
+  assert.equal(files().memory,'')
+})
+
+test('ambiguous changes cannot fall back to partial matches or editing the file',async t=>{
+  const {run,save,ws,files}=await setup(t)
+  const before='- 周报默认语言是中文。\n- 周报默认语言是日文。\n'
+  await save(before)
+  await run('请删除关于周报默认语言的记忆。',async (tool,instructions)=>{
+    assert.deepEqual(memoryPayloads(instructions),[])
+    assert.equal(tool.call({action:'forget',fact:'周报默认语言是日文。'}).status,'ambiguous')
+    await writeFile(join(files().homePath,'MEMORY.md'),'')
+  })
+  assert.equal(receipts(ws)[0]?.status,'ambiguous')
+  assert.equal(files().memory,before)
+})
+
+test('owner changes after enqueue take priority even before the queued turn begins',async t=>{
+  const {ws,id,save,files,run}=await setup(t)
+  const manager=ws.botProfiles.turnMemory
+  const home=await ws.handle('botHome',{id})
+  const fact='我偏好用表格看报告。',query='请记住：'+fact
+  ws.db.run('INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,?,?,?,?,?)',
+    'queued',home,'user','Owner',query,new Date().toISOString(),JSON.stringify([id]))
+  await save('- '+fact+'\n')
+  await save('')
+  const queued=manager.begin(id,home,'queued',query,true)
+  const tool=manager.tool(queued,()=>{})
+  assert.equal(tool.call({fact}).status,'conflict')
+  manager.finish(queued,true)
+  assert.equal(files().memory,'')
+  await run(query,select(fact))
+  assert.equal(files().memory,'- '+fact+'\n')
+})
+
+test('an exact withdrawal prevents the first in-flight save even before that fact is on disk',async t=>{
+  const {ws,id,files,run}=await setup(t)
+  const manager=ws.botProfiles.turnMemory
+  const home=await ws.handle('botHome',{id}), side=await ws.handle('botSideChat',{id})
+  const fact='每周演示安排在周三。', query='请记住：'+fact
+  const before=files().memory
+  ws.db.run('INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,?,?,?,?,?)',
+    'pending',home,'user','Owner',query,new Date().toISOString(),JSON.stringify([id]))
+  const pending=manager.begin(id,home,'pending',query,true)
+  manager.tool(pending,()=>{}).call({fact})
+  await run('请忘记：'+fact,tool=>assert.equal(tool.call({action:'forget',fact}).status,'not_found'),side)
+  manager.finish(pending,true)
+  assert.equal(files().memory,before)
+  assert.equal(pending.status,'conflict')
+})
+
+test('same-topic destructive calls and protected replacements are rejected at the tool boundary',async t=>{
+  const {run,save,files}=await setup(t)
+  const lang='周报默认语言是中文。',format='周报默认格式是表格。'
+  const before='- '+lang+'\n- '+format+'\n'
+  await save(before)
+  await run('请删除关于周报默认格式的记忆。',tool=>{
+    assert.throws(()=>tool.call({action:'forget',fact:lang}))
+  })
+  assert.equal(files().memory,before)
+  await run('请把记忆里的周报默认语言改为英文。保留周报默认格式。',tool=>{
+    assert.throws(()=>tool.call({action:'replace',fact:format,replacement:'英文'}))
+    tool.call({action:'replace',fact:lang,replacement:'英文'})
+  })
+  assert.equal(files().memory,before.replace('是中文','是英文'))
 })

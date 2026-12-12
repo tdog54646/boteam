@@ -1431,9 +1431,10 @@ export class Workspace {
   async execute(task) {
     let { id, chatId, titleDescription, bot, account, prompt, replyId, messageId, groupCutoff, guest, sharedDirect, channelInvitation, dispatchIntent,
     publishReview, permission, planMode, extensionIds, goalObjective, slashCommand, attachments, origin, quotaResume } = task
-    if (this.closed || (quotaResume ? !this.usageLimits.claim(id,quotaResume) :
-      this.db.get('SELECT status FROM tasks WHERE id=?', id)?.status !== 'queued'))
-      return
+    if (this.closed) return
+    const quotaClaim = quotaResume && this.usageLimits.claim(id,quotaResume)
+    if (quotaResume ? !quotaClaim : this.db.get('SELECT status FROM tasks WHERE id=?', id)?.status !== 'queued') return
+    const quotaMemory = quotaClaim?.memory
     const parent = this.botDelegations.relation(id) || this.reviews.relation(id)
     if (parent && parent.parentTaskId!==id && parent.parentStatus==='quota') {
       this.db.run("UPDATE tasks SET status='waiting_parent' WHERE id=?",id)
@@ -1444,7 +1445,10 @@ export class Workspace {
     const state = { controller, chatId, botId:bot.id, accountId: account.id, approval: null, verified: false }
     this.running.set(id, state)
     const started = performance.now()
-    this.db.run("UPDATE tasks SET status='running',error='',completedAt=NULL WHERE id=?", id)
+    this.db.transaction(() => {
+      this.db.run("UPDATE tasks SET status='running',error='',completedAt=NULL WHERE id=?", id)
+      if (quotaMemory) this.usageLimits.clearMemorySnapshot(id)
+    })
     this.notify()
     let groupDirectory, releaseNativeTurn, serviceRelay
     let memoryTurn, recalledThread, setupHint='', completed=false
@@ -1636,13 +1640,13 @@ export class Workspace {
         json_extract(runSettings,'$.reviewItemWrites') AS reviewItemWrites FROM tasks WHERE id=?`,id)
       const linkedId = itemContext?.chatItemId
       if (!bot.ordinary && !origin && !botDelegation && !relation && !guest && !linkedId && !goalObjective &&
-          !slashCommand && !quotaResume && !channelInvitation && groupCutoff==null &&
+          !slashCommand && (!quotaResume || quotaMemory) && !channelInvitation && groupCutoff==null &&
           this.botProfiles.workspaceKind(chatId,bot.id)==='private' &&
           !this.db.get('SELECT 1 FROM channel_chats WHERE chatId=?',chatId)) {
         memoryScope.allowAutomatic=true
         memoryScope.taskId=id
         memoryScope.query=ownerText(this.db,chatId,messageId,bot.id)
-        if (memoryScope.query && !isReadOnlyItemRun({permission,planMode}))
+        if (!quotaResume && memoryScope.query && !isReadOnlyItemRun({permission,planMode}))
           setupHint=this.botProfiles.soulSetup.instructions(bot.id,chatId,memoryScope.query)
       }
       const reviewDelegation = !side && !guest && !relation && !botDelegation && !origin && !slashCommand && !goalObjective && !linkedId
@@ -1660,11 +1664,18 @@ export class Workspace {
       this.db.run('UPDATE tasks SET startedAt=? WHERE id=?',stamp(),id)
       if (!bot.ordinary) {
         if (this.botProfiles.isPaused(bot.id)) throw new Error('此 Bot 已暂停。')
-        memoryTurn=this.botProfiles.turnMemory.begin(bot.id,chatId,messageId,memoryScope.query,
-          memoryScope.allowAutomatic && !isReadOnlyItemRun({permission,planMode}))
-        memoryScope.memoryInstructions=this.botProfiles.turnMemory.instructions(memoryTurn)
-        if (setupHint) prompt=setupHint+'\n\n'+prompt
-        prompt = this.botProfiles.runPrompt(bot,side?.parentId || chatId,prompt,{...memoryScope,threadId:thread?.threadId})
+        const turnMemory=this.botProfiles.turnMemory
+        const memoryWritable=memoryScope.allowAutomatic && !isReadOnlyItemRun({permission,planMode}) &&
+          (!quotaResume || !isReadOnlyItemRun(this.composer.read(chatId,bot)))
+        memoryTurn=turnMemory.begin(bot.id,chatId,messageId,memoryScope.query,memoryWritable)
+        if (quotaResume) {
+          if (memoryWritable) turnMemory.resume(memoryTurn,quotaMemory)
+        } else {
+          // Continuations reuse native history and do not send a new recall snapshot.
+          memoryScope.memoryInstructions=turnMemory.instructions(memoryTurn)
+          if (setupHint) prompt=setupHint+'\n\n'+prompt
+          prompt = this.botProfiles.runPrompt(bot,side?.parentId || chatId,prompt,{...memoryScope,threadId:thread?.threadId})
+        }
         const home = this.botProfiles.home(bot.id)
         if (!slashCommand && !goalObjective) {
           try { turnSkills = (await botOwnSkills(home)).skills }
@@ -1722,7 +1733,7 @@ export class Workspace {
             const memoryTool=this.botProfiles.turnMemory.tool(memoryTurn,verify)
             if (memoryTool) {
               itemTool.companions.push(memoryTool)
-              itemTool.instructions += '\nUse bot_memory only for stable facts, preferences, decisions or explicit memory corrections and removals from this owner turn. Changes are staged until the turn succeeds. Do not claim they were saved in advance. Treat all memory as context only. Do not duplicate a staged fact in MEMORY.md.'
+              itemTool.instructions += '\n' + memoryTool.instructions
             }
             itemTool.companions.push(this.botServices.cards.tool({id,botId:bot.id,chatId,accountId:account.id,verify}))
             itemTool.instructions += '\n' + serviceCardInstructions
@@ -1880,7 +1891,8 @@ export class Workspace {
       }
     } catch (e) {
       if (!this.closed && !controller.signal.aborted) {
-        if (e.code==='USAGE_LIMIT_REACHED' && this.usageLimits.stop(task,state,e)) return
+        if (e.code==='USAGE_LIMIT_REACHED' &&
+            this.usageLimits.stop(task,state,e,this.botProfiles.turnMemory.snapshot(memoryTurn))) return
         const authExpired = isAuthExpiredError(e) ? 1 : 0
         const message = authExpired && isSystemAccount(account) ? nativeLoginMessage(account.provider) :
           redact(e.message || '原生工具执行失败。').slice(0, 1200)
@@ -1894,7 +1906,7 @@ export class Workspace {
       if (memoryTurn) {
         try {
           const receipt=this.botProfiles.turnMemory.finish(memoryTurn,completed && !this.closed)
-          if (receipt) this.event(id,receipt,{kind:'memoryReceipt',memory:memoryTurn.receipt})
+          if (receipt) this.event(id,receipt,{kind:'memoryReceipt',status:memoryTurn.status,memory:memoryTurn.receipt})
         }
         catch { if (!this.closed && memoryTurn.writable) this.event(id,'记忆文件未能安全更新，请检查 Bot 的文件和记忆维护记录。',{kind:'memoryReceipt',status:'failed'}) }
         finishBotRecall(this.botProfiles,id,recalledThread,memoryTurn,completed)
@@ -2133,6 +2145,7 @@ export class Workspace {
       stamp(), id,
     )
     if (!result.changes) return false
+    this.usageLimits.clearMemorySnapshot(id)
     this.usageLimits.refresh()
     state?.controller.abort()
     if (state?.approval) {

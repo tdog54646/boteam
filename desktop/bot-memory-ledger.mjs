@@ -26,9 +26,9 @@ function facts(text,ownerRow) {
 // revert counts as a new owner's decision, even if the file now looks identical.
 export function reverseMemoryChange(before,after,current,touched,ownerRow=false) {
   const prior=facts(before,ownerRow), next=facts(after,ownerRow), live=facts(current,ownerRow)
-  // A one-row settings change is indivisible. Editing into a duplicate can
+  // A settings edit or a legacy Bot replacement that created a duplicate can
   // otherwise restore the prior wording and leave the duplicate behind.
-  if (ownerRow && [...next.repeated].some(key=>!prior.repeated.has(key))) return null
+  if ([...next.repeated].some(key=>!prior.repeated.has(key))) return null
   const remove=new Set(), restore=[]
   let superseded=false
   for (const [key,value] of next.result) {

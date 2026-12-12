@@ -1,3 +1,5 @@
+import { isMemoryStatement, preferenceKey } from './bot-turn-statements.mjs'
+import { MemoryVersions, transfer } from './bot-memory-versions.mjs'
 import { bounded } from './bot-background.mjs'
 import { randomUUID, createHash } from 'node:crypto'
 import { hiddenTopicNames, withdrawals } from './bot-turn-recall.mjs'
@@ -49,7 +51,7 @@ function draftMemory(original, entries, skipMerge) {
   for (let n = 0; n < lines.length; n++) {
     const chunk = lines[n], line = chunk.replace(/\r?\n$/,'')
     const fact = visible[n]===line && /^[-*] +(.+)$/.exec(line)?.[1].trim()
-    if (fact) known.add(memoryKey(fact))
+    if (fact) known.add(preferenceKey(fact))
     const continuation = /^\s+\S/.test(lines[n+1] || '')
     if (!skipMerge && fact && line === previous && !continuation) merged++
     else chunks.push(chunk)
@@ -57,10 +59,10 @@ function draftMemory(original, entries, skipMerge) {
   }
   for (const row of entries) {
     const fact = explicitMemory.exec(row.text.trim())?.[1].trim()
-    if (fact && !known.has(memoryKey(fact)) && safeMemoryText(fact) && originalText({text:fact})===fact) {
+    if (fact && !known.has(preferenceKey(fact)) && isMemoryStatement(fact,true) && originalText({text:fact})===fact) {
       learned.push(fact)
       evidence.push({text:fact,messageIds:[row.id],kind:'explicit'})
-      known.add(memoryKey(fact))
+      known.add(preferenceKey(fact))
     }
   }
   let memory = chunks.join('')
@@ -94,6 +96,7 @@ export class BotMemoryTidy {
     this.profiles = profiles
     this.db = profiles.db
     this.running = new Map()
+    this.versions = new MemoryVersions(this.db)
     if (!this.db.all('PRAGMA table_info(bot_profiles)').some(col=>col.name==='sideMemoryCursor'))
       this.db.db.exec('ALTER TABLE bot_profiles ADD COLUMN sideMemoryCursor INTEGER NOT NULL DEFAULT 0')
     if (!this.db.all('PRAGMA table_info(bot_profiles)').some(col=>col.name==='memoryCheckpoint'))
@@ -139,6 +142,8 @@ export class BotMemoryTidy {
       throw tooLate()
     }
     this.db.transaction(() => {
+      this.versions.sync(run.botId,to,{at:run.at,ownerOrder:summary._ownerOrder,
+        transfers:undoing ? [] : summary._transfers})
       if (!undoing && (!summary.source || summary.checkpoint))
         this.setCursors(run.botId,run.at,run.homeCursor,run.sideCursor,summary.checkpoint)
       this.db.run('UPDATE bot_memory_tidy_runs SET state=? WHERE id=?',undoing?'undone':'applied',run.id)
@@ -211,7 +216,7 @@ export class BotMemoryTidy {
     if (!run) throw new Error('未找到这次记忆整理。')
     if (run.state === 'undone') return
     const files = this.profiles.writableFiles(id)
-    const {undoable,_ownerRow}=JSON.parse(run.summary)
+    const {undoable,_ownerRow,_transfers}=JSON.parse(run.summary)
     if (undoable===false) throw new Error('本次修改涉及敏感内容，无法撤销。')
     run=restoreSnapshot(run,files)
     const later=this.db.all(`SELECT summary FROM bot_memory_tidy_runs
@@ -224,7 +229,7 @@ export class BotMemoryTidy {
     const target=!later.length && files.memory===run.afterMemory
       ? run.beforeMemory : reverseMemoryChange(run.beforeMemory,run.afterMemory,files.memory,touched,_ownerRow)
     if (target===null || target===files.memory || target.includes('\0')) throw tooLate()
-    return this.commitChange(id,files,target,{source:'undo',undoOf:run.id,_ownerRow})
+    return this.commitChange(id,files,target,{source:'undo',undoOf:run.id,_ownerRow,_transfers:_transfers?.map(([a,b])=>[b,a])})
   }
   // Tidy-up can retire a fact while an older chat still knows it. Preserve
   // reappearing lines in the archive before omitting them from the index.
@@ -268,6 +273,10 @@ export class BotMemoryTidy {
   }
   record(run,summary,current) {
     summary.change=memoryFactChanges(run.beforeMemory,run.afterMemory)
+    if (summary.source==='manual' || summary.source==='undo')
+      summary._ownerOrder=this.versions.manualOrder(run.at)
+    if (summary.source==='manual' && summary._ownerRow && summary.change.added.length===1 && summary.change.removed.length===1)
+      summary._transfers=[transfer(summary.change.removed[0],summary.change.added[0])]
     if (summary.source==='manual' || summary.source==='undo') {
       summary.learned=summary.change.added
       summary.removed=summary.change.removed
@@ -445,13 +454,15 @@ export class BotMemoryTidy {
     // Process withdrawals newest first. A later explicit request may restore a
     // fact, but an earlier unprocessed one must not bring it back overnight.
     const withdrawn=new Set()
+    const recorded=new Set([...keysIn(files.memory)].map(preferenceKey))
     const entries = [...batch.entries].reverse().map(entry=>{
       const remove=!entry.proposalOnly && forgetRequest.exec(entry.text.trim())?.[1]
       if (remove && originalText({...entry,text:remove})===remove.trim()) withdrawn.add(memoryKey(remove))
       const text=originalText(entry)
       const explicit=explicitMemory.exec(text)?.[1], key=memoryKey(explicit || text)
       const hash=digest(text)
-      const skip=withdrawn.has(key) || (removedAt.has(key) && Date.parse(entry.createdAt)<=removedAt.get(key)) ||
+      const skip=(explicit && (!isMemoryStatement(explicit,true) || recorded.has(preferenceKey(explicit)))) ||
+        withdrawn.has(key) || (removedAt.has(key) && Date.parse(entry.createdAt)<=removedAt.get(key)) ||
         handled.get(entry.id)===hash || (explicit && remembered.has(hash))
       return {...entry,text:skip?'':text,reply:declinesRetention.test(entry.text) ? '' : entry.reply}
     }).reverse()

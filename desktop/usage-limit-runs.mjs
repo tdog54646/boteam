@@ -26,7 +26,7 @@ export class UsageLimitRuns {
     return !cut.autoCanceled && cut.chain<automaticLimit && cut.resetsAt>cut.endedAt &&
       now-cut.resetsAt<=day && readAgentSettings(this.db).autoContinueUsageLimits!==false
   }
-  stop(task,scope,error) {
+  stop(task,scope,error,memory) {
     if (!scope.verified || !scope.threadId || !scope.cwd || task.origin || task.slashCommand) return false
     const {guest,sharedDirect,channelInvitation,publishReview,dispatchIntent} = task
     const now = Date.now()
@@ -36,7 +36,7 @@ export class UsageLimitRuns {
         ON CONFLICT(taskId) DO UPDATE SET threadId=excluded.threadId,cwd=excluded.cwd,resetsAt=excluded.resetsAt,
         autoCanceled=0,chain=excluded.chain,endedAt=excluded.endedAt,context=excluded.context`,
         task.id,scope.threadId,scope.cwd,reset,task.quotaResume?.chain || 0,now,
-        JSON.stringify({guest,sharedDirect,channelInvitation,publishReview,dispatchIntent}))
+        JSON.stringify({guest,sharedDirect,channelInvitation,publishReview,dispatchIntent,memory}))
       this.db.run("UPDATE tasks SET status='quota',approval=NULL,error=?,completedAt=? WHERE id=?",
         error.message,new Date(now).toISOString(),task.id)
     })
@@ -155,7 +155,11 @@ export class UsageLimitRuns {
   claim(id,resume) {
     this.queued.delete(id)
     const cut=this.cut(id)
-    return cut && cut.endedAt===resume.endedAt && (!resume.auto || this.enabled(cut))
+    if (cut && cut.endedAt===resume.endedAt && (!resume.auto || this.enabled(cut)))
+      return {memory:JSON.parse(cut.context).memory}
+  }
+  clearMemorySnapshot(id) {
+    this.db.run("UPDATE usage_limit_runs SET context=json_remove(context,'$.memory') WHERE taskId=? AND json_type(context,'$.memory') IS NOT NULL",id)
   }
   resume(id,auto=false,endedAt) {
     const cut = this.cut(id)
@@ -175,7 +179,9 @@ export class UsageLimitRuns {
       throw new Error('原生会话已变更，无法续跑原任务。')
     this.queued.add(id)
     this.retryAfter.delete(id)
-    ws.queueTask({...JSON.parse(cut.context),id,chatId:cut.chatId,bot:{...bot,model:prefs.model,effort:prefs.effort},account,
+    const context = JSON.parse(cut.context)
+    delete context.memory
+    ws.queueTask({...context,id,chatId:cut.chatId,bot:{...bot,model:prefs.model,effort:prefs.effort},account,
       replyId:cut.replyId,messageId:cut.messageId,groupCutoff:cut.groupCutoff,prompt:'Continue where you left off.',
       permission:prefs.permission,planMode:prefs.planMode,extensionIds:prefs.extensionIds || [],
       goalObjective:prefs.goalObjective,attachments:[],quotaResume:{auto,endedAt:cut.endedAt,threadId:cut.threadId,cwd:cut.cwd,chain:auto?cut.chain+1:0}},undefined,separate)
