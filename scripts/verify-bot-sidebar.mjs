@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { expect } from '@playwright/test'
-import { Workspace } from '../desktop/workspace.mjs'
-import { agentCatalog } from '../desktop/agent-catalog.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { agentCatalog } from '../shared/agent-catalog.mts'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 
 const root = await realpath(await mkdtemp(join(tmpdir(),'boteam-bot-sidebar-')))

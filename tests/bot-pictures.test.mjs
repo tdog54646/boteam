@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { deflateSync, crc32 } from 'node:zlib'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
-import { avatarOf, botMascot } from '../shared/bot-avatar.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { avatarOf, botMascot } from '../shared/bot-avatar.mts'
 
 function squarePng() {
   function chunk(type,data) {
@@ -54,7 +54,7 @@ test('legacy picture stays stable; choosing, uploading and renaming retain the v
 
 test('backup round-trips mascots, verified picture blobs and earlier picture manifests without restoring local tool trust',async t=>{
   const {DatabaseSync}=await import('node:sqlite')
-  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore}=await import('../desktop/settings-data.mjs')
+  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore}=await import('../desktop/settings-data.mts')
   const dir=await mkdtemp(join(tmpdir(),'boteam-backup-pictures-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
   const w=new Workspace({root:join(dir,'source'),adapters:{}})

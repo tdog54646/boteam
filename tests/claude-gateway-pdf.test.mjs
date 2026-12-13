@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { run } from '../desktop/adapters/claude.mjs'
+import { run } from '../desktop/adapters/claude.mts'
 import { startDualNative } from './fixtures/claude-gateway-model.mjs'
 
 function pdfWithImage() {

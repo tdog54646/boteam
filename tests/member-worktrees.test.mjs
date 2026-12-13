@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Database } from '../desktop/database.mjs'
-import { ensureMemberWorktree, initMemberWorktrees, resolveMemberWorktree } from '../desktop/member-worktrees.mjs'
+import { Database } from '../desktop/database.mts'
+import { ensureMemberWorktree, initMemberWorktrees, resolveMemberWorktree } from '../desktop/member-worktrees.mts'
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding:'utf8' }).trimEnd()
 

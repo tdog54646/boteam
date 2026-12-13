@@ -48,7 +48,6 @@
 .project-sidebar .thread-row .chat-unread-dot { margin-left: auto; }
 .project-sidebar .thread-row .chat-unread-dot + .running-dot { margin-left: 0; }
 .project-sidebar .option-active, .project-sidebar .icon-btn[aria-expanded=true] { background: var(--rail-active); color: var(--fg); }
-.project-sidebar .rail-settings { padding-top: 5px; padding-bottom: 9px; }
 .project-sidebar .project-import { opacity: 0; }
 .project-sidebar .rail-section:hover .project-import, .project-sidebar .rail-section:focus-within .project-import,
 .project-sidebar .rail-section:not(:has(.sidebar-project)) .project-import { opacity: 1; }

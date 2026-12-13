@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdir, mkdtemp, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 async function writeSkill(dir,name,description) {
   await mkdir(dir,{recursive:true})

@@ -14,11 +14,11 @@
 | 主页建议 | 巡视根据近期工作与未结事项给出最多五条建议。主人可忽略，或点选并编辑后发送。失败记录本身不会变为待办。 | `tests/bot-suggestions.test.mjs`、`tests/bot-profiles.test.mjs` |
 | 计划运行记录 | 巡视和记忆维护各保留最近五次结果。主页显示状态和时间，点进计划可区分手动和自动运行，查看新增建议、检查消息和记忆变更数量。旧版只留下时间的记录不推断为成功。 | `scripts/verify-bot-maintenance.mjs`、`tests/bot-profiles.test.mjs` |
 | 灵魂初始化与调整 | 开启自动提取后，新 Bot 在主聊天完成首个有效任务时，可直接写入 `SOUL.md` 的职责和工作方式。问候或失败的任务不触发初始化。之后可在私聊明确要求调整，也可在设置中预览最近私聊生成的建议，保存后生效。保留原有的 `Never` 段，并发修改以较新的设置为准。 | `tests/bot-soul-setup.test.mjs`、`scripts/verify-bot-auto-memory.mjs` |
-| 灵魂页 | 阅读 Markdown 或双击编辑。显示保存状态、行数和词数。失焦和离开时自动保存普通修改，冲突时可选磁盘版本或保留草稿。 | `src/BotSoulPage.jsx`、`tests/bot-soul-editor.test.mjs` |
+| 灵魂页 | 阅读 Markdown 或双击编辑。显示保存状态、行数和词数。失焦和离开时自动保存普通修改，冲突时可选磁盘版本或保留草稿。 | `src/BotSoulPage.tsx`、`tests/bot-soul-editor.test.mjs` |
 | 记忆页 | 「它知道的事」支持快速新增、逐条编辑和忘记，显示日期、来源、文件行数。「历史记录」按日分组，展开可查看差异、依据和撤销。两页都支持作为文件打开。 | `tests/bot-memory-facts.test.mjs`、`tests/bot-memory-history-view.test.mjs`、`scripts/verify-bot-memory-navigation.mjs` |
 | 即时和主动记忆 | 在有写入权限的主人私聊中，`bot_memory` 使用固定参数结构，每轮单独给出可选原句。兼容只传 `fact` 的旧调用。文件新增与工具选择共用资格检查，在本轮成功后逐条合并。去重覆盖标准化文本和常见通用汇报格式。 | `tests/bot-turn-memory.test.mjs`、`tests/bot-turn-eligibility.test.mjs` |
 | 删除和更正 | 按用户指令分句匹配独立列表项，排除保留项。唯一匹配后由宿主绑定条目 ID 和版本。局部更正保留主体、日期和来源。目标缺失或不唯一时跳过并说明。修改为已有内容时保留已有条目。 | `tests/bot-turn-management.test.mjs`、`tests/bot-memory-management-language.test.mjs` |
-| 版本与顺序 | 可编辑正文保留在 `MEMORY.md`。`bot_memory_versions` 仅保存摘要、标识、计数、顺序、版本和删除时间。用首次访问时的可信文件建立索引，后续在写入历史确认时同步。设置或新消息导致同一条目变化时，旧任务跳过冲突部分，无关条目可继续提交。 | `desktop/bot-memory-versions.mjs`、`tests/bot-turn-memory.test.mjs` |
+| 版本与顺序 | 可编辑正文保留在 `MEMORY.md`。`bot_memory_versions` 仅保存摘要、标识、计数、顺序、版本和删除时间。用首次访问时的可信文件建立索引，后续在写入历史确认时同步。设置或新消息导致同一条目变化时，旧任务跳过冲突部分，无关条目可继续提交。 | `desktop/bot-memory-versions.mts`、`tests/bot-turn-memory.test.mjs` |
 | 额度中断 | 已暂存的工具选择以摘要和版本随原任务保存。续跑时从原消息重新生成候选，检查会话、权限、来源、学习设置和条目版本。失败、停止或授权失效时不提交。 | `tests/bot-memory-quota.test.mjs` |
 | 聊天回执 | 展开「记忆已更新」或「已更新灵魂设置」核对实际新增、移除的条目及变更的笔记，或打开对应设置。应用聊天外的更新时显示一次提示，点整理回执的更改数可跳到对应历史。回合失败、权限不足、变化无法归到本轮时，不为这次写入出具成功回执。 | `tests/bot-turn-memory.test.mjs`、`tests/bot-turn-recall.test.mjs` |
 | 定时维护 | 每天或每周按本地时间在 03:00 至 04:00 分批启动。03:00 后新开启的 Bot 可在当日 08:00 前运行。之后只补跑凌晨 03:00 已开启的计划，至次日 03:00 截止。没有新消息时只标记已检查。 | `tests/bot-tidy-scheduling.test.mjs`、`tests/bot-turn-memory.test.mjs` |

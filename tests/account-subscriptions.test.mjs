@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { AccountSubscriptions } from '../desktop/account-subscriptions.mjs'
+import { AccountSubscriptions } from '../desktop/account-subscriptions.mts'
 
 test('only fresh native evidence reaches account snapshots; removed/rebound accounts discard in-flight results', async t => {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:100})

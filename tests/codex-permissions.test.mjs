@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { execFile } from 'node:child_process'
-import { codexFullInvocation, protectedNativePaths } from '../desktop/codex-permissions.mjs'
+import { codexFullInvocation, protectedNativePaths } from '../desktop/codex-permissions.mts'
 const exec = promisify(execFile)
 
 test(

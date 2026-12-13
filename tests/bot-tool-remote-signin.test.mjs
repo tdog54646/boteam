@@ -3,8 +3,33 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
-import { openAuthCallback } from '../desktop/bot-service-oauth.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { openAuthCallback } from '../desktop/bot-service-oauth.mts'
+
+test('closing a pending local callback rejects the waiter exactly once and prevents reopening it', async t => {
+  const controller = new AbortController()
+  const callback = await openAuthCallback(controller.signal)
+  t.after(() => { controller.abort(); callback.close() })
+  const result = callback.read('state', 'https://login.example.test').catch(error => error)
+  callback.close()
+  callback.close()
+  const settled = await Promise.race([result, new Promise(resolve => { setImmediate(resolve, 'pending') })])
+  assert.match(settled?.message || '', /结束|取消/)
+  await assert.rejects(callback.read('state', 'https://login.example.test'), /结束/)
+})
+
+test('a second reader cannot replace the original callback or duplicate the HTTP handler', async t => {
+  const controller = new AbortController()
+  const callback = await openAuthCallback(controller.signal)
+  t.after(() => { controller.abort(); callback.close() })
+  const first = callback.read('one', 'https://login.example.test')
+  first.catch(() => {})
+  const second = callback.read('two', 'https://login.example.test').catch(error => error)
+  const settled = await Promise.race([second, new Promise(resolve => { setImmediate(resolve, 'pending') })])
+  assert.match(settled?.message || '', /等待|结束/)
+  callback.finish(callback.redirectUri + '?state=one&code=sample')
+  assert.equal(await first, 'sample')
+})
 
 test('pasted and HTTP MCP callbacks share the original redirect URI, state, issuer and single consumption',async t=>{
   const abort=new AbortController(), callback=await openAuthCallback(abort.signal)

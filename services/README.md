@@ -4,7 +4,7 @@
 
 ### 启动服务
 
-服务器需要 Node.js 24 或更高版本、一个可持久写入的目录，以及 Slack 和桌面端都能访问的 HTTPS 域名。将同目录中的 `slack-host.mjs` 和 `slack-platform.mjs` 放到服务器上。
+服务器需要 Node.js 24 或更高版本、一个可持久写入的目录，以及 Slack 和桌面端都能访问的 HTTPS 域名。在仓库根目录安装依赖后运行 `npm run build:runtime`，把 `dist/services/` 中的 `slack-host.mjs` 和 `slack-platform.mjs` 放到服务器的同一目录。下方的启动命令在部署目录运行。若直接从仓库根目录启动，则使用 `node --env-file=slack-host.env dist/services/slack-host.mjs`。
 
 | 环境变量 | 用途 |
 | --- | --- |

@@ -1,10 +1,11 @@
 // Run against a built renderer or set BOTEAM_TEST_EXECUTABLE to a packaged application binary.
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 const root = await mkdtemp(join(tmpdir(), 'boteam-chat-actions-'))
 const repo = join(root, 'fixture-repository')
@@ -50,12 +51,7 @@ async function seed() {
 try {
   const { activeId, targetId } = await seed()
   const executable = process.env.BOTEAM_TEST_EXECUTABLE
-  app = await electron.launch({
-    ...(executable && { executablePath: resolve(executable) }),
-    args: [...(executable ? [] : ['.']), '--user-data-dir=' + root],
-  })
-  const profile = await app.evaluate(({ app }) => app.getPath('userData'))
-  expect(await realpath(profile)).toBe(await realpath(root))
+  app = await launchCredentialFixture(root, { executablePath: executable && resolve(executable) })
 
   // Exercise the real IPC actions while keeping the machine's clipboard and native share sheet untouched.
   await app.evaluate(({ clipboard, dialog, ShareMenu }) => {
@@ -229,6 +225,19 @@ try {
   await expect(firstInput).toHaveValue('第二窗口修改后的草稿')
   await firstInput.fill('')
   await expect(secondInput).toHaveValue('')
+
+  // Attachments live in the main process and follow that same draft.
+  await firstInput.evaluate(input => {
+    const data = new DataTransfer()
+    data.items.add(new File(['two windows'], 'shared.txt', { type: 'text/plain' }))
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+  })
+  const removeFile = window => window.getByRole('button', { name: '移除附件 shared.txt' })
+  await expect(removeFile(page)).toBeVisible()
+  await expect(removeFile(second)).toBeVisible()
+  await removeFile(second).click()
+  await expect(removeFile(second)).toHaveCount(0)
+  await expect(removeFile(page)).toHaveCount(0)
 
   // A copied link inside a real message should return the second window to its original chat.
   await second.getByTitle(activeName, { exact: true }).click()

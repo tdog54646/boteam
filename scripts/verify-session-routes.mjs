@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-session-routes-')))
 const project = join(root, 'project')
@@ -15,10 +16,10 @@ try {
   const main = join(root, 'main.mjs')
   await writeFile(main, `
     import { app, BrowserWindow, ipcMain } from 'electron'
-    import { Workspace } from ${JSON.stringify(new URL('../desktop/workspace.mjs', import.meta.url).href)}
+    import { Workspace } from ${JSON.stringify(new URL('../dist/desktop/workspace.mjs', import.meta.url).href)}
     app.whenReady().then(async () => {
     const win = new BrowserWindow({ show:false, width:1300, height:860, webPreferences:{
-      preload:${JSON.stringify(file('../desktop/preload.cjs'))}, backgroundThrottling:false
+      preload:${JSON.stringify(file('../dist/desktop/preload.cjs'))}, backgroundThrottling:false
     } })
     const parentDispatched = Promise.withResolvers(), startReport = Promise.withResolvers(), finishReport = Promise.withResolvers()
     const handoffBrief = '\\n' + Array.from({length:9},(_,i)=>'第 '+(i+1)+' 项：确认负责人和交付条件。').join('\\n')
@@ -97,7 +98,7 @@ try {
     app.on('before-quit',()=>{void ws.close()})
     }).catch(error=>{ console.error(error); app.exit(1) })
   `)
-  app = await electron.launch({timeout:15000,args:[main,'--user-data-dir='+join(root,'profile')]})
+  app = await launchCredentialFixture(join(root, 'profile'), { timeout: 15000, args: [main] })
   const page = await app.firstWindow({timeout:15000})
   const errors = []
   page.on('pageerror', e => errors.push(e.message))

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 function restoreLegacyGroupReadSchema(ws) {
   ws.db.db.exec(`DROP TRIGGER clear_group_assignment_unread;

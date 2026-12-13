@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { quickAddMemory } from '../desktop/bot-turn-merge.mjs'
+import { quickAddMemory } from '../desktop/bot-turn-merge.mts'
 
 const add=(text,fact)=>quickAddMemory(text,fact,'2026-12-11')
 test('quick add writes one dated fact before the first list and keeps prose, whitespace and line endings',()=>{

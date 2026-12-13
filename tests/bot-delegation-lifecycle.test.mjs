@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {Workspace} from '../desktop/workspace.mjs'
+import {Workspace} from '../desktop/workspace.mts'
 
 test('chat changes cannot discard pending cross-chat results or block the source continuation', async t => {
   const root = await mkdtemp(join(tmpdir(),'boteam-dispatch-lifecycle-'))

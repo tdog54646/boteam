@@ -8,8 +8,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { createGateway } from '../../services/claude-gateway/server.mjs'
-import { gatewayConfig } from '../../services/claude-gateway/launch.mjs'
+import { createGateway } from '../../services/claude-gateway/server.mts'
+import { gatewayConfig } from '../../services/claude-gateway/launch.mts'
 
 const prefix = 'mcp__boteam_client__'
 const toolNames = ['Bash','Edit','Read']

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { memoryHistoryItem, groupMemoryHistory, memoryDateLabel } from '../src/bot-memory-history-view.mjs'
+import { memoryHistoryItem, groupMemoryHistory, memoryDateLabel } from '../src/bot-memory-history-view.mts'
 
 const t = zh => zh
 const item = (source, added=[], removed=[], extra={}) =>

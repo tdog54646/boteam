@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { AgentUpdates } from '../desktop/agent-updates.mjs'
+import { AgentUpdates } from '../desktop/agent-updates.mts'
 
 const outdated = {installed:'1.0.0', latest:'1.1.0', available:true}
 const current = {installed:'1.1.0', latest:'1.1.0', available:false}

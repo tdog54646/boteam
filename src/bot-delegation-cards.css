@@ -174,9 +174,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.delegation-preview-copy .markdown-content { white-space: normal; }
-.delegation-preview-copy .markdown-content > :first-child { margin-top: 0; }
-.delegation-preview-copy .markdown-content > :last-child { margin-bottom: 0; }
 .delegation-preview-toggle {
   display: block;
   margin-top: 6px;

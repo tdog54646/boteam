@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {Workspace} from '../desktop/workspace.mjs'
+import {Workspace} from '../desktop/workspace.mts'
 
 test('the private owner can dispatch only to the Bot named in an explicit assignment on this turn', async t => {
   const root = await mkdtemp(join(tmpdir(),'boteam-private-mentions-'))
@@ -239,6 +239,43 @@ test('a Bot home dispatch resumes a queued child on restart and cancellation ign
   ws = new Workspace(options)
   assert.equal(ws.lanes.size,0)
   assert.equal(calls.filter(call => call.bot.id===owner).length,1)
+})
+
+test('restart fails a queued child missing run settings and recovers the remaining assignments', async t => {
+  const root = await mkdtemp(join(tmpdir(),'boteam-dispatch-legacy-settings-'))
+  const calls = []
+  const adapter = {async run({bot,account,threadId,prompt,reviewDelegation,emit}) {
+    calls.push(bot.id)
+    emit({type:'identity',key:account.identity,value:bot.name})
+    emit({type:'session',value:threadId || randomUUID()})
+    if (prompt.endsWith('dispatch two tasks'))
+      await reviewDelegation.requestBatch(targets.map(botId => ({botId,task:'check assignment'})),'batch')
+    emit({type:'text',value:'done'})
+  }}
+  const options = {root,adapters:{codex:adapter},locate:async () => ({bin:process.execPath,source:root})}
+  let ws = new Workspace(options)
+  t.after(async () => { await ws.close(); await rm(root,{recursive:true,force:true}) })
+  const accountId = await ws.handle('agentLaunchAccount',{provider:'codex'})
+  const targets = await Promise.all(['Fern','Pine'].map(name => ws.handle('createBot',{name,accountId})))
+  const chatId = await ws.handle('createChat',{kind:'agent',provider:'codex'})
+  const queue = ws.queueTask.bind(ws)
+  ws.queueTask = (task,...args) => {
+    if (!targets.includes(task.bot.id)) return queue(task,...args)
+  }
+  await ws.handle('send',{chatId,text:'dispatch two tasks'})
+  while (ws.lanes.size) await Promise.all(ws.lanes.values())
+  const rows = ws.snapshot().botDelegations
+  assert.deepEqual(rows.map(row => row.childStatus),['queued','queued'])
+  ws.db.run("UPDATE tasks SET runSettings='{}' WHERE id=?",rows[0].childTaskId)
+  await ws.close()
+  ws = new Workspace(options)
+  while (ws.lanes.size) await Promise.all(ws.lanes.values())
+  assert.deepEqual(ws.snapshot().botDelegations.map(row => row.childStatus),['failed','done'])
+  const failed = ws.db.get('SELECT error,startedAt,completedAt FROM tasks WHERE id=?',rows[0].childTaskId)
+  assert.match(failed.error,/运行设置/)
+  assert.equal(failed.startedAt,null)
+  assert.ok(failed.completedAt)
+  assert.deepEqual(calls,['agent:codex',targets[1],'agent:codex'])
 })
 
 test('a queued dispatch refuses a rebound target and reports the failure to a legacy private owner', async t => {

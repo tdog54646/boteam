@@ -5,7 +5,7 @@ import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
-import {Workspace} from '../desktop/workspace.mjs'
+import {Workspace} from '../desktop/workspace.mts'
 
 test('signed project ingress routes one call, preferring the bot’s oldest matching specific trigger; revoked and stale calls cannot start work',async t=>{
   const root=await mkdtemp(join(tmpdir(),'boteam-project-events-'))

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { discoverySources } from '../desktop/native.mjs'
-import { detect, prepare, login, run } from '../desktop/adapters/antigravity.mjs'
+import { discoverySources } from '../desktop/native.mts'
+import { detect, prepare, login, run } from '../desktop/adapters/antigravity.mts'
 
 test('desktop install is discoverable without a CLI, and cannot run through shared credentials', async t => {
   const source = await mkdtemp(join(tmpdir(), 'native-desktop-'))

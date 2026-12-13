@@ -14,7 +14,7 @@ import {flushSync} from 'react-dom'
 import './src/style.css'
 import './src/settings.css'
 import './src/bot-settings.css'
-import {BotMemoryPage} from './src/BotMemoryPage.jsx'
+import {BotMemoryPage} from './src/BotMemoryPage.tsx'
 const app = createRoot(document.getElementById('root'))
 const files = {a:{revision:'a-0',lineCount:1,facts:[{line:0,text:'old a'}]},b:{revision:'b-0',lineCount:1,facts:[{line:0,text:'old b'}]}}
 const writes = []

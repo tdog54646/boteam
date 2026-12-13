@@ -1,11 +1,11 @@
 // Exercise the desktop entry point or BOTEAM_TEST_EXECUTABLE with disposable credentials.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { expect } from '@playwright/test'
-import { agentCatalog } from '../desktop/agent-catalog.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
+import { seedMemoryAgent } from './memory-agent-fixture.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-bot-maintenance-')))
@@ -16,20 +16,18 @@ const errors = []
 let app
 
 async function seed() {
-  await mkdir(bin, {recursive:true})
-  await writeFile(join(bin, 'claude'), '#!/bin/sh\nexit 1\n', {mode:0o700})
   const ws = new Workspace({root:profile, adapters:{}})
   try {
-    for (const agent of agentCatalog) if (agent.id !== 'claude')
-      await ws.handle('setAgentSettings', {provider:agent.id, enabled:false})
-    await ws.handle('setAgentSettings', {defaultAgent:'claude'})
-    ws.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
-      'fixture', 'claude', 'local-fixture', JSON.stringify({status:'ready', source:home, managed:false, bin:join(bin, 'claude')}))
+    await seedMemoryAgent(ws, home)
     const id = await ws.handle('createBot', {name:'Cedar', accountId:'fixture'})
     const chatId = await ws.handle('botHome', {id})
     ws.db.run('INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,?,?,?,?,?)',
       'question', chatId, 'user', 'Owner', '今天是星期几？', new Date().toISOString(), JSON.stringify([id]))
     ws.botProfiles.items.create({botId:id,chatId,title:'Review fixture',status:'planned'})
+    const decision = ws.botProfiles.items.create({botId:id,chatId,title:'Decision fixture',status:'needs_you',
+      questions:[{prompt:'Choose the destination',options:[{label:'Here'}]}]})
+    ws.db.run("UPDATE bot_items SET questionState='{' WHERE id=?", decision.id)
+    ws.db.run("UPDATE bot_item_events SET changes='[null]', attachmentIds='null' WHERE itemId=?", decision.id)
     await ws.handle('finishOnboarding')
     // Simulate the shared error field left by a previous version, before reopening the database.
     ws.db.run('UPDATE bot_profiles SET lastPatrol=?,maintenanceError=? WHERE botId=?', Date.now(), legacyError, id)
@@ -104,6 +102,17 @@ try {
   await expect(plan('记忆维护')).toContainText('无需整理')
   await expect(plan('巡视')).toContainText('未完成')
   await verifyRedaction()
+  // The corrupt decision is still readable, and a plain reply must not resolve it.
+  await panel.getByText('Decision fixture', {exact:true}).click()
+  const detail = page.getByRole('article', {name:'事项详情'})
+  await expect(detail.getByText(/无法读取事项问题/)).toBeVisible()
+  await expect(detail.getByText('Choose the destination', {exact:true})).toBeVisible()
+  await detail.getByLabel('添加评论').fill('Keep my draft')
+  await expect(detail.getByRole('button',{name:'发送评论'})).toBeDisabled()
+  await detail.getByLabel('事项状态').selectOption('planned')
+  await expect(detail.getByText(/无法读取事项问题/)).toHaveCount(0)
+  await expect(detail.getByLabel('添加评论')).toHaveValue('Keep my draft')
+  await expect(detail.getByRole('button',{name:'发送评论'})).toBeEnabled()
   assert.deepEqual(errors, [])
   console.log('Passed Bot maintenance error redaction, independent schedule results and manual no-change memory review.')
 } finally {

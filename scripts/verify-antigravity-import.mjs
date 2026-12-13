@@ -11,7 +11,7 @@ const botName = '本机 Antigravity 验收'
 
 async function launchFixtureMain() {
   const { app } = await import('electron')
-  const { Workspace } = await import('../desktop/workspace.mjs')
+  const { Workspace } = await import('../dist/desktop/workspace.mjs')
   const root = app.getPath('userData')
   assert.match(basename(dirname(root)), /^boteam-agy-local-/)
   const external = join(dirname(root), 'external')
@@ -23,7 +23,7 @@ async function launchFixtureMain() {
     })
     return original.apply(this, args)
   }
-  await import('../desktop/main.mjs')
+  await import('../dist/desktop/main.mjs')
 }
 
 async function makeCli(external) {
@@ -52,7 +52,8 @@ if (fs.existsSync(path.join(home, 'fixture'))) {
 }
 
 async function verify() {
-  const { _electron, expect } = await import('@playwright/test')
+  const { expect } = await import('@playwright/test')
+  const { launchCredentialFixture } = await import('./isolated-credential-storage.mjs')
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'boteam-agy-local-')))
   const userData = join(dir, 'workspace')
   const external = join(dir, 'external')
@@ -60,8 +61,7 @@ async function verify() {
   let app, page
   const errors = []
   async function launch() {
-    app = await _electron.launch({args:[script, '--user-data-dir=' + userData]})
-    assert.equal(await realpath(await app.evaluate(({app}) => app.getPath('userData'))), userData)
+    app = await launchCredentialFixture(userData, { args: [script] })
     page = await app.firstWindow()
     page.on('pageerror', e => errors.push(e.message))
   }

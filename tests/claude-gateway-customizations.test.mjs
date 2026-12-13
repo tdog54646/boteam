@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { composerActions, run, terminal } from '../desktop/adapters/claude.mjs'
+import { composerActions, run, terminal } from '../desktop/adapters/claude.mts'
 import { startDualNative } from './fixtures/claude-gateway-model.mjs'
 
 const exec = promisify(execFile)

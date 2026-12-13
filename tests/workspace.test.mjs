@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, access } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 import { DatabaseSync } from 'node:sqlite'
-import { nativeEnv, redact } from '../desktop/native.mjs'
+import { nativeEnv, redact } from '../desktop/native.mts'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -444,4 +444,15 @@ test('a completed native Google grant survives interrupted setup and can resume 
   await assert.rejects(access(calls[0]))
   assert.equal(app.db.account(id).source, calls[2])
   assert.equal(app.db.get("SELECT count(*) AS n FROM settings WHERE key LIKE 'pending-login/%'").n, 0)
+})
+
+test('a headless workspace can read data and reports missing desktop operations without starting native tools', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'boteam-headless-'))
+  const app = new Workspace({root, adapters: {}})
+  t.after(async () => {await app.close(); await rm(root, {recursive:true, force:true})})
+  assert.ok(Array.isArray((await app.handle('snapshot')).chats))
+  await assert.rejects(app.handle('pickDirectory'), /需要桌面应用/)
+  await assert.rejects(app.handle('openAntigravityInstall'), /需要桌面应用/)
+  await assert.rejects(app.accounts.locateSystem('codex'), /需要桌面应用/)
+  await assert.rejects(app.accounts.openUrl('https://example.invalid/'), /需要桌面应用/)
 })

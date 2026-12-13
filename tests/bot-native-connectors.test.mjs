@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('GitHub registration, consent, repository installation and runtime access are scoped to the selected bot', async t => {
   const root = await mkdtemp(join(tmpdir(),'boteam-github-'))
@@ -81,6 +81,8 @@ test('GitHub registration, consent, repository installation and runtime access a
   assert.ok(ws.botServices.nativePeople.allows(a,'github','21','33','37'))
   assert.equal(ws.botServices.nativePeople.allows(a,'github','21','33','40'),false)
   assert.equal(ws.botServices.nativePeople.allows(b,'github','21','33','37'),false)
+  await assert.rejects(people('remove'), /请选择要移除的成员/)
+  assert.deepEqual(await people('list'),[{id:'33',name:'member'}])
   await people('remove',{userId:'33'})
   assert.equal(ws.botServices.nativePeople.allows(a,'github','21','33','37'),false)
   const relay=await ws.botServices.native(a,[],new AbortController().signal)

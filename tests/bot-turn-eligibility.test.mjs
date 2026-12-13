@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { turnStatements } from '../desktop/bot-turn-statements.mjs'
-import { readTurnAdditions } from '../desktop/bot-turn-merge.mjs'
-import { explicitMemory } from '../desktop/bot-auto-memory.mjs'
+import { turnStatements } from '../desktop/bot-turn-statements.mts'
+import { readTurnAdditions } from '../desktop/bot-turn-merge.mts'
+import { explicitMemory } from '../desktop/bot-auto-memory.mts'
 
 function selections(query, proposal=query, memory='', blocked=new Set()) {
   const turn={query,initialMemory:memory,record:{memory}}

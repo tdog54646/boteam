@@ -1,0 +1,173 @@
+import type { Awaitable } from '../shared/async-types.mts'
+import type { ServiceOptions } from './bot-service-types.mts'
+import type { BrowserWindow, SafeStorage } from 'electron'
+import type { ReplyDelta } from '../shared/workspace-updates.mts'
+import type { CommandName, CommandResult, NotificationKind, Payload } from '../shared/ipc.mts'
+import type { BotTemplate } from '../shared/bot-commands.mts'
+import type { Approval, ModelCatalog, ChatDraft, QuestionRequest, TaskRunSettings } from '../shared/renderer-models.mts'
+import type { AgentAdapters, AgentAnswers, AgentAttachment, ComposerActions, AgentAccount, ReviewDelegation } from './adapters/types.mts'
+import type { ChannelOptions } from './channels/types.mts'
+import type { BotRow, StoredAccount } from './rows.mts'
+import type { PanelTerminals } from './panel-terminals.mts'
+import type { DispatchIntent } from '../shared/bot-dispatch-intent.mts'
+import type { ItemSubmission } from '../shared/bot-item-questions.mts'
+import type { Submission } from '../shared/chat-commands.mts'
+
+export type Thumbnailer = (path: string, maxDimension?: number) => Promise<string | null>
+export interface DesktopNotification {
+  type: NotificationKind
+  name: string
+  chatId?: string | null
+  status: Exclude<NotificationKind, 'schedule'>
+  language?: string | null
+}
+export interface WorkspaceOptions extends ServiceOptions {
+  root: string
+  adapters: AgentAdapters
+  codexExecutable?: string | null
+  locate: typeof import('./native.mts').locate
+  discoverySources?: typeof import('./native.mts').discoverySources
+  safeStorage?: SafeStorage
+  channelConnectors?: ChannelOptions['connectors']
+  gatewayFetch?: typeof fetch
+  openUrl: (url: string) => Promise<void>
+  notify?: (change?: ReplyDelta) => void
+  showNotification?: ((notice: DesktopNotification) => void) | null
+  isChatVisible?: (chatId: string) => boolean
+  closeWindowChatTerminals?: (id: string, options?: { retainedOnly?: boolean }) => void
+  hasWindowChatTerminal?: (id: string) => boolean
+  pickDirectory: (window?: BrowserWindow) => Promise<string | null>
+  pickFiles: (window?: BrowserWindow) => Promise<string[]>
+  openProjectDirectory: (directory: string) => Promise<void>
+  revealProjectDirectory: (directory: string) => void
+  makeThumbnail?: Thumbnailer
+  openAntigravityInstall: () => Promise<void>
+  installAntigravityCli: (signal: AbortSignal) => Promise<boolean>
+}
+// Tests and service processes can use the database without an Electron host.
+export type WorkspaceInit = Pick<WorkspaceOptions, 'root' | 'adapters'> & Partial<WorkspaceOptions>
+
+export interface WindowContext {
+  window: BrowserWindow
+  initialChatId: string | null
+  terminals: PanelTerminals
+  viewedChatId?: string | null
+  storageRead?: AbortController | null
+  botImport: BotTemplate | null
+}
+export type WindowHandlers<Names extends CommandName> = {
+  [K in Names]: (context: WindowContext, payload: Payload<K>) => Awaitable<CommandResult<K>>
+}
+
+export interface ModelEntry {
+  key: string
+  pending?: Promise<ModelCatalog> | null
+  options?: ModelCatalog | null
+}
+export interface ActionEntry {
+  key: string
+  pending: Promise<ComposerActions> | null
+  result: ComposerActions | null
+}
+export interface ThreadEdit {
+  chatId: string
+  botId: string
+  accountId: string | null
+  terminalChatId?: string
+}
+export type PendingApproval =
+  | (QuestionRequest & {resolve(answer: AgentAnswers | false): void})
+  | (Exclude<Approval, QuestionRequest> & {resolve(allow: boolean): void})
+export interface RunningTurn {
+  controller: AbortController
+  chatId: string
+  botId: string
+  accountId: string
+  approval: PendingApproval | null
+  verified: boolean
+  nativeActive?: boolean
+  cwd?: string
+  threadId?: string | null
+}
+// A normal chat uses an agent identity. A Bot member also has a persisted row.
+export type Actor = BotRow | {
+  id: string; ordinary: true; provider: string; name: string; accountId: string | null
+  cwd: string; model: string; effort: string; archived: false
+}
+export type TurnSettings = TaskRunSettings & {model: string; effort: string; permission: string}
+export type DispatchActor = Pick<Actor,'id' | 'name' | 'ordinary'>
+export type DispatchSettings = Pick<TurnSettings,'permission' | 'planMode'>
+export interface DelegationScope extends DispatchSettings {
+  id: string
+  chatId: string
+  bot: DispatchActor
+  account: AgentAccount
+  cwd: string
+  signal: AbortSignal
+  requireAllTargets?: boolean
+  baseCommit?: string | null
+  leaseRoot?: string | null
+}
+export type DelegationTools = ReviewDelegation & Required<Pick<ReviewDelegation, 'members' | 'request'>>
+export type ResumeClaim = { auto: boolean; endedAt: number; threadId: string; cwd: string; chain: number }
+export interface ExternalOrigin {
+  senderName?: string
+  permission?: string | null
+  checkAccess(): void
+  checkPermission(): unknown
+  validatePermission?: () => Promise<unknown>
+  onEnqueued(messageId: string): void
+}
+export interface SlashInput {
+  action: string
+  args: string
+  name: string
+}
+export interface QueuedTurn {
+  id: string
+  chatId: string
+  messageId: string
+  replyId: string
+  bot: Actor
+  account: StoredAccount
+  prompt: string
+  titleDescription?: string | null | false
+  sharedDirect?: boolean
+  channelInvitation?: boolean
+  groupCutoff?: number | null
+  guest?: boolean
+  dispatchIntent?: DispatchIntent | null
+  publishReview?: boolean
+  permission: string
+  planMode?: boolean
+  extensionIds?: string[]
+  goalObjective?: string
+  slashCommand?: string
+  attachments: AgentAttachment[]
+  origin?: ExternalOrigin
+  quotaResume?: ResumeClaim
+}
+export interface EnqueueOptions {
+  before?: () => void
+  goalObjective?: string
+  slash?: SlashInput
+  first?: { scope: string; draft: ChatDraft; digest?: string; apply(): void }
+  origin?: ExternalOrigin
+  delivery?: {
+    sender?: {id: string; name: string} | null
+    systemSender?: string
+    settings?: TurnSettings
+    after?: Promise<unknown>
+    independentLane?: boolean
+    permission?: string
+    bind: (queued: {id: string; replyId: string; messageId: string}) => void
+  }
+  itemComment?: { id: string; botId: string }
+  itemVersion?: number
+  itemSubmission?: ItemSubmission
+  itemAskId?: string
+  itemPlain?: boolean
+  sideChat?: {requestId: string; context: string; parentId: string}
+  edit?: {messageId: string; createdAt: string; imageIds: string[]; annotationSuffix: string}
+}
+export interface EnqueuedMessage { submission: Submission; options?: EnqueueOptions }

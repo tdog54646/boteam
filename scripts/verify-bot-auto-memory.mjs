@@ -4,43 +4,16 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve, sep } from 'node:path'
 import { expect } from '@playwright/test'
-import { agentCatalog } from '../desktop/agent-catalog.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
+import { fixtureIdentity, seedMemoryAgent } from './memory-agent-fixture.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-bot-auto-memory-')))
 const profile = join(root, 'profile'), home = join(root, 'home'), bin = join(home, '.local', 'bin')
 const preference = '我喜欢用简短的中文回复。'
 const initialEntry = '- [自动记忆] ' + preference
-const fixtureEmail = 'memory@example.test'
-const fixtureIdentity = JSON.stringify([fixtureEmail,''])
 const errors = []
 let app, page
-
-// Run the native adapter's real auth-status and print/JSON protocol against
-// a deterministic local executable. Its only inputs are the disposable profile
-// and the transcript BoTeam actually sends over stdin.
-function fixtureClaude(email,preference) {
-  const args=process.argv.slice(2)
-  if (args.includes('auth') && args.includes('status')) {
-    console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',email,subscriptionType:'max'}))
-    return
-  }
-  if (!args.includes('--print') || !args.includes('--system-prompt')) process.exit(1)
-  const fs=process.getBuiltinModule('node:fs')
-  const prompt=args[args.indexOf('--system-prompt')+1]
-  const input=JSON.parse(fs.readFileSync(0,'utf8'))
-  let result
-  if (prompt.startsWith('Distill durable memory')) {
-    const candidate=input.candidates.find(item=>item.text===preference)
-    result=candidate ? [{op:'learn',ref:candidate.ref}] : []
-  } else if (prompt.startsWith('Classify the work') && input.messages.some(item=>item.title==='湿地观鸟导师')) {
-    result={voice:'concise'}
-  } else if (prompt.startsWith('Review this bot')) {
-    result=[]
-  } else process.exit(1)
-  console.log(JSON.stringify({type:'result',is_error:false,result:JSON.stringify(result)}))
-}
 
 async function capture(locator,name) {
   if (!process.env.BOTEAM_MEMORY_SCREENSHOTS) return
@@ -50,16 +23,9 @@ async function capture(locator,name) {
 }
 
 async function seed() {
-  await mkdir(bin, {recursive:true})
-  const cli='#!'+process.execPath+'\n('+fixtureClaude.toString()+')('+[fixtureEmail,preference].map(value=>JSON.stringify(value)).join(',')+')\n'
-  await writeFile(join(bin, 'claude'), cli, {mode:0o700})
   const ws = new Workspace({root:profile, adapters:{}})
   try {
-    for (const agent of agentCatalog) if (agent.id !== 'claude')
-      await ws.handle('setAgentSettings', {provider:agent.id, enabled:false})
-    await ws.handle('setAgentSettings', {defaultAgent:'claude'})
-    ws.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
-      'fixture', 'claude', fixtureIdentity, JSON.stringify({status:'ready', source:home, managed:true, bin:join(bin, 'claude')}))
+    await seedMemoryAgent(ws, home, preference)
     const id = await ws.handle('createBot', {name:'Cedar', accountId:'fixture'})
     const chatId = await ws.handle('botHome', {id})
     ws.db.run('INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients) VALUES(?,?,?,?,?,?,?)',

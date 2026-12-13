@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import {
   connectorApps, connectorCategories, curatedComposioApps, searchableComposioApps, matchMcpApp,
   mcpAppHost, mcpAppTag, mcpAppUrl
-} from '../shared/bot-connector-catalog.mjs'
+} from '../shared/bot-connector-catalog.mts'
 
 const app = key => connectorApps.find(item => item.key === key)
 

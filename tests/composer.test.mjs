@@ -5,8 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
-import { Workspace } from '../desktop/workspace.mjs'
-import { geminiQuotaWindows } from '../desktop/antigravity-quota.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { geminiQuotaWindows } from '../shared/antigravity-quota.mts'
 
 async function fixture(t, adapter) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-composer-'))

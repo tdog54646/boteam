@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtemp, realpath, rm, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
-import { closeChatAcpSessions, closeWorkspaceAcpSessions } from '../desktop/adapters/acp-session-pool.mjs'
-import { agentCatalog } from '../desktop/agent-catalog.mjs'
-import { runStructuredCli, structuredCliLaunch, structuredFollowupSuggestion } from '../desktop/adapters/structured-cli.mjs'
+import { closeChatAcpSessions, closeWorkspaceAcpSessions } from '../desktop/adapters/acp-session-pool.mts'
+import { acpClientRequest } from '../desktop/adapters/structured-requests.mts'
+import { agentCatalog } from '../shared/agent-catalog.mts'
+import { runStructuredCli, structuredCliLaunch, structuredFollowupSuggestion } from '../desktop/adapters/structured-cli.mts'
 
 async function fixture(t, provider, permission, options = {}) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'boteam-structured-')))
@@ -130,6 +131,17 @@ test('native mode mapping is confirmed before a prompt, including on resumed thr
     calls.some((c) => c.method === 'session/prompt'),
     false,
   )
+})
+
+test('ACP forms cancel unsupported choices instead of sending an answer without a value', async () => {
+  const task = { account: { provider: 'cursor' }, ask: () => ({ 0: { answers: ['Blue'] } }) }
+  const answer = (choice) => acpClientRequest(task, 'elicitation/create', {
+    requestedSchema: { properties: { color: { type: 'string', oneOf: [choice] } } },
+  }, { ready: true, permission: 'ask' })
+  assert.deepEqual(await answer({ title: 'Blue' }), { action: 'cancel' })
+  const valid = await answer({ title: 'Blue', const: 'blue' })
+  assert.equal(valid.action, 'accept')
+  assert.equal(valid.content.color, 'blue')
 })
 
 test('full access answers an ordinary ACP approval once', async (t) => {

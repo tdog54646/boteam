@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { createGateway } from '../services/claude-gateway/server.mjs'
+import { createGateway } from '../services/claude-gateway/server.mts'
 
 const key = 'sample-gateway-key-for-local-unit-test'
 const model = 'test-model'
@@ -213,7 +213,7 @@ test('terminal reasons survive both Messages formats and unknown reasons do not 
 })
 
 test('closing a desktop relay releases only the pending approvals owned by its client',async t=>{
-  const {openClaudeGatewayRelay}=await import('../desktop/adapters/claude-gateway-relay.mjs')
+  const {openClaudeGatewayRelay}=await import('../desktop/adapters/claude-gateway-relay.mts')
   let active=0
   const server=createGateway({key,model,startRun:async({onTool,onFinish,signal})=>{
     active++

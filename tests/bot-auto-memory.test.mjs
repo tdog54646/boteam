@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(),'boteam-learn-'))
@@ -173,7 +173,9 @@ test('the first automatic run reads only the latest 100 private owner messages, 
     calls.push(input)
     return JSON.stringify(input.candidates.map(({ref})=>({op:'learn',ref})))
   }
-  await ws.botProfiles.maintenance.tick(Date.now())
+  // At 03:00–04:00 the random Bot ID can put its nightly slot in the future.
+  ws.botProfiles.maintenance.checkWake = async () => true
+  await ws.botProfiles.maintenance.tick(new Date().setHours(5,0,0,0))
   assert.equal(profile().tidyRuns[0].checked,100)
   assert.equal(profile().tidyRuns[0].changes,2)
   assert.equal(calls.length,1)

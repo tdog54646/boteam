@@ -1,0 +1,166 @@
+// Type-only contract. The sandboxed preload must not load the Node implementation.
+import type { ReplyOf } from './async-types.mts'
+import type { DetectedAgent, WorkspaceSnapshot } from './renderer-models.mts'
+import type { UpdateBatch } from './workspace-updates.mts'
+import type { ChatCommands, ChatReplies } from './chat-commands.mts'
+import type { BotCommands, BotReplies, BotTemplate } from './bot-commands.mts'
+import type { PanelCommands, PanelReplies, TerminalStart, TerminalSession, TerminalOutput, InstallationCommand } from './panel-commands.mts'
+import type { SetItemReply } from '../desktop/bot-item-types.mts'
+import type { ServiceReply } from '../desktop/bot-service-types.mts'
+import type { ComposioState, SubscriptionView } from '../desktop/bot-composio-events.mts'
+import type { AgentUpdates } from '../desktop/agent-updates.mts'
+import type { Accounts } from '../desktop/accounts.mts'
+import type { SettingsPatch } from './agent-preferences.mts'
+import type { ClaudeGatewayConnections } from '../desktop/claude-gateway-connections.mts'
+
+type InstallationReplies = {
+  install: TerminalSession
+  update: ReplyOf<AgentUpdates['start']>
+}
+
+type Provider = {provider: string}
+type LoginTarget = (Provider | {accountId: string} | {candidateId: string}) & {
+  provider?: string; accountId?: string; candidateId?: string
+}
+type Link = {url: string}
+type Language = {language?: string}
+type CopyText = {text: string}
+export interface GatewayInput {id?: string; url: string; key?: string; name?: string; model?: string}
+export type NotificationKind = 'completed' | 'failed' | 'approval' | 'schedule'
+
+interface DesktopCommands {
+  snapshot: {since?: number} | undefined
+  finishOnboarding: undefined
+  detectAgents: undefined
+  detect: {provider?: string; source?: string} | undefined
+  import: {candidateIds: string[]}
+  login: LoginTarget & {requestId?: string; fresh?: boolean}
+  cancelLogin: {requestId: string}
+  note: {id: string; note: string}
+  removeAccount: {id: string}
+  setAgentSettings: SettingsPatch
+  agentLaunchAccount: Provider
+  agentOpenGuide: Provider
+  checkAgentVersions: {providers?: string[]; force?: boolean} | undefined
+  agentUpdateLog: Provider
+  agentInstallationTerminal: InstallationCommand
+  manageAgentInstallation: Provider & TerminalStart & {action: keyof InstallationReplies}
+  openAntigravityInstall: undefined
+  installAntigravityCli: undefined
+  claudeGatewayTest: GatewayInput
+  claudeGatewaySave: GatewayInput & {name: string; model: string}
+  claudeGatewayRemove: {id: string}
+  pickDirectory: undefined
+  profileStats: undefined
+  copyProfileSummary: CopyText
+  copyMessageText: CopyText
+  copyConnectorSecret: CopyText
+  setNotificationSetting: {type: NotificationKind; enabled: boolean}
+  syncNotificationLanguage: Required<Language>
+  stageHtmlPreview: {html: string}
+  releaseHtmlPreview: Link
+  openChatLink: Link
+  openExternalLink: Link
+  copyWebLink: Link
+  'data:storage': Language | undefined
+  'data:cancel-storage': Language | undefined
+  'data:cancel': Language | undefined
+  'data:export': Language | undefined
+  'data:restore': Language | undefined
+  'data:clear-cache': Language | undefined
+}
+interface DesktopReplies {
+  snapshot: WorkspaceSnapshot | UpdateBatch
+  detectAgents: DetectedAgent[]
+  detect: ReplyOf<Accounts['detect']>
+  import: ReplyOf<Accounts['import']>
+  login: ReplyOf<Accounts['login']>
+  cancelLogin: ReplyOf<Accounts['cancelLogin']>
+  agentLaunchAccount: string
+  agentUpdateLog: ReplyOf<AgentUpdates['read']>
+  checkAgentVersions: ReplyOf<AgentUpdates['checkVersions']>
+  manageAgentInstallation: InstallationReplies[keyof InstallationReplies]
+  agentInstallationTerminal: TerminalOutput | void
+  setAgentSettings: WorkspaceSnapshot['agentSettings']
+  installAntigravityCli: ReplyOf<typeof import('../desktop/antigravity-install.mts').installAntigravityCli>
+  claudeGatewayRemove: boolean
+  claudeGatewayTest: ReplyOf<ClaudeGatewayConnections['test']>
+  claudeGatewaySave: ReplyOf<ClaudeGatewayConnections['save']>
+  pickDirectory: string | null
+  profileStats: ReplyOf<typeof import('../desktop/profile-stats.mts').profileStats>
+  copyMessageText: boolean
+  copyConnectorSecret: boolean
+  stageHtmlPreview: string
+  'data:storage': ReplyOf<typeof import('../desktop/settings-data.mts').readStorageUsage> & {cache: number}
+  'data:export': {path: string} | null
+  'data:restore': {restarting: boolean} | null
+  'data:clear-cache': boolean
+}
+
+interface Inputs extends ChatCommands, BotCommands, PanelCommands, DesktopCommands {}
+interface Replies extends ChatReplies, BotReplies, PanelReplies, DesktopReplies {}
+
+export type CommandName = keyof Inputs
+export type CommandArgs<K extends CommandName> = Inputs[K]
+export type CommandResult<K extends CommandName> = K extends keyof Replies ? Replies[K] : void
+export type CommandMap = { [K in CommandName]: {input: Inputs[K]; output: CommandResult<K>} }
+export type Payload<K extends CommandName> = [NonNullable<Inputs[K]>] extends [never] ? object : NonNullable<Inputs[K]>
+export type CommandCall<K extends CommandName = CommandName> = {
+  [M in K]: [method: M, payload: Payload<M>]
+}[K]
+// A dynamically chosen method must accept the supplied payload for every
+// possible method at that call site. Union payloads of a single method stay intact.
+type AcceptedInput<K extends CommandName> = (K extends CommandName
+  ? (input: Inputs[K]) => void : never) extends (input: infer P) => void ? P : never
+export type ArgsFor<K extends CommandName, P = AcceptedInput<K>> = undefined extends P
+  ? [payload?: P] : [payload: P]
+
+// Forwarding helpers must preserve the tuple when they pass on a whole request.
+export type CommandRequest = {
+  [M in CommandName]: [method: M, ...args: ArgsFor<M>]
+}[CommandName]
+
+// Commands that multiplex several operations narrow their result at the call site.
+export type BotOperation = 'botServices' | 'botComposioEvents' | 'botSetItem'
+export type BotOperationResult<C> =
+  C extends ['botServices', infer P extends Inputs['botServices'], ...unknown[]] ? ServiceReply<P>
+  : C extends ['botComposioEvents', infer P, ...unknown[]] ? P extends {action: 'inspect'} ? SubscriptionView : ComposioState
+  : C extends ['botSetItem', infer P extends Inputs['botSetItem'], ...unknown[]] ? SetItemReply<P>
+  : never
+
+export interface Invoke {
+  (method: 'snapshot'): Promise<WorkspaceSnapshot>
+  <const C extends CommandCall<BotOperation>>(...call: C): Promise<BotOperationResult<C>>
+  <P extends Inputs['manageAgentInstallation']>(method: 'manageAgentInstallation', payload: P): Promise<InstallationReplies[P['action']]>
+  <P extends InstallationCommand>(method: 'agentInstallationTerminal', payload: P): Promise<CommandResult<P['operation']>>
+  <K extends CommandName>(method: K, ...args: ArgsFor<NoInfer<K>>): Promise<CommandResult<K>>
+  (...call: CommandRequest): Promise<CommandResult<CommandName>>
+}
+
+export type PreviewLink = Link & {x: number; y: number}
+export interface WindowEvents {
+  'workspace:openChat': string
+  'workspace:previewLinkMenu': PreviewLink
+  'workspace:changed': 'incremental' | undefined
+}
+
+// Only the preload may translate a Chromium File into a native path.
+export interface WindowRequests {
+  'workspace:invoke': Invoke
+  'workspace:dropAttachments': (scope: string, paths: string[]) => Promise<CommandResult<'pickAttachments'>>
+}
+
+type Subscribe<T> = (listener: (value: T) => void) => () => void
+export interface DesktopBridge {
+  initialChatId: string | null
+  invoke: WindowRequests['workspace:invoke']
+  onImportBot: Subscribe<NonNullable<BotTemplate>>
+  onOpenChat: Subscribe<WindowEvents['workspace:openChat']>
+  onPreviewLinkMenu: Subscribe<WindowEvents['workspace:previewLinkMenu']>
+  subscribe: Subscribe<boolean>
+  dropAttachments(scope: string, files: File[]): ReturnType<WindowRequests['workspace:dropAttachments']> | null
+}
+
+declare global {
+  interface Window { boteam: DesktopBridge }
+}

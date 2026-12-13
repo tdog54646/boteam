@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { botFiles, saveBotFiles } from '../desktop/bot-files.mjs'
-import { createSoulEditor, soulStats } from '../src/bot-soul-editor.mjs'
+import { botFiles, saveBotFiles } from '../desktop/bot-files.mts'
+import { createSoulEditor, soulStats } from '../src/bot-soul-editor.mts'
 
 async function open(t, intercept) {
   const home = mkdtempSync(join(tmpdir(), 'boteam-soul-editor-'))

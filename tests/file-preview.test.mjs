@@ -11,14 +11,14 @@ import {
   CODEX_TEXT_SAMPLE_LIMIT,
   classifyPreviewFile,
   parseFileReference,
-} from '../desktop/file-preview-rules.mjs'
+} from '../shared/file-preview-rules.mts'
 import {
   parseDelimitedSheet,
   parseDocxPreview,
   parsePptxPreview,
   parseXlsxPreview,
-} from '../desktop/openxml-preview.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
+} from '../desktop/openxml-preview.mts'
+import { Workspace } from '../desktop/workspace.mts'
 
 function buildZipBuffer(fileEntries) {
   const localParts = []
@@ -240,6 +240,31 @@ test('OpenXML & delimited parsers extract DOCX, XLSX, PPTX, and CSV structures c
   assert.equal(parsedPptx.slides.length, 1)
   assert.equal(parsedPptx.slides[0].title, '配对加速比汇报')
   assert.equal(parsedPptx.slides[0].items[0].text, '8/9 测量变快')
+})
+
+test('Office previews preserve text boundaries and resolve only embedded images', () => {
+  const rels = '<Relationships><Relationship Id="p" Target="media/img.png"/>' +
+    '<Relationship Id="u" TargetMode="External" Target="https://example.com/?a=1&amp;b=2"/></Relationships>'
+  const blips = '<a:blip r:embed="p"/><a:blip r:embed="u"/><a:blip r:embed="missing"/>'
+  const images = ['data:image/png;base64,' + Buffer.from('image').toString('base64')]
+  const doc = parseDocxPreview(buildZipBuffer([
+    ['word/_rels/document.xml.rels', rels], ['word/media/img.png', 'image'],
+    ['word/document.xml', '<w:body><w:p><w:hyperlink r:id="u"><w:r><w:t>A&amp;</w:t><w:t>B</w:t></w:r></w:hyperlink>' +
+      '<w:r>' + blips + '</w:r></w:p><w:tbl><w:tr><w:tc><w:gridSpan w:val="2"/>' +
+      '<w:p><w:t>&#x41;</w:t><w:t>B</w:t></w:p><w:p><w:t>C</w:t></w:p></w:tc></w:tr></w:tbl></w:body>'],
+  ]))
+  assert.deepEqual(doc.blocks[0].runs, [{text:'A&B', href:'https://example.com/?a=1&b=2'}])
+  assert.deepEqual(doc.blocks[0].images, images)
+  assert.deepEqual(doc.blocks[1].rows, [[{text:'AB\nC', colSpan:2}]])
+  const slides = parsePptxPreview(buildZipBuffer([
+    ['ppt/presentation.xml', '<p:presentation/>'],
+    ['ppt/slides/_rels/slide1.xml.rels', rels], ['ppt/slides/media/img.png', 'image'],
+    ['ppt/slides/slide1.xml', '<p:sp><a:p><a:t>A</a:t><a:t>B</a:t></a:p></p:sp>' + blips +
+      '<a:tbl><a:tr><a:tc><a:t>A</a:t><a:t>&#66;</a:t></a:tc></a:tr></a:tbl>'],
+  ])).slides
+  assert.deepEqual(slides[0].images, images)
+  assert.equal(slides[0].items[0].text, 'AB')
+  assert.deepEqual(slides[0].tables, [[['A B']]])
 })
 
 test('panelRead enforces Codex byte limits, inlines safe local HTML assets, and guards workspace paths', async t => {

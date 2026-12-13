@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto'
 import { mkdtemp,rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
-import { composioUser } from '../desktop/bot-service-composio.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { composioUser } from '../desktop/bot-service-composio.mts'
 
 async function fixture(t,options) {
   const root=await mkdtemp(join(tmpdir(),'boteam-signed-services-'))
@@ -227,7 +227,7 @@ test('a verified private Bot requests a key card, a single owner decision return
   while(ws.lanes.size) await Promise.all(ws.lanes.values())
   assert.equal(ws.db.get("SELECT count(*) AS n FROM messages WHERE chatId=? AND text LIKE '服务连接卡%暂不连接'",chatId).n,1)
   assert.ok(!JSON.stringify(ws.snapshot()).includes(key))
-  const {exportWorkspaceBackup}=await import('../desktop/settings-data.mjs')
+  const {exportWorkspaceBackup}=await import('../desktop/settings-data.mts')
   const {DatabaseSync}=await import('node:sqlite')
   const archivePath=ws.root+'.boteam'
   t.after(()=>rm(archivePath,{force:true}))
@@ -256,8 +256,8 @@ test('removing or changing an MCP binding invalidates its signed grant and cance
   assert.equal(ws.db.get('SELECT count(*) AS n FROM bot_oauth_tools WHERE botId=?',a).n,0)
 })
 test('sharing publishes reviewed HTTP descriptors; the destination owner adds its own credentials before a tool runs',async t=>{
-  const {buildShareArchive,readShareArchive,sha256}=await import('../desktop/bot-share-archive.mjs')
-  const {prepareBotShare}=await import('../desktop/bot-sharing.mjs')
+  const {buildShareArchive,readShareArchive,sha256}=await import('../desktop/bot-share-archive.mts')
+  const {prepareBotShare}=await import('../desktop/bot-sharing.mts')
   const {ws,a,call}=await fixture(t,{serviceRequest:async(url,init)=>{
     assert.equal(new Headers(init.headers).get('x-api-key'),'recipient-value')
     return json({ok:true})
@@ -469,7 +469,7 @@ test('add by URL validates public MCP replies, refuses collisions and only expos
 })
 
 test('a desktop DNS proxy may resolve catalog HTTPS hosts to synthetic addresses without admitting private or custom targets',async()=>{
-  const {allowedServiceAddress}=await import('../desktop/bot-service-network.mjs')
+  const {allowedServiceAddress}=await import('../desktop/bot-service-network.mts')
   assert.equal(allowedServiceAddress('mcp.vercel.com','198.18.0.42'),true)
   assert.equal(allowedServiceAddress('app.datadoghq.eu','198.19.1.5'),true)
   assert.equal(allowedServiceAddress('mcp.vercel.com','127.0.0.1'),false)
@@ -582,4 +582,30 @@ test('Composio resolves managed, owner-configured, form and anonymous toolkits b
   accountRows=[{id:'owner-id',toolkit:{slug:'manual'},status:'ACTIVE'}]
   await call(a,'accounts')
   await assert.rejects(call(a,'removeSession'),/账号/)
+})
+
+test('an app that needs owner configuration keeps its card ready until it has a pending account',async t=>{
+  const pages=[]
+  const {ws,a,call}=await fixture(t,{
+    openServiceUrl:async url=>{pages.push(url)},
+    serviceRequest:async url=>String(url).endsWith('/toolkits/manual')
+      ? json({slug:'manual',auth_schemes:['OAUTH2']}) : json({items:[]}),
+    adapters:{codex:{async run({account,bot,itemTool,emit}) {
+      await emit({type:'identity',key:account.identity,value:bot.name})
+      await emit({type:'session',value:bot.id+'-thread'})
+      const tool=itemTool.companions.find(row=>row.definition.name==='bot_connect_app')
+      tool.call({kind:'composio',target:'manual'})
+      await emit({type:'text',value:'OK'})
+    }}},
+  })
+  await call(a,'projectKey',{key:'fixture'})
+  const chatId=await ws.handle('botHome',{id:a})
+  await ws.handle('send',{chatId,recipients:[a],text:'connect app'})
+  while(ws.lanes.size) await Promise.all(ws.lanes.values())
+  const card=ws.snapshot().tasks.find(row=>row.serviceCards?.length).serviceCards[0]
+  await ws.handle('botServiceCard',{id:a,cardId:card.id,reply:'connect'})
+  assert.deepEqual(pages,['https://dashboard.composio.dev/~/project/auth-configs'])
+  const row=ws.db.get('SELECT state,pendingAccount FROM bot_service_cards WHERE id=?',card.id)
+  assert.equal(row.state,'ready')
+  assert.equal(row.pendingAccount,null)
 })

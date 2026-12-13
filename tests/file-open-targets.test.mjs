@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileOpenTargets, openFileWithTarget } from '../desktop/file-open-targets.mjs'
+import { fileOpenTargets, openFileWithTarget } from '../desktop/file-open-targets.mts'
 
 async function fixture(t, name) {
   const folder = await mkdtemp(join(tmpdir(),'boteam-open-file-'))

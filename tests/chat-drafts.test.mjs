@@ -4,8 +4,9 @@ import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Workspace } from '../desktop/workspace.mjs'
-import { finishComposerDraft, getComposerDraft, recoverComposerDraft, setComposerDraft, switchComposerDraft } from '../src/composerDrafts.js'
+import { Workspace } from '../desktop/workspace.mts'
+import { annotationMessage } from '../shared/chat-annotations.mts'
+import { finishComposerDraft, getComposerDraft, recoverComposerDraft, setComposerDraft, switchComposerDraft } from '../src/composerDrafts.ts'
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-chat-draft-')))
@@ -139,36 +140,228 @@ test('reload keeps identical text addressed to a different recipient', () => {
   setComposerDraft(chatId,null)
 })
 
-test('first and ordinary sends see edits persisted before the storage event is delivered', async t => {
+async function draftWindows(t) {
   const saved = new Map()
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{
+    get length() { return saved.size }, key:index => [...saved.keys()][index],
     getItem:key => saved.get(key), setItem:(key,value) => saved.set(key,value), removeItem:key => saved.delete(key),
   }})
   t.after(() => {
     if (previous) Object.defineProperty(globalThis,'localStorage',previous)
     else delete globalThis.localStorage
   })
-  const sender = await import('../src/composerDrafts.js?sender')
-  const other = await import('../src/composerDrafts.js?other')
+  return { saved, open: () => import('../src/composerDrafts.ts?window='+randomUUID()) }
+}
+
+test('first and ordinary sends see edits persisted before the storage event is delivered', async t => {
+  const { open } = await draftWindows(t)
+  const sender = await open()
+  const other = await open()
   const chat = randomUUID(), scope = 'draft:' + chat
   sender.setComposerDraft(scope,{text:'first'})
   other.setComposerDraft(scope,{text:'another window'})
   sender.finishComposerDraft(scope,chat,{text:'first'})
-  const restored = await import('../src/composerDrafts.js?restored')
+  const restored = await open()
   assert.equal(restored.getComposerDraft(chat)?.text,'another window')
   assert.equal(restored.getComposerDraft(scope),undefined)
   sender.setComposerDraft(chat,{text:'ordinary'})
   restored.setComposerDraft(chat,{text:'newer ordinary'})
   sender.finishComposerDraft(chat,chat,{text:'ordinary'})
-  const reopened = await import('../src/composerDrafts.js?reopened')
+  const reopened = await open()
   assert.equal(reopened.getComposerDraft(chat)?.text,'newer ordinary')
   // Another window can save a successor while the reloading window awaits its snapshot.
   reopened.setComposerDraft(scope,{text:'late source'})
   sender.recoverComposerDraft(scope,{chatId:chat,text:'first'})
-  const recovered = await import('../src/composerDrafts.js?recovered')
+  const recovered = await open()
   assert.equal(recovered.getComposerDraft(chat)?.text,'newer ordinary')
   assert.equal(recovered.switchComposerDraft(chat)?.text,'late source')
+})
+
+test('a stale window can neither rewrite nor resurrect other chats when saving a draft', async t => {
+  const { open, saved } = await draftWindows(t)
+  const a = randomUUID(), b = randomUUID(), panel = 'panel-side/'+a+'/bot'
+  saved.set('boteam:composer-inputs', JSON.stringify({ [a]:{text:'legacy'}, [panel]:{text:'panel'} }))
+  const first = await open(), other = await open()
+  assert.equal(first.getComposerDraft(a).text, 'legacy')
+  first.setComposerDraft(a,{text:'latest'})
+  first.deleteComposerDraft(panel)
+  other.setComposerDraft(b,{text:'unrelated'})
+  const again = await open()
+  assert.equal(again.getComposerDraft(a).text, 'latest')
+  assert.equal(again.getComposerDraft(b).text, 'unrelated')
+  assert.equal(again.hasComposerDraft(panel), false)
+  again.pruneComposerDrafts(new Set([b]),new Set())
+  assert.equal((await open()).hasComposerDraft(a), false)
+})
+
+test('overlapping edits of one loaded draft preserve the unseen version as an alternate', async t => {
+  const { open } = await draftWindows(t)
+  const id = randomUUID(), first = await open()
+  first.setComposerDraft(id,{text:'base'})
+  const other = await open()
+  first.setComposerDraft(id,{text:'left',selected:['one']})
+  other.setComposerDraft(id,{text:'right',selected:['two']})
+  const again = await open()
+  assert.equal(again.getComposerDraft(id).text,'right')
+  assert.equal(again.switchComposerDraft(id).text,'left')
+  assert.deepEqual(again.getComposerDraft(id).selected,['one'])
+  assert.equal(again.switchComposerDraft(id).text,'right')
+})
+
+test('a failed write while moving a successor never erases the only durable copy', async t => {
+  const { open } = await draftWindows(t)
+  const id = randomUUID(), scope = 'draft:'+id, sender = await open()
+  sender.setComposerDraft(scope,{text:'newer'})
+  const write = localStorage.setItem
+  localStorage.setItem = () => { throw new Error('quota') }
+  const visible = sender.finishComposerDraft(scope,id,{text:'first'})
+  assert.equal(visible.text,'newer')
+  localStorage.setItem = write
+  const again = await open()
+  assert.equal(again.getComposerDraft(scope).text,'newer')
+  again.recoverComposerDraft(scope,{chatId:id,text:'first'})
+  assert.equal((await open()).getComposerDraft(id).text,'newer')
+})
+
+test('the draft limit still evicts the least recently edited chat after a reload', async t => {
+  const { open } = await draftWindows(t)
+  const first = await open()
+  for (let i=0; i<200; i++) first.setComposerDraft('chat-'+i,{text:'copy '+i})
+  first.setComposerDraft('chat-0',{text:'recent'})
+  const second = await open()
+  second.setComposerDraft('chat-last',{text:'last'})
+  const again = await open()
+  assert.equal(again.getComposerDraft('chat-0').text,'recent')
+  assert.equal(again.hasComposerDraft('chat-1'),false)
+  assert.equal(again.getComposerDraft('chat-last').text,'last')
+})
+
+test('eviction in a stale window skips a draft another window just edited', async t => {
+  const { open } = await draftWindows(t)
+  const first = await open()
+  for (let i=0; i<200; i++) first.setComposerDraft('c-'+i,{text:'copy '+i})
+  const other = await open()
+  first.setComposerDraft('c-0',{text:'keep this edit'})
+  other.setComposerDraft('new',{text:'different chat'})
+  const again = await open()
+  assert.equal(again.getComposerDraft('c-0')?.text,'keep this edit')
+  assert.equal(again.hasComposerDraft('c-1'),false)
+})
+
+test('partial settings confirmation does not consume an edit made while applying other fields', async t => {
+  const { open } = await draftWindows(t)
+  const first=await open(), id=randomUUID()
+  const initial={text:'draft',settingsByBot:{one:{permission:'read-only'},two:{model:'fast'}},pausedGoals:{one:'plan'}}
+  first.setComposerDraft(id,initial)
+  const other=await open()
+  other.setComposerDraft(id,{...initial,text:'changed',settingsByBot:{...initial.settingsByBot,one:{permission:'read-only',planMode:true}}})
+  const kept=first.confirmDraftSettings(id,{settingsByBot:{one:{permission:'read-only'}}})
+  assert.equal(kept.text,'changed')
+  assert.deepEqual(kept.settingsByBot,{one:{planMode:true},two:{model:'fast'}})
+  assert.deepEqual(kept.pausedGoals,{one:'plan'})
+  first.confirmDraftSettings(id,kept)
+  const final=(await open()).getComposerDraft(id)
+  assert.equal(final.text,'changed')
+  assert.deepEqual([final.settingsByBot,final.pausedGoals],[{},{}])
+})
+
+test('reload does not infer delivery of replacement crops, attachments, mentions or skills from identical text', async t => {
+  const { open } = await draftWindows(t)
+  const sender = await open()
+  const image = {id:'area',source:'scan.pdf',imageId:randomUUID(),region:{x:0,y:0,width:1,height:1}}
+  const replacement = {...image,imageId:randomUUID()}
+  const text = '@Fern check'
+  for (const edit of [
+    {annotations:[replacement]}, {attachmentIds:[randomUUID()]}, {extensions:{bot:[{id:'verify',label:'Verify'}]}},
+    {botMentions:[{id:'bot',name:'Fern',start:0}]}, {settingsByBot:{bot:{permission:'read-only'}}}, {pausedGoals:{bot:'later'}},
+  ]) {
+    const chatId = randomUUID(), scope = 'draft:'+chatId
+    const first = {chatId,text:annotationMessage(text,edit.annotations ? [image] : []),
+      attachments:edit.annotations ? [{id:image.imageId}] : [],recipients:['bot']}
+    sender.setComposerDraft(scope,{text,selected:['bot'],...edit})
+    const reloaded = await open()
+    reloaded.recoverComposerDraft(scope,first)
+    assert.equal(reloaded.getComposerDraft(scope),undefined)
+    const kept = reloaded.getComposerDraft(chatId)
+    assert.equal(kept?.text,text,JSON.stringify(edit))
+    for (const [key,value] of Object.entries(edit)) assert.deepEqual(kept[key],value)
+  }
+})
+
+test('a committed first send only consumes the exact locally submitted version across reload', async t => {
+  const f = await fixture(t)
+  const { open } = await draftWindows(t)
+  const sender = await open()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNg+A+EDAAH/wH/O8d16wAAAABJRU5ErkJggg=='
+  for (const change of ['none','image','skill','digest','file','recipient']) {
+    const draft = {id:randomUUID(),kind:'group',members:[f.one,f.two]}
+    const scope = 'draft:'+draft.id
+    const stage = () => f.call('stageAnnotationImage',{scope,dataUrl:'data:image/png;base64,'+png})
+    const area = {id:'area',source:'scan.pdf',imageId:(await stage()).id,region:{x:0,y:0,width:1,height:1}}
+    const [file,nextFile] = await f.call('addAttachments',{scope,files:[{name:'a.txt',text:'one'},{name:'b.txt',text:'two'}]})
+    const submitted = {text:'same',selected:[f.one],annotations:[area],attachmentIds:[file.id],settingsByBot:{[f.one]:{permission:'read-only'}}}
+    const request = {draft,text:submitted.text,recipients:submitted.selected,annotations:submitted.annotations,
+      settings:submitted.settingsByBot,attachmentIds:submitted.attachmentIds}
+    sender.setComposerDraft(scope,submitted)
+    await sender.recordComposerSubmission(scope,submitted,request)
+    const newer = structuredClone(submitted)
+    if (change==='image') newer.annotations[0].imageId=(await stage()).id
+    if (change==='file') newer.attachmentIds=[nextFile.id]
+    if (change==='skill') newer.extensions={[f.one]:[{id:'verify',label:'Verify'}]}
+    if (change==='recipient') newer.selected=[f.two]
+    sender.setComposerDraft(scope,newer)
+    if (change==='digest') request.text='different'
+    await f.call('sendDraft',request)
+    await Promise.all(f.app.lanes.values())
+    const first=f.app.snapshot().messages.find(m=>m.id===draft.id)
+    assert.match(first.draftDigest,/^[a-f0-9]{64}$/)
+    const reloaded=await open()
+    reloaded.recoverComposerDraft(scope,first)
+    const kept=reloaded.getComposerDraft(draft.id)
+    if (change==='none') assert.equal(kept,undefined)
+    else {
+      assert.equal(kept.text,newer.text)
+      assert.deepEqual(kept.annotations,newer.annotations)
+      assert.deepEqual(kept.selected,newer.selected)
+      if (change==='file') assert.deepEqual(kept.attachmentIds,newer.attachmentIds)
+    }
+  }
+})
+
+test('a late acknowledgement consumes confirmed settings per field and leaves new permissions and paused goals', async t => {
+  const { open } = await draftWindows(t)
+  const sender = await open()
+  const chatId = randomUUID(), scope = 'draft:'+chatId
+  const original = {text:'first',settingsByBot:{bot:{permission:'full',model:'fast'},other:{effort:'low'}},pausedGoals:{other:'paused'}}
+  sender.setComposerDraft(scope,original)
+  const other = await open()
+  other.setComposerDraft(scope,{text:'second',settingsByBot:{...original.settingsByBot,bot:{model:'fast',permission:'read-only'}},
+    pausedGoals:{bot:'verify usage',other:'paused'}})
+  sender.finishComposerDraft(scope,chatId,original)
+  const reloaded = await open()
+  const kept = reloaded.getComposerDraft(chatId)
+  assert.equal(kept.text,'second')
+  assert.deepEqual(kept.settingsByBot,{bot:{permission:'read-only'}})
+  assert.deepEqual(kept.pausedGoals,{bot:'verify usage'})
+  const changed = {...kept, text:'third', settingsByBot:{bot:{permission:'default'}},pausedGoals:{bot:'new goal'}}
+  reloaded.setComposerDraft(chatId,changed)
+  sender.finishComposerDraft(chatId,chatId,kept)
+  assert.deepEqual((await open()).getComposerDraft(chatId),changed)
+})
+
+test('a delayed acknowledgement for a switched draft removes only the submitted alternate', async t => {
+  const { open } = await draftWindows(t)
+  const sender = await open(), id = randomUUID()
+  sender.setComposerDraft(id,{text:'sent',alternates:[{text:'other',settingsByBot:{bot:{permission:'read-only'}}}]})
+  const original = sender.getComposerDraft(id)
+  const other = await open()
+  other.switchComposerDraft(id)
+  sender.finishComposerDraft(id,id,original)
+  const kept = (await open()).getComposerDraft(id)
+  assert.equal(kept.text,'other')
+  assert.deepEqual(kept.settingsByBot,{bot:{permission:'read-only'}})
+  assert.equal(kept.alternates,undefined)
 })
 
 test('first send atomically claims group attachments, saves member settings, and queues the addressed member once', async t => {

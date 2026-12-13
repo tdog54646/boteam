@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { startClaudeRun } from '../services/claude-gateway/runner.mjs'
+import { startClaudeRun } from '../services/claude-gateway/runner.mts'
 
 const base = {
   model: 'claude-sonnet-4-6', stream: true, max_tokens: 2000,

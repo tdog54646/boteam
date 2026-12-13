@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('the settings editor scopes stdio and HTTP servers to the Bot and verifies file edits before launching them',async t=>{
   const root = await realpath(await mkdtemp(join(tmpdir(),'boteam-own-tools-')))

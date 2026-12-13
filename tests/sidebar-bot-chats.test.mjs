@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sidebarBotChats } from '../src/sidebarBotChats.js'
+import { sidebarBotChats } from '../src/sidebarBotChats.ts'
 
 const chat = (id, day, unread = false, creationOrder = day) => ({
   id, updatedAt: `2026-12-${String(day).padStart(2, '0')}T00:00:00.000Z`, creationOrder, unread,

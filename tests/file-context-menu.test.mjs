@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { showFileMenu } from '../desktop/file-context-menu.mjs'
+import { showFileMenu } from '../desktop/file-context-menu.mts'
 
 async function fixture(t, name = 'notes.md', bytes = '你好\n') {
   const root = await mkdtemp(join(tmpdir(), 'boteam-filemenu-'))
@@ -86,4 +86,24 @@ test('actions recheck the authorized file after menu and save dialog, including 
   await assert.rejects(show(items=>items[4]), /scope changed/)
   await assert.rejects(readFile(dest), {code:'ENOENT'})
   assert.deepEqual(calls, [])
+})
+
+test('copying an image writes a PNG ClipboardItem and reports asynchronous failures', async t => {
+  const {show, services} = await fixture(t, 'photo.jpg', 'original')
+  const png = Buffer.from('decoded png')
+  services.nativeImage = {createFromBuffer(bytes) {
+    assert.equal(bytes.toString(), 'original')
+    return { isEmpty: () => false, toPNG: () => png }
+  }}
+  services.ClipboardItem = class {
+    constructor(data) { this.data = data }
+  }
+  services.clipboard.write = async ([item]) => {
+    assert.ok(item instanceof services.ClipboardItem)
+    const blob = item.data['image/png']
+    assert.equal(blob.type, 'image/png')
+    assert.deepEqual(Buffer.from(await blob.arrayBuffer()), png)
+    throw new Error('clipboard unavailable')
+  }
+  await assert.rejects(show(items => items[6]), /clipboard unavailable/)
 })

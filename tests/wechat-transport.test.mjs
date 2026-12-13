@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { wechat } from '../desktop/channels/wechat.mjs'
+import { wechat } from '../desktop/channels/wechat.mts'
 
 function storedContext() {
   const controller = new AbortController()
@@ -70,4 +70,30 @@ test('a rejected WeChat reply does not erase the verified account or polling cur
   await wechat(ctx)
   assert.ok(keys.has('account'))
   assert.equal(keys.get('cursor'), 'cursor')
+})
+
+test('WeChat waits for account storage before marking a new pairing ready', async t => {
+  const {controller, keys, ctx} = storedContext()
+  keys.clear()
+  const saving = Promise.withResolvers(), saved = Promise.withResolvers()
+  const steps = []
+  ctx.qr = async () => {}
+  ctx.store = async (key, value) => {
+    saving.resolve()
+    await saved.promise
+    keys.set(key, value)
+    steps.push('stored')
+  }
+  ctx.ready = () => { steps.push('ready'); controller.abort() }
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.pathname.endsWith('/get_bot_qrcode')) return Response.json({qrcode:'fixture', qrcode_img_content:'fixture'})
+    assert.ok(url.pathname.endsWith('/get_qrcode_status'))
+    return Response.json({status:'confirmed', bot_token:'fixture', ilink_bot_id:'bot'})
+  })
+  const pairing = wechat(ctx)
+  await saving.promise
+  await new Promise(resolve => setImmediate(resolve))
+  saved.resolve()
+  await pairing
+  assert.deepEqual(steps, ['stored', 'ready'])
 })

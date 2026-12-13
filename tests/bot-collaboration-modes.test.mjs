@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
-import { Database } from '../desktop/database.mjs'
-import { BotDelegations } from '../desktop/bot-delegations.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { Database } from '../desktop/database.mts'
+import { BotDelegations } from '../desktop/bot-delegations.mts'
 
 for (const mode of ['handoff','review','question']) {
   test('cross-chat '+mode+' preserves its recipient, context, permissions and return thread',async t => {

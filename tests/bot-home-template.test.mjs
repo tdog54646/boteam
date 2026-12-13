@@ -3,7 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, st
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { appendBotJournal, ensureBotHomeTemplate } from '../desktop/bot-home-template.mjs'
+import { appendBotJournal, ensureBotHomeTemplate } from '../desktop/bot-home-template.mts'
 
 const bot = { id:'bot-42', name:'白桦', provider:'claude', accountId:'private-account', token:'private-token' }
 const december = new Date(2026,11,31,23,59)

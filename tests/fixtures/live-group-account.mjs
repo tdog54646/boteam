@@ -2,9 +2,9 @@ import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import * as codex from '../../desktop/adapters/codex.mjs'
-import * as claude from '../../desktop/adapters/claude.mjs'
-import * as antigravity from '../../desktop/adapters/antigravity.mjs'
+import * as codex from '../../desktop/adapters/codex.mts'
+import * as claude from '../../desktop/adapters/claude.mts'
+import * as antigravity from '../../desktop/adapters/antigravity.mts'
 
 export async function boundAccount(provider, root, { excludeIdentities = [], optional = false } = {}) {
   const db = new DatabaseSync(join(homedir(), 'Library/Application Support/BoTeam/workspace.sqlite3'), {readOnly:true})

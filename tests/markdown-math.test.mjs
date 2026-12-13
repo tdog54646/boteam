@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeMarkdownMath } from "../src/markdownMath.js";
+import { normalizeMarkdownMath } from "../src/markdownMath.ts";
 
 const literal = String.raw`Keep \(x\) and \[y\] as typed.`;
 const prose = String.raw`Outside \(z\).`;

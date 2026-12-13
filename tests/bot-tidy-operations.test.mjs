@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { memoryReviewInput, applyMemoryOperations, readMemoryContext, appendMemoryCopies } from '../desktop/bot-memory-operations.mjs'
+import { memoryReviewInput, applyMemoryOperations, readMemoryContext, appendMemoryCopies } from '../desktop/bot-memory-operations.mts'
 
 function home(t) {
   const path=mkdtempSync(join(tmpdir(),'boteam-tidy-ops-'))

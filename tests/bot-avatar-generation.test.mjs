@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { generatedAvatarFile } from '../desktop/bot-avatar-generation.mjs'
+import { generatedAvatarFile } from '../desktop/bot-avatar-generation.mts'
 
 test('an avatar is read only from the selected generation, ignoring reply paths or symlinks',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'avatar-result-'))

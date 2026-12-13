@@ -3,9 +3,9 @@ import test from 'node:test'
 import { mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
-import { appendBotJournal, appendItemClosure } from '../desktop/bot-home-template.mjs'
-import { installItemJournal } from '../desktop/bot-item-journal.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { appendBotJournal, appendItemClosure } from '../desktop/bot-home-template.mts'
+import { installItemJournal } from '../desktop/bot-item-journal.mts'
 
 async function fixture(t,adapter={}) {
   const root = await mkdtemp(join(tmpdir(),'boteam-close-journal-'))
@@ -93,7 +93,7 @@ test('a portable backup keeps undelivered closes and does not regenerate dormant
   const {ws,id,chatId,root}=await fixture(t)
   const temp=await mkdtemp(join(tmpdir(),'boteam-journal-restore-'))
   t.after(()=>rm(temp,{recursive:true,force:true}))
-  const {applyWorkspaceRestore,exportWorkspaceBackup,stageWorkspaceRestore}=await import('../desktop/settings-data.mjs')
+  const {applyWorkspaceRestore,exportWorkspaceBackup,stageWorkspaceRestore}=await import('../desktop/settings-data.mts')
   const now=Date.now()-3*86400000
   ws.botProfiles.items.afterWrite=undefined
   const input={botId:id,chatId,now,status:'done',actor:'user'}

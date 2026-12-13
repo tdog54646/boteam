@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Database } from '../desktop/database.mjs'
-import { groupPrompt } from '../desktop/group-context.mjs'
+import { Database } from '../desktop/database.mts'
+import { groupPrompt } from '../desktop/group-context.mts'
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'group-input-'))

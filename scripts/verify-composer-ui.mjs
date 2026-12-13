@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { setTimeout as waitForCatalog } from 'node:timers/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -43,14 +44,19 @@ const claudeCatalog = {
 
 async function launchFixtureMain() {
   const { app, dialog, nativeTheme } = await import('electron')
-  const { Workspace } = await import('../desktop/workspace.mjs')
-  const { Accounts } = await import('../desktop/accounts.mjs')
+  const { Workspace } = await import('../dist/desktop/workspace.mjs')
+  const { Accounts } = await import('../dist/desktop/accounts.mjs')
   Accounts.prototype.locateSystem = async function(provider) {
     return {bin:provider === 'codex' ? join(this.workspace.root,'fixture-codex') : null,source:this.workspace.root}
   }
   const original = Workspace.prototype.handle
-  const { codexCommands } = await import('../desktop/adapters/codex-slash.mjs')
-  const { sessionSlashCommands } = await import('../desktop/adapters/antigravity-actions.mjs')
+  let draftReply
+  app.holdDraftReply = hold => {
+    if (hold) draftReply = Promise.withResolvers()
+    else { draftReply?.resolve(); draftReply = null }
+  }
+  const { codexCommands } = await import('../dist/desktop/adapters/codex-slash.mjs')
+  const { sessionSlashCommands } = await import('../dist/desktop/adapters/antigravity-actions.mjs')
   const goals = new Map()
   const commandReads = []
   let failingChat = null, failingProject = false, failedReadGate
@@ -81,7 +87,7 @@ async function launchFixtureMain() {
       async composerActions({ chatId, bot, cwd }) {
         const inProject = basename(cwd) === commandDirectory
         commandReads.push({ chatId, botId: bot.id, inProject })
-        if (codex) await new Promise(resolve => setTimeout(resolve, 220))
+        if (codex) await waitForCatalog(220)
         if ((chatId && chatId === failingChat) || (inProject && failingProject)) {
           if (failedReadGate) await failedReadGate.promise
           throw new Error(commandError)
@@ -251,6 +257,10 @@ async function launchFixtureMain() {
   }
   Workspace.prototype.handle = function(...args) {
     Object.assign(this.adapters, fixtures)
+    if (args[0] === 'sendDraft' && draftReply) {
+      const reply = draftReply.promise
+      return original.apply(this, args).then(async result => { await reply; return result })
+    }
     return original.apply(this, args)
   }
   dialog.showOpenDialog = async (_window, options) => {
@@ -258,11 +268,11 @@ async function launchFixtureMain() {
     return { canceled: false, filePaths: [join(app.getPath('userData'), noteName), join(app.getPath('userData'), folderName)] }
   }
   nativeTheme.themeSource = 'light'
-  await import('../desktop/main.mjs')
+  await import('../dist/desktop/main.mjs')
 }
 
 async function seed(root) {
-  const { Database } = await import('../desktop/database.mjs')
+  const { Database } = await import('../dist/desktop/database.mjs')
   const db = new Database(root)
   try {
     db.run("INSERT INTO settings VALUES('onboarded','yes')")
@@ -1192,6 +1202,7 @@ async function verifySelectionSideChat(page, expect) {
   await expect(button('引用')).toHaveCount(0)
   await button('在侧边聊天中提问').click()
   await expect(page.getByRole('combobox', {name:'侧边聊天成员'})).toHaveValue(second)
+  await expect(button('在侧边聊天中提问')).toHaveCount(0)
   await expect(log).not.toContainText('侧聊验收问题')
   await field.fill('群聊侧问验收')
   await field.press('Enter')
@@ -1322,17 +1333,83 @@ async function verifyGroupAnnotations(page, expect) {
   await expect(log.getByRole('button', {name:'引用',exact:true})).toHaveCount(0)
 }
 
+async function verifyDraftRecovery(app, page, expect) {
+  const field = page.getByRole('textbox', {name:/^(新对话消息|消息内容)$/})
+  const button = name => page.getByRole('button', {name,exact:true})
+  const hold = value => app.evaluate(({app}, value) => app.holdDraftReply(value), value)
+  const seedDraft = async (committed, permission) => {
+    const id = await page.evaluate(async ({bot,committed,permission,message}) => {
+      const id = crypto.randomUUID(), key = 'draft:'+id
+      const draft = { id,kind:'direct',members:[bot] }
+      if (committed) await window.boteam.invoke('sendDraft', {
+        draft,text:message,recipients:[bot],settings:{[bot]:{permission:'read-only'}},
+      })
+      // Load an existing installation's draft, including a possible edit
+      // made by a second window while the first reply was still in flight.
+      localStorage.setItem('boteam:chat-drafts', JSON.stringify({[key]:draft}))
+      localStorage.setItem('boteam:composer-inputs', JSON.stringify({[key]:{
+        text:committed ? '下一条待发消息' : message, settingsByBot:{[bot]:{permission}},
+        pausedGoals:committed ? {[bot]:'核对用量'} : {},
+      }}))
+      localStorage.setItem('boteam:page',key)
+      return id
+    }, {bot:first,committed,permission,message:firstDraftMessage})
+    await page.reload()
+    return id
+  }
+  await expect(page.locator('.window-title')).toBeVisible()
+  const id = await seedDraft(true, 'default')
+  await expect(field).toHaveValue('下一条待发消息')
+  const review = page.getByRole('group', {name:'待应用的草稿设置'})
+  await expect(review).toContainText('核对用量')
+  await expect(button('发送消息')).toBeDisabled()
+  await field.press('Enter')
+  await expect(field).toHaveValue('下一条待发消息')
+  await button('应用草稿设置').click()
+  await expect(review).toHaveCount(0)
+  await expect(button('发送消息')).toBeEnabled()
+  const result = await page.evaluate(async ({chatId,botId}) => {
+    const state = await window.boteam.invoke('snapshot')
+    return [state.composerSettings.find(s=>s.chatId===chatId && s.botId===botId)?.permission,
+      (await window.boteam.invoke('threadGoal',{chatId,botId,action:'get'})).goal,
+      state.messages.filter(m=>m.chatId===chatId && m.author==='user').length]
+  }, {chatId:id,botId:first})
+  assert.deepEqual(result,['default',{objective:'核对用量',status:'paused'},1])
+  await seedDraft(true, 'unsupported')
+  await button('应用草稿设置').click()
+  await expect(page.getByText(/不支持所选权限模式/)).toBeVisible()
+  await expect(button('发送消息')).toBeDisabled()
+  await button('保留会话设置').click()
+  await expect(button('发送消息')).toBeEnabled()
+  await expect(field).toHaveValue('下一条待发消息')
+  const original = await seedDraft(false, 'read-only')
+  await expect(field).toHaveValue(firstDraftMessage)
+  await hold(true)
+  try {
+    await field.press('Enter')
+    await expect.poll(() => page.evaluate(async id => {
+      const state = await window.boteam.invoke('snapshot')
+      return state.messages.some(m=>m.id===id && Boolean(m.draftDigest))
+    },original)).toBe(true)
+    await page.reload()
+    await expect(page.getByRole('log')).toContainText('首条任务已采用只读权限。')
+    await expect(field).toHaveValue('')
+    await expect(review).toHaveCount(0)
+  } finally { await hold(false) }
+  console.log('Passed draft migration, pending settings, paused goals and reload before first-send acknowledgement.')
+}
+
 async function verify() {
-  const { _electron, expect } = await import('@playwright/test')
+  const { expect } = await import('@playwright/test')
+  const { launchCredentialFixture } = await import('./isolated-credential-storage.mjs')
   const root = await mkdtemp(join(tmpdir(), 'boteam-composer-ui-'))
-  const { values: { screenshot, 'selection-chat': selectionChat, 'picker-screenshots': pickerScreenshots, 'menu-screenshots': menuScreenshots, 'slash-screenshots': slashScreenshots } } = parseArgs({
-    options: { 'selection-chat': { type: 'boolean' }, screenshot: { type: 'string' }, 'picker-screenshots': { type: 'string' }, 'menu-screenshots': {type:'string'}, 'slash-screenshots': {type:'string'} },
+  const { values: { screenshot, 'draft-recovery': draftRecovery, 'selection-chat': selectionChat, 'picker-screenshots': pickerScreenshots, 'menu-screenshots': menuScreenshots, 'slash-screenshots': slashScreenshots } } = parseArgs({
+    options: { 'draft-recovery': { type: 'boolean' }, 'selection-chat': { type: 'boolean' }, screenshot: { type: 'string' }, 'picker-screenshots': { type: 'string' }, 'menu-screenshots': {type:'string'}, 'slash-screenshots': {type:'string'} },
   })
   let app
   try {
     await seed(root)
-    app = await _electron.launch({ args: [fileURLToPath(import.meta.url), '--user-data-dir=' + root] })
-    assert.equal(await realpath(await app.evaluate(({ app }) => app.getPath('userData'))), await realpath(root))
+    app = await launchCredentialFixture(root, { args: [fileURLToPath(import.meta.url)] })
     const page = await app.firstWindow()
     page.setDefaultTimeout(9_000)
     const errors = []
@@ -1342,6 +1419,11 @@ async function verify() {
       await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width)
     }
     await resize(1120, 760)
+    if (draftRecovery) {
+      await verifyDraftRecovery(app, page, expect)
+      assert.deepEqual(errors, [])
+      return
+    }
     const button = name => page.getByRole('button', { name, exact: true })
     const panel = name => page.getByRole('dialog', { name, exact: true })
     const catalogFixture = (change = {}) => app.evaluate(({ app }, change) => app.fixtureModelCatalog(change), change)

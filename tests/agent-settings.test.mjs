@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
-import { agentCatalog, agentsById } from '../desktop/agent-catalog.mjs'
-import { openAgentMode, surfacePermission } from '../desktop/agent-settings.mjs'
-import { localAgentAdapters } from '../desktop/adapters/local-agents.mjs'
-import { installationCommand } from '../desktop/agent-terminal.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { agentCatalog, agentsById } from '../shared/agent-catalog.mts'
+import { openAgentMode, surfacePermission } from '../shared/agent-preferences.mts'
+import { localAgentAdapters } from '../desktop/adapters/local-agents.mts'
+import { installationCommand } from '../desktop/agent-terminal.mts'
 
 async function workspace(t) {
   const root = await mkdtemp(join(tmpdir(),'boteam-agent-settings-'))
@@ -19,6 +19,19 @@ async function workspace(t) {
   t.after(async () => { await app.close(); await rm(root,{recursive:true,force:true}) })
   return {get app(){return app}, restart:async () => {await app.close(); app = new Workspace(options)}}
 }
+
+test('unreadable saved agent settings keep the workspace usable without granting full permission', async t => {
+  const {app} = await workspace(t)
+  for (const value of ['{','null','{"agents":null}','{"permission":"invalid"}','{"agents":{"codex":"bad"}}']) {
+    app.db.run("UPDATE settings SET value=? WHERE key='local-agent-settings'", value)
+    const settings = app.snapshot().agentSettings
+    assert.equal(settings.permission,'ask')
+    assert.deepEqual(settings.agents,{})
+    assert.equal(app.db.get("SELECT value FROM settings WHERE key='local-agent-settings'").value,value)
+  }
+  await app.handle('setAgentSettings',{permission:'native'})
+  assert.equal(app.snapshot().agentSettings.permission,'native')
+})
 
 test('agent defaults, provider overrides and captured chat permissions survive restart',async t => {
   const fixture = await workspace(t)

@@ -83,10 +83,10 @@ P0 卡片此时给 Agy 提供「查看回复」；接入 P1 后，同一行增�
 
 | 负责人 | 工作项 | 从现有实现进入 |
 | --- | --- | --- |
-| 桌面 UI | 父消息卡、侧栏待处理提示、请求跳转、历史差异按需展开 | [群聊消息](../../../src/Conversation.jsx) · [侧栏](../../../src/Sidebar.jsx) |
-| 委派运行时 | 给卡片提供任务、成员、状态、结果引用；维持一次续办及整批停止 | [委派与汇总](../../../desktop/group-reviews.mjs) · [会话与状态投影](../../../desktop/workspace.mjs) |
-| Git 与存储 | 在成员执行边界取基线和交付快照，提供限定群与任务的读取接口 | [工作树](../../../desktop/member-worktrees.mjs) · [当前 Git 差异](../../../desktop/panel-git.mjs) · [数据库](../../../desktop/database.mjs) |
-| QA | 用本例固定输入、两个成员工作树及可控制的原生审批事件覆盖下表 | [并行委派](../../../tests/group-fanout.test.mjs) · [群评审](../../../tests/group-review.test.mjs) · [群消息引用](../../../desktop/group-context.mjs) |
+| 桌面 UI | 父消息卡、侧栏待处理提示、请求跳转、历史差异按需展开 | [群聊消息](../../../src/Conversation.tsx) · [侧栏](../../../src/Sidebar.tsx) |
+| 委派运行时 | 给卡片提供任务、成员、状态、结果引用；维持一次续办及整批停止 | [委派与汇总](../../../desktop/group-reviews.mts) · [会话与状态投影](../../../desktop/workspace.mts) |
+| Git 与存储 | 在成员执行边界取基线和交付快照，提供限定群与任务的读取接口 | [工作树](../../../desktop/member-worktrees.mts) · [当前 Git 差异](../../../desktop/panel-git.mts) · [数据库](../../../desktop/database.mts) |
+| QA | 用本例固定输入、两个成员工作树及可控制的原生审批事件覆盖下表 | [并行委派](../../../tests/group-fanout.test.mjs) · [群评审](../../../tests/group-review.test.mjs) · [群消息引用](../../../desktop/group-context.mts) |
 
 ## 上线验收
 

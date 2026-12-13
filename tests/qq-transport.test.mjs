@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { QQBot } from '@tencent-connect/qqbot-nodejs'
-import { qq } from '../desktop/channels/clients.mjs'
+import { qq } from '../desktop/channels/clients.mts'
 
 test('QQ can receive and reply after a non-fatal SDK error on a connected gateway', async t => {
   const received = [], sent = []

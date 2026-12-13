@@ -1,9 +1,10 @@
 // Run after building. This fixture uses isolated local data and no model requests.
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 import { DatabaseSync } from 'node:sqlite'
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-agents-ui-')))
@@ -70,6 +71,14 @@ try {
         'def proper_partitions(n: int):',
         '    return n',
         '```',
+        '```math',
+        'x^2+y^2=z^2',
+        '```',
+        '```katex',
+        '\\sqrt{x}',
+        '```',
+        '无效公式 $\\frac{1}{$ 后面仍有正文。',
+        '内联代码 `$z$` 原样保留。',
       ].join('\n'),
       null,
     )
@@ -95,11 +104,7 @@ try {
   } finally {
     await workspace.close()
   }
-  app = await electron.launch({
-    ...(executablePath && { executablePath }),
-    args: [...(executablePath ? [] : ['.']), '--user-data-dir=' + root],
-  })
-  expect(await realpath(await app.evaluate(({ app }) => app.getPath('userData')))).toBe(root)
+  app = await launchCredentialFixture(root, { executablePath })
   const page = await app.firstWindow()
   const window = await app.browserWindow(page)
   await window.evaluate(win => {
@@ -118,6 +123,16 @@ try {
   await expect(inlineStatus('正在整理')).toHaveText('状态待确认')
   await expect(inlineStatus(agentName)).toHaveText('已完成')
   await expect(inlineStatus(legacyNames[0])).toHaveText('已派发')
+  const steps = originalTurn.locator('.turn-duration-toggle')
+  await steps.click()
+  await expect(steps).toHaveAttribute('aria-expanded', 'false')
+  const focusFirstAgent = () => originalTurn.locator('.codex-agent-link').first().evaluate(button => {
+    button.focus()
+    return document.activeElement === button
+  })
+  expect(await focusFirstAgent()).toBe(false)
+  await steps.click()
+  expect(await focusFirstAgent()).toBe(true)
   await page.getByRole('button', { name: '聊天概览', exact: true }).click()
   const overview = page.getByRole('dialog', { name: '聊天概览' })
   const glyph = element => element.locator('.subagent-glyph')
@@ -175,7 +190,10 @@ try {
   await expect(panel.locator('.turn-duration-toggle')).toContainText('执行过程 · 1 项操作')
   await expect(panel.locator('.turn-steps-inner')).not.toContainText('发送消息')
   await expect(panel.locator('.turn-final-answer h3')).toHaveText('一、数学建模')
-  await expect(panel.locator('.turn-final-answer .katex-display')).toHaveCount(2)
+  await expect(panel.locator('.turn-final-answer .katex-display')).toHaveCount(4)
+  await expect(panel.locator('.turn-final-answer p .katex')).toHaveCount(3)
+  await expect(panel.locator('.turn-final-answer .katex-error')).toHaveCount(1)
+  await expect(panel.locator('.turn-final-answer p code')).toHaveText('$z$')
   await expect(panel.locator('.turn-final-answer .md-codeblock')).toContainText('def proper_partitions')
   await expect(panel.locator('.turn-final-answer')).not.toContainText('并通过 send_message 发送给主调 Agent')
   const scrollTop = await panel.getByRole('region', { name: '子智能体会话' }).evaluate(el => el.scrollTop)

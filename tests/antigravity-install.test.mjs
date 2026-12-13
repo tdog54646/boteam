@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { installAntigravityCli } from '../desktop/antigravity-install.mjs'
-import { locate } from '../desktop/native.mjs'
+import { installAntigravityCli } from '../desktop/antigravity-install.mts'
+import { locate } from '../desktop/native.mts'
 
 const payload = Buffer.from('Not an executable')
 const published = {

@@ -4,9 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { Database } from '../desktop/database.mjs'
-import { chatText, requireChat } from '../desktop/chat-transfer.mjs'
-import { importClaudeTerminalMessages } from '../desktop/claude-terminal-messages.mjs'
+import { Database } from '../desktop/database.mts'
+import { chatText, requireChat } from '../desktop/chat-transfer.mts'
+import { importClaudeTerminalMessages } from '../desktop/claude-terminal-messages.mts'
 
 test('a terminal transcript remains one ordered conversation across replay, backfill and restart', async t => {
   const root = await mkdtemp(join(tmpdir(),'bt-terminal-history-'))
@@ -52,7 +52,7 @@ test('a terminal transcript remains one ordered conversation across replay, back
 })
 
 test('inline terminal images and PDFs become scoped local chat attachments once', async t => {
-  const { AttachmentStore } = await import('../desktop/attachments.mjs')
+  const { AttachmentStore } = await import('../desktop/attachments.mts')
   const { readFile } = await import('node:fs/promises')
   const root = await mkdtemp(join(tmpdir(),'bt-terminal-image-'))
   const db = new Database(root), store = new AttachmentStore(root,db)

@@ -4,8 +4,8 @@ import { mkdtemp,rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { Workspace } from '../desktop/workspace.mjs'
-import { applyWorkspaceRestore, exportWorkspaceBackup, stageWorkspaceRestore } from '../desktop/settings-data.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { applyWorkspaceRestore, exportWorkspaceBackup, stageWorkspaceRestore } from '../desktop/settings-data.mts'
 
 async function setup(t) {
   const root=await mkdtemp(join(tmpdir(),'boteam-side-chat-'))

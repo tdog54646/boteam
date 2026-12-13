@@ -6,8 +6,8 @@ import {randomBytes,createHmac} from 'node:crypto'
 import {mkdtemp,rm,readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {createSlackHost} from '../services/slack-host.mjs'
-import {slackBotScopes} from '../services/slack-platform.mjs'
+import {createSlackHost} from '../services/slack-host.mts'
+import {slackBotScopes} from '../services/slack-platform.mts'
 
 async function fixture(t) {
   const dir=await mkdtemp(join(tmpdir(),'boteam-hosted-slack-')),file=join(dir,'host.sqlite')

@@ -7,7 +7,7 @@
   overflow: hidden;
 }
 .bwt-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px 12px 28px; }
-.bwt-identity, .bwt-heading, .bwt-section > header, .bwt-actions, .bwt-row, .bwt-task, .bwt-item, .bwt-file-nav button {
+.bwt-identity, .bwt-heading, .bwt-section > header, .bwt-actions, .bwt-row, .bwt-task, .bwt-file-nav button {
   display: flex; align-items: center; gap: 9px;
 }
 .bwt-identity { padding: 8px 10px; border-radius: 10px; background: var(--hover); }
@@ -36,9 +36,9 @@
 .bwt-empty { margin: 0; padding: 12px; }
 .bwt-search { display: flex; gap: 8px; align-items: center; padding: 5px 10px; background: var(--hover); border-radius: 7px; color: var(--muted); }
 .bwt-search input { min-width: 0; width: 100%; background: transparent; border: 0; color: var(--fg); font-size: 13px; }
-.bwt-task, .bwt-item { gap: 2px; padding-inline-end: 6px; }
+.bwt-task { gap: 2px; padding-inline-end: 6px; }
 .bwt-task .icon-btn, .bwt-task .bwt-text { flex: none; }
-.bwt-task .bwt-row, .bwt-item .bwt-row { flex: 1; }
+.bwt-task .bwt-row { flex: 1; }
 .bwt-schedules .bwt-copy > small {
   display: flex; flex-wrap: wrap; column-gap: 8px; white-space: normal; line-height: 1.45; overflow-wrap: anywhere;
 }

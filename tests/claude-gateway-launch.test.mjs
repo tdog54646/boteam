@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gatewayConfig, checkSubscription } from '../services/claude-gateway/launch.mjs'
+import { gatewayConfig, checkSubscription } from '../services/claude-gateway/launch.mts'
 
 const base = {PATH:process.env.PATH, BOTEAM_GATEWAY_KEY:'a'.repeat(48), BOTEAM_GATEWAY_MODEL:'claude-test'}
 

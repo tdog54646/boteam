@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readPatrolWorkspaces } from '../desktop/bot-patrol-workspaces.mjs'
+import { readPatrolWorkspaces } from '../desktop/bot-patrol-workspaces.mts'
 
 async function inspectRepository(readGitHub) {
   const db = {all: () => [{chatId:'chat', cwd:'/repo'}]}
@@ -70,11 +70,11 @@ test('patrol reads a bounded list of owner reviews, assigned issues and checks, 
 })
 
 test('unclaimed agent work from the last week is visible but other bot or archived chats stay private',async t=>{
-  const {Workspace}=await import('../desktop/workspace.mjs')
+  const {Workspace}=await import('../desktop/workspace.mts')
   const {mkdtemp,rm}=await import('node:fs/promises')
   const {tmpdir}=await import('node:os')
   const {join}=await import('node:path')
-  const {patrolWorkspaces}=await import('../desktop/bot-patrol-workspaces.mjs')
+  const {patrolWorkspaces}=await import('../desktop/bot-patrol-workspaces.mts')
   const dir=await mkdtemp(join(tmpdir(),'patrol-scope-'))
   const ws=new Workspace({root:dir,adapters:{}})
   t.after(async()=>{await ws.close();await rm(dir,{recursive:true,force:true})})

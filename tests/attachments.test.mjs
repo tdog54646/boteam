@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { Database } from '../desktop/database.mjs'
-import { AttachmentStore } from '../desktop/attachments.mjs'
-import { releaseMessageAttachments } from '../desktop/chat-management.mjs'
+import { Database } from '../desktop/database.mts'
+import { AttachmentStore } from '../desktop/attachments.mts'
+import { releaseMessageAttachments } from '../desktop/chat-management.mts'
 
 const cropPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOYkNABAAL8AXmZYPM0AAAAAElFTkSuQmCC'
 

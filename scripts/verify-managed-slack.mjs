@@ -10,8 +10,8 @@ import {resolve,join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import { expect } from '@playwright/test'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
-import {createSlackHost} from '../services/slack-host.mjs'
-import {slackBotScopes} from '../services/slack-platform.mjs'
+import {createSlackHost} from '../services/slack-host.mts'
+import {slackBotScopes} from '../services/slack-platform.mts'
 
 const dir=await realpath(await mkdtemp(join(tmpdir(),'boteam-managed-slack-')))
 const profile=join(dir,'desktop'),access=randomBytes(32).toString('hex'),secret=randomBytes(32).toString('hex')
@@ -81,6 +81,7 @@ async function launch(profile){
       const link=new URL(url)
       if(link.origin!=='https://slack.com')throw Error('Unexpected external launch in isolated Slack test')
       globalThis.slackTestLinks.push(url)
+      await globalThis.handoffGate?.promise
     }
   },{origin,site})
   await page.waitForFunction(()=>!!window.boteam)
@@ -127,7 +128,16 @@ async function verifyAdminHandoff(){
   await field.fill(cancelled);await redeem.click()
   await expect(admin.panel.getByRole('alert')).toContainText('expired_handoff')
   installer='UADMIN'
-  await field.fill(code);await redeem.click();assert.equal(await oauth(),200)
+  // The browser can complete authorization before the original IPC reply.
+  await app.evaluate(()=>{globalThis.handoffGate=Promise.withResolvers()})
+  try {
+    await field.fill(code);await redeem.click();assert.equal(await oauth(),200)
+    await field.fill('next setup code')
+  } finally {
+    await app.evaluate(()=>{globalThis.handoffGate.resolve();delete globalThis.handoffGate})
+  }
+  await expect(admin.panel).toHaveAttribute('aria-busy','false')
+  await expect(field).toHaveValue('next setup code')
   await field.fill(code);await redeem.click()
   await expect(admin.panel.getByRole('alert')).toContainText('expired_handoff')
   assert.deepEqual((await invoke('botServices',{id:admin.bot,action:'slackManaged',operation:'status'})).teams,[])

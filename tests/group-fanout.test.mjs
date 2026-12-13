@@ -5,8 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
-import { groupRunDirectory, leaseGroupCheckout } from '../desktop/group-working-directory.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { groupRunDirectory, leaseGroupCheckout } from '../desktop/group-working-directory.mts'
 
 const origin = 'Prepare both parts and combine them'
 const work = ['Write the input parser', 'Write the output renderer']
@@ -330,4 +330,57 @@ test('a child or continuation interrupted while waiting for its checkout resumes
   assert.deepEqual(f.calls.map(call => call.scope.bot.id),[f.owner,f.agy,f.peer,f.owner])
   assert.equal(f.calls.at(-1).scope.threadId,f.calls[0].session)
   assert.equal(f.receipts().length,1)
+})
+
+test('a rejected worker releases its checkout when the queued branch no longer matches', async t => {
+  const f = await fixture(t, async scope => {
+    if (scope.reviewDelegation) {
+      await scope.reviewDelegation.requestBatch(f.assignments, 'stale-worktree')
+      // The parent still owns the lane. Emulate a stale binding before the worker starts.
+      f.ws.db.run("UPDATE group_review_children SET branch='previous-branch' WHERE position=1")
+    }
+    return 'finished'
+  }, {gitProject:true})
+  await f.send()
+  await f.drain()
+  const worker = f.rows().find(row => row.reviewerId === f.peer)
+  assert.equal(worker.childStatus, 'failed')
+  assert.ok(!f.calls.some(call => call.scope.bot.id === f.peer))
+  const {leaseRoot} = await groupRunDirectory(f.ws, {
+    chatId:f.chatId, bot:f.ws.bot(f.peer), permission:'read-only', parallelWorker:true,
+  })
+  const controller = new AbortController()
+  const check = setImmediate(() => controller.abort(new Error('Stale worker still holds the checkout')))
+  try {
+    const release = await leaseGroupCheckout(f.ws, leaseRoot, controller.signal)
+    release()
+  } finally {
+    clearImmediate(check)
+  }
+})
+
+test('one invalid queued assignment cannot block startup or its sibling and receipt', async t => {
+  const f = await fixture(t, async scope => {
+    if (scope.reviewDelegation) await scope.reviewDelegation.requestBatch(f.assignments, 'old-queue')
+    return 'finished'
+  })
+  const queue = f.ws.queueTask.bind(f.ws)
+  f.ws.queueTask = (task, ...args) => {
+    if (task.bot.id === f.owner) return queue(task, ...args)
+  }
+  await f.send()
+  await f.drain()
+  const broken = f.rows().find(row => row.reviewerId === f.agy).reviewTaskId
+  f.ws.db.run("UPDATE tasks SET runSettings='{}' WHERE id=?", broken)
+  await f.restart()
+  await f.drain()
+  const task = f.ws.db.get('SELECT status, error, startedAt FROM tasks WHERE id=?', broken)
+  assert.equal(task.status, 'failed')
+  assert.match(task.error, /运行设置/)
+  assert.equal(task.startedAt, null)
+  assert.deepEqual(f.calls.map(({scope}) => scope.bot.id), [f.owner, f.peer, f.owner])
+  assert.equal(f.receipts().length, 1)
+  await f.restart()
+  await f.drain()
+  assert.equal(f.calls.length, 3)
 })

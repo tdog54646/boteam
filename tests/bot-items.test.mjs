@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { BotItems } from '../desktop/bot-items.mjs'
+import { BotItems } from '../desktop/bot-items.mts'
 
 function fixture(t, legacy = false) {
   const sql = new DatabaseSync(':memory:')
@@ -135,6 +135,61 @@ test('task and PR links bind to real work in the owning chat and list its curren
   assert.throws(()=>items.link({...link,botId:'cc',itemId:outside.id}),/事项聊天/)
   sql.exec("UPDATE tasks SET status='done' WHERE id='worker'")
   assert.equal(items.list('codex')[0].links[0].state,'done')
+})
+
+test('damaged questions cannot break the item list or silently complete an owner decision', t=>{
+  const {items,sql}=fixture(t)
+  const questions=[{prompt:'Where?',options:[{label:'Here'}]}]
+  const item=items.create({botId:'cc',chatId:'main',title:'Deliver',status:'needs_you',questions})
+  const ref={botId:'cc',itemId:item.id}
+  const second=items.create({botId:'cc',chatId:'main',title:'Other'})
+  const replace=sql.prepare('UPDATE bot_items SET questionState=? WHERE id=?')
+  for (const state of ['{','null','{}',JSON.stringify({askId:item.askId,questions,answers:[]}),
+      JSON.stringify({askId:item.askId,questions:[{prompt:'Where?',options:[null]}],answers:[null]})]) {
+    replace.run(state,item.id)
+    const saved=items.list('cc')
+    assert.equal(saved.length,2)
+    assert.deepEqual(saved.find(x=>x.id===second.id),second)
+    const damaged=items.get('cc',item.id)
+    assert.equal(damaged.status,'needs_you')
+    assert.equal(damaged.questionsUnavailable,true)
+    assert.equal(damaged.askId,null)
+    assert.deepEqual(damaged.questions,[])
+    assert.deepEqual(damaged.options,[])
+    assert.throws(()=>items.comment({...ref,actor:'user',text:'Here'}),/无法读取事项问题/)
+    assert.throws(()=>items.update({...ref,title:'Unrelated'}),/无法读取事项问题/)
+    assert.equal(sql.prepare('SELECT questionState FROM bot_items WHERE id=?').get(item.id).questionState,state)
+    assert.equal(items.get('cc',item.id).version,item.version)
+  }
+  const fixed=items.update({...ref,questions})
+  assert.ok(fixed.askId)
+  assert.notEqual(fixed.askId,item.askId)
+  assert.equal(fixed.questionsUnavailable,undefined)
+  assert.throws(()=>items.comment({...ref,actor:'user',text:'stale',askId:item.askId}),/已更新/)
+  assert.equal(items.comment({...ref,actor:'user',text:'Here',askId:fixed.askId}).status,'working')
+})
+
+test('corrupt item events retain the readable history and never pass invalid changes or attachment IDs',t=>{
+  const {items,sql}=fixture(t)
+  const item=items.create({botId:'cc',chatId:'main',title:'Keep'})
+  const edited=items.update({botId:'cc',itemId:item.id,title:'Revised'})
+  const first=item.activity[0].id
+  const corrupt=sql.prepare('UPDATE bot_item_events SET changes=?,attachmentIds=? WHERE id=?')
+  for (const invalid of ['{','null','{}','[null]','[1]','[{"field":"options","after":[1]}]',
+      '[{"field":"questions","after":[{}]}]','[{"field":"answers","askId":"a","after":[{"index":99999999,"words":"x"}]}]']) {
+    corrupt.run(invalid,invalid,first)
+    sql.prepare('UPDATE bot_items SET options=? WHERE id=?').run(invalid,item.id)
+    const row=items.list()[0]
+    assert.deepEqual(row.options,[])
+    assert.equal(row.activity[0].title,'Keep')
+    assert.deepEqual(row.activity[0].changes,[])
+    assert.deepEqual(row.activity[0].attachmentIds,[])
+    assert.deepEqual(row.activity[1],edited.activity[1])
+    assert.deepEqual(row,items.get('cc',item.id))
+  }
+  const changes=[{field:'title',after:'Preserve this'},null,{field:'snoozedUntil',after:null}]
+  corrupt.run(JSON.stringify(changes),'[]',first)
+  assert.deepEqual(items.list()[0].activity[0].changes,[changes[0],changes[2]])
 })
 
 test('a multi-question ask preserves each answer through retries, reopen and replacement',t=>{

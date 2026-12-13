@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
-import { BotSoulSetup } from '../desktop/bot-soul-setup.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { BotSoulSetup } from '../desktop/bot-soul-setup.mts'
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(),'boteam-soul-'))

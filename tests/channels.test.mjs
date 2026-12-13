@@ -3,16 +3,16 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
-import { platforms } from '../desktop/channels/catalog.mjs'
-import { telegram, discord, dingtalk } from '../desktop/channels/gateways.mjs'
-import { wechat } from '../desktop/channels/wechat.mjs'
-import { chunks, verifiedUrl, jsonRequest } from '../desktop/channels/transport.mjs'
-import { permissionModes as codexModes } from '../desktop/adapters/codex.mjs'
-import { permissionModes as claudeModes } from '../desktop/adapters/claude.mjs'
-import { permissionModes as agyModes } from '../desktop/adapters/antigravity.mjs'
-import { permissionModesForCatalog } from '../desktop/permission-modes.mjs'
-import { antigravityLocationError } from '../desktop/adapters/antigravity-errors.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { platforms } from '../shared/channel-catalog.mts'
+import { telegram, discord, dingtalk } from '../desktop/channels/gateways.mts'
+import { wechat } from '../desktop/channels/wechat.mts'
+import { chunks, verifiedUrl, jsonRequest } from '../desktop/channels/transport.mts'
+import { permissionModes as codexModes } from '../desktop/adapters/codex.mts'
+import { permissionModes as claudeModes } from '../desktop/adapters/claude.mts'
+import { permissionModes as agyModes } from '../desktop/adapters/antigravity.mts'
+import { permissionModesForCatalog } from '../shared/permission-modes.mts'
+import { antigravityLocationError } from '../shared/antigravity-errors.mts'
 
 const safeStorage = { isEncryptionAvailable: () => true,
   encryptString: value => Buffer.from(value).reverse(), decryptString: bytes => Buffer.from(bytes).reverse().toString() }
@@ -49,6 +49,38 @@ async function workspace(t) {
     ws = new Workspace(options)
   } }
 }
+
+test('public channel fields exclude secrets and keep managed Slack metadata separate', async t => {
+  const {ws, bots} = await workspace(t)
+  await ws.handle('channelSave', {id:'telegram', botId:bots.codex, fields:{token:'fixture'}})
+  const fields = () => ws.snapshot().channels.find(c => c.id === 'telegram').fields
+  ws.db.run('UPDATE channel_public SET fields=?', JSON.stringify({
+    managed:true, owner:'U314', slackRevision:'r2', secret:'private', token:'private', obsolete:'private',
+  }))
+  assert.deepEqual(fields(), {managed:true, owner:'U314', slackRevision:'r2'})
+  ws.db.run("UPDATE channel_public SET fields='{'")
+  assert.deepEqual(fields(), {})
+  ws.db.run("UPDATE channels SET credentials=?", safeStorage.encryptString('{"token":123}'))
+  await assert.rejects(ws.handle('channelSave', {id:'telegram',fields:{}}), /频道凭据/)
+  assert.equal(ws.db.get("SELECT fields FROM channel_public").fields, '{')
+})
+
+test('resaving a Feishu binding with unchanged credentials preserves the generation and grants', async t => {
+  const {ws,bots} = await workspace(t)
+  const id='feishu'
+  const fields = { id:'app', secret:'fixture', region:'lark' }
+  await ws.handle('channelSave', {id,botId:bots.codex,fields})
+  const saved = () => ws.db.get('SELECT generation FROM channels WHERE id=?',id).generation
+  const before = saved()
+  const access = ws.channels.access.read(id)
+  ws.channels.access.save(id, {...access,dmPolicy:'disabled'})
+  await ws.handle('channelSave', {id,fields:{id:'app', region:'lark'}})
+  assert.equal(saved(),before)
+  assert.equal(ws.channels.access.read(id).dmPolicy,'disabled')
+  await ws.handle('channelSave',{id,fields:{secret:'changed'}})
+  assert.notEqual(saved(),before)
+  assert.equal(ws.channels.access.read(id).dmPolicy,'pairing')
+})
 
 test('every listed platform routes only explicitly paired peers to its configured native CLI, without duplicate delivery', async t => {
   const f = await workspace(t)
@@ -434,6 +466,15 @@ test('expired WeChat sessions discard the old token and cursor for a fresh QR pa
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ret: 1, errcode: -14 }))
   await assert.rejects(wechat({ signal: new AbortController().signal, load: key => keys.get(key), clearKeys: () => keys.clear() }), /重新配对/)
   assert.equal(keys.size, 0)
+})
+
+test('Discord and DingTalk reject incomplete saved credentials before contacting the gateway', async t => {
+  const ctx = { signal: new AbortController().signal }
+  const request = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 401 }))
+  await assert.rejects(dingtalk(ctx, { id: 'app' }), /凭据/)
+  await assert.rejects(dingtalk(ctx, { secret: 'key' }), /凭据/)
+  await assert.rejects(discord(ctx, {}), /凭据/)
+  assert.equal(request.mock.callCount(), 0)
 })
 
 test('Discord and DingTalk gateway fixtures route messages and reply only to the originating platform', async t => {

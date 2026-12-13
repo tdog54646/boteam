@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { _electron as electron, expect } from '@playwright/test'
-import { redact } from '../desktop/native.mjs'
+import { redact } from '../desktop/native.mts'
 
 if (!process.argv.includes('--live')) throw new Error('Pass --live to use the signed-in Codex and Antigravity CLIs.')
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-live-bots-')))

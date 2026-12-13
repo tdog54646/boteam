@@ -4,10 +4,10 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {Workspace} from '../desktop/workspace.mjs'
-import {botTemplate,prepareBotShare,botShareLink,templateFromLink} from '../desktop/bot-sharing.mjs'
-import {buildShareArchive,readShareArchive,sha256} from '../desktop/bot-share-archive.mjs'
-import {localScheduleRule} from '../desktop/bot-shared-automations.mjs'
+import {Workspace} from '../desktop/workspace.mts'
+import {botTemplate,prepareBotShare,botShareLink,templateFromLink} from '../desktop/bot-sharing.mts'
+import {buildShareArchive,readShareArchive,sha256} from '../desktop/bot-share-archive.mts'
+import {localScheduleRule} from '../desktop/bot-shared-automations.mts'
 
 const original={format:'boteam.bot',version:1,name:'Atlas',provider:'codex',files:{soul:''}}
 const schedule={id:'s1',name:'Weekly recap',prompt:'Write a recap',rrule:'FREQ=WEEKLY;BYDAY=MO,FR;BYHOUR=9;BYMINUTE=15',results:'chat'}
@@ -25,6 +25,28 @@ test('share manifest validates template parts, preserves untrusted setup text an
   for (const malformed of [{eventSuggestions:[{...event,event:'opened'}]}, {eventSuggestions:[{...event,source:'webhook',event:'call'}]},
     {schedules:[schedule,schedule]}, {setupNote:'X'.repeat(2001)}]) assert.throws(()=>botTemplate({...original,...malformed}),/分享包/)
 })
+test('local automation drafts use the share validator without exposing extra fields or breaking other Bots',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'boteam-automation-read-'))
+  const ws=new Workspace({root,adapters:{}})
+  t.after(async()=>{await ws.close();await rm(root,{recursive:true,force:true})})
+  ws.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('a','codex','fixture','{\"status\":\"ready\"}')")
+  const first=await ws.handle('createBot',{name:'First',accountId:'a'})
+  const second=await ws.handle('createBot',{name:'Second',accountId:'a'})
+  ws.db.run('INSERT INTO bot_shared_automation VALUES(?,?)',first,JSON.stringify({schedules:[{...schedule,private:'omit'}],private:'omit'}))
+  ws.db.run('INSERT INTO bot_shared_automation VALUES(?,?)',second,'{"schedules":[],"eventSuggestions":[]}')
+  assert.deepEqual(ws.snapshot().bots.find(bot=>bot.id===second).sharedAutomation,{schedules:[],eventSuggestions:[]})
+  for(const draft of ['{','null','{"schedules":[{}]}','{"eventSuggestions":[{"source":"bad"}]}']){
+    ws.db.run('INSERT OR REPLACE INTO bot_shared_automation VALUES(?,?)',second,draft)
+    const bots=ws.snapshot().bots
+    assert.deepEqual(bots.find(bot=>bot.id===first).sharedAutomation,{schedules:[schedule]})
+    assert.equal(bots.find(bot=>bot.id===second).sharedAutomation,undefined)
+    const choices=await ws.handle('botShareAutomationChoices',{id:second})
+    assert.deepEqual(choices.schedules,[])
+    assert.deepEqual(choices.eventSuggestions,[])
+    assert.equal(ws.db.get('SELECT draft FROM bot_shared_automation WHERE botId=?',second).draft,draft)
+  }
+})
+
 test('imports supported recurrences paused, configures a draft once and republishes only explicitly selected current entries',async t=>{
   const root=await mkdtemp(join(tmpdir(),'boteam-import-plan-'))
   const ws=new Workspace({root,adapters:{}})

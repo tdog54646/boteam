@@ -3,9 +3,9 @@ import { mkdtemp, open, realpath, rm, symlink, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { panelRead } from '../desktop/panel-files.mjs'
-import { CODEX_PREVIEW_FILE_LIMIT } from '../desktop/file-preview-rules.mjs'
-import { clearVideoPreviews, readVideoPreview } from '../desktop/media-preview.mjs'
+import { panelRead } from '../desktop/panel-files.mts'
+import { CODEX_PREVIEW_FILE_LIMIT } from '../shared/file-preview-rules.mts'
+import { clearVideoPreviews, readVideoPreview } from '../desktop/media-preview.mts'
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'boteam-stream-')))

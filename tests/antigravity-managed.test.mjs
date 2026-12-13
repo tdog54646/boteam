@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
-import * as adapter from '../desktop/adapters/antigravity.mjs'
-import { withAcp } from '../desktop/adapters/antigravity-acp.mjs'
-import { privateProfile } from '../desktop/adapters/antigravity-profile.mjs'
+import * as adapter from '../desktop/adapters/antigravity.mts'
+import { withAcp } from '../desktop/adapters/antigravity-acp.mts'
+import { privateProfile } from '../desktop/adapters/antigravity-profile.mts'
 
 const mac = { skip: process.platform !== 'darwin' }
 const sid = '1f584663-512d-456f-98c9-4bf98f249ab4'

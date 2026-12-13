@@ -4,8 +4,8 @@ import { mkdtemp, rm, readFile, writeFile, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { Workspace } from '../desktop/workspace.mjs'
-import { extractionInput, applyExtraction, extractionRequest } from '../desktop/bot-auto-memory.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { extractionInput, applyExtraction, extractionRequest } from '../desktop/bot-auto-memory.mts'
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(),'boteam-memory-context-'))

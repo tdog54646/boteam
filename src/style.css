@@ -302,26 +302,11 @@ body.is-resizing-pane webview {
   overscroll-behavior: contain;
 }
 .rail-primary,
-.rail-history,
-.rail-settings {
+.rail-history {
   padding: 0 var(--rail-gutter);
 }
 .rail-primary {
   padding-top: 6px;
-}
-.rail-workspace {
-  height: 32px;
-  display: flex;
-  align-items: center;
-  padding: 0 8px;
-  margin-bottom: 6px;
-  border-radius: 10px;
-}
-.rail-workspace:hover:not(:disabled) {
-  background: var(--hover);
-}
-.rail-workspace:disabled {
-  opacity: 1;
 }
 .brand {
   display: inline-flex;
@@ -461,10 +446,6 @@ body.is-resizing-pane webview {
   border-radius: 50%;
   margin-left: auto;
 }
-.rail-settings {
-  padding-top: 8px;
-  padding-bottom: 12px;
-}
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -516,13 +497,6 @@ body.is-resizing-pane webview {
 }
 .btn.danger:hover:not(:disabled) {
   background: #992d2d;
-}
-.btn-count {
-  font-size: 11px;
-  border-radius: 5px;
-  padding: 0 4px;
-  line-height: 16px;
-  background: color-mix(in srgb, currentColor 16%, transparent);
 }
 .text-btn {
   font-size: 13px;
@@ -636,7 +610,6 @@ body.is-resizing-pane webview {
 }
 .notice,
 .global-error,
-.plain-note,
 .info-line,
 .busy-note {
   display: flex;
@@ -661,7 +634,6 @@ body.is-resizing-pane webview {
   margin-left: auto;
 }
 .notice > svg,
-.plain-note > svg,
 .busy-note > svg {
   margin-top: 1px;
 }
@@ -790,8 +762,7 @@ body.is-resizing-pane webview {
   pointer-events: none;
   color: var(--muted);
 }
-.select-wrap option,
-.bot-picker option {
+.select-wrap option {
   background: var(--surface);
   color: var(--fg);
 }
@@ -903,55 +874,6 @@ body.is-resizing-pane webview {
 }
 .home-composer {
   text-align: left;
-}
-.home-context {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.bot-picker,
-.home-context span,
-.home-context button {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.bot-picker {
-  position: relative;
-  border-radius: 7px;
-  padding: 4px 7px;
-  max-width: 75%;
-}
-.bot-picker span,
-.home-context span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.bot-picker:hover,
-.home-context button:hover {
-  background: var(--hover);
-}
-.bot-picker select {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-  width: 100%;
-}
-.bot-picker:focus-within {
-  outline: 2px solid var(--accent);
-}
-.home-context {
-  padding: 8px 7px;
-}
-.home-context button {
-  border-radius: 7px;
-  padding: 3px 7px;
-  white-space: nowrap;
 }
 @media (max-width: 720px) {
   .shell.has-custom-rail {

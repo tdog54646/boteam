@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,readFile,rm,symlink,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {previewShareSkills,reviewedSkills,installShareSkills} from '../desktop/bot-share-skills.mjs'
-import {buildShareArchive,readShareArchive,sha256} from '../desktop/bot-share-archive.mjs'
-import {Workspace} from '../desktop/workspace.mjs'
-import {botOwnSkills} from '../desktop/bot-own-skills.mjs'
+import {previewShareSkills,reviewedSkills,installShareSkills} from '../desktop/bot-share-skills.mts'
+import {buildShareArchive,readShareArchive,sha256} from '../desktop/bot-share-archive.mts'
+import {Workspace} from '../desktop/workspace.mts'
+import {botOwnSkills} from '../desktop/bot-own-skills.mts'
 
 test('selected skill documents and mascot survive publishing/import; executable/config files stay local',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'bot-share-skills-'))

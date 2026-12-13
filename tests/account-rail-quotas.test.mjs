@@ -1,8 +1,36 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accountRailQuotaReadings, subscribedRailAccounts } from '../src/accountRailQuotas.js'
+import { accountRailQuotaReadings, onQuotaReset, subscribedRailAccounts } from '../src/accountRailQuotas.ts'
 
 const now = Date.parse('2026-11-29T12:00:00Z')
+
+test('long quota windows cross the timer limit without an early refresh and can be cancelled', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const limit = 2_147_483_647
+  const seen = []
+  onQuotaReset(now + limit + 10, deadline => seen.push(deadline))
+  const stop = onQuotaReset(now + limit + 20, () => assert.fail('closed panel refreshed'))
+  t.mock.timers.tick(limit)
+  assert.deepEqual(seen, [])
+  stop()
+  t.mock.timers.tick(30)
+  assert.deepEqual(seen, [now + limit + 10])
+})
+
+test('quota reset rechecks the clock after an early wake and fires only once', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let wall = now
+  t.mock.method(Date, 'now', () => wall)
+  const seen = []
+  onQuotaReset(now + 100, value => seen.push(value))
+  wall -= 1000
+  t.mock.timers.tick(101)
+  assert.deepEqual(seen, [])
+  wall = now + 200
+  t.mock.timers.tick(2000)
+  assert.deepEqual(seen, [now + 100])
+  assert.equal(onQuotaReset(Infinity, () => assert.fail('no deadline')), undefined)
+})
 const window = (minutes, remainingPercent, options = {}) => ({ minutes, remainingPercent, ...options })
 function reading(accountId, model, windows, age = 0) {
   return { accountId, model, scope: model ? 'model' : 'account', windows, updatedAt: new Date(now - age).toISOString() }

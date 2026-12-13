@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-bot-profile-'))
@@ -20,6 +20,48 @@ async function fixture(t) {
   const create = name => workspace.handle('createBot',{name,accountId:'a'})
   return { workspace, calls, create, root }
 }
+
+test('damaged Bot preferences keep the chat visible and pause background and channel activity', async t => {
+  const {workspace:w,create,calls} = await fixture(t)
+  const id = await create('Willow')
+  const chatId = await w.handle('botHome',{id})
+  for (const text of ['{','null','[]','{"connectors":false}','{"paused":"no"}','{"access":{"mode":"channel","members":null}}']) {
+    w.db.run('UPDATE bot_profiles SET config=? WHERE botId=?',text,id)
+    const view = w.snapshot().bots.find(item => item.id === id)
+    assert.equal(view.paused,true)
+    assert.equal(view.notifications.muted,true)
+    assert.equal(view.lookAround.on,false)
+    assert.equal(view.tidyUp.autoLearn,false)
+    assert.equal(w.botProfiles.isPaused(id),true)
+    assert.equal(w.botProfiles.allows(id,'telegram','sender'),false)
+    await assert.rejects(w.handle('send',{chatId,recipients:[id],text:'held'}), /暂停/)
+    assert.equal(w.db.get('SELECT config FROM bot_profiles WHERE botId=?',id).config,text)
+  }
+  assert.equal(calls.length,0)
+  await w.handle('botConfigure',{id,paused:false})
+  assert.equal(w.botProfiles.isPaused(id),false)
+  assert.equal(w.botProfiles.allows(id,'telegram','sender'),false)
+})
+
+test('legacy partial Bot preferences share defaults without overriding the public Bot identity', async t => {
+  const {workspace:w,create} = await fixture(t)
+  const id = await create('Pear')
+  await w.handle('botHome',{id})
+  const text = JSON.stringify({id:'other',name:'other',secret:'old',lookAround:{on:false},tidyUp:{autoLearn:false},notifications:{completed:false}})
+  w.db.run('UPDATE bot_profiles SET config=? WHERE botId=?',text,id)
+  const view = w.snapshot().bots.find(item => item.id === id)
+  assert.equal(view.name,'Pear')
+  assert.equal('secret' in view,false)
+  assert.deepEqual(view.lookAround,{on:false,every:'every-4h',weekdaysOnly:true,focus:''})
+  assert.equal(view.tidyUp.autoLearn,false)
+  assert.equal(view.notifications.completed,false)
+  assert.equal(view.notifications.approval,true)
+  assert.equal(w.db.get('SELECT config FROM bot_profiles WHERE botId=?',id).config,text)
+  const changed = await w.handle('botConfigure',{id,lookAround:{focus:'new'}})
+  assert.equal(changed.lookAround.focus,'new')
+  assert.equal(changed.lookAround.on,false)
+  assert.equal(changed.notifications.completed,false)
+})
 
 test('Home is unique, uses its Bot folder and reads the latest operator-edited instructions', async t => {
   const {workspace:w,create,calls} = await fixture(t)
@@ -74,6 +116,22 @@ test('Bot-owned files refuse links to other files',async t=>{
   await assert.rejects(w.handle('botFiles',{id}))
   await assert.rejects(w.handle('botSaveFiles',{id,revision,memory:'overwritten'}))
   assert.equal(await readFile(outside,'utf8'),'private')
+})
+
+test('unknown group settings never turn a note into an automatic broadcast', async t => {
+  const {workspace:w,create,calls} = await fixture(t)
+  const a = await create('A'), b = await create('B')
+  const id = await w.handle('botCreateGroup',{name:'Room',members:[a,b]})
+  for (const raw of ['{"kind":"other"}','{"kind":"bot"}','{','null']) {
+    w.db.run('UPDATE bot_groups SET replyMode=? WHERE chatId=?',raw,id)
+    assert.deepEqual(w.snapshot().chats.find(chat=>chat.id===id).replyMode, {kind:'mentions'})
+    await w.handle('send',{chatId:id,recipients:[],text:'notes only'})
+    assert.equal(w.db.get('SELECT count(*) AS n FROM tasks WHERE chatId=?',id).n,0)
+    assert.equal(w.db.get('SELECT replyMode FROM bot_groups WHERE chatId=?',id).replyMode,raw)
+  }
+  await w.handle('send',{chatId:id,recipients:[b],text:'just B'})
+  await Promise.all([...w.lanes.values()])
+  assert.deepEqual(calls.map(c=>c.id),[b])
 })
 
 test('Bot groups route to the default, all, or explicit members and survive a restart', async t=>{
@@ -375,7 +433,7 @@ test('a Bot side draft previews its workspace and commits its owner only with th
 })
 
 test('a backup restored to another data root preserves Bot homes, side chats, group routing and files',async t=>{
-  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore} = await import('../desktop/settings-data.mjs')
+  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore} = await import('../desktop/settings-data.mts')
   const {workspace:w,create,root} = await fixture(t)
   const destination = await mkdtemp(join(tmpdir(),'boteam-bot-profile-restore-'))
   t.after(()=>rm(destination,{recursive:true,force:true}))
@@ -412,7 +470,7 @@ test('a backup restored to another data root preserves Bot homes, side chats, gr
 })
 
 test('upgrading an old database or restoring its backup preserves Bot-group ownership and patrol items', async t => {
-  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore} = await import('../desktop/settings-data.mjs')
+  const {exportWorkspaceBackup,stageWorkspaceRestore,applyWorkspaceRestore} = await import('../desktop/settings-data.mts')
   const {workspace:w,create,root} = await fixture(t)
   const a = await create('Former A'), b = await create('Former B')
   const group = await w.handle('botCreateGroup',{name:'Old Bots',members:[a,b],replyMode:{kind:'all'}})
@@ -563,7 +621,7 @@ test('partial patrol reports keep only vetted source labels and count only newly
 
 test('legacy diagnostics migrate once without retaining executable paths or inferring success from timestamps',async t=>{
   const {workspace:w,create} = await fixture(t)
-  const {installMaintenanceResults,maintenanceRuns} = await import('../desktop/bot-maintenance-results.mjs')
+  const {installMaintenanceResults,maintenanceRuns} = await import('../desktop/bot-maintenance-results.mts')
   const id = await create('Redwood'), other = await create('Elm')
   w.db.run('UPDATE bot_profiles SET lastPatrol=200,lastTidy=100,maintenanceError=? WHERE botId=?',
     'Command failed: /PRIVATE/claude --system-prompt You are reviewing this bot’s open work',id)

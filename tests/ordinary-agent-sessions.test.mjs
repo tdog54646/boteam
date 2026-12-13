@@ -6,10 +6,10 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Workspace } from '../desktop/workspace.mjs'
-import { localAgentAdapters } from '../desktop/adapters/local-agents.mjs'
-import { applyWorkspaceRestore, exportWorkspaceBackup, stageWorkspaceRestore } from '../desktop/settings-data.mjs'
-import { chatText, requireChat } from '../desktop/chat-transfer.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { localAgentAdapters } from '../desktop/adapters/local-agents.mts'
+import { applyWorkspaceRestore, exportWorkspaceBackup, stageWorkspaceRestore } from '../desktop/settings-data.mts'
+import { chatText, requireChat } from '../desktop/chat-transfer.mts'
 
 async function temp(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'boteam-ordinary-')))

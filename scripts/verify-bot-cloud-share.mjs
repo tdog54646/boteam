@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
-import { Database } from '../desktop/database.mjs'
-import { sha256 } from '../desktop/bot-share-archive.mjs'
+import { Database } from '../desktop/database.mts'
+import { sha256 } from '../desktop/bot-share-archive.mts'
 
 async function certificate(dir) {
   const openssl=(...args)=>execFileSync('/usr/bin/openssl',args,{cwd:dir,stdio:'ignore'})

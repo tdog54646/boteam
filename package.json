@@ -4,15 +4,21 @@
   "version": "0.1.0",
   "private": true,
   "description": "使用本机 AI 订阅的私聊与群聊工作台",
-  "main": "desktop/main.mjs",
+  "main": "dist/desktop/main.mjs",
   "type": "module",
   "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:runtime": "tsc -p tsconfig.runtime.json && node scripts/runtime-files.mts",
     "postinstall": "node scripts/prepare-pty.mjs",
-    "build": "vite build --base=./",
+    "build": "npm run typecheck && vite build --base=./ && npm run build:runtime",
     "start": "npm run build && electron .",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test --test-concurrency=4 tests/*.test.mjs",
+    "check:renderer": "node scripts/check-renderer-load.mjs",
+    "bench:workspace": "node scripts/benchmark-workspace.mjs",
     "package": "npm run build && node scripts/package.mjs",
-    "verify:desktop": "npm run build && node scripts/verify-desktop.mjs"
+    "verify:desktop": "npm run build && node scripts/verify-desktop.mjs",
+    "verify:ui": "npm run build && node scripts/verify-ui.mjs",
+    "verify:streaming": "npm run build && node scripts/verify-streaming-ui.mjs"
   },
   "engines": {
     "node": ">=24.0.0"
@@ -20,6 +26,10 @@
   "devDependencies": {
     "@electron/packager": "^20.3.0",
     "@playwright/test": "^1.65.1",
+    "@types/node": "24.19.2",
+    "@types/qrcode": "1.5.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "electron": "^45.2.1",
@@ -30,9 +40,9 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
+    "typescript": "5.9.3",
     "vite": "^8.3.8"
   },
   "dependencies": {

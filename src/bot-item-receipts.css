@@ -12,4 +12,3 @@
 .chat-item-chip:hover, .chat-item-chip:focus-visible { background: var(--selected); }
 .chat-item-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-item-chip svg { flex: none; }
-.chat-item-done { color: var(--success, #168448); }

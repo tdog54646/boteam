@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sampleCodexFollowup } from '../desktop/adapters/codex-followup.mjs'
-import * as claude from '../desktop/adapters/claude.mjs'
+import { sampleCodexFollowup } from '../desktop/adapters/codex-followup.mts'
+import * as claude from '../desktop/adapters/claude.mts'
 
 async function scratch(t) {
   const dir = await mkdtemp(join(tmpdir(), 'boteam-prediction-protocol-'))

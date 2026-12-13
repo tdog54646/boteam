@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 async function launchFixture() {
   const { app, BrowserWindow } = await import('electron')
-  const { Workspace } = await import('../desktop/workspace.mjs')
+  const { Workspace } = await import('../dist/desktop/workspace.mjs')
   const root = app.getPath('userData')
   assert.match(basename(root), /^boteam-login-retry-/)
   const attempts = []
@@ -27,8 +27,9 @@ async function launchFixture() {
       try {
         // Reuse one loopback port for this test, as a native OAuth client does.
         // An overlapping attempt will get a real EADDRINUSE here.
-        await new Promise((resolve, reject) =>
-          listener.once('error', reject).listen(callbackPort, '127.0.0.1', resolve))
+        await new Promise((resolve, reject) => {
+          listener.once('error', reject).listen(callbackPort, '127.0.0.1', resolve)
+        })
         callbackPort = listener.address().port
         signal.throwIfAborted()
         attempts.push(attempt)
@@ -50,7 +51,7 @@ async function launchFixture() {
           }
         })
       } finally {
-        if (listener.listening) await new Promise(resolve => listener.close(resolve))
+        if (listener.listening) await new Promise(resolve => { listener.close(resolve) })
         if (!browser.isDestroyed()) browser.destroy()
       }
     },
@@ -69,7 +70,7 @@ async function launchFixture() {
     }
     return original.call(this, method, payload, context)
   }
-  await import('../desktop/main.mjs')
+  await import('../dist/desktop/main.mjs')
 }
 
 const email = 'work@example.test'
@@ -77,7 +78,7 @@ const accountId = 'legacy-account'
 const chatTitle = '旧 Bot 授权验收'
 
 async function seedExpiredTurn(root) {
-  const { Workspace } = await import('../desktop/workspace.mjs')
+  const { Workspace } = await import('../dist/desktop/workspace.mjs')
   const workspace = new Workspace({root,adapters:{}})
   try {
     const info = {email,managed:true,source:join(root,'profiles','profile-legacy'),status:'login',loginState:'signed-out'}
@@ -96,13 +97,13 @@ async function seedExpiredTurn(root) {
 }
 
 async function verify() {
-  const { _electron, expect } = await import('@playwright/test')
+  const { expect } = await import('@playwright/test')
+  const { launchCredentialFixture } = await import('./isolated-credential-storage.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-login-retry-')))
   let app
   try {
     await seedExpiredTurn(root)
-    app = await _electron.launch({ args: [fileURLToPath(import.meta.url), '--user-data-dir=' + root] })
-    assert.equal(await realpath(await app.evaluate(({ app }) => app.getPath('userData'))), root)
+    app = await launchCredentialFixture(root, { args: [fileURLToPath(import.meta.url)] })
     const page = await app.firstWindow()
     const errors = []
     page.on('pageerror', err => errors.push(err.message))

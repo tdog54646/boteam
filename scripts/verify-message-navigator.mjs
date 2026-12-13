@@ -1,9 +1,10 @@
 // Run after building the renderer. The fixture sends no requests to an AI provider.
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-message-navigator-')))
 const chatName = '导航验收对话'
@@ -46,11 +47,7 @@ async function seed() {
 
 try {
   await seed()
-  app = await electron.launch({
-    ...(executable && { executablePath: resolve(executable) }),
-    args: [...(executable ? [] : ['.']), '--user-data-dir=' + root],
-  })
-  expect(await realpath(await app.evaluate(({ app }) => app.getPath('userData')))).toBe(root)
+  app = await launchCredentialFixture(root, { executablePath: executable && resolve(executable) })
   const page = await app.firstWindow()
   const testWindow = await app.browserWindow(page)
   try {

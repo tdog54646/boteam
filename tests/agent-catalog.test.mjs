@@ -4,12 +4,12 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { agentCatalog, agentsById, terminalLaunch } from '../desktop/agent-catalog.mjs'
-import { localAgentAdapters } from '../desktop/adapters/local-agents.mjs'
-import { discoverySources, localAgentEnv, locate } from '../desktop/native.mjs'
-import { agentTerminalCommand } from '../desktop/agent-terminal.mjs'
-import { structuredCliLaunch } from '../desktop/adapters/structured-cli.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
+import { agentCatalog, agentsById, terminalLaunch } from '../shared/agent-catalog.mts'
+import { localAgentAdapters } from '../desktop/adapters/local-agents.mts'
+import { discoverySources, localAgentEnv, locate } from '../desktop/native.mts'
+import { agentTerminalCommand } from '../desktop/agent-terminal.mts'
+import { structuredCliLaunch } from '../desktop/adapters/structured-cli.mts'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('the local inventory covers each built-in provider and registers every native launch binding', () => {
   assert.equal(agentCatalog.length, 44)

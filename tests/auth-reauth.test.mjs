@@ -3,8 +3,8 @@ import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { authExpiredError, isAuthExpiredError, shouldOfferAccountReauth } from '../desktop/auth-errors.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
+import { authExpiredError, isAuthExpiredError, shouldOfferAccountReauth } from '../shared/auth-errors.mts'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('shouldOfferAccountReauth only triggers on true account or token expiration, never on subagent timeouts, quota, or stop', () => {
   const readyAccount = { id: 'a1', provider: 'antigravity', status: 'ready', loginState: 'signed-in' }

@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { _electron as electron, expect } from '@playwright/test'
-import { Workspace } from '../desktop/workspace.mjs'
-import { agentCatalog } from '../desktop/agent-catalog.mjs'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { agentCatalog } from '../shared/agent-catalog.mts'
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-project-sidebar-')))
 const profile = join(root, 'profile')
@@ -27,13 +28,11 @@ let app
 let database
 const rendererErrors = []
 async function launch() {
-  app = await electron.launch({
-    ...(executable && { executablePath: resolve(executable) }),
-    args: [...(executable ? [] : ['.']), '--user-data-dir=' + profile],
+  app = await launchCredentialFixture(profile, {
+    executablePath: executable && resolve(executable),
     env: {HOME:home,USERPROFILE:home,PATH:[bin,'/usr/bin','/bin'].join(delimiter),
       ...Object.fromEntries(['LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','TMPDIR','SystemRoot'].filter(k => process.env[k]).map(k => [k,process.env[k]]))},
   })
-  assert.equal(await realpath(await app.evaluate(({ app }) => app.getPath('userData'))), profile)
   const page = await app.firstWindow()
   page.on('pageerror', error => rendererErrors.push(error.message))
   // Drive only the isolated test window. Keep its hover timers running while it is hidden.

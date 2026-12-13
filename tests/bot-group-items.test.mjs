@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groupItemView } from '../src/botGroupItems.js'
+import { groupItemView } from '../src/botGroupItems.ts'
 
 test('group items follow current owners across sources, with intersecting owner, chat and needs-you filters', () => {
   const group = {members:['pine','elm']}

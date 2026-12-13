@@ -4,9 +4,9 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
-import { initMemberWorktrees } from '../desktop/member-worktrees.mjs'
-import { groupRunDirectory } from '../desktop/group-working-directory.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { initMemberWorktrees } from '../desktop/member-worktrees.mts'
+import { groupRunDirectory } from '../desktop/group-working-directory.mts'
 
 async function fixture(t,{project=false,git=false}={}) {
   const temp = await realpath(await mkdtemp(join(tmpdir(),'boteam-group-paths-')))

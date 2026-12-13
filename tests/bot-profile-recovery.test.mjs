@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile, readFile, readdir } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, readFile, readdir, link, unlink } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 async function fixture(t) {
   const root=await mkdtemp(join(tmpdir(),'boteam-profile-'))
@@ -46,7 +46,7 @@ test('native '+mode+' permission never rolls back edits made by an external edit
 test('interrupted native edits are isolated before the next private recall, preserving the latest settings',async t=>{
   const {ws,root,id,chatId}=await fixture(t)
   await ws.close()
-  const module=new URL('../desktop/workspace.mjs',import.meta.url).href
+  const module=new URL('../desktop/workspace.mts',import.meta.url).href
   const child=spawnSync(process.execPath,['--input-type=module','-e',`
     import { Workspace } from ${JSON.stringify(module)}
     import { writeFileSync } from 'node:fs'
@@ -139,4 +139,64 @@ test('an overlapping read-only turn cannot accept or revert pending native edits
   assert.equal(ws.botProfiles.trustedFiles(id).memory,'- Use pnpm.\n')
   manager.finish(writer,false)
   assert.equal(files().memory,'- Use pnpm.\n')
+})
+
+test('restart preserves oversized native files byte-for-byte and restores an editable trusted pair',async t=>{
+  const {ws,root,id,chatId,files}=await fixture(t)
+  const before=files()
+  ws.botProfiles.turnMemory.begin(id,chatId,'unused','',false)
+  const edits={'MEMORY.md':Buffer.alloc(128*1024+1,0xff),'SOUL.md':Buffer.alloc(500_000,0x61)}
+  for (const [name,bytes] of Object.entries(edits)) await writeFile(join(before.homePath,name),bytes)
+  await ws.close()
+  const reopened=new Workspace({root,adapters:{codex:{}}})
+  try {
+    assert.deepEqual(await reopened.handle('botFiles',{id}),before)
+    const dir=join(root,'bot-profile-recovery')
+    const copies=await readdir(dir)
+    assert.equal(copies.length,2)
+    for (const [name,bytes] of Object.entries(edits))
+      assert.deepEqual(await readFile(join(dir,copies.find(file=>file.endsWith('-'+name)))),bytes)
+    await reopened.handle('botSaveFiles',{id,revision:before.revision,memory:'- Editable\n'})
+    assert.equal(reopened.botProfiles.files(id).memory,'- Editable\n')
+  } finally { await reopened.close() }
+})
+
+test('oversize recovery never copies a hard link or overwrites data without a verified checkpoint',async t=>{
+  const {ws,root,id,chatId,files}=await fixture(t)
+  const before=files(), manager=ws.botProfiles.turnMemory
+  const path=join(before.homePath,'MEMORY.md'), dir=join(root,'bot-profile-recovery')
+  const bytes=Buffer.alloc(128*1024+1,0x62)
+  const turn=manager.begin(id,chatId,'unused','',false)
+  await writeFile(path,bytes)
+  await link(path,join(root,'outside'))
+  assert.throws(()=>manager.finish(turn,false))
+  assert.throws(files)
+  await unlink(join(root,'outside'))
+  const [pending]=await readdir(dir)
+  const saved=await readFile(join(dir,pending))
+  await writeFile(join(dir,pending),'{}')
+  assert.throws(files,/恢复副本/)
+  assert.deepEqual(await readFile(path),bytes)
+  assert.deepEqual(await readdir(dir),[pending])
+  await writeFile(join(dir,pending),saved)
+  assert.deepEqual(files(),before)
+})
+
+test('a failed quarantine leaves the oversized file and checkpoint available for another attempt',async t=>{
+  const {ws,root,id,chatId,files}=await fixture(t)
+  const before=files(), manager=ws.botProfiles.turnMemory
+  const path=join(before.homePath,'MEMORY.md')
+  const bytes=Buffer.alloc(200_000,0x65)
+  const turn=manager.begin(id,chatId,'unused','',false)
+  await writeFile(path,bytes)
+  assert.throws(()=>manager.finish(turn,false))
+  const directory=manager.recovery.directory
+  manager.recovery.directory=()=>join(root,'unavailable')
+  try {
+    assert.throws(files,/bot-profile-recovery.*重试/)
+    assert.deepEqual(await readFile(path),bytes)
+    assert.ok(manager.recovery.pending.has(id))
+    assert.ok((await readdir(join(root,'bot-profile-recovery'))).some(file=>file.endsWith('.pending')))
+  } finally { manager.recovery.directory=directory }
+  assert.deepEqual(files(),before)
 })

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, stat, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { composerActions, detect, inspectNative, options, prepare, quota, run, subscription } from '../desktop/adapters/claude.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
+import { composerActions, detect, inspectNative, options, prepare, quota, run, subscription } from '../desktop/adapters/claude.mts'
+import { Workspace } from '../desktop/workspace.mts'
 
 const session = 'ad455e90-d911-41a1-a9f2-7c276497c548'
 const email = 'member@example.com'
@@ -694,7 +694,7 @@ console.log(JSON.stringify({loggedIn:false}))
 )
 
 test('official browser login uses app profile, confirms the subscription, and excludes inherited credentials', async (t) => {
-  const { login } = await import('../desktop/adapters/claude.mjs')
+  const { login } = await import('../desktop/adapters/claude.mts')
   const source = await mkdtemp(path.join(os.tmpdir(), 'boteam-claude-login-'))
   t.after(() => rm(source, { recursive: true, force: true }))
   const bin = path.join(source, 'fake-authorize.mjs')
@@ -717,7 +717,7 @@ if(process.argv.includes('login')){
 })
 
 test('cancelling Claude login waits for the native callback process to exit', async t => {
-  const { login } = await import('../desktop/adapters/claude.mjs')
+  const { login } = await import('../desktop/adapters/claude.mts')
   const source = await mkdtemp(path.join(os.tmpdir(), 'boteam-claude-cancel-'))
   const bin = path.join(source,'auth.mjs')
   const controller = new AbortController()
@@ -768,7 +768,7 @@ test('native plan, scoped context and verified subscription usage use controls o
     limit: 120000,
     model: 'claude-a',
   })
-  const { quota } = await import('../desktop/adapters/claude.mjs')
+  const { quota } = await import('../desktop/adapters/claude.mts')
   assert.deepEqual(
     (await quota({ account, model: 'claude-sonnet-4' })).windows.map((w) => w.remainingPercent),
     [90, 23],

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { botDispatchIntent } from '../shared/bot-dispatch-intent.mjs'
-import { privateDispatchTargets } from '../desktop/private-dispatch-intent.mjs'
+import { botDispatchIntent } from '../shared/bot-dispatch-intent.mts'
+import { privateDispatchTargets } from '../desktop/private-dispatch-intent.mts'
 
 const bots = [{id:'c', name:'cc'}, {id:'q', name:'QA Bot'}, {id:'n', name:'111'}]
 const targets = (text, mentioned = []) => privateDispatchTargets(text,bots,mentioned,'codex')

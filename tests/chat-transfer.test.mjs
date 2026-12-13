@@ -4,10 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Database } from '../desktop/database.mjs'
-import { chatText, linkedChatId, requireChat } from '../desktop/chat-transfer.mjs'
-import { Accounts } from '../desktop/accounts.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Database } from '../desktop/database.mts'
+import { linkedChatId } from '../shared/chat-links.mts'
+import { chatText, requireChat } from '../desktop/chat-transfer.mts'
+import { Accounts } from '../desktop/accounts.mts'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('BoTeam links address a single local chat; markdown shares only its transcript and attachment names', async t => {
   const root = await mkdtemp(join(tmpdir(), 'boteam-share-'))

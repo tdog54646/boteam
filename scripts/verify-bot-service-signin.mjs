@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
-import { Database } from '../desktop/database.mjs'
+import { Database } from '../desktop/database.mts'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 export async function verifySignedService(appPath,tempDir) {

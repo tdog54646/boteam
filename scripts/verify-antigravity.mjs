@@ -6,11 +6,11 @@ import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import * as antigravity from '../desktop/adapters/antigravity.mjs'
-import * as codex from '../desktop/adapters/codex.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
-import { redact } from '../desktop/native.mjs'
-import { resolveMentions } from '../src/mentions.js'
+import * as antigravity from '../desktop/adapters/antigravity.mts'
+import * as codex from '../desktop/adapters/codex.mts'
+import { Workspace } from '../desktop/workspace.mts'
+import { redact } from '../desktop/native.mts'
+import { resolveMentions } from '../src/mentions.ts'
 
 class CheckError extends Error {}
 function check(condition, message) {

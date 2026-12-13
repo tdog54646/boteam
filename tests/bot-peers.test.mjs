@@ -5,11 +5,11 @@ import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {gunzipSync} from 'node:zlib'
-import {Workspace} from '../desktop/workspace.mjs'
-import {BotCloudSettings} from '../desktop/bot-cloud-settings.mjs'
-import {BotShareCloud} from '../desktop/bot-share-cloud.mjs'
-import {buildShareArchive,readShareArchive,sha256} from '../desktop/bot-share-archive.mjs'
-import {selfHostedShareOrigin} from '../shared/bot-share-service.mjs'
+import {Workspace} from '../desktop/workspace.mts'
+import {BotCloudSettings} from '../desktop/bot-cloud-settings.mts'
+import {BotShareCloud} from '../desktop/bot-share-cloud.mts'
+import {buildShareArchive,readShareArchive,sha256} from '../desktop/bot-share-archive.mts'
+import {selfHostedShareOrigin} from '../shared/bot-share-service.mts'
 
 const safeStorage={isEncryptionAvailable:()=>true,encryptString:text=>Buffer.from(text),decryptString:bytes=>bytes.toString()}
 async function fixture(t,root) {

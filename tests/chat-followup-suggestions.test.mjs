@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 async function setup(t, generate = async () => '把第一步拆成三个可执行的任务') {
   const root = await mkdtemp(join(tmpdir(), 'boteam-suggestions-'))

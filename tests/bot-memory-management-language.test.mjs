@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {Workspace} from '../desktop/workspace.mjs'
+import {Workspace} from '../desktop/workspace.mts'
 
 const editor='我的日常开发编辑器是 Vim。'
 const weekly='周报默认用表格。'

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {appendDoc,replaceInDoc,commentOnDoc} from '../desktop/google/google-docs.mjs'
-import {cellsForInput,upsertSheet} from '../desktop/google/google-sheets.mjs'
+import {appendDoc,replaceInDoc,commentOnDoc} from '../desktop/google/google-docs.mts'
+import {cellsForInput,upsertSheet} from '../desktop/google/google-sheets.mts'
 
 const ref='a_test_document_or_sheet_id'
 function googleDoc(text,send) {
@@ -60,4 +60,22 @@ test('Sheets keeps literal formula-looking text and signed numbers, and keyed up
   assert.deepEqual(requests[0].json.data,[{range:"'O''Brien'!B4",values:[['123','New']]}])
   assert.deepEqual(requests[1].json.values,[['124',"'=formula"]])
   assert.equal(result.done,'Updated 1, added 1')
+})
+
+test('keyed Sheets writes keep the first exact match and never treat the header as data', async () => {
+  const writes = []
+  const api = {
+    email: 'test@example.test',
+    async find(_, url, read) {
+      return read({spreadsheetId: ref, properties: {title:'Fixture'}, sheets: [{properties: {title: 'Test'}}]})
+    },
+    async get(_, url, read) {
+      return read({range: 'Test!C8:D12', values: [['ID','Name'], [' 01 ', 'First'], ['01','Duplicate'], [1,'Numeric'], [true,'Flag']]})
+    },
+    async send(_, request, read) { writes.push(request.json); return read({}) },
+  }
+  const values = [['01','One'], ['1','Two'], [true,'Three'], ['01','Four'], ['ID','Five']]
+  await upsertSheet(api,{ref,key:'ID',values})
+  assert.deepEqual(writes[0].data.map(row => row.range), ["'Test'!C9", "'Test'!C11", "'Test'!C12", "'Test'!C9"])
+  assert.deepEqual(writes[1].values, [['ID','Five']])
 })

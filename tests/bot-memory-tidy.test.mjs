@@ -4,8 +4,8 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { Workspace } from '../desktop/workspace.mjs'
-import { memoryReviewInput, applyMemoryOperations } from '../desktop/bot-memory-operations.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { memoryReviewInput, applyMemoryOperations } from '../desktop/bot-memory-operations.mts'
 
 test('tidy reviews owner home and side chats, restores a whole run, and preserves later edits', async t => {
   const root = await mkdtemp(join(tmpdir(),'boteam-memory-review-'))

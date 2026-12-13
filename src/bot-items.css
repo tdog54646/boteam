@@ -126,7 +126,6 @@ i.item-mark { border-radius: 100%; border: 2px solid currentColor; box-sizing: b
 .item-status-note { color: var(--fg); margin-block-start: 4px; white-space: pre-wrap; }
 .item-wait-dialog input { width: 100%; border: 1px solid var(--line-strong); background: var(--canvas); color: var(--fg); border-radius: 6px; padding: 7px; }
 .item-wait-dialog form > div { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
-.item-question { margin-block-end: 8px; font-size: 13px; overflow-wrap: anywhere; }
 .item-answers { display: flex; flex-wrap: wrap; gap: 5px; margin-block-start: 6px; }
 .item-answers button { border: 1px solid var(--line-strong); border-radius: 7px; padding: 4px 8px; text-align: start; }
 .item-answers button:hover, .item-answers button[aria-pressed="true"] { background: var(--selected); }

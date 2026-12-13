@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Database } from '../desktop/database.mjs'
-import { AttachmentStore } from '../desktop/attachments.mjs'
-import { BotItems } from '../desktop/bot-items.mjs'
-import { botItemTool } from '../desktop/bot-item-tool.mjs'
-import { openReviewBridge } from '../desktop/adapters/group-review-tool.mjs'
+import { Database } from '../desktop/database.mts'
+import { AttachmentStore } from '../desktop/attachments.mts'
+import { BotItems } from '../desktop/bot-items.mts'
+import { botItemTool } from '../desktop/bot-item-tool.mts'
+import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
 
 test('native item calls stay within one chat, survive retries and attach actual deliverables atomically', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(),'boteam-native-item-')))

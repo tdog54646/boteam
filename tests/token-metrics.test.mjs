@@ -9,14 +9,14 @@ import {
   disjointTurnMetrics,
   inclusiveTurnMetrics,
   turnMetrics,
-} from '../desktop/adapters/usage.mjs'
+} from '../desktop/adapters/usage.mts'
 import {
   readAntigravityStepWatermark,
   readAntigravityTurnMetrics,
   usageUpdateMetrics,
-} from '../desktop/adapters/antigravity-metrics.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
-import { profileStats } from '../desktop/profile-stats.mjs'
+} from '../desktop/adapters/antigravity-metrics.mts'
+import { Workspace } from '../desktop/workspace.mts'
+import { profileStats } from '../desktop/profile-stats.mts'
 
 function encodeVarint(num) {
   let n = BigInt(num)

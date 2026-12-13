@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { changeItemSelection, defaultFolds, itemGroups, visibleGroupRows } from '../src/botItemGroups.js'
+import { changeItemSelection, defaultFolds, itemGroups, visibleGroupRows } from '../src/botItemGroups.ts'
 
 test('closed and snoozed override stale; snoozed return soonest and unseen activity goes first', () => {
   const items = [

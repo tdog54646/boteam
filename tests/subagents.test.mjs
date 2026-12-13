@@ -4,10 +4,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Workspace } from '../desktop/workspace.mjs'
-import { Database } from '../desktop/database.mjs'
-import { agentEntries, saveAgentEntries } from '../desktop/subagents.mjs'
-import { dispatchAgentName } from '../desktop/subagent-names.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { Database } from '../desktop/database.mts'
+import { agentEntries, saveAgentEntries } from '../desktop/subagents.mts'
+import { dispatchAgentName } from '../desktop/subagent-names.mts'
 
 test('child transcript replaces streamed entries, stays private to its chat and survives restart and fork', async t => {
   const root = await mkdtemp(join(tmpdir(), 'boteam-subagents-'))
@@ -336,4 +336,36 @@ test('Antigravity subagents prefer transcript_full.jsonl over truncated compact 
   const fallbackEntries = await workspace.handle('agentTranscript', { chatId: 'chat', botId: 'bot', agentId: fallbackAgentId })
   const repairedReport = fallbackEntries.find(e => e.id.includes(':1:report:0'))
   assert.equal(repairedReport?.text, '### 方案结论\n项数满足 $k \\ge 2$，总数为 $p(n)-1$。')
+})
+
+test('task and subagent activity apply the same file and command metadata limits before storage', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'boteam-activity-metadata-'))
+  const ws = new Workspace({root, adapters:{}})
+  t.after(async () => { await ws.close(); await rm(root, {recursive:true, force:true}) })
+  const {db} = ws
+  db.run("INSERT INTO chats VALUES('chat','direct','Fixture','')")
+  db.run(`INSERT INTO messages(id,chatId,author,name,text,createdAt,recipients)
+    VALUES('message','chat','user','Fixture','request','','["bot"]')`)
+  db.run(`INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,events,createdAt)
+    VALUES('task','chat','bot','account','message','done','fixture','[]','')`)
+  const marker = 'sk-testfixture1234567'
+  const extra = {
+    kind:'command', commandKind:'read', command:'cat ' + marker, output:marker,
+    files:[{path:'src/' + marker + '.txt', mode:'update', added:1, removed:0, raw:marker}, null],
+  }
+  ws.event('task', 'tool', {...extra, callId:'call', segment:2})
+  ws.event('task', 'done', {callId:'call', segment:8, status:'completed'})
+  ws.event('task', 'agent', {agent:{id:'child', status:'running'}})
+  saveAgentEntries(db, 'task', {agent:{id:'child'}, entries:[{id:'tool', role:'activity', text:'tool', meta:extra}]})
+  const raw = db.get("SELECT events FROM tasks WHERE id='task'").events
+  const [event] = JSON.parse(raw)
+  const [child] = agentEntries(db, {chatId:'chat', botId:'bot', agentId:'child'})
+  assert.equal(raw.includes(marker), false)
+  assert.equal(JSON.stringify(child).includes(marker), false)
+  assert.deepEqual(event.files, child.meta.files)
+  assert.equal(event.files.length, 1)
+  assert.equal(event.files[0].added, 1)
+  assert.equal(event.commandKind, 'read')
+  assert.equal(event.segment, 2)
+  assert.equal(event.status, 'completed')
 })

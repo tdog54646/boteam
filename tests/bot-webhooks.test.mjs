@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHmac} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
-import {Workspace} from '../desktop/workspace.mjs'
+import {Workspace} from '../desktop/workspace.mts'
 
 test('an owner-created webhook can filter, deduplicate, pause, rotate and deliver only to its assigned bot', async t=>{
   const root=await mkdtemp(join(tmpdir(),'boteam-webhook-'))

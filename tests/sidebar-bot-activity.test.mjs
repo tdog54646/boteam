@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sidebarBotActivity } from '../src/sidebarBotActivity.js'
-import { delegationViews } from '../src/botDelegationViews.js'
+import { sidebarBotActivity } from '../src/sidebarBotActivity.ts'
+import { delegationViews } from '../src/botDelegationViews.ts'
 
 function view(tasks, options={}) {
   const state = {
@@ -47,4 +47,16 @@ test('simultaneous assignments keep independent indicators, and settled work res
   assert.equal(activity.byChat.get('group'),'running')
   assert.equal(activity.previews.get('one'),'Latest reply')
   assert.equal(view(tasks.slice(1),{groupReviews,messages}).byBot.get('one'),'approval')
+})
+
+test('sidebar previews read only the latest private reply per bot while text streams', () => {
+  const tasks = [{id:'own',botId:'one',chatId:'assigned',status:'running'}]
+  const messages = ['past', 'current', '   '].map(text => ({author:'bot',taskId:'own',chatId:'assigned',text}))
+  const activity = view(tasks, { messages })
+  assert.equal(activity.previews.get('one'), 'current')
+  const updated = messages.slice()
+  Object.defineProperty(updated, 0, { get() { assert.fail('revisited earlier reply') } })
+  updated[1] = { ...messages[1], text: 'current\n and more' }
+  assert.equal(activity.readPreviews(updated).get('one'), 'current and more')
+  assert.equal(activity.previews.get('one'), 'current')
 })

@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect } from '@playwright/test'
-import { connectorApps, curatedComposioApps, mcpAppUrl } from '../shared/bot-connector-catalog.mjs'
+import { connectorApps, curatedComposioApps, mcpAppUrl } from '../shared/bot-connector-catalog.mts'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 
 const profile = await realpath(await mkdtemp(join(tmpdir(), 'boteam-qa-connector-ui-')))

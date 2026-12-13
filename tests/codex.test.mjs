@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import { syncBuiltinESMExports } from 'node:module'
+import { getEventListeners } from 'node:events'
 import path from 'node:path'
-import * as codex from '../desktop/adapters/codex.mjs'
-import { detect, login, options, prepare, run } from '../desktop/adapters/codex.mjs'
-import { locate } from '../desktop/native.mjs'
-import { CodexRpc, nativeError } from '../desktop/adapters/codex-rpc.mjs'
+import * as codex from '../desktop/adapters/codex.mts'
+import { detect, login, options, prepare, run } from '../desktop/adapters/codex.mts'
+import { locate } from '../desktop/native.mts'
+import { CodexRpc, nativeError } from '../desktop/adapters/codex-rpc.mts'
 
 test('system Codex switches from the signed bundle to the newly installed CLI while managed discovery keeps the bundle', async (t) => {
   const desktop = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
@@ -326,6 +327,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
      notify('account/rateLimits/updated',{rateLimits:{limitId:'codex',secondary:{usedPercent:40,windowDurationMins:10080}}});
    }
    if(p.collaborationMode?.mode==='plan')notify('item/completed',{threadId,turnId,item:{type:'plan',id:'plan1',text:'### Proposed plan'}});
+   if(scenario.changes) notify('item/completed',{threadId,turnId,item:{type:'fileChange',id:'edit',changes:scenario.changes}});
    notify('item/agentMessage/delta',{threadId,turnId,itemId:'a',delta:'A'});
    notify('item/agentMessage/delta',{threadId:'other',turnId,itemId:'x',delta:'OTHER'});
    out({id:'approve-1',method:'item/commandExecution/requestApproval',params:{threadId,turnId,itemId:'x',command:'echo fixture-sensitive-string > ./artifact.txt',cwd:'/tmp'}});
@@ -661,6 +663,33 @@ test('native browser flow validates official URL and waits for matching completi
     login({ ...f, source: f.profile, openUrl: () => assert.fail('external redirect') }),
     /官方授权/,
   )
+})
+
+test('a malformed change entry does not abort a Codex turn or hide its other files', async t => {
+  const f = await fixture(t)
+  const account = await prepare({ candidate: { ...f, ...(await detect(f)) }, profile: f.profile })
+  await f.scenario({ changes: [null, { path: 'report.md', kind: { type: 'add' }, diff: '+one' }] })
+  const events = []
+  await run({ account, cwd: f.base, prompt: 'files', emit: event => events.push(event), approve: async () => false })
+  assert.deepEqual(events.find(e => e.kind === 'fileChange')?.files,
+    [{ path: 'report.md', mode: 'add', added: 1, removed: 0 }])
+  assert.equal(events.filter(e => e.type === 'text').map(e => e.value).join(''), 'AB')
+})
+
+test('an unexpected Codex exit detaches abort listeners before the caller closes the RPC', async (t) => {
+  const source = await fs.mkdtemp(path.join(os.tmpdir(), 'boteam-rpc-exit-'))
+  t.after(() => fs.rm(source, { recursive: true, force: true }))
+  const bin = path.join(source, 'codex')
+  await fs.writeFile(bin, '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+  const controller = new AbortController()
+  const rpc = new CodexRpc({ bin, source, signal: controller.signal })
+  t.after(() => rpc.close())
+  await assert.rejects(rpc.next(), /进程已退出/)
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+  const closed = rpc.close()
+  controller.abort()
+  assert.equal(rpc.close(), closed)
+  await closed
 })
 
 test('native exit releases an unanswered approval', async (t) => {

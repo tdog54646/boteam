@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { pairingGrant } from '../src/channelPairing.js'
+import { pairingGrant } from '../src/channelPairing.ts'
 
 test('pairing approval offers only the sender and connector permissions shown for this binding', () => {
   const config = {id:'wechat', botId:'cedar', permissionRevision:'current'}

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('a comment stays in its item’s source chat, preserves attachments and binds only the owning Bot', async t => {
   const root = await mkdtemp(join(tmpdir(),'boteam-item-turn-'))

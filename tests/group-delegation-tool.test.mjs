@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { openReviewBridge } from '../desktop/adapters/group-review-tool.mjs'
+import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
 
 const peers = [
   { id:'a', name:'开发', provider:'antigravity', modes:['task'] },

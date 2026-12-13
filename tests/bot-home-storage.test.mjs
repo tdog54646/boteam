@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { botHomesRoot, ensureBotHomeDirectory, legacyBotFolder, registeredBotHome, safeBotFolderName } from '../desktop/bot-home-storage.mjs'
+import { botHomesRoot, ensureBotHomeDirectory, legacyBotFolder, registeredBotHome, safeBotFolderName } from '../desktop/bot-home-storage.mts'
 
 function profile(t) {
   const root = mkdtempSync(join(tmpdir(),'boteam-home-storage-'))
@@ -105,7 +105,7 @@ test('concurrent first opens bind a single home even while a display name is cha
   const { promisify } = await import('node:util')
   const exec = promisify(execFile)
   const root = profile(t)
-  const url = new URL('../desktop/bot-home-storage.mjs', import.meta.url).href
+  const url = new URL('../desktop/bot-home-storage.mts', import.meta.url).href
   const script = 'const { ensureBotHomeDirectory } = await import(process.argv[1]);' +
     'console.log(ensureBotHomeDirectory(process.argv[2], {id:"concurrent", name:process.argv[3]}).folder)'
   const runs = Array.from({length: 6}, (_, i) =>

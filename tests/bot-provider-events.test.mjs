@@ -5,7 +5,7 @@ import { mkdtemp,rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 async function fixture(t) {
   const previous=process.env.BOTEAM_WEBHOOK_ORIGIN

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { newGatewayDraft, editGatewayDraft, verifiedGatewayDraft, gatewayPayload, canSaveGateway, canTestGateway, missingGatewayModel } from '../src/claudeGatewayForm.js'
+import { newGatewayDraft, editGatewayDraft, verifiedGatewayDraft, gatewayPayload, canSaveGateway, canTestGateway, missingGatewayModel } from '../src/claudeGatewayForm.ts'
 
 test('a gateway draft requires a verified endpoint and one of its returned models',()=>{
   let draft = newGatewayDraft()

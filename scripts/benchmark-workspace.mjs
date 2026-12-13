@@ -1,0 +1,130 @@
+// Local CPU/SQLite costs only. No native model, network, Electron scheduling or DOM paint.
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Workspace } from '../desktop/workspace.mts'
+import { workspaceFeed, applyReplyUpdates } from '../shared/workspace-updates.mts'
+import { chatTimeline } from '../src/turnModel.ts'
+import { inlineFiles } from '../src/inlineFiles.ts'
+import { parseFileReference } from '../shared/file-preview-rules.mts'
+
+const turns = Number(process.argv[2] ?? 5000)
+assert.ok(Number.isSafeInteger(turns) && turns > 0 && turns <= 50000, 'Expected 1–50000 turns')
+const root = await mkdtemp(join(tmpdir(), 'boteam-bench-'))
+const app = new Workspace({ root, adapters: {} })
+const db = app.db
+const chatId = 'chat'
+const stamp = '2026-01-01T00:00:00Z'
+function seed() {
+  db.run("INSERT INTO chats VALUES('chat','direct','Benchmark',?)", stamp)
+  const message = db.db.prepare(`INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId)
+    VALUES(?,'chat',?,?,?,? ,?,'["bot"]',?)`)
+  const task = db.db.prepare(`INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt,events)
+    VALUES(?,'chat','bot','local',?,?,'codex',?,'[{"kind":"command","text":"pwd"}]')`)
+  for (let i = 1; i <= turns; i++) {
+    message.run('u' + i, null, 'user', '我', '核对输出 ' + i, stamp, null)
+    task.run('t' + i, 'u' + i, i === turns ? 'running' : 'done', stamp)
+    message.run('r' + i, 'bot', 'bot', 'Tester', 'Summary '.repeat(24), stamp, 't' + i)
+  }
+}
+
+// Same associations as the original Conversation render, without creating React elements.
+function scan({ messages, tasks }) {
+  const replied = new Set(messages.map(m => m.taskId).filter(Boolean))
+  const parents = new Set(messages.map(m => m.id))
+  let count = tasks.filter(t => !parents.has(t.messageId) && !replied.has(t.id)).length
+  for (const m of messages) {
+    if (m.taskId && tasks.find(t => t.id === m.taskId)) count++
+    count += tasks.filter(t => t.messageId === m.id && !replied.has(t.id)).length
+  }
+  return count
+}
+function indexed({ messages, tasks }) {
+  const { byTask, pending } = chatTimeline(messages, {id: chatId, kind: 'direct'}, tasks)
+  let count = pending.get(null)?.length || 0
+  for (const m of messages) {
+    if (m.taskId && byTask.get(m.taskId)) count++
+    count += pending.get(m.id)?.length || 0
+  }
+  return count
+}
+function median(fn, batch = 1) {
+  const samples = []
+  for (let run = 0; run < 9; run++) {
+    const start = performance.now()
+    for (let i = 0; i < batch; i++) fn()
+    if (run >= 2) samples.push((performance.now() - start) / batch)
+  }
+  return samples.sort((a, b) => a - b)[3]
+}
+function report(label, baseline, optimized, precision = 3) {
+  console.log(`${label}   ${baseline.toFixed(precision)} → ${optimized.toFixed(precision)}   ${(baseline / optimized).toFixed(1)}×`)
+}
+
+// The original path resolver copied and filtered the entire file set once per
+// code span. This fixture consists entirely of short, unique relative paths.
+function measureFileLinks(count) {
+  const known = new Set(Array.from({ length: count }, (_, i) => '/project/src/' + i + '/index.js'))
+  const text = [...known].map(file => '`' + file.slice(9) + '`').join(' ')
+  function scanFiles() {
+    const files = new Set(known), references = new Map()
+    for (const [, code] of text.matchAll(/(?<!`)`([^`\n]{1,240})`(?!`)/g)) {
+      const { path } = parseFileReference(code)
+      const suffix = '/' + path
+      const matches = [...files].filter(file => file.endsWith(suffix))
+      if (matches.length === 1) references.set(path, matches[0])
+    }
+    return references
+  }
+  const direct = () => inlineFiles(text, known).references
+  const matches = scanFiles()
+  assert.equal(matches.size, count)
+  assert.deepEqual(direct(), matches)
+  report(`Resolve ${count} inline file links (ms)`, median(scanFiles), median(direct))
+}
+
+try {
+  console.log(`${turns} turns · Node ${process.version} · median of 7 samples after 2 warm-ups`)
+  const uncached = Object.create(db)
+  for (const method of ['all', 'get']) uncached[method] = (sql, ...args) => db.db.prepare(sql)[method](...args)
+  assert.deepEqual(uncached.snapshot(), db.snapshot())
+  report('Read empty database snapshot (ms)', median(() => uncached.snapshot(), 50), median(() => db.snapshot(), 50))
+  db.transaction(seed)
+  const feed = workspaceFeed(() => app.snapshot())
+  let view = structuredClone(feed.read())
+  assert.equal(scan(view), turns)
+  assert.equal(indexed(view), turns)
+  report('Match messages to tasks (ms)', median(() => scan(view)), median(() => indexed(view)))
+  const update = db.db.prepare('UPDATE messages SET text=?,segments=? WHERE id=?')
+  let sequence = 0, payload
+  function write() {
+    const text = 'Summary '.repeat(24) + (++sequence)
+    const segments = JSON.stringify([{ id: 's', text }])
+    const id = 'r' + turns
+    update.run(text, segments, id)
+    return { id, chatId, text, segments }
+  }
+  const full = median(() => {
+    write()
+    view = structuredClone(feed.read())
+  })
+  const bytes = obj => Buffer.byteLength(JSON.stringify(obj))
+  const fullSize = bytes(view)
+  feed.changed()
+  view = structuredClone(feed.read())
+  function stream() {
+    feed.changed(write())
+    payload = structuredClone(feed.read(view.revision))
+    view = payload.replies ? applyReplyUpdates(view, payload) : payload
+  }
+  const partial = median(stream, 10)
+  assert.ok(payload.replies)
+  assert.deepEqual(view, structuredClone(feed.read()))
+  report('Write, snapshot, structured clone and merge (ms)', full, partial)
+  report('Snapshot payload (JSON bytes)', fullSize, bytes(payload), 0)
+  measureFileLinks(Math.min(turns, 5000))
+} finally {
+  await app.close()
+  await rm(root, { recursive: true, force: true })
+}

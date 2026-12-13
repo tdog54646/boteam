@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { ChannelAccess } from '../desktop/channels/access.mjs'
-import { jsonRequest } from '../desktop/channels/transport.mjs'
+import { ChannelAccess } from '../desktop/channels/access.mts'
+import { jsonRequest } from '../desktop/channels/transport.mts'
 
 function setup(t) {
   const native = new DatabaseSync(':memory:')
@@ -10,6 +10,34 @@ function setup(t) {
   native.exec("CREATE TABLE channels(id TEXT PRIMARY KEY); INSERT INTO channels VALUES('discord'),('telegram')")
   return new ChannelAccess({ db: native, run: (q,...args) => native.prepare(q).run(...args), get: (q,...args) => native.prepare(q).get(...args) })
 }
+
+test('a damaged saved policy denies delivery until the owner fixes it', t => {
+  const access = setup(t)
+  const event = {sender:'owner', room:'room', group:false, paired:true}
+  for (const policy of ['{', 'null', '{"dmPolicy":"open"}', '{"dmPolicy":"pairing","allowFrom":[],"groups":[1]}']) {
+    access.db.run("INSERT OR REPLACE INTO channel_policies VALUES('discord',?)",policy)
+    assert.equal(access.decision('discord',event),'deny')
+    assert.equal(access.decision('discord',{...event,group:true}),'deny')
+    assert.equal(access.db.get("SELECT policy FROM channel_policies").policy,policy)
+  }
+  const previous = access.read('discord')
+  access.save('discord',{...previous,dmPolicy:'pairing'},previous)
+  assert.equal(access.decision('discord',event),'allow')
+})
+
+test('changing a returned channel policy or the original form cannot modify cached decisions', t => {
+  const access = setup(t)
+  const policy = access.read('discord')
+  policy.groups.push({room:'room',requireMention:true,allowFrom:[]})
+  policy.delivery.mentionPatterns.push('triage')
+  access.save('discord', policy)
+  policy.delivery.mentionPatterns.length = 0
+  access.read('discord').groups.length = 0
+  const stored = access.read('discord')
+  assert.deepEqual(stored.delivery.mentionPatterns, ['triage'])
+  assert.equal(stored.groups.length, 1)
+  assert.equal(access.decision('discord', {group:true,room:'room',text:'triage'}),'allow')
+})
 
 test('edited channel policy rejects stale windows and invalid patterns, credentials cascade deletes grants', t => {
   const access = setup(t)

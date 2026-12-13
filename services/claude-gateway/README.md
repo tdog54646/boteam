@@ -4,7 +4,7 @@
 
 ## 在服务器启动
 
-将本目录中的全部 `.mjs` 文件放到同一目录。服务器使用 Node.js 24+，只需 Node 标准库。用已登录 Claude Code 的系统用户启动，先用 `claude auth status --json` 确认当前 CLI 身份。网关启动时也会核验登录方式。账号对所选模型的实际访问权限在第一次推理时验证。
+在仓库根目录安装依赖后运行 `npm run build:runtime`，将 `dist/services/claude-gateway/` 中的全部 `.mjs` 文件一起复制到服务器的同一目录。下方的启动命令在部署目录运行。若直接从仓库根目录启动，则使用 `node dist/services/claude-gateway/launch.mjs`。服务器使用 Node.js 24+，只需 Node 标准库。用已登录 Claude Code 的系统用户启动，先用 `claude auth status --json` 确认当前 CLI 身份。网关启动时也会核验登录方式。账号对所选模型的实际访问权限在第一次推理时验证。
 
 在服务器上设置 `BOTEAM_GATEWAY_KEY`。使用单独生成的随机网关密钥（例如 `openssl rand -hex 32`），通过私密环境文件或密钥管理工具提供。在 Mac 添加连接时填入相同密钥。在服务端设置 `BOTEAM_GATEWAY_MODELS`，用英文逗号分隔该账号可用的具体模型 ID。只有一个模型时，也可沿用 `BOTEAM_GATEWAY_MODEL`。服务器用 PATH 查找 `claude`，也可通过 `BOTEAM_GATEWAY_CLAUDE` 指定可执行文件。
 
@@ -50,7 +50,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:3428:127.0.0.1:3427 line
 
 ## 从命令行验证
 
-Mac 需要 Node.js 24+ 和本仓库。在另一个终端设置测试用的 `BOTEAM_GATEWAY_KEY` 和 `BOTEAM_GATEWAY_MODEL`，再启动验证脚本。
+Mac 需要 Node.js 24+ 和本仓库。以下验证命令在仓库根目录运行。在另一个终端设置测试用的 `BOTEAM_GATEWAY_KEY` 和 `BOTEAM_GATEWAY_MODEL`，再启动验证脚本。
 
 ```sh
 BOTEAM_GATEWAY_URL=http://127.0.0.1:3428 node scripts/verify-claude-gateway.mjs
@@ -62,7 +62,7 @@ BOTEAM_GATEWAY_URL=http://127.0.0.1:3428 node scripts/verify-claude-gateway.mjs
 
 ### 两端都用官方 CLI，模型回复固定
 
-同机复验用 `node scripts/verify-claude-gateway.mjs --dual-native`。跨机复验时，在服务器保留 `services/claude-gateway/` 和 `tests/fixtures/claude-gateway-model.mjs` 的仓库相对路径，设置与上面相同的网关密钥和模型，然后启动测试服务。
+同机复验用 `node scripts/verify-claude-gateway.mjs --dual-native`。跨机复验时，在服务器保留源码目录 `services/claude-gateway/`（含 `.mts` 文件）和 `tests/fixtures/claude-gateway-model.mjs` 的仓库相对路径，设置与上面相同的网关密钥和模型，然后启动测试服务。
 
 ```sh
 node tests/fixtures/claude-gateway-model.mjs --serve

@@ -146,8 +146,8 @@ async function smoke({url=process.env.BOTEAM_GATEWAY_URL, key=process.env.BOTEAM
 }
 
 async function offlineSmoke() {
-  const {createGateway} = await import('../services/claude-gateway/server.mjs')
-  const {checkSubscription} = await import('../services/claude-gateway/launch.mjs')
+  const {createGateway} = await import('../services/claude-gateway/server.mts')
+  const {checkSubscription} = await import('../services/claude-gateway/launch.mts')
   const cwd = await mkdtemp(join(tmpdir(),'boteam-gateway-host-double-'))
   const bin = fileURLToPath(new URL('../tests/fixtures/gateway-claude-double.mjs', import.meta.url))
   const config = {bin,cwd,key:randomBytes(32).toString('hex'),model:'claude-sonnet-4-6',

@@ -4,9 +4,9 @@ import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
-import { botShareLink, botTemplate, prepareBotShare, readBotTemplate, templateFromLink, writeBotTemplate } from '../desktop/bot-sharing.mjs'
-import { isWorkspaceLink } from '../desktop/chat-transfer.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { botShareLink, botTemplate, prepareBotShare, readBotTemplate, templateFromLink, writeBotTemplate } from '../desktop/bot-sharing.mts'
+import { isWorkspaceLink } from '../shared/chat-links.mts'
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-bot-sharing-'))

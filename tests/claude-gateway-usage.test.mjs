@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createGateway } from '../services/claude-gateway/server.mjs'
+import { createGateway } from '../services/claude-gateway/server.mts'
 
 const key = 'private-device-key-for-usage-only'
 const models = ['claude-sonnet-4-6', 'claude-opus-4-7', 'claude-haiku-4-5']

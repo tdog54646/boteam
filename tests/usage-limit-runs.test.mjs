@@ -4,9 +4,9 @@ import {randomUUID} from 'node:crypto'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {Workspace} from '../desktop/workspace.mjs'
-import {agyUsageStop,codexUsageStop, ClaudeUsageStop} from '../desktop/adapters/usage-limit-stop.mjs'
-import {nativeError} from '../desktop/adapters/codex-rpc.mjs'
+import {Workspace} from '../desktop/workspace.mts'
+import {agyUsageStop,codexUsageStop, ClaudeUsageStop} from '../desktop/adapters/usage-limit-stop.mts'
+import {nativeError} from '../desktop/adapters/codex-rpc.mts'
 
 test('subscription cut requires a failed root turn, distinguish overload and all spent windows',()=>{
   const now = Date.now(), hour=3_600_000
@@ -27,6 +27,16 @@ test('subscription cut requires a failed root turn, distinguish overload and all
   assert.equal(tracker.failure({is_error:true,result:'HTTP 429'}).resetsAt,now+hour)
   tracker.observe({type:'assistant',api_error:'server_busy',error:'rate_limit'})
   assert.equal(tracker.failure({is_error:true,result:'HTTP 429',api_error_status:429}),null)
+})
+
+test('Claude infers the year of a January reset using the provider’s local December date', () => {
+  const now = Date.parse('2027-01-01T04:15:00Z') // Still Dec 31 in Los Angeles.
+  const reset = when => new ClaudeUsageStop().failure({
+    is_error: true, result: "You've hit your limit · resets " + when + ' (America/Los_Angeles)',
+  }, now).resetsAt
+  assert.equal(reset('Jan 1, 3am'), Date.parse('2027-01-01T11:00:00Z'))
+  assert.equal(reset('Dec 31, 10pm'), Date.parse('2027-01-01T06:00:00Z'))
+  assert.equal(reset('Jan 1, 2028, 3am'), null)
 })
 
 test('a quota-stopped dispatch survives restart and finishes once in its original chat and item',async t=>{
@@ -133,4 +143,38 @@ test('a limit after the sender committed a dispatch keeps the child pending and 
   assert.equal(result.childTaskId,d.childTaskId)
   assert.equal(workerRuns,1)
   assert.equal(sends,3)
+})
+
+test('a damaged continuation context cannot reserve the task or inject an unrelated queued field', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'boteam-continue-'))
+  let runs = 0
+  const adapter = {async run(scope) {
+    scope.emit({type:'identity', value:'verified', key:scope.account.identity})
+    scope.emit({type:'session', value:scope.threadId || randomUUID()})
+    if (!runs++) throw codexUsageStop('usageLimitExceeded', '', [{remainingPercent:0, resetsAt:Date.now() + 3_600_000}])
+    scope.emit({type:'text', value:'continued'})
+  }}
+  const ws = new Workspace({root, adapters:{codex:adapter}, locate:async () => ({bin:process.execPath, source:root})})
+  t.after(async () => { await ws.close(); await rm(root, {recursive:true, force:true}) })
+  const chatId = await ws.handle('createChat', {kind:'agent', provider:'codex'})
+  const drain = async () => { while (ws.lanes.size) await Promise.all(ws.lanes.values()) }
+  await ws.handle('send', {chatId, text:'resume fixture'})
+  await drain()
+  const {id:taskId} = ws.snapshot().tasks.find(task => task.status === 'quota')
+  const original = ws.usageLimits.cut(taskId).context
+  const setContext = text => ws.db.run('UPDATE usage_limit_runs SET context=? WHERE taskId=?', text, taskId)
+  for (const bad of ['{', 'null', '[]', '{"sharedDirect":"no"}']) {
+    setContext(bad)
+    await assert.rejects(ws.handle('continueUsageLimit', {taskId}))
+    assert.equal(ws.usageLimits.queued.has(taskId), false)
+  }
+  setContext(JSON.stringify({...JSON.parse(original), slashCommand:'not-a-command'}))
+  const queue = ws.queueTask.bind(ws)
+  let queued
+  ws.queueTask = (task, ...args) => { queued = task; return queue(task, ...args) }
+  await ws.handle('continueUsageLimit', {taskId})
+  await drain()
+  assert.equal(queued.slashCommand, undefined)
+  assert.equal(runs, 2)
+  assert.equal(ws.snapshot().tasks.find(task => task.id === taskId).status, 'done')
 })

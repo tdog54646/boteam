@@ -5,8 +5,8 @@ import { appendFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Database } from '../desktop/database.mjs'
-import { ClaudeTerminalSync } from '../desktop/claude-terminal-sync.mjs'
+import { Database } from '../desktop/database.mts'
+import { ClaudeTerminalSync } from '../desktop/claude-terminal-sync.mts'
 
 async function fixture(t) {
   const root=await realpath(await mkdtemp(join(tmpdir(),'bt-terminal-sync-')))

@@ -6,9 +6,9 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Workspace } from '../desktop/workspace.mjs'
-import * as codex from '../desktop/adapters/codex.mjs'
-import * as antigravity from '../desktop/adapters/antigravity.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import * as codex from '../desktop/adapters/codex.mts'
+import * as antigravity from '../desktop/adapters/antigravity.mts'
 
 if (!process.argv.includes('--live') || process.platform !== 'darwin')
   throw new Error('在 macOS 显式传入 --live 以使用已绑定的订阅。')

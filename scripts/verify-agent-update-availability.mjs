@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'boteam-update-availability-')))
 const home = join(root, 'home')
@@ -13,7 +14,7 @@ const release = join(root, 'published')
 const installed = join(root, 'installed')
 const updaterGate = join(root, 'continue')
 const launchScript = join(root, 'main.mjs')
-const source = name => new URL('../desktop/' + name, import.meta.url).href
+const source = name => new URL('../dist/desktop/' + name, import.meta.url).href
 let app, page
 const errors = []
 
@@ -76,8 +77,7 @@ async function launch() {
   const env = {HOME:home, USERPROFILE:home, PATH:[join(home,'.local','bin'),'/usr/bin','/bin'].join(delimiter)}
   for (const name of ['LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','TMPDIR','SystemRoot'])
     if (process.env[name]) env[name] = process.env[name]
-  app = await electron.launch({args:[launchScript,'--user-data-dir='+profile],env})
-  assert.equal(await realpath(await app.evaluate(({app}) => app.getPath('userData'))),profile)
+  app = await launchCredentialFixture(profile, { args: [launchScript], env })
   page = await app.firstWindow()
   page.on('pageerror', error => errors.push(error.message))
   const window = await app.browserWindow(page)

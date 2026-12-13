@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { z } from 'zod'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('Linear signs in through its browser callback, obtains the current MCP user, refreshes once and invalidates only the selected account',async t=>{
   const root=await mkdtemp(join(tmpdir(),'boteam-linear-'))

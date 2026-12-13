@@ -4,7 +4,7 @@ import { mkdtemp,rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setImmediate as settle } from 'node:timers/promises'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 const day=86400000
 const now=+new Date(2026,11,10,5)

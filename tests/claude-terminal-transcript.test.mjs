@@ -4,7 +4,7 @@ import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { openClaudeTerminalTranscript, parseClaudeTerminalRecord } from '../desktop/adapters/claude-terminal-transcript.mjs'
+import { openClaudeTerminalTranscript, parseClaudeTerminalRecord } from '../desktop/adapters/claude-terminal-transcript.mts'
 
 const session = randomUUID(), cwd = '/project'
 const timestamp = '2026-06-23T04:30:41.000Z'

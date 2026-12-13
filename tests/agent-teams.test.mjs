@@ -5,9 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { agentTerminalCommand } from '../desktop/agent-terminal.mjs'
-import { locate } from '../desktop/native.mjs'
-import { PanelTerminals } from '../desktop/panel-terminals.mjs'
+import { agentTerminalCommand } from '../desktop/agent-terminal.mts'
+import { locate } from '../desktop/native.mts'
+import { PanelTerminals } from '../desktop/panel-terminals.mts'
 
 const host = located => ({
   accounts: { locate: async () => located },

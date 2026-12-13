@@ -1,10 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { packager } from '@electron/packager'
+import { runtimeFiles } from './runtime-files.mts'
 import { fileURLToPath } from 'node:url'
 import { basename, dirname, join, resolve } from 'node:path'
 import { bundleId, macSigning, verifyMacSignature } from './mac-signing.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const { desktop } = runtimeFiles(root)
+if (!existsSync(join(root, 'dist/index.html'))) throw Error('Run npm run build before packaging.')
 const pty = '/node_modules/node-pty'
 const runtimeDirs = [pty + '/lib', pty + '/build/Release', pty + '/prebuilds/' + process.platform + '-' + process.arch]
 // Use the lockfile's resolved production tree, including nested dependency
@@ -13,15 +16,17 @@ const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'))
 const packages = new Set(Object.entries(lock.packages)
   .filter(([path, info]) => path && !info.dev && path !== 'node_modules/node-pty')
   .map(([path]) => '/' + path))
+const runtime = new Set([...desktop].map(file => '/' + file))
 const parents = new Set()
-for (const path of packages) {
+for (const path of [...packages, ...runtime]) {
   for (let parent = dirname(path); parent !== '/'; parent = dirname(parent)) parents.add(parent)
 }
 function ignore(file) {
-  if (['/services', '/services/claude-gateway', '/services/claude-gateway/rate-limits.mjs'].includes(file)) return false
-  if (!file || /^\/(desktop|dist|shared)(\/|$)|^\/package\.json$/.test(file)) return false
+  if (/^\/dist\/(desktop|shared|services)(\/|$)/.test(file)) return !runtime.has(file) && !parents.has(file)
+  if (!file || /^\/dist(\/|$)|^\/package\.json$/.test(file)) return false
   if ([pty + '/LICENSE', pty + '/package.json'].includes(file)) return false
-  if (/\.(?:pdb|map)$|\.test\.js$/.test(file)) return true
+  // Keep runtime sources, native modules and licenses. Type declarations are build inputs.
+  if (/\.(?:pdb|map|test\.js|d\.[cm]?ts)$/.test(file)) return true
   if (parents.has(file)) return false
   const modulePath = file.match(/^.*\/node_modules\/(?:@[^/]+\/)?[^/]+/)?.[0]
   if (packages.has(modulePath)) return false

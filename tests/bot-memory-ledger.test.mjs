@@ -4,7 +4,7 @@ import { mkdtemp, rm, readFile, symlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 async function fixture(t) {
   const root=await mkdtemp(join(tmpdir(),'boteam-memory-ledger-'))

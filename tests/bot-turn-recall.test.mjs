@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile, symlink, link, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
-import { isMetaTaskEvent } from '../shared/turn-final-answer.mjs'
-import { finishBotRecall, withdrawals } from '../desktop/bot-turn-recall.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { isMetaTaskEvent } from '../shared/turn-final-answer.mts'
+import { finishBotRecall, withdrawals } from '../desktop/bot-turn-recall.mts'
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(),'boteam-recall-'))
@@ -279,6 +279,19 @@ test('a withdrawal masks its source, while normal retirement remains available f
   assert.ok(withdrawals(ws.db,id).facts.has('retired detail'))
 })
 
+test('a later unrelated turn does not give a withdrawn chat title a new message date',async t=>{
+  const {ws,id,ask,side,turn}=await fixture(t)
+  const source=await side(), fact='每周演示安排在周三'
+  const versions=ws.botProfiles.maintenance.memory.versions
+  ws.db.run('UPDATE chats SET name=? WHERE id=?','请记住：'+fact+'；我偏好短报告。',source)
+  turn(source,'请记住：'+fact+'；我偏好短报告。','old answer',{age:5000})
+  versions.withdrawPending({id,version:versions.cursor(id),order:versions.manualOrder(Date.now()-2000)},[fact])
+  turn(source,'继续核对目录','索引已更新')
+  const context=ask('recent')
+  assert.match(context,/索引已更新/)
+  assert.doesNotMatch(context,/每周演示/)
+})
+
 test('real dated journal entries and topic notes are searchable, with examples and sensitive lines excluded',async t=>{
   const {ask,dir}=await fixture(t)
   await writeFile(join(dir,'journal','2026-03.md'),[
@@ -351,7 +364,7 @@ test('own successful file writes do not loop back as outside changes; other chat
 
 test('topic receipts detect real changes only and exclude unsafe, archived, journal, and linked files',async t=>{
   const {dir,root}=await fixture(t)
-  const {snapshotTopics,changedTopics}=await import('../desktop/bot-turn-recall.mjs')
+  const {snapshotTopics,changedTopics}=await import('../desktop/bot-turn-recall.mts')
   const home=join(dir,'..')
   const file=join(dir,'development-roles.md')
   const outside=join(root,'outside')

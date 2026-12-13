@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { agentCatalog, agentUpdater } from '../desktop/agent-catalog.mjs'
-import { probeAgentVersion } from '../desktop/agent-versions.mjs'
+import { agentCatalog, agentUpdater } from '../shared/agent-catalog.mts'
+import { probeAgentVersion } from '../desktop/agent-versions.mts'
 
 async function fixture(t) {
   const dir = await realpath(await mkdtemp(join(tmpdir(),'boteam-versions-')))

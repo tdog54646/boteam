@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
-import {authFetch,discoverToolAuth} from '../desktop/bot-service-discovery.mjs'
+import {authFetch,discoverToolAuth} from '../desktop/bot-service-discovery.mts'
 
 const site='https://resource.example.test'
 const issuer='https://auth.example.test'

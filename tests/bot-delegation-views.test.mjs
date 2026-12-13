@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { delegationViews } from '../src/botDelegationViews.js'
-import { botDispatchDraft, dispatchModes } from '../src/botDispatchDraft.js'
-import { resolveMentions } from '../src/mentions.js'
-import { botDispatchIntent } from '../shared/bot-dispatch-intent.mjs'
+import { delegationViews } from '../src/botDelegationViews.ts'
+import { botDispatchDraft, dispatchModes } from '../src/botDispatchDraft.ts'
+import { resolveMentions } from '../src/mentions.ts'
+import { botDispatchIntent } from '../shared/bot-dispatch-intent.mts'
 
 function snapshot() {
   return {

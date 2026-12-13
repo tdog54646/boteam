@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {parseManagement,resolveChange} from '../desktop/bot-turn-management.mjs'
+import {parseManagement,resolveChange} from '../desktop/bot-turn-management.mts'
 
 const memory=(...facts)=>facts.map(fact=>'- '+fact+'\n').join('')
 

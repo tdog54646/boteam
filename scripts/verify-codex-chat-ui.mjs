@@ -1,11 +1,12 @@
 // Desktop E2E acceptance test for Codex-style conversation timeline, animations,
 // multi-CLI compatibility (Codex / Claude Code / AGY), and multi-format click-to-render previews.
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchCredentialFixture } from './isolated-credential-storage.mjs'
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 async function expectPreviewSelection(locator, { file, text, location, comment }) {
   await expect(locator).toHaveText(text)
@@ -626,6 +627,7 @@ async function seedDatabase() {
         kind: 'fileChange',
         category: 'edit',
         title: '已更新 4 个文件',
+        path: 'reports/dashboard.html',
         files: [
           { path: 'reports/dashboard.html', kind: 'added', added: 12, removed: 0 },
           { path: 'reports/metrics.xlsx', kind: 'added', added: 0, removed: 0 },
@@ -633,6 +635,10 @@ async function seedDatabase() {
           { path: 'reports/roadmap.pptx', kind: 'added', added: 0, removed: 0 },
         ],
         status: 'completed',
+      },
+      {
+        segment: 1, callId: 'delete-artifact', kind: 'fileChange', title: '已删除旧文件',
+        path: 'reports/removed.md', files: [{ path: 'reports/removed.md', mode: 'delete' }],
       },
     ]
 
@@ -864,10 +870,7 @@ async function seedDatabase() {
 
 try {
   await seedDatabase()
-  app = await electron.launch({
-    ...(executable && { executablePath: resolve(executable) }),
-    args: [...(executable ? [] : ['.']), '--user-data-dir=' + root],
-  })
+  app = await launchCredentialFixture(root, { executablePath: executable && resolve(executable) })
   const page = await app.firstWindow()
   await installLinkProbes(app)
   const win = await app.browserWindow(page)
@@ -938,6 +941,16 @@ try {
   await bottomBtn.click()
   await expect(bottomBtn).toHaveCount(0)
 
+  // Native changes include the first path even for a batch or a deletion.
+  const batch = log.locator('.codex-tool-row').filter({ hasText: '已更新 4 个文件' })
+  await batch.click()
+  const changedFiles = log.locator('.codex-drawer-files button')
+  await expect(changedFiles).toHaveCount(4)
+  await expect(changedFiles.last()).toContainText('reports/roadmap.pptx')
+  await batch.click()
+  await expect(changedFiles).toHaveCount(0)
+  await expect(log.locator('.codex-tool-row').filter({ hasText: '已删除旧文件' })).toBeDisabled()
+
   // Scroll back to top of tool list and expand first command drawer
   await toolScroll.evaluate(el => { el.scrollTop = 0 })
   await log.locator('.codex-tool-row').filter({ hasText: 'pwd; ls -la' }).click()
@@ -976,7 +989,14 @@ try {
   const previewDoc = activeTab.frameLocator('iframe.fp-html-frame')
   await expect(previewDoc.locator('#report-heading')).toHaveText('配对加速比可视化面板')
   await expect(previewDoc.locator('body')).toHaveAttribute('data-parent-isolated', 'true')
-  await previewDoc.getByRole('link', {name:'使用说明'}).click({button:'right'})
+  // The hidden window can expose the new frame's DOM before Chromium routes
+  // pointer events into it. Confirm the inner link receives the pointer first.
+  const guide = previewDoc.getByRole('link', {name:'使用说明'})
+  await expect.poll(async () => {
+    await guide.hover()
+    return guide.evaluate(link => link.matches(':hover'))
+  }).toBe(true)
+  await guide.click({button:'right'})
   const htmlLinkMenu = await expectLinkMenu(page)
   await page.keyboard.press('Escape')
   await expect(htmlLinkMenu).toBeHidden()
@@ -988,7 +1008,16 @@ try {
   await previewDoc.locator('#n-slider').fill('6')
   await expect(previewDoc.locator('#partition-count')).toHaveText('真分拆数: 10')
   await expect(previewDoc.locator('#ferrers-svg circle')).toHaveCount(6)
+  // Keep the sandbox's fallback copy path under test without overwriting the system clipboard.
+  await previewDoc.locator('body').evaluate(body => {
+    document.execCommand = command => {
+      if (command !== 'copy') return false
+      body.dataset.copied = document.activeElement.value
+      return true
+    }
+  })
   await previewDoc.locator('#copy-code-btn').click()
+  await expect(previewDoc.locator('body')).toHaveAttribute('data-copied', 'def accel_asc(n): yield [n]')
   await expect(previewDoc.locator('#copy-status')).toHaveText('已复制')
 
   // Verify both Codex-style draggable splitters (left sidebar <-> main, main <-> right workspace panel)

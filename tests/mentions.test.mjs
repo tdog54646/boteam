@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { editMentions, resolveMentions } from '../src/mentions.js'
-import { conversationActors, conversationSpeakers, mentionAudience } from '../src/conversationActors.js'
-import { addComposerAnnotation, getComposerDraft, setComposerDraft, deleteComposerDraft, subscribeComposerAnnotations } from '../src/composerDrafts.js'
+import { editMentions, resolveMentions } from '../src/mentions.ts'
+import { conversationActors, conversationSpeakers, mentionAudience } from '../src/conversationActors.ts'
+import { addComposerAnnotation, getComposerDraft, setComposerDraft, deleteComposerDraft, subscribeComposerAnnotations } from '../src/composerDrafts.ts'
 
 const members = [
   { id: 'a', name: '小白' },

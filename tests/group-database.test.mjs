@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Database } from '../desktop/database.mjs'
+import { Database } from '../desktop/database.mts'
+import { attachEditState } from '../desktop/message-edit.mts'
+import { ownerMessageText } from '../desktop/bot-auto-memory.mts'
 
 function directory(t) {
   const root = mkdtempSync(join(tmpdir(), 'boteam-group-db-'))
@@ -36,6 +38,91 @@ function legacyDatabase(root) {
   `)
   return legacy
 }
+
+test('legacy tool strings are read as task events without changing the saved transcript', t => {
+  const root = directory(t)
+  const legacy = legacyDatabase(root)
+  writeTurn(legacy, 'plain')
+  const history = JSON.stringify(['执行命令 · pwd', {kind:'search', text:'line 2'}])
+  legacy.prepare('UPDATE tasks SET events=?').run(history)
+  legacy.close()
+  const storage = new Database(root)
+  t.after(() => storage.db.close())
+  assert.deepEqual(storage.snapshot().tasks[0].events, [{text:'执行命令 · pwd'}, {kind:'search', text:'line 2'}])
+  assert.equal(storage.get('SELECT events FROM tasks').events, history)
+  storage.run("UPDATE tasks SET events='[null]'")
+  assert.deepEqual(storage.snapshot().tasks[0].events, [])
+  assert.equal(storage.get('SELECT events FROM tasks').events, '[null]')
+})
+
+test('missing segment identifiers keep their positions and malformed metadata falls back to the body', t => {
+  const storage = new Database(directory(t))
+  t.after(() => storage.db.close())
+  storage.run("INSERT INTO chats VALUES('group','group','Chat','')")
+  writeTurn(storage.db, 'earlier')
+  const old = '[{"text":"first"},{"text":""},{"text":"last","phase":"final_answer"}]'
+  storage.run("UPDATE messages SET segments=? WHERE author='bot'", old)
+  const reply = () => storage.snapshot().messages.find(message => message.author === 'bot')
+  assert.deepEqual(reply().segments, [
+    {id:'seg-0', text:'first'}, {id:'seg-1', text:''}, {id:'seg-2', text:'last', phase:'final_answer'},
+  ])
+  assert.equal(storage.get("SELECT segments FROM messages WHERE author='bot'").segments, old)
+  storage.run("UPDATE messages SET segments='[null]' WHERE author='bot'")
+  assert.equal(reply().text, 'earlier reply')
+  assert.equal(reply().segments, null)
+})
+
+test('a damaged turn cannot block the workspace or become editable', t => {
+  const storage = new Database(directory(t))
+  t.after(() => storage.db.close())
+  storage.run("INSERT INTO chats VALUES('group','group','Chat','')")
+  writeTurn(storage.db, 'first')
+  writeTurn(storage.db, 'second', {settings:{permission:'ask'}})
+  storage.run("UPDATE tasks SET runSettings='{',turnStats='bad',approval='[42]' WHERE messageId='first'")
+  storage.run("UPDATE messages SET recipients='[1]' WHERE id='first'")
+  storage.run("INSERT INTO accounts VALUES('acct','codex','test','{}','')")
+  storage.run("INSERT INTO quota_usage VALUES('acct','','[null]','')")
+  const state = storage.snapshot()
+  attachEditState(state)
+  assert.equal(state.messages.find(m => m.id === 'first').editable, false)
+  assert.deepEqual(state.messages.find(m => m.id === 'first').recipients, [])
+  assert.deepEqual(state.messages.find(m => m.id === 'second').recipients, ['bot'])
+  assert.equal(state.tasks[0].runSettings, null)
+  assert.equal(state.tasks[0].approval, null)
+  assert.deepEqual(state.tasks[0].turnStats, {})
+  assert.deepEqual(state.tasks[1].runSettings, {permission:'ask'})
+  assert.deepEqual(state.quotas, [])
+  assert.equal(storage.get("SELECT runSettings FROM tasks WHERE messageId='first'").runSettings, '{')
+})
+
+test('legacy groups skip damaged recipient lists and still open the other messages', t => {
+  const root = directory(t)
+  const legacy = legacyDatabase(root)
+  for (const [id, data] of [['broken','{'],['wrong','[false]'],['valid','["bot"]']]) {
+    writeTurn(legacy, id)
+    legacy.prepare('UPDATE messages SET recipients=? WHERE id=?').run(data, id)
+  }
+  legacy.close()
+  const storage = new Database(root)
+  t.after(() => storage.db.close())
+  const state = storage.snapshot()
+  assert.deepEqual(state.messages.filter(m => m.author === 'user' && m.publishSeq).map(m => m.id), ['valid'])
+  assert.equal(storage.get("SELECT recipients FROM messages WHERE id='broken'").recipients, '{')
+})
+
+test('message editing and memory reject unreadable annotation boundaries together', () => {
+  for (const data of ['[]', '{"annotationLength":-1}', '{"annotationLength":999}', '{"annotationLength":"1"}', '{"imageIds":"bad"}']) {
+    const row = {id:'one',author:'user',text:'owner quote',inputMeta:data}
+    assert.equal(ownerMessageText(row), '')
+    attachEditState({messages:[row],tasks:[]})
+    assert.equal(row.editable, false)
+    assert.equal(row.annotationSuffix, undefined)
+  }
+  const row = {id:'one',author:'user',text:'owner quote',inputMeta:'{"annotationLength":6}'}
+  assert.equal(ownerMessageText(row), 'owner')
+  attachEditState({messages:[row],tasks:[]})
+  assert.equal(row.annotationSuffix, ' quote')
+})
 
 test('legacy groups publish only classified public text once, in the original display order', t => {
   const root = directory(t)
@@ -118,4 +205,60 @@ test('publication is idempotent and a transaction rollback preserves the group b
   } finally {
     db.db.close()
   }
+})
+
+test('partially upgraded messages recover missing columns without making unpublished history public', t => {
+  const root = directory(t)
+  const old = legacyDatabase(root)
+  writeTurn(old, 'already')
+  writeTurn(old, 'private')
+  old.exec("ALTER TABLE messages ADD COLUMN publishSeq INTEGER; UPDATE messages SET publishSeq=8 WHERE id='already'")
+  old.close()
+  const db = new Database(root)
+  try {
+    const { messages } = db.snapshot()
+    assert.deepEqual(messages.map(m => m.publishSeq), [8, null, null, null])
+    assert.ok(messages.every(m => m.replyToMessageId === null && m.nativeThreadId === null))
+    assert.equal(db.publishGroupMessage('group', 'private'), 9)
+  } finally { db.db.close() }
+})
+
+test('account projections use one ordered read and keep credential details out of the renderer', t => {
+  const db = new Database(directory(t))
+  try {
+    for (const id of ['z', 'a', 'f']) {
+      const info = JSON.stringify({ id: 'wrong', provider: 'wrong', credentialSource: 'private', managed: true, email: id })
+      db.run("INSERT INTO accounts VALUES(?,'codex',?,?,?)", id, id, info, '')
+    }
+    const lookup = t.mock.method(db, 'account')
+    const { accounts } = db.snapshot()
+    assert.equal(lookup.mock.callCount(), 0)
+    assert.deepEqual(accounts.map(a => a.id), ['a', 'f', 'z'])
+    for (const account of accounts) {
+      assert.equal(account.email, account.id)
+      assert.equal(account.provider, 'codex')
+      assert.ok(!('credentialSource' in account || 'managed' in account))
+    }
+    assert.deepEqual(db.accounts(), accounts.map(a => db.account(a.id)))
+    assert.ok(db.accounts().every(a => a.managed && a.credentialSource === 'private'))
+  } finally { db.db.close() }
+})
+
+test('plain and recovered transcripts retain SQLite timeline order, including missing and cross-chat anchors', t => {
+  const db = new Database(directory(t))
+  try {
+    db.db.exec("INSERT INTO chats VALUES('group','group','群',''),('other','group','另一个群','')")
+    writeTurn(db.db, 'first')
+    writeTurn(db.db, 'second')
+    writeTurn(db.db, 'third', {chat: 'other'})
+    const expected = () => db.all('SELECT id FROM message_timeline ORDER BY position,atPosition,arrival').map(m => m.id)
+    const actual = () => db.snapshot().messages.map(m => m.id)
+    assert.deepEqual(actual(), expected())
+    db.run("UPDATE messages SET terminalBefore='first' WHERE id IN ('second','second-reply','third')")
+    db.run("UPDATE messages SET terminalBefore='deleted' WHERE id='third-reply'")
+    assert.deepEqual(actual(), ['second', 'second-reply', 'first', 'first-reply', 'third', 'third-reply'])
+    assert.deepEqual(actual(), expected())
+    db.run('UPDATE messages SET terminalBefore=NULL')
+    assert.deepEqual(actual(), expected())
+  } finally { db.db.close() }
 })

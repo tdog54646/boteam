@@ -6,9 +6,9 @@ import { appendFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'n
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import * as claude from '../desktop/adapters/claude.mjs'
-import { Workspace } from '../desktop/workspace.mjs'
-import { PanelTerminals } from '../desktop/panel-terminals.mjs'
+import * as claude from '../desktop/adapters/claude.mts'
+import { Workspace } from '../desktop/workspace.mts'
+import { PanelTerminals } from '../desktop/panel-terminals.mts'
 
 const deviceKey = 'test-terminal-device-key'
 const models = ['claude-sonnet-4-6', 'claude-opus-4-6']

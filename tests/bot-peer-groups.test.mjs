@@ -5,9 +5,9 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
-import {Workspace} from '../desktop/workspace.mjs'
-import {peerMemberKey} from '../shared/bot-peer-member.mjs'
-import {mentionAudience} from '../src/conversationActors.js'
+import {Workspace} from '../desktop/workspace.mts'
+import {peerMemberKey} from '../shared/bot-peer-member.mts'
+import {mentionAudience} from '../src/conversationActors.ts'
 
 const safeStorage={isEncryptionAvailable:()=>true,encryptString:text=>Buffer.from(text),decryptString:bytes=>bytes.toString()}
 async function until(check) {

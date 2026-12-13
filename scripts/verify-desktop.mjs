@@ -7,7 +7,7 @@ import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 const live = process.argv.includes('--live-codex')
 const executable = process.env.BOTEAM_TEST_EXECUTABLE
@@ -98,7 +98,7 @@ async function seedChannelHistory() {
 async function verifyChannelPermissions(page) {
   const pending = await app.evaluateHandle(({ app, BrowserWindow }) => {
     const load = process.getBuiltinModule('node:module').createRequire(app.getAppPath() + '/package.json')
-    const { Workspace } = load('./desktop/workspace.mjs')
+    const { Workspace } = load('./dist/desktop/workspace.mjs')
     const original = { snapshot: Workspace.prototype.snapshot, composerActions: Workspace.prototype.composerActions }
     const requests = new Set()
     const providers = new Map(['codex', 'antigravity'].map(id => [id, Promise.withResolvers()]))
@@ -142,7 +142,7 @@ async function verifyChannelPairing() {
   const page = await launch({ ...env, HOME:userData, USERPROFILE:userData, PATH:'/usr/bin:/bin' })
   const fixture = await app.evaluateHandle(({ app }) => {
     const load = process.getBuiltinModule('node:module').createRequire(app.getAppPath() + '/package.json')
-    const { Workspace } = load('./desktop/workspace.mjs')
+    const { Workspace } = load('./dist/desktop/workspace.mjs')
     const snapshot = Workspace.prototype.snapshot
     let ws
     Workspace.prototype.snapshot = function () {
@@ -352,7 +352,7 @@ async function verifyAccountRail(page) {
   // evidence shape as the account probe, while exercising the real renderer.
   const evidence = await app.evaluateHandle(({app, BrowserWindow}) => {
     const load = process.getBuiltinModule('node:module').createRequire(app.getAppPath() + '/package.json')
-    const { Workspace } = load('./desktop/workspace.mjs')
+    const { Workspace } = load('./dist/desktop/workspace.mjs')
     const snapshot = Workspace.prototype.snapshot
     const refresh = () => BrowserWindow.getAllWindows().forEach(win => win.webContents.send('workspace:changed'))
     let verified = false
@@ -384,13 +384,15 @@ async function verifyAccountRail(page) {
   const agy = rail.getByRole('button', { name: /Antigravity/ })
   const detail = page.getByRole('tooltip')
   const heading = page.getByRole('main').getByRole('heading', { level: 1 })
-  const toggleFullscreen = full => owner.evaluate((win, value) => {
-    if (win.isFullScreen() === value) return
-    return new Promise(resolve => {
-      win.once(value ? 'enter-full-screen' : 'leave-full-screen', () => resolve())
-      win.setFullScreen(value)
-    })
-  }, full)
+  const toggleFullscreen = async full => {
+    console.log(full ? '检查全屏账号栏布局' : '检查普通窗口账号栏布局')
+    // macOS can finish a transition without delivering the corresponding
+    // BrowserWindow event. Check the resulting state with a bounded wait.
+    await owner.evaluate((win, value) => {
+      if (win.isFullScreen() !== value) win.setFullScreen(value)
+    }, full)
+    await expect.poll(() => owner.evaluate(win => win.isFullScreen()), { timeout: 10_000 }).toBe(full)
+  }
   try {
     // Even with room to the left, the icons must stay in the navigation column.
     const area = await app.evaluate(({ screen }, bounds) => screen.getDisplayMatching(bounds).workArea, original)
@@ -407,7 +409,6 @@ async function verifyAccountRail(page) {
     await expect(rail).toHaveCount(0)
     for (const full of [false, true]) {
       await toggleFullscreen(full)
-      expect(await owner.evaluate(win => win.isFullScreen())).toBe(full)
       await page.emulateMedia({ reducedMotion: full ? 'reduce' : 'no-preference' })
       await expect(nav.locator('.account-rail-slot')).toHaveCSS('visibility', 'hidden')
       const collapsed = (await settings.boundingBox()).y
@@ -649,6 +650,8 @@ async function verifySettings(page) {
   await expect(toggle).not.toBeChecked()
 }
 
+const scheduleTitle = '周末读物验收'
+
 async function verifyScheduledTask(page) {
   const sidebar = page.locator('.schedule-sidebar')
   const main = page.getByRole('main')
@@ -661,7 +664,7 @@ async function verifyScheduledTask(page) {
   const name = page.getByLabel('任务名称', { exact: true })
   await expect(name).toHaveValue('寻找周末读物')
   await expect(page.getByRole('combobox', { name: '频率', exact: true })).toHaveValue('weekly')
-  const title = '周末读物验收'
+  const title = scheduleTitle
   await name.fill(title)
   await page.getByRole('button', { name: '创建任务', exact: true }).click()
   await expect(sidebar.getByText(title, { exact: true })).toBeVisible()
@@ -672,6 +675,32 @@ async function verifyScheduledTask(page) {
   await expect(main.getByRole('button', { name: '启用', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '定时任务', exact: true }).click()
   await expect(main.getByRole('heading', { name: '安排任务' })).toBeVisible()
+}
+
+async function verifyScheduleRecovery() {
+  await app.close()
+  const workspace = new Workspace({ root: userData, adapters: {} })
+  try {
+    const result = workspace.db.run("UPDATE schedules SET rule='{' WHERE name=? AND enabled=0", scheduleTitle)
+    expect(result.changes).toBe(1)
+  } finally {
+    await workspace.close()
+  }
+  const page = await launch()
+  const main = page.getByRole('main')
+  const action = name => main.getByRole('button', { name, exact: true })
+  await page.locator('.schedule-sidebar').getByText(scheduleTitle, { exact: true }).click()
+  await expect(main.getByText(/无法读取运行计划/)).toBeVisible()
+  await expect(action('立即运行')).toBeDisabled()
+  await expect(action('启用')).toBeDisabled()
+  await action('编辑').click()
+  await expect(page.getByLabel('任务名称', { exact: true })).toHaveValue(scheduleTitle)
+  await action('保存').click()
+  await expect(action('启用')).toBeEnabled()
+  await expect(action('立即运行')).toBeEnabled()
+  await page.reload()
+  await expect(action('启用')).toBeEnabled()
+  return page
 }
 
 async function verifySidebarStyles(page, chatTitle) {
@@ -974,6 +1003,7 @@ async function verifyDesktop() {
     await button('定时任务').click()
     await expect(page.getByRole('heading', { name: '定时任务', exact: true })).toBeVisible()
     await verifyScheduledTask(page)
+    page = await verifyScheduleRecovery()
     await verifySidebarStyles(page, history.title)
     await button('验收用户').click()
     await page.getByRole('menuitem', { name: '语言' }).hover()

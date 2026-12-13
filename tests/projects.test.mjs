@@ -4,8 +4,8 @@ import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Workspace } from '../desktop/workspace.mjs'
-import { Database } from '../desktop/database.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { Database } from '../desktop/database.mts'
 
 async function fixture(t, overrides = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'boteam-projects-')))

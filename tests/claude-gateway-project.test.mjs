@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { composerActions, options, run } from '../desktop/adapters/claude.mjs'
+import { composerActions, options, run } from '../desktop/adapters/claude.mts'
 import { startDualNative } from './fixtures/claude-gateway-model.mjs'
 
 const bin = process.env.BOTEAM_TEST_UPSTREAM_CLAUDE

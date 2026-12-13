@@ -8,9 +8,9 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {WebSocketServer} from 'ws'
-import {Workspace} from '../desktop/workspace.mjs'
-import {slack,revokeSlackInstallation} from '../desktop/channels/slack.mjs'
-import {jsonRequest,socketConnection} from '../desktop/channels/transport.mjs'
+import {Workspace} from '../desktop/workspace.mts'
+import {slack,revokeSlackInstallation} from '../desktop/channels/slack.mts'
+import {jsonRequest,socketConnection} from '../desktop/channels/transport.mts'
 
 async function waitFor(read) {
   for (let i=0;i<240;i++) {

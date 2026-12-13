@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accountTokenUsage } from '../src/accountTokenUsage.js'
+import { accountTokenUsage } from '../src/accountTokenUsage.ts'
 
 const timestamp = (...parts) => new Date(...parts).toISOString()
 

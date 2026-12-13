@@ -4,9 +4,9 @@ import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Workspace } from '../desktop/workspace.mjs'
-import { PanelTerminals } from '../desktop/panel-terminals.mjs'
-import { ensureMemberWorktree } from '../desktop/member-worktrees.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { PanelTerminals } from '../desktop/panel-terminals.mts'
+import { ensureMemberWorktree } from '../desktop/member-worktrees.mts'
 
 async function fixture(t) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'boteam-panel-')))

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Workspace } from '../desktop/workspace.mjs'
-import { openReviewBridge } from '../desktop/adapters/group-review-tool.mjs'
+import { Workspace } from '../desktop/workspace.mts'
+import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
 
 async function setup(t) {
   const root=await mkdtemp(join(tmpdir(),'boteam-turn-memory-'))
@@ -1025,4 +1025,49 @@ test('withdrawal covers one fact in a longer owner message after its chat is gon
   await ws.handle('botRunTidy',{id})
   assert.ok(files().memory.includes(kept),files().memory)
   assert.ok(!files().memory.includes(fact),files().memory)
+})
+
+for (const separator of ['；',';']) test('maintenance excludes a withdrawn clause ending in '+separator,async t=>{
+  const {ws,id,run,files}=await setup(t)
+  const side=await ws.handle('botSideChat',{id})
+  const fact='每周演示安排在周三', keep='我偏好短报告。'
+  await run('请记住：'+fact+separator+keep)
+  await run('请忘记：'+fact,tool=>assert.equal(tool.call({action:'forget',fact}).status,'not_found'),side)
+  if (separator===';') await ws.handle('deleteChat',{chatId:side})
+  await ws.handle('botRunTidy',{id})
+  assert.ok(files().memory.includes(keep))
+  assert.ok(!files().memory.includes(fact),files().memory)
+  await run('请记住：'+fact,select(fact))
+  assert.ok(files().memory.includes(fact))
+})
+
+test('withdrawal of an in-flight fact clears other chat summaries and precludes a delayed compound add',async t=>{
+  const {ws,id,files}=await setup(t)
+  const home=await ws.handle('botHome',{id}), side=await ws.handle('botSideChat',{id})
+  const third=await ws.handle('botSideChat',{id})
+  const ask=()=>ws.botProfiles.runPrompt(ws.bot(id),third,'最近的工作')
+  const fact='每周演示安排在周三', combined=fact+'；我偏好短报告。'
+  const started=Promise.withResolvers(), release=Promise.withResolvers()
+  ws.adapters.codex.run=async ({chatId,emit,itemTool})=>{
+    emit({type:'identity',key:'fixture',value:'Fixture'})
+    const tool=itemTool.companions.find(c=>c.definition.name==='bot_memory')
+    if (chatId===home) {
+      started.resolve(tool.call({fact:combined}))
+      await release.promise
+    } else tool.call({action:'forget',fact})
+    emit({type:'text',value:chatId===home?'Earlier reply':'OK'})
+  }
+  const send=(chatId,text)=>ws.handle('send',{chatId,recipients:[id],text,permission:'full'})
+  try {
+    await send(home,'请记住：'+combined)
+    assert.deepEqual(await Promise.race([started.promise,Promise.all(ws.lanes.values())]),{staged:true})
+    assert.match(ask(),/每周演示/)
+    const running=new Set(ws.lanes.values())
+    await send(side,'请忘记：「'+fact+'」')
+    await Promise.all([...ws.lanes.values()].filter(p=>!running.has(p)))
+    assert.doesNotMatch(ask(),/每周演示/)
+  } finally { release.resolve(); await Promise.all(ws.lanes.values()) }
+  assert.doesNotMatch(files().memory,/每周演示/)
+  await ws.handle('deleteChat',{chatId:side})
+  assert.doesNotMatch(ask(),/每周演示|Earlier reply/)
 })

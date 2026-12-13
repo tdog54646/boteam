@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../desktop/workspace.mjs'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('first launch binds the installed system CLI, concurrently and independently of managed bots', async t => {
   const root = await mkdtemp(join(tmpdir(), 'boteam-system-account-'))
