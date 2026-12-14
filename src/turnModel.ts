@@ -14,7 +14,7 @@ export interface TurnFile { path: string, action: string | null }
 export type SubagentBatch = [Subagent, ...Subagent[]];
 type ActivityBlock = {type: "tools", events: ToolEvent[]} | {type: "agents", agents: SubagentBatch};
 export type TimelineBlock = (ActivityBlock | {type: "commentary", text: string}) & {key: string};
-export interface PromptLocation { id: string, text: string, reply: number | null }
+export interface PromptLocation { id: string, text: string, reply: number | null, slot: number }
 
 const richKinds = new Set([
   "markdown", "html", "svg", "image", "pdf", "spreadsheet", "docx", "pptx", "ipynb", "tex", "mermaid", "audio", "video",
@@ -196,19 +196,24 @@ export function chatTimeline(messages: Message[], chat: Chat, jobs: Task[], hidd
   const group = chat.kind === "group";
   const replied = new Set<string>(), parentIds = new Set<string>(), publicMessages = new Map<string, Message>();
   const positions: number[] = [], turns = new Map<string, PromptLocation>();
+  const liveMessages = new Set<string>();
+  const interactive = (task?: Task) => task?.status === "running" || task?.status === "approval";
   let latest: Message | null = null, prompt: PromptLocation | undefined;
   for (const [index, message] of messages.entries()) {
     if (message.chatId !== chat.id || hidden?.has(message.id)) continue;
     positions.push(index);
     parentIds.add(message.id);
-    if (message.taskId) replied.add(message.taskId);
+    if (message.taskId) {
+      replied.add(message.taskId);
+      if (interactive(byTask.get(message.taskId))) liveMessages.add(message.id);
+    }
     if (!group) latest = message;
     else if (message.publishSeq != null && message.publishSeq > 0) {
       publicMessages.set(message.id, message);
       if (!latest || message.publishSeq > (latest.publishSeq ?? 0)) latest = message;
     }
     if (message.author === "user") {
-      prompt = { id: message.id, text: message.text, reply: null };
+      prompt = { id: message.id, text: message.text, reply: null, slot: positions.length - 1 };
       turns.set(prompt.id, prompt);
     } else if (message.author === "bot" && message.text?.trim()) {
       const parent = byTask.get(message.taskId || "")?.messageId;
@@ -219,5 +224,6 @@ export function chatTimeline(messages: Message[], chat: Chat, jobs: Task[], hidd
   // A hidden continuation can still have a pending task. Keep it at the end.
   const pending = Map.groupBy(jobs.filter(task => !replied.has(task.id)),
     ({ messageId }) => parentIds.has(messageId) ? messageId : null);
-  return { byTask, parentIds, pending, publicMessages, latest, positions, turns: [...turns.values()] };
+  for (const [id, tasks] of pending) if (id && tasks.some(interactive)) liveMessages.add(id);
+  return { byTask, parentIds, pending, publicMessages, latest, positions, liveMessages, turns: [...turns.values()] };
 }

@@ -7,10 +7,12 @@
   "main": "dist/desktop/main.mjs",
   "type": "module",
   "scripts": {
+    "check": "npm run build && npm run check:renderer && npm test",
     "typecheck": "tsc --noEmit",
     "build:runtime": "tsc -p tsconfig.runtime.json && node scripts/runtime-files.mts",
     "postinstall": "node scripts/prepare-pty.mjs",
-    "build": "npm run typecheck && vite build --base=./ && npm run build:runtime",
+    "check:architecture": "node scripts/check-architecture.mts",
+    "build": "npm run typecheck && npm run check:architecture && vite build --base=./ && npm run build:runtime",
     "start": "npm run build && electron .",
     "test": "node --test --test-concurrency=4 tests/*.test.mjs",
     "check:renderer": "node scripts/check-renderer-load.mjs",

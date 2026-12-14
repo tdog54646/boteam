@@ -1,8 +1,12 @@
+import type { WorkspaceResources } from './workspace-resources.mts'
 import { readBotConfig } from './bot-config.mts'
-import type { DesktopNotification } from './workspace-types.mts'
+import type { WorkspaceOptions, DesktopNotification } from './workspace-types.mts'
 import type { CommandArgs, NotificationKind } from '../shared/ipc.mts'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+
+type NotificationContext = Pick<WorkspaceResources, 'db' | 'closed'> &
+  Pick<WorkspaceOptions, 'isChatVisible' | 'showNotification'>
+
 const types: NotificationKind[] = ['completed', 'failed', 'approval', 'schedule']
 
 export function notificationSettings(db: Database) {
@@ -21,7 +25,7 @@ export function syncNotificationLanguage(db: Database, language: string) {
     DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value`, language)
 }
 
-export function deliverNotification(workspace: Workspace, type: NotificationKind, detail: Pick<DesktopNotification, "status" | "name" | "chatId">, botId?: string | null) {
+export function deliverNotification(workspace: NotificationContext, type: NotificationKind, detail: Pick<DesktopNotification, "status" | "name" | "chatId">, botId?: string | null) {
   if (!workspace.showNotification || workspace.closed) return
   if (workspace.db.get<{ value: string | null }>('SELECT value FROM settings WHERE key=?', 'notification.' + type)?.value !== 'on') return
   if (botId) {
@@ -35,14 +39,14 @@ export function deliverNotification(workspace: Workspace, type: NotificationKind
 }
 
 // The dispatch or notification transaction records chat and assignment state together.
-export function markUnseenBotChat(workspace: Workspace, chatId: string, groupTaskId?: string | null) {
+export function markUnseenBotChat(workspace: Pick<NotificationContext, 'db' | 'isChatVisible'>, chatId: string, groupTaskId?: string | null) {
   if (workspace.isChatVisible?.(chatId)) return
   workspace.db.run(`INSERT INTO chat_organization(chatId,unread) VALUES(?,1)
     ON CONFLICT(chatId) DO UPDATE SET unread=1 WHERE unread=0`,chatId)
   if (groupTaskId) workspace.db.run('UPDATE group_review_children SET unread=1 WHERE taskId=?',groupTaskId)
 }
 
-export function notifyTask(workspace: Workspace, taskId: string, status: DesktopNotification['status']) {
+export function notifyTask(workspace: NotificationContext, taskId: string, status: DesktopNotification['status']) {
   if (workspace.closed) return
   const row = workspace.db.get<{ chatId: string; botId: string | null; bot: string; scheduleName: string | null; botChat: number | null; groupAssignment: string | null; dispatchId: string | null }>(`SELECT t.chatId,b.id AS botId,coalesce(b.name,m.name) AS bot,s.name AS scheduleName,
     (p.homeChatId=t.chatId OR side.chatId IS NOT NULL OR g.usesBotWorkspace=1) AS botChat,

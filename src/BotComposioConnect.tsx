@@ -6,7 +6,7 @@ import { ConnectorBrand } from "./ConnectorBrand";
 import { useLanguage } from "./preferences";
 import { Button, Field, Modal, Notice, Spinner, errorText } from "./ui";
 
-import type { ServiceStatus, ConnectionResult } from "../desktop/bot-service-types.mts";
+import type { ServiceStatus, ConnectionResult } from "../shared/contracts/services.mts";
 
 const project = "https://dashboard.composio.dev/~/project";
 export function BotComposioConnect({bot,item,invoke,onBack,onClose,onChange,onBrowse}: ConnectorSetupProps & {item: Extract<ConnectorItem, {route: "service" | "composio-key"}>; onBrowse: () => void}) {

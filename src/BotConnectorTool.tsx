@@ -8,7 +8,7 @@ import { ConnectorBrand } from "./ConnectorBrand";
 import { useLanguage } from "./preferences";
 import { Button, Field, Modal, Notice, Spinner, errorText } from "./ui";
 
-import type { NewTool } from "../desktop/bot-service-types.mts";
+import type { NewTool } from "../shared/contracts/services.mts";
 
 interface Header { id: string; name: string; value: string }
 interface ToolProps extends BotBinding { name: string }

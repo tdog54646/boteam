@@ -178,6 +178,74 @@ test('first and ordinary sends see edits persisted before the storage event is d
   assert.equal(recovered.switchComposerDraft(chat)?.text,'late source')
 })
 
+test('a completed native control clears only the submitted command, even before a storage event arrives', async t => {
+  const { open } = await draftWindows(t)
+  const id = randomUUID(), sender = await open()
+  const submitted = {text:'/mcp',selected:['one'],slashMember:'one'}
+  sender.setComposerDraft(id,submitted)
+  const other = await open()
+  for (const edit of [{text:'next message'}, {selected:['two']}, {slashMember:'two'}]) {
+    const next = {...submitted, ...edit}
+    other.setComposerDraft(id,next)
+    const kept = sender.finishComposerCommand(id,submitted)
+    assert.equal(kept.text,next.text)
+    assert.deepEqual(kept.selected,next.selected)
+    assert.equal(kept.slashMember,next.slashMember)
+    assert.deepEqual((await open()).getComposerDraft(id),kept)
+  }
+  const changed = {...submitted,settingsByBot:{one:{planMode:true}},attachmentIds:['attached']}
+  other.setComposerDraft(id,changed)
+  const cleared = sender.finishComposerCommand(id,submitted)
+  assert.equal(cleared.text,'')
+  assert.deepEqual(cleared.settingsByBot,changed.settingsByBot)
+  assert.deepEqual(cleared.attachmentIds,changed.attachmentIds)
+  assert.deepEqual((await open()).getComposerDraft(id),cleared)
+})
+
+test('a delayed attachment list cannot replace another window’s newer files or input', async t => {
+  const { open } = await draftWindows(t)
+  const id = randomUUID(), sender = await open()
+  sender.setComposerDraft(id,{text:'first',attachmentIds:['first']})
+  const other = await open()
+  other.setComposerDraft(id,{text:'other',attachmentIds:['second']})
+  assert.equal(sender.updateComposerAttachments(id,['first'],['stale']),false)
+  assert.deepEqual(sender.getComposerDraft(id).attachmentIds,['second'])
+  other.setComposerDraft(id,{text:'more',attachmentIds:['second']})
+  assert.equal(sender.updateComposerAttachments(id,['second'],['second','added']),true)
+  const current = (await open()).getComposerDraft(id)
+  assert.deepEqual(current.attachmentIds,['second','added'])
+  assert.equal(current.text,'more')
+  assert.equal(current.alternates,undefined)
+})
+
+test('removing an annotation never discards a crop referenced by a newer alternate', async t => {
+  const { open } = await draftWindows(t)
+  const id = randomUUID(), sender = await open()
+  const crop = {id:'crop',source:'a.pdf',imageId:randomUUID(),region:{x:0,y:0,width:1,height:1}}
+  sender.setComposerDraft(id,{text:'first',annotations:[crop]})
+  const other = await open()
+  other.setComposerDraft(id,{text:'newer',annotations:[crop],alternates:[{text:'alternate',annotations:[crop]}]})
+  assert.deepEqual(sender.removeComposerAnnotations(id,[crop]),[])
+  assert.equal(sender.getComposerDraft(id).text,'newer')
+  assert.equal(sender.getComposerDraft(id).annotations,undefined)
+  assert.deepEqual(sender.switchComposerDraft(id).annotations,[crop])
+  assert.deepEqual(sender.removeComposerAnnotations(id,[crop]),[crop.imageId])
+})
+
+test('a mounted editor receives one snapshot per local edit, switch and late acknowledgement', async t => {
+  const { open } = await draftWindows(t)
+  const id = randomUUID(), editor = await open()
+  const snapshots = []
+  const unsubscribe = editor.subscribeComposerDraft(id, draft => snapshots.push(draft?.text))
+  editor.setComposerDraft(id,{text:'first',alternates:[{text:'other'}]})
+  editor.switchComposerDraft(id)
+  editor.appendComposerDraft(id,'second')
+  editor.finishComposerDraft(id,id,editor.getComposerDraft(id))
+  unsubscribe()
+  editor.switchComposerDraft(id)
+  assert.deepEqual(snapshots,['first','other','other\nsecond',''])
+})
+
 test('a stale window can neither rewrite nor resurrect other chats when saving a draft', async t => {
   const { open, saved } = await draftWindows(t)
   const a = randomUUID(), b = randomUUID(), panel = 'panel-side/'+a+'/bot'

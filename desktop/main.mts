@@ -17,7 +17,8 @@ import * as antigravity from './adapters/antigravity.mts'
 import { localAgentAdapters } from './adapters/local-agents.mts'
 import { discoverySources, locate } from './native.mts'
 import { Workspace } from './workspace.mts'
-import { workspaceFeed, type ReplyDelta } from '../shared/workspace-updates.mts'
+import { readWorkspaceSection } from './workspace-snapshot.mts'
+import { workspaceFeed, type WorkspaceChange } from '../shared/workspace-updates.mts'
 import { applyWorkspaceRestore } from './settings-data.mts'
 import { configurePanelBrowser } from './panel-browser.mts'
 import { webLinkUrl } from '../shared/web-link.mts'
@@ -150,14 +151,14 @@ else {
     setupPreviewProtocol(electron.protocol)
     const feed = workspaceFeed(() => ({
       ...workspace.snapshot(), agentUpdates: updates.snapshot(), agentVersions: updates.versionSnapshot(),
-    }))
-    const notify = (reply?: ReplyDelta) => {
-      feed.changed(reply)
+    }), section => readWorkspaceSection(workspace.db, updates, section))
+    const notify = (change?: WorkspaceChange) => {
+      feed.changed(change)
       if (!refresh)
         refresh = setTimeout(() => {
           refresh = undefined
           for (const contents of windows.keys()) publish(contents, 'workspace:changed', 'incremental')
-        }, reply ? 0 : 35)
+        }, typeof change === 'object' ? 0 : 35)
     }
     workspace = new Workspace({
       root: app.getPath('userData'),
@@ -187,7 +188,7 @@ else {
       } : null,
       codexExecutable: (await locate('codex')).bin,
       adapters: { codex, claude, antigravity, ...localAgentAdapters },
-      notify,
+      notify, notifySection: notify,
       closeWindowChatTerminals(id: string, options?: {retainedOnly?: boolean}) { for (const context of windows.values()) context.terminals.closeChat(id, options) },
       hasWindowChatTerminal: id => Array.from(windows.values()).some(context => context.terminals.hasLiveChat(id)),
       locate: (provider, source, options) => locate(provider, source, { ...options, userData: app.getPath('userData') }),
@@ -243,7 +244,7 @@ else {
     const onResume = () => workspace.botProfiles.maintenance.onResume()
     electron.powerMonitor.on('suspend', onSuspend)
     electron.powerMonitor.on('resume', onResume)
-    const updates = new AgentUpdates({locate:provider => workspace.accounts.locateSystem(provider), notify})
+    const updates = new AgentUpdates({locate:provider => workspace.accounts.locateSystem(provider), notify: () => notify('installations')})
     const busyForRestore = () => workspace.closed || updates.busy || workspace.running.size > 0 || workspace.lanes.size > 0 ||
       workspace.threadEdits.size > 0 || workspace.accounts.logins.size > 0 || workspace.channels.setups.size > 0 ||
       [...windows.values()].some(({terminals}) => [...terminals.sessions.values()].some(session => !session.exited)) ||

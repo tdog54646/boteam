@@ -3,7 +3,7 @@
 // person typing them would (numbers and dates understood), but text that would start a formula is
 // kept as text unless formulas were asked for.
 import type { GoogleFileApi } from "../bot-service-types.mts";
-import type { FileArgs } from "./google-file-tools.mts";
+import type { FileArgs } from "./file-inputs.mts";
 import { z } from "zod";
 import { columnLetters, columnNumber, quotedTab, splitA1 } from "./sheets-a1.mts";
 import { parseGoogleJson, TOOL_OUTPUT_MAX_CHARS } from "./google-api.mts";

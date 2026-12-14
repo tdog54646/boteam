@@ -4,9 +4,22 @@ import { errorMessage } from './errors.mts'
 import type { Task } from '../shared/renderer-models.mts'
 import type { Database } from './database.mts'
 import type { RunningTurn, QueuedTurn, ResumeClaim } from './workspace-types.mts'
-import type { Workspace } from './workspace.mts'
+import type { ActorDirectory, TaskControl, WorkspaceResources } from './workspace-resources.mts'
+import type { ComposerSettings } from './composer.mts'
+import type { BotItems } from './bot-items.mts'
+import type { GroupReviews } from './group-reviews.mts'
+import type { BotDelegations } from './bot-delegations.mts'
 import type { NativeThread, TaskRow } from './rows.mts'
 import { readAgentSettings } from './agent-settings.mts'
+
+type UsageContext = Omit<TaskControl, 'activeNativeTurn'> & Pick<ActorDirectory, 'scopeActor' | 'chatBot'> &
+  Pick<WorkspaceResources, 'db' | 'adapters' | 'closed' | 'notify'> & {
+    botProfiles: {isPaused(id: string): boolean; items: Pick<BotItems, 'usageLimitWait'>}
+    composer: Pick<ComposerSettings, 'readQuota'>
+    botDelegations: Pick<BotDelegations, 'advance'>
+    reviews: Pick<GroupReviews, 'advance' | 'relation'>
+    schedules: {canResume(id: string): boolean}
+  }
 
 export interface ResumeWindow {
   autoCanceled: number | null
@@ -36,7 +49,7 @@ const cutRows = `SELECT s.*,t.chatId,t.botId,t.accountId,t.runSettings,t.message
   JOIN messages r ON r.taskId=t.id JOIN accounts a ON a.id=t.accountId`
 
 export class UsageLimitRuns {
-  readonly ws: Workspace
+  readonly ws: UsageContext
   readonly db: Database
   readonly pending: Map<string, Promise<void>>
   readonly queued: Set<string>
@@ -45,7 +58,7 @@ export class UsageLimitRuns {
   itemRefresh?: boolean
   timer?: NodeJS.Timeout
 
-  constructor(ws: Workspace) {
+  constructor(ws: UsageContext) {
     this.ws = ws
     this.db = ws.db
     this.pending = new Map()

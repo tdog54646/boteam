@@ -6,14 +6,11 @@
 
 ```sh
 npm ci
-npm run typecheck
-npm test
-npm run build
-npm run check:renderer
+npm run check
 npm run verify:ui
 ```
 
-`npm start` 会先构建再启动桌面应用。`npm run verify:ui` 会重新构建，在临时工作区逐个运行桌面用例。运行期间避免同时启动另一组依赖焦点和剪贴板的验收。
+`npm run check` 执行 `npm run build`、`npm run check:renderer` 和 `npm test`。其中构建会先运行 `npm run typecheck` 与 `npm run check:architecture`。`npm start` 会先构建再启动桌面应用。`npm run verify:ui` 会重新构建，在临时工作区逐个运行桌面用例。运行期间避免同时启动另一组依赖焦点和剪贴板的验收。
 
 | 目录 | 职责 | 构建方式 |
 | --- | --- | --- |
@@ -24,7 +21,7 @@ npm run verify:ui
 
 [项目配置](../tsconfig.json) 开启 `strict`、`noUncheckedIndexedAccess`、未使用代码与返回路径检查。Node 测试直接载入可擦除类型的模块。运行时使用[独立配置](../tsconfig.runtime.json)编译并重写相对导入。构建产物保留在 `dist/`，源文件之间直接引用对应的 TypeScript 文件。
 
-[渲染层检查](../scripts/check-renderer-load.mjs) 遍历所有 Vite 功能块，检查首页按需加载和运行时依赖。若前端需要调用桌面端的纯函数，将函数提取到 `shared`。若只需引用类型，使用 `import type`。数据库访问与文件操作留在主进程。
+[渲染层检查](../scripts/check-renderer-load.mjs) 遍历所有 Vite 功能块，检查首页按需加载和运行时依赖。若前端需要调用桌面端的纯函数，将函数提取到 `shared`。跨端类型放在 [shared/contracts](../shared/contracts) 中，使用 `import type`。界面和共享层的类型引用也受[依赖检查](../scripts/check-architecture.mts)约束。数据库访问与文件操作留在主进程。
 
 [打包依赖检查](../scripts/runtime-files.mts) 从入口递归追踪编译后的模块。沙箱预加载只加载 Electron。动态导入使用字面量路径，确保打包时能找到目标。独立服务的部署方法分别见 [Slack 托管](../services/README.md) 和 [Claude 网关](../services/claude-gateway/README.md)。
 
@@ -43,13 +40,13 @@ if (reply.replies) {
 }
 ```
 
-无参数的快照返回完整工作区。带版本的读取可能拿到增量，也可能拿到完整工作区。遇到过期版本、目标消失或无法解码的增量时，使用[刷新与合并逻辑](../shared/workspace-updates.mts)重新获取数据。[历史数据解码](../shared/timeline-data.mts)同时服务于快照和增量读取，兼容旧版字符串事件和缺少标识的消息分段。
+无参数的快照返回完整工作区。`snapshot({ since, sections: true })` 允许增量返回回复和工作区局部数据，也可能返回完整工作区。只传 `since` 的旧调用方在遇到局部数据变化时会收到完整快照。遇到过期版本、目标消失或无法解码的增量时，使用[刷新与合并逻辑](../shared/workspace-updates.mts)重新获取数据。[历史数据解码](../shared/timeline-data.mts)同时服务于快照和增量读取，兼容旧版字符串事件和缺少标识的消息分段。
 
 同一命令处理多种操作时，可以根据输入缩小回复类型。例如 `botSetItem` 接受单个 `itemId` 或非空的 `items` 列表。单条操作返回一个事项，批量操作返回事项数组。每个批量目标需要当前版本号，用于检测并发更新。
 
 ## 如何新增接口
 
-1. 在[聊天与项目](../shared/chat-commands.mts)、[Bot 与渠道](../shared/bot-commands.mts)、[文件与终端](../shared/panel-commands.mts)或[桌面命令](../shared/ipc.mts)中定义参数。对有返回值的命令添加回复类型。已有实现可用 `ReplyOf` 提取解析后的结果。
+1. 在[聊天与项目](../shared/chat-commands.mts)、[Bot 与渠道](../shared/bot-commands.mts)、[文件与终端](../shared/panel-commands.mts)或[桌面命令](../shared/ipc.mts)中定义参数。对有返回值的命令添加回复类型。跨端参数和回复应从[共享契约](../shared/contracts)定义，主进程负责把内部结果转换为这些公开类型。新增命令、运行时校验和兼容性测试见[架构指南](architecture.md)。
 2. 在[工作台分发](../desktop/workspace-commands.mts)或[窗口处理器](../desktop/window-commands.mts)接入实现。会持续使用数据库的异步任务放入受关闭流程追踪的处理表。需要所属窗口、对话框或系统权限的操作由窗口处理。
 3. 涉及窗口消息时同步维护 `WindowRequests` 或 `WindowEvents`。原生文件路径只通过[预加载](../desktop/preload.cts)从浏览器文件对象获取。[主进程入口](../desktop/window-ipc.mts)核对窗口、页面来源和恢复状态。
 4. 为外部输入保留运行时校验。类型声明无法验证网络响应、旧数据库内容或外部文件。例如[任务恢复](../desktop/turn-data.mts)会解码并筛选持久化字段，[备份导入](../desktop/settings-data.mts)会先在临时目录校验。
@@ -59,7 +56,7 @@ if (reply.replies) {
 
 ## 迁移验收
 
-本次对照基线是开始迁移前的工作区，包含原有未提交修改。更早的 JavaScript 优化单独记录在[性能与回归记录](performance.md)。
+以下数字记录 TypeScript 迁移完成时的 `f180b1a`，对照基线是开始迁移前的工作区，包含原有未提交修改。后续模块划分见[架构指南](architecture.md)，长会话性能和代码规模的变化见[性能与回归记录](performance.md)。
 
 ### 范围与兼容性
 

@@ -4,7 +4,7 @@ export type * from "../shared/renderer-models.mts";
 import type { Invoke, CommandName, CommandCall, CommandArgs, CommandResult } from "../shared/ipc.mts";
 export type { Invoke, CommandMap, CommandName, CommandArgs, CommandResult, CommandCall } from "../shared/ipc.mts";
 
-export type Translate = (zh: string, en?: string) => string;
+export type { Translate } from "./preferenceChoices.ts";
 export type SelectPage = (page: string) => void;
 export type ShowError = (message: string) => void;
 export type OpenChat = (chatId: string, taskId?: string) => void;
@@ -60,7 +60,7 @@ export interface MenuItem {
   icon?: import("lucide-react").LucideIcon;
   description?: string;
   key?: string;
-  payload?: ChatActionPayload & {key?: keyof typeof import("./preferences").choices, value?: string};
+  payload?: ChatActionPayload & {key?: keyof typeof import("./preferenceChoices.ts").choices, value?: string};
   selected?: boolean;
   disabled?: boolean;
   danger?: boolean;
@@ -117,7 +117,12 @@ export interface ChatMenu {
   variant: string;
 }
 
-export type InstalledAgents = ReturnType<typeof import("./useInstalledAgents.ts").useInstalledAgents>;
+export interface InstalledAgents {
+  agents: LocalAgent[];
+  loading: boolean;
+  error: string;
+  retry: () => void;
+}
 export type OpenBotHome = (id: string, tab?: string, section?: string) => void;
 export type ContextTrigger = React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>;
 export type RunCommand<K extends CommandName = CommandName> = (...args: CommandCall<K>) => Promise<boolean | undefined>;
@@ -151,7 +156,7 @@ export interface ItemNavigation {
   onOpenChat: OpenChat;
   onOpenItemResource: (chatId: string, request: ItemResource) => void;
 }
-export type { ItemPatch } from "../desktop/bot-item-types.mts";
+export type { ItemPatch } from "../shared/contracts/bot-items.mts";
 export type ItemAction = "botSetItem" | "botItemComment" | "openChatLink";
 export interface ItemControls {
   busy: boolean;

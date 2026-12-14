@@ -1,10 +1,14 @@
 import type { Task, ServiceCard } from '../shared/renderer-models.mts'
-import type { Workspace } from './workspace.mts'
+import type { AccountOperations, MessageQueue, WorkspaceResources } from './workspace-resources.mts'
+import type { BotProfiles } from './bot-profiles.mts'
 import type { Database } from './database.mts'
 import type { HostTool } from './adapters/types.mts'
 import type { BotServices } from './bot-services.mts'
 import type { ServiceCardAnswer } from './bot-service-types.mts'
 import { randomUUID } from 'node:crypto'
+
+export type CardContext = AccountOperations & Pick<WorkspaceResources, 'closed' | 'notify'> &
+  Pick<MessageQueue, 'enqueueMessage'> & { botProfiles: Pick<BotProfiles, 'workspaceKind'> }
 
 interface CardScope { id: string, botId: string, chatId: string, accountId: string, verify: () => void }
 interface CardSummary extends Omit<ServiceCard, 'needsKey'> { taskId: string }
@@ -22,7 +26,7 @@ export const serviceCardInstructions='When the owner asks to connect an app, or 
 
 export class BotServiceCards {
   readonly services: BotServices
-  readonly ws: Workspace
+  readonly ws: CardContext
   readonly db: Database
   readonly active: Set<string>
   timer: NodeJS.Timeout | null

@@ -404,6 +404,18 @@ try {
   const wren = (await snap()).bots.find(bot => bot.id === wrenId)
   const groupId = after.chats.find(chat => chat.name === 'Editorial').id
   await bots.locator('[data-chat-id="'+groupId+'"] .thread-row').click()
+  // With multiple possibilities, Enter must not dismiss the in-progress mention.
+  await message.fill('保留筛选 @')
+  const recipients = page.getByRole('group', {name:'选择接收人'})
+  await expect(recipients.getByRole('button',{name:/Atlas/})).toBeVisible()
+  await expect(recipients.getByRole('button',{name:/Robin/})).toBeVisible()
+  await message.press('Enter')
+  await message.press('Enter')
+  await expect(message).toHaveValue('保留筛选 @')
+  await recipients.getByRole('button',{name:/Atlas/}).click()
+  await expect(message).toHaveValue('保留筛选 ')
+  await page.getByRole('button',{name:'移除接收人 Atlas'}).click()
+  await message.fill('')
   const groupTurn = await sendPicked(message,wren,'guest outside group',{group:true})
   assert.equal(groupTurn.id,groupId)
   assert.deepEqual(groupTurn.members.sort(),[atlas.id,robin.id].sort())

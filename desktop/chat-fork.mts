@@ -1,7 +1,10 @@
 import { prepare } from './sqlite.mts'
-import type { AgentAdapter } from './adapters/types.mts'
+import type { AgentAdapter, AgentScope } from './adapters/types.mts'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { ChatParticipants, WorkspaceResources } from './workspace-resources.mts'
+import type { Actor } from './workspace-types.mts'
+import type { ChatActivity } from './chat-management.mts'
+import type { Accounts } from './accounts.mts'
 import type { ChatRow } from './rows.mts'
 import { composerTable, forkContextTable } from './agent-sessions.mts'
 import { randomUUID } from 'node:crypto'
@@ -9,6 +12,14 @@ import { join } from 'node:path'
 import { createChatWorktrees } from './chat-worktrees.mts'
 import { inheritProject } from './projects.mts'
 import { requireSettledBotDelegations } from './chat-management.mts'
+
+type ForkContext = ChatActivity & ChatParticipants & Pick<WorkspaceResources, 'root' | 'lifetime' | 'notify' | 'adapters'> & {
+  accounts: Pick<Accounts, 'updating'>
+  ensureChatDirectory(chatId: string, bot: Actor): Promise<string>
+  addMembers(chatId: string, bots: Actor[], sourceChatId?: string): void
+  nativeScope(input: {chatId: string; botId: string}): Promise<AgentScope>
+  associateThread(chatId: string, botId: string, accountId: string, id: string, cwd: string): void
+}
 
 function historicalCutoff(db: Database, chatId: string, throughMessageId?: string) {
   if (throughMessageId === undefined) return null
@@ -71,7 +82,7 @@ function copyTimeline(db: Database, sourceId: string, chatId: string, nativeFork
   return { messageIds, lastMessage: last ? messageIds.get(last.id) ?? null : null }
 }
 
-export async function forkConversation(workspace: Workspace, sourceId: string, { newWorktree = false, throughMessageId }: {newWorktree?: boolean; throughMessageId?: string} = {}) {
+export async function forkConversation(workspace: ForkContext, sourceId: string, { newWorktree = false, throughMessageId }: {newWorktree?: boolean; throughMessageId?: string} = {}) {
   const { db, threadEdits, lanes } = workspace
   const source = typeof sourceId === 'string' && db.get<ChatRow>('SELECT * FROM chats WHERE id=?', sourceId)
   if (!source) throw new Error('原会话不存在。')

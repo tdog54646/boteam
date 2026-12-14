@@ -175,7 +175,7 @@ export function AgentSettings({ state, invoke, refresh, onLaunch }: WorkspacePro
       setDetected(new Map(rows.map(row => [row.provider, row])));
       const providers = rows.filter(row => row.bin && agentUpdater(row.provider)).map(row => row.provider);
       await invoke("checkAgentVersions", { providers, force: scanVersion > 0 });
-      if (active) await refresh();
+      if (active) await refresh(true);
     }).catch((e: unknown) => { if (active) setScanError(errorText(e)); })
       .finally(() => { if (active) setScanning(false); });
     return () => { active = false; };

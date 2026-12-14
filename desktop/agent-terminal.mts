@@ -1,6 +1,11 @@
 import type { TerminalSession } from '../shared/panel-commands.mts'
 import type { Actor } from './workspace-types.mts'
-import type { Workspace } from './workspace.mts'
+import type { ActorDirectory, ChatParticipants, WorkspaceResources } from './workspace-resources.mts'
+import type { Accounts } from './accounts.mts'
+import type { ChatActivity, ChatTerminals } from './chat-management.mts'
+import type { ClaudeTerminalSync } from './claude-terminal-sync.mts'
+import type { ChatCreation } from '../shared/chat-commands.mts'
+import type { AgentScope } from './adapters/types.mts'
 import { isSystemAccount } from '../shared/auth-errors.mts'
 import { realpath } from 'node:fs/promises'
 import { requireIdleChats } from './chat-management.mts'
@@ -12,11 +17,22 @@ import { localAgentEnv, nativeEnv } from './native.mts'
 import { readAgentSettings } from './agent-settings.mts'
 import { releaseTerminalProgram, type PanelProgram } from './panel-terminals.mts'
 
+type TerminalBinding = Pick<WorkspaceResources, 'db' | 'threadEdits'> & {
+  nativeContext(input: {chatId: string; botId: string}): AgentScope & {bot: Actor & {planMode?: boolean}; permission: string}
+}
+type TerminalCreation = TerminalBinding & ChatActivity & ChatTerminals & Pick<ActorDirectory, 'chatBot'> &
+  Pick<WorkspaceResources, 'notify'> & {insertChat(id: string, input: ChatCreation): void}
+export type AgentTerminalContext = TerminalBinding & ChatActivity & Pick<ActorDirectory, 'bot'> &
+  Pick<ChatParticipants, 'chatDirectory'> & Pick<WorkspaceResources, 'bindingRevisions' | 'adapters' | 'lifetime'> & {
+    accounts: Pick<Accounts, 'locate' | 'updating'>
+    claudeTerminalSync: Pick<ClaudeTerminalSync, 'start'>
+  }
+
 const chatTerminalPermission: Record<string, string> = {default:'ask',edits:'accept-edits'}
 
 const sessionIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 
-export function createBotTerminal(workspace: Workspace, sourceChatId: string) {
+export function createBotTerminal(workspace: TerminalCreation, sourceChatId: string) {
   const db = workspace.db
   const id = db.transaction(() => {
     const source = db.get<{ botId: string }>(`SELECT m.botId FROM chats c JOIN members m ON m.chatId=c.id
@@ -59,7 +75,7 @@ export function createBotTerminal(workspace: Workspace, sourceChatId: string) {
   return id
 }
 
-export async function agentTerminalCommand(workspace: Workspace, chatId: string, botId: string | null | undefined,
+export async function agentTerminalCommand(workspace: AgentTerminalContext, chatId: string, botId: string | null | undefined,
   retained: () => TerminalSession | undefined, cwd: string): Promise<PanelProgram | {session: TerminalSession}> {
   const row = workspace.db.get<{ permission: string; localProvider: string | null; sourceChatId: string | null; sourceThreadId: string | null; botId: string | null }>(`SELECT tc.permission,tc.localProvider,tc.sourceChatId,tc.sourceThreadId,m.botId FROM agent_terminal_chats tc
     LEFT JOIN members m ON m.chatId=tc.chatId LEFT JOIN chat_organization o ON o.chatId=tc.chatId

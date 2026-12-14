@@ -1,15 +1,17 @@
-import type { MessageMetadata } from './turn-data.mts'
+import { executeTurn, type LifecycleContext, type TurnServices } from './turns/execution.mts'
+import { sendDraft, validateDraft } from './turns/drafts.mts'
+import { TurnScheduler } from './turns/scheduler.mts'
+import { TurnRequests } from './turns/requests.mts'
+import { required } from './turns/message-input.mts'
+import { enqueueMessages, prepareMessage } from './turns/submission.mts'
 import { readTaskEvents } from '../shared/timeline-data.mts'
-import { isRecord } from '../shared/guards.mts'
 import type { ChatDraft, RunSettings, SubagentInfo, TaskEvent } from '../shared/renderer-models.mts'
-import type { BotPromptOptions } from './bot-types.mts'
-import type { MemoryTurn } from './bot-memory-types.mts'
-import type { AgentAdapter, AgentAnswers, AgentApprove, AgentQuestion, OwnServer } from './adapters/types.mts'
+import type { AgentAdapter, AgentApprove, AgentQuestion } from './adapters/types.mts'
 import type {
-  ActionEntry, Actor, EnqueuedMessage, EnqueueOptions, ExternalOrigin, ModelEntry, PendingApproval,
+  Actor, EnqueuedMessage, EnqueueOptions, ExternalOrigin, PendingApproval,
   QueuedTurn, RunningTurn, SlashInput, ThreadEdit, WindowContext, WorkspaceInit, WorkspaceOptions,
 } from './workspace-types.mts'
-import { errorCode, errorMessage } from './errors.mts'
+import { errorCode } from './errors.mts'
 import type { ActorScope, Submission, DraftSubmission, ChatCreation, ThreadGoalInput } from '../shared/chat-commands.mts'
 import type { BotOperation, BotOperationResult, CommandArgs, CommandCall, ArgsFor } from '../shared/ipc.mts'
 import type { BotRow, NativeThread, StoredAccount } from './rows.mts'
@@ -17,18 +19,16 @@ import { dispatchWorkspaceCommand, type WorkspaceCommand, type WorkspaceResult }
 import { initSharedAutomation, stageSharedAutomation } from './bot-shared-automations.mts'
 import { installShareSkills } from './bot-share-skills.mts'
 import { avatarOf as initialBotAvatar } from '../shared/bot-avatar.mts'
-import { draftRequestJSON } from '../shared/draft-request.mts'
 import { BotAvatarGeneration } from './bot-avatar-generation.mts'
 import { agentActor, composerTable, forkContextTable, goalTable } from './agent-sessions.mts'
 import { agentsById } from '../shared/agent-catalog.mts'
 import { chatPermission, surfacePermission } from '../shared/agent-preferences.mts'
 import { readAgentSettings } from './agent-settings.mts'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { ClaudeTerminalSync } from './claude-terminal-sync.mts'
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { mkdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { Database } from './database.mts'
-import { beginChatTitle, applyNativeTitle } from './chat-titles.mts'
 import { ChatFollowupSuggestions } from './chat-followup-suggestions.mts'
 import { WorkspacePanel } from './workspace-panel.mts'
 import { workspaceSnapshot } from './workspace-snapshot.mts'
@@ -38,25 +38,21 @@ import { BotComposioEvents } from './bot-composio-events.mts'
 import { BotPeerGroups } from './bot-peer-groups.mts'
 import { answerPeerQuestion } from './bot-peer-inbox.mts'
 import { finishBotRecall, installBotRecall } from './bot-turn-recall.mts'
-import { ownerText } from './bot-turn-memory.mts'
 import { BotProfiles } from './bot-profiles.mts'
-import { botItemTool, isReadOnlyItemRun, linkedItemPrompt } from './bot-item-tool.mts'
-import { botOwnSkills, botSkillPrompt, type BotSkill } from './bot-own-skills.mts'
+import { botOwnSkills } from './bot-own-skills.mts'
 import { BotOwnTools } from './bot-own-tools.mts'
 import { BotServices } from './bot-services.mts'
 import { stageSharedServices } from './bot-shared-services.mts'
-import { serviceCardInstructions } from './bot-service-cards.mts'
-import { legacyBotFolder } from './bot-home-storage.mts'
 import { saveBotFiles } from './bot-files.mts'
 import { botTemplate } from './bot-sharing.mts'
 import { notifyTask } from './notifications.mts'
 import { Schedules } from './schedules.mts'
+import { NativeCatalogs, actionCatalogKey, catalogKey } from './native-catalogs.mts'
 import { Accounts } from './accounts.mts'
 import { ClaudeGatewayConnections } from './claude-gateway-connections.mts'
 import { AccountSubscriptions } from './account-subscriptions.mts'
-import { authExpiredError, isAuthExpiredError, isSystemAccount, nativeLoginMessage } from '../shared/auth-errors.mts'
+import { isSystemAccount } from '../shared/auth-errors.mts'
 import { redact } from './native.mts'
-import { replyBuffer } from './reply-buffer.mts'
 import { ComposerSettings, validateSelection } from './composer.mts'
 import { AttachmentStore } from './attachments.mts'
 import { protectedNativePaths } from './codex-permissions.mts'
@@ -66,12 +62,9 @@ import { GroupReviews } from './group-reviews.mts'
 import { UsageLimitRuns } from './usage-limit-runs.mts'
 import { BotDelegations } from './bot-delegations.mts'
 import { deliverItemCommentReply } from './bot-item-turns.mts'
-import { annotationMessage } from '../shared/chat-annotations.mts'
-import { botDispatchIntent } from '../shared/bot-dispatch-intent.mts'
 import { initMemberWorktrees, memberWorktree, resolveMemberWorktree } from './member-worktrees.mts'
 import { groupRunDirectory, leaseGroupCheckout } from './group-working-directory.mts'
-import { groupPrompt } from './group-context.mts'
-import { forkConversation, directForkPrompt } from './chat-fork.mts'
+import { forkConversation } from './chat-fork.mts'
 import { requireSettledBotDelegations } from './chat-management.mts'
 import { recordTaskEvent } from './task-events.mts'
 import { agentSummary, saveAgentEntries } from './subagents.mts'
@@ -80,20 +73,10 @@ import { agentActivity } from './adapters/chat-activity.mts'
 import { draftProjectCwd, chatProjectCwd, configureNewChatProject, inheritProject } from './projects.mts'
 
 const active = "('queued','running','approval')"
-type PriorTurn = {messageId: string; botId: string}
 type DispatchRow = Pick<ChildDispatch, 'agentId' | 'prompt'> & {
   taskId: string; taskStatus: string; accountId: string; events: string; threadId: string; home: string | null
 }
 const stamp = () => new Date().toISOString()
-function catalogKey(account: StoredAccount) {
-  return JSON.stringify([account.id, account.provider, account.identity, account.status, account.bin,
-    account.source, account.credentialSource, account.managed, account.plan,
-    account.provider === 'antigravity' ? account.model : null])
-}
-function actionCatalogKey(scope: ReturnType<Workspace['nativeContext']>) {
-  return JSON.stringify([catalogKey(scope.account), scope.cwd, scope.threadId,
-    scope.bot.model || scope.account.model, scope.bot.effort, scope.permission, scope.bot.planMode || false])
-}
 function draftActionSettings(input: RunSettings, bot: Actor, adapter: AgentAdapter, defaultPermission: string) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('草稿会话设置无效。')
   const model = input.model ?? bot.model, effort = input.effort ?? bot.effort
@@ -104,23 +87,6 @@ function draftActionSettings(input: RunSettings, bot: Actor, adapter: AgentAdapt
     throw new Error('此原生工具不支持所选权限模式。')
   if (input.planMode !== undefined && typeof input.planMode !== 'boolean') throw new Error('计划模式设置无效。')
   return { model, effort, permission, planMode: permission === 'plan' || input.planMode === true }
-}
-function required(value: unknown, max = 120) {
-  if (typeof value !== 'string' || !value.trim() || value.length > max)
-    throw new Error('内容为空或超过长度限制。')
-  return redact(value.trim())
-}
-const draftIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
-function validateDraft(draft: ChatDraft) {
-  if (typeof draft?.id !== 'string' || !draftIdPattern.test(draft.id)) throw new Error('无效的会话草稿。')
-  if (draft.sideBotId !== undefined && (
-    typeof draft.sideBotId !== 'string' || !draft.sideBotId || draft.kind !== 'direct' ||
-    !Array.isArray(draft.members) || draft.members.length !== 1 || draft.members[0] !== draft.sideBotId ||
-    draft.projectId != null || draft.folder != null || draft.legacyHome || draft.terminal
-  )) throw new Error('Bot 聊天草稿必须使用该 Bot 的工作区和成员。')
-}
-function draftDigest(request: DraftSubmission) {
-  return createHash('sha256').update(draftRequestJSON(request)).digest('hex')
 }
 function slashName(name: unknown) {
   if (typeof name !== 'string' || name.length > 200 || !commandName.test(name))
@@ -142,6 +108,7 @@ export class Workspace {
   readonly root: string
   readonly db: Database
   readonly notify: NonNullable<WorkspaceOptions['notify']>
+  readonly notifySection: NonNullable<WorkspaceOptions['notifySection']>
   readonly showNotification: WorkspaceOptions['showNotification']
   readonly isChatVisible: WorkspaceOptions['isChatVisible']
   readonly closeWindowChatTerminals: WorkspaceOptions['closeWindowChatTerminals']
@@ -163,14 +130,18 @@ export class Workspace {
   readonly lifetime: AbortController
   readonly subscriptions: AccountSubscriptions
   readonly pendingAccounts: Set<Promise<unknown>>
-  readonly modelCatalogs: Map<string, ModelEntry>
-  readonly actionCatalogs: Map<string, Map<string, ActionEntry>>
+  private readonly catalogs: NativeCatalogs
+  get modelCatalogs() { return this.catalogs.models }
+  get actionCatalogs() { return this.catalogs.actions }
   readonly bindingRevisions: Map<string, number>
   readonly threadEdits: Map<string, ThreadEdit>
-  readonly lanes: Map<string, Promise<void>>
-  readonly running: Map<string, RunningTurn>
-  readonly taskRuns: Map<string, Promise<void>>
-  readonly nativeTurns: Map<string, Promise<void>>
+  private readonly runTurn: (task: QueuedTurn) => Promise<void>
+  private readonly scheduler: TurnScheduler
+  private readonly requests: TurnRequests
+  get lanes() { return this.scheduler.lanes }
+  get running() { return this.scheduler.running }
+  get taskRuns() { return this.scheduler.taskRuns }
+  get nativeTurns() { return this.scheduler.nativeTurns }
   readonly subagentReads: Map<string, Promise<void>>
   closed: boolean
   readonly botDelegations: BotDelegations
@@ -201,6 +172,8 @@ export class Workspace {
       )
     }
     this.notify = options.notify || (() => {})
+    // Older hosts expect only reply objects, or no arguments for a full read.
+    this.notifySection = options.notifySection ?? (() => this.notify())
     this.showNotification = options.showNotification
     this.isChatVisible = options.isChatVisible
     this.closeWindowChatTerminals = options.closeWindowChatTerminals
@@ -226,14 +199,21 @@ export class Workspace {
     this.lifetime = new AbortController()
     this.subscriptions = new AccountSubscriptions(this)
     this.pendingAccounts = new Set()
-    this.modelCatalogs = new Map()
-    this.actionCatalogs = new Map()
+    this.catalogs = new NativeCatalogs({
+      signal: this.lifetime.signal,
+      account: id => this.db.account(id),
+      binding: input => this.db.account(this.scopeActor(input).accountId),
+      current: account => this.accounts.current(account),
+      adapter: provider => this.accounts.adapter(provider),
+      context: input => this.nativeContext(input),
+      verify: input => this.nativeScope(input),
+      saveDefault: (id, model) => {
+        this.db.run("UPDATE accounts SET info=json_set(info,'$.model',?) WHERE id=?", model, id)
+        this.notify()
+      },
+    })
     this.bindingRevisions = new Map()
     this.threadEdits = new Map()
-    this.lanes = new Map()
-    this.running = new Map()
-    this.taskRuns = new Map()
-    this.nativeTurns = new Map()
     initMemberWorktrees(this.db)
     this.subagentReads = new Map()
     this.closed = false
@@ -251,12 +231,67 @@ export class Workspace {
     this.composioEvents = new BotComposioEvents(this)
     this.reviews = new GroupReviews(this)
     this.usageLimits = new UsageLimitRuns(this)
+    this.scheduler = new TurnScheduler({
+      db: this.db, usageLimits: this.usageLimits, notify: () => this.notify(),
+      execute: task => this.execute(task),
+      stopReview: id => this.reviews.stop(id),
+      stopDelegation: id => this.botDelegations.stop(id),
+    })
+    this.requests = new TurnRequests({
+      db: this.db, running: this.running, lifetime: this.lifetime.signal,
+      event: (id, text) => this.event(id, text),
+      notifyApproval: id => notifyTask(this, id, 'approval'),
+      notify: () => this.notify(),
+    })
+    this.runTurn = this.createTurnRunner()
     this.claudeTerminalSync = new ClaudeTerminalSync(this)
     this.claudeTerminalSync.recover()
     this.reviews.recover()
     this.botDelegations.recover()
     this.usageLimits.refresh()
     this.channels.startConfigured()
+  }
+  private createTurnRunner() {
+    const {db, root, accounts, reviews, botDelegations, composer, attachments, botProfiles} = this
+    const lifetime = this.lifetime.signal
+    const notify: typeof this.notify = (...args) => this.notify(...args)
+    const event = (id: string, text: string, extra?: TaskEvent) => this.event(id, text, extra)
+    const lifecycle: LifecycleContext = {
+      db, lifetime, accounts, reviews, botDelegations, notify,
+      running: this.running, usageLimits: this.usageLimits, composioEvents: this.composioEvents,
+      answerPeer: (incoming, task, signal) => answerPeerQuestion(this, incoming, task, signal),
+      notifyTask: (id, status) => notifyTask(this, id, status),
+    }
+    const services: TurnServices = {
+      session: {
+        db, root, reviews, botDelegations, composer,
+        botHome: id => botProfiles.home(id),
+        ensureChatDirectory: (chatId, bot) => this.ensureChatDirectory(chatId, bot),
+        groupDirectory: input => groupRunDirectory(this, input),
+        leaseCheckout: (path, signal) => leaseGroupCheckout(this, path, signal),
+        verifyWorktree: input => resolveMemberWorktree(this, input),
+        claimNativeTurn: (chatId, botId, signal) => this.claimNativeTurn(chatId, botId, signal),
+      },
+      native: {
+        db, root, lifetime, accounts, reviews, botDelegations, event, requests: this.requests,
+        attachmentDirectory: attachments.dir,
+        protections: (account, permission) => this.protections(account, permission),
+      },
+      bots: {
+        db, lifetime, event, notify, botProfiles, composer, attachments,
+        botOwnTools: this.botOwnTools, botServices: this.botServices,
+        botAccount: id => this.bot(id).accountId,
+        supportsPeerQuestions: provider => Boolean(this.adapters[provider]?.answerPeerQuestion),
+        finishRecall: (id, thread, turn, completed) => finishBotRecall(botProfiles, id, thread, turn, completed),
+        accountOperation: pending => this.accountOperation(pending),
+      },
+      replies: {
+        db, lifetime, event, notify, composer,
+        associateThread: (...args) => this.associateThread(...args),
+        deliverItemReply: id => deliverItemCommentReply(this, id),
+      },
+    }
+    return (task: QueuedTurn) => executeTurn(lifecycle, services, task)
   }
   agentPermission(provider: string, settings = readAgentSettings(this.db)) {
     return chatPermission(provider, settings, this.adapters[provider])
@@ -266,8 +301,7 @@ export class Workspace {
   }
   invalidateCatalogs(accountId: string) {
     this.followupSuggestions.forgetAccount(accountId)
-    this.modelCatalogs.delete(accountId)
-    this.actionCatalogs.delete(accountId)
+    this.catalogs.invalidate(accountId)
     this.db.run('DELETE FROM quota_usage WHERE accountId=?', accountId)
     this.bindingRevisions.set(accountId, (this.bindingRevisions.get(accountId) || 0) + 1)
   }
@@ -419,52 +453,8 @@ export class Workspace {
     if (account.provider !== 'codex' || !['full','native'].includes(permission)) return {}
     return { protectedPaths: protectedNativePaths(this.root, this.db.accounts()) }
   }
-  async composerActions(p: CommandArgs<'composerActions'>) {
-    const binding = this.db.account(this.scopeActor(p).accountId)
-    if (isSystemAccount(binding)) await this.accounts.current(binding)
-    const scope = this.nativeContext(p)
-    const adapter = this.accounts.adapter(scope.account.provider)
-    if (!adapter.composerActions) {
-      await this.nativeScope(p)
-      return { plan: Boolean(adapter.permissionModes?.includes('plan')), goal: false, autoReview: false, extensions: [], slashCommands: [] }
-    }
-    const accountId = scope.account.id
-    let catalogs = this.actionCatalogs.get(accountId)
-    if (!catalogs) {
-      catalogs = new Map()
-      this.actionCatalogs.set(accountId, catalogs)
-    }
-    const slot = JSON.stringify([p.chatId || null, p.draft?.id || null, p.botId, p.catalogProject ? scope.cwd : null])
-    const key = actionCatalogKey(scope)
-    let entry = catalogs.get(slot)
-    if (entry?.key !== key) entry = { key, result: null, pending: null }
-    catalogs.delete(slot)
-    catalogs.set(slot, entry)
-    if (p.refresh !== true && entry.result) return { ...entry.result, cached: true }
-    if (entry.pending) return entry.pending
-    const assertCurrent = () => {
-      this.lifetime.signal.throwIfAborted()
-      if (catalogs !== this.actionCatalogs.get(accountId) || catalogs.get(slot) !== entry ||
-          actionCatalogKey(this.nativeContext(p)) !== key)
-        throw new Error('账号或会话设置已变化，请重新读取原生命令。')
-    }
-    entry.pending = (async () => {
-      const verified = await this.nativeScope(p)
-      assertCurrent()
-      if (!adapter.composerActions) throw new Error('此工具未提供原生命令。')
-      const result = await adapter.composerActions(verified)
-      assertCurrent()
-      entry.result = result
-      return result
-    })()
-    try { return await entry.pending } finally {
-      entry.pending = null
-      // Keep recent chats and drafts reusable without retaining every visited scope.
-      for (const [oldSlot, old] of catalogs) {
-        if (catalogs.size <= 64) break
-        if (!old.pending) catalogs.delete(oldSlot)
-      }
-    }
+  composerActions(p: CommandArgs<'composerActions'>) {
+    return this.catalogs.composerActions(p)
   }
   async slashInfo(p: CommandArgs<'slashInfo'>) {
     const name = slashName(p.name)
@@ -630,42 +620,8 @@ export class Workspace {
       try { await this.botOptions(id) } catch { /* A foreground read can retry a failed startup probe. */ }
     }
   }
-  async botOptions(accountId: string, refresh = false) {
-    let account = this.db.account(accountId)
-    if (isSystemAccount(account)) account = await this.accounts.current(account)
-    if (account.status !== 'ready')
-      return { models: [], reason: account.reason || '请先核实此账号的原生登录。' }
-    const adapter = this.accounts.adapter(account.provider)
-    if (!adapter.options) return { models: [], reason: '此版本的原生工具未提供模型选项。' }
-    const key = catalogKey(account)
-    let entry = this.modelCatalogs.get(accountId)
-    if (entry?.key !== key) {
-      entry = { key, options: null, pending: null }
-      this.modelCatalogs.set(accountId, entry)
-    }
-    if (!refresh && entry.options) return { ...entry.options, cached: true }
-    if (entry.pending) return entry.pending
-    entry.pending = this.readBotOptions(adapter.options.bind(adapter), account, entry)
-    try {
-      return await entry.pending
-    } finally {
-      entry.pending = null
-    }
-  }
-  private async readBotOptions(load: NonNullable<AgentAdapter['options']>, account: StoredAccount, entry: ModelEntry) {
-    const options = await load({ account, signal: this.lifetime.signal })
-    if (this.closed) throw new Error('工作台已关闭。')
-    const current = this.db.account(account.id)
-    if (this.modelCatalogs.get(account.id) !== entry || catalogKey(current) !== entry.key)
-      throw new Error('账号配置已变化，请重新读取原生选项。')
-    if (account.provider === 'codex' && typeof options.defaultModel === 'string' &&
-        options.models?.some(model => model.id === options.defaultModel) &&
-        options.defaultModel !== current.model) {
-      this.db.run("UPDATE accounts SET info=json_set(info,'$.model',?) WHERE id=?", options.defaultModel, account.id)
-      this.notify()
-    }
-    entry.options = options
-    return options
+  botOptions(accountId: string, refresh = false) {
+    return this.catalogs.botOptions(accountId, refresh)
   }
   async saveBot(p: CommandArgs<'createBot'> | CommandArgs<'editBot'>, editing: boolean, onCreated?: (id:string) => void) {
     const prev = editing ? this.bot('id' in p ? p.id : null) : null
@@ -861,85 +817,17 @@ export class Workspace {
     configureNewChatProject(this.db, id, p)
     if (!explicitName) this.db.run('INSERT INTO chat_title_requests(chatId) VALUES(?)', id)
   }
-  async sendDraft(p: DraftSubmission) {
-    const { draft, settings = {}, pausedGoals = {} } = p
-    validateDraft(draft)
-    if (p.chatId != null) throw new Error('请选择草稿或已有会话。')
-    const chatId = draft.id
-    // The UUID identifies the draft, not the submitted content. Only an
-    // identical request may recover success, even after an asynchronous check.
-    const digest = draftDigest(p)
-    const committed = () => {
-      const row = this.db.get<{ digest: string }>(`SELECT CASE WHEN json_valid(inputMeta) THEN json_extract(inputMeta,'$.draftDigest') END AS digest
-        FROM messages WHERE chatId=? AND id=? AND author='user'`, chatId, chatId)
-      if (!row) return false
-      // Older and subsequently edited messages cannot prove a matching retry.
-      if (row.digest !== digest)
-        throw new Error('此草稿已创建会话。本次内容未发送，请在已创建的会话中核对后重新发送。')
-      return true
-    }
-    const result = { chatId, messageId: chatId }
-    if (committed()) return result
-    let bots: [Actor, ...Actor[]]
-    if (draft.kind === 'agent') {
-      if (!draft.provider || !agentsById[draft.provider]?.chat || draft.members?.length)
-        throw new Error('请选择支持普通聊天的本机智能体。')
-      await this.agentLaunchAccount(draft.provider)
-      bots = [this.scopeActor({draft})]
-      if (p.recipients == null && !p.mentionedBotIds?.length) p = {...p,recipients:[bots[0].id]}
-    } else bots = this.members(draft.members)
-    if (!['direct', 'group','agent'].includes(draft.kind) || (draft.kind === 'direct' && bots.length !== 1))
-      throw new Error('请选择有效的会话成员。')
-    const bindings = await Promise.all(bots.map(async bot => catalogKey(await this.accounts.current(this.db.account(bot.accountId)))))
-    for (const values of [settings, pausedGoals]) {
-      if (!values || typeof values !== 'object' || Array.isArray(values) ||
-          Object.keys(values).some(id => !bots.some(bot => bot.id === id)))
-        throw new Error('草稿设置必须属于所选会话成员。')
-    }
-    const saves: ((chatId:string) => void)[] = []
-    const goals: [Actor, string][] = []
-    for (const bot of bots) {
-      if (Object.hasOwn(settings, bot.id)) {
-        const update = settings[bot.id]
-        if (!update || typeof update !== 'object' || Array.isArray(update))
-          throw new Error('草稿会话设置无效。')
-        if (Object.keys(update).length)
-          saves.push(await this.composer.prepare({ ...update, chatId: undefined }, bot, draft))
-      }
-      if (Object.hasOwn(pausedGoals, bot.id)) {
-        if (!this.accounts.adapter(this.db.account(bot.accountId).provider).threadGoal)
-          throw new Error('此原生工具未提供会话目标。')
-        goals.push([bot, required(pausedGoals[bot.id], 12000)])
-      }
-    }
-    let submission = { ...p, chatId }, slash, objective
-    if (p.goalObjective !== undefined) {
-      const { recipients } = p
-      const target = Array.isArray(recipients) && recipients.length === 1 &&
-        bots.find(bot => bot.id === recipients[0])
-      if (!target || p.slash || p.replyToMessageId || p.annotations?.length || p.attachmentIds?.length || Object.keys(p.nativeActions || {}).length)
-        throw new Error('请单独向一个成员发送目标。')
-      if (!this.accounts.adapter(this.db.account(target.accountId).provider).threadGoal)
-        throw new Error('此原生工具未提供会话目标。')
-      objective = required(p.goalObjective, 12000)
-      submission.text = '目标 · ' + objective
-    } else if (p.slash != null) {
-      const command = await this.prepareSlash(p, draft)
-      submission.text = command.text
-      submission.nativeActions = command.nativeActions
-      slash = command.slash
-    }
-    this.lifetime.signal.throwIfAborted()
-    if (committed()) return result
-    if (bots.some((bot, i) => catalogKey(this.db.account(bot.accountId)) !== bindings[i]))
-      throw new Error('账号配置已变化，请重新确认草稿设置。')
-    const scope = draft.legacyHome === true && draft.kind === 'direct' ? 'home:' + bots[0].id : 'draft:' + chatId
-    this.send(submission, objective, slash, { draft, scope, digest, apply: () => {
-      for (const save of saves) save(chatId)
-      for (const [actor, goal] of goals)
-        this.db.run(`INSERT INTO ${goalTable(actor)} VALUES(?,?,?)`, chatId, actor.id, goal)
-    } })
-    return result
+  sendDraft(input: DraftSubmission) {
+    return sendDraft({
+      db: this.db, accounts: this.accounts, composer: this.composer, lifetime: this.lifetime.signal,
+      catalogKey, members: ids => this.members(ids),
+      resolveAgent: async (provider, draft) => {
+        await this.agentLaunchAccount(provider)
+        return this.scopeActor({draft})
+      },
+      prepareSlash: (input, draft) => this.prepareSlash(input, draft),
+      send: (...args) => this.send(...args),
+    }, input)
   }
   send(submission: Submission, goalObjective?: string, slash?: SlashInput, first?: EnqueueOptions['first'], origin?: ExternalOrigin) {
     return this.enqueueMessage(submission, {goalObjective, slash, first, origin})
@@ -949,798 +837,37 @@ export class Workspace {
     return this.enqueueMessages([{submission,options}])[0]!
   }
   enqueueMessages(entries: EnqueuedMessage[]) {
-    // A delegated batch must be fully durable before any worker can enter its CLI.
-    const prepared = this.db.transaction(() => entries.map(({submission,options}) => {
-      options?.before?.()
-      return this.prepareMessage(submission,options)
-    }))
-    for (const {submission} of entries) this.followupSuggestions.forget(submission.chatId)
-    for (const {tasks,delivery,orderedChatId} of prepared) {
-      // All invitees of this turn can reply concurrently. The next turn reads their finished replies.
-      const after = orderedChatId ? Promise.all([...this.lanes].filter(([key]) =>
-        key.startsWith(orderedChatId + '/')).map(([,pending]) => pending)) : delivery?.after
-      for (const task of tasks) this.queueTask(task,after,delivery?.independentLane)
-    }
-    this.notify()
-    this.peerGroups.wake()
-    return prepared.map(entry => entry.messageId)
+    return enqueueMessages({
+      db: this.db,
+      prepare: (submission, options) => this.prepareMessage(submission, options),
+      forget: chatId => this.followupSuggestions.forget(chatId),
+      chatBarrier: chatId => this.scheduler.chatBarrier(chatId),
+      queueTask: (task, after, independent) => this.queueTask(task, after, independent),
+      notify: () => this.notify(),
+      wakePeers: () => this.peerGroups.wake(),
+    }, entries)
   }
-  prepareMessage({ chatId, recipients, mentionedBotIds = [], text = '', annotations, attachmentIds = [], nativeActions = {}, replyToMessageId = null, expectedProjectCwd }: Submission,
-    {goalObjective, slash, first, origin, delivery, itemComment, itemVersion, itemSubmission, itemAskId, itemPlain, sideChat, edit}: EnqueueOptions = {}) {
-    const messageId = edit?.messageId ?? (first ? first.draft.id : randomUUID())
-    const now = edit?.createdAt ?? stamp()
-    if (first) {
-      if (first.draft.sideBotId) this.botProfiles.insertSideChat(chatId, first.draft.sideBotId)
-      else this.insertChat(chatId, first.draft)
-      first.apply()
-    }
-    if (this.db.get<{ archived: number }>('SELECT archived FROM chat_organization WHERE chatId=?', chatId)?.archived)
-      throw new Error('请先恢复已归档的聊天，再发送消息。')
-    if (!Array.isArray(attachmentIds)) throw new Error('附件列表无效。')
-    if (this.db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?',chatId)) throw new Error('请在智能体终端中输入消息。')
-    const chat = this.db.get<{ kind: string }>('SELECT kind FROM chats WHERE id=?', chatId)
-    if (!chat) throw new Error('会话已不存在。')
-    const session = this.db.get<{ provider: string }>('SELECT provider FROM agent_sessions WHERE chatId=?',chatId)
-    const channel = this.db.get<{ botId: string }>('SELECT botId FROM channel_chats WHERE chatId=?',chatId)
-    const members = new Set(this.db.all<{ botId: string }>('SELECT botId FROM members WHERE chatId=?',chatId).map(m => m.botId))
-    const owner = channel?.botId || (chat.kind === 'direct' ? members.values().next().value : undefined)
-    if (!Array.isArray(mentionedBotIds) || mentionedBotIds.length > 100 ||
-        mentionedBotIds.some(id => typeof id !== 'string' || !id || id.startsWith('agent:')))
-      throw new Error('请重新选择要提及的 Bot。')
-    const mentions = new Set(mentionedBotIds)
-    const privateChat = !channel && chat.kind === 'direct'
-    if (privateChat && (!owner || members.size !== 1)) throw new Error('此聊天的 Bot 已不可用。')
-    const privateOwner = privateChat ? owner : null
-    const actor = session && agentActor(this.db,session.provider)
-    // Decide who owns this turn using only the current user's instruction.
-    // Attachments, earlier turns, SOUL and tool deliveries cannot grant a private dispatch.
-    let dispatchIntent: QueuedTurn['dispatchIntent']
-    if ((actor || privateOwner) && !sideChat && !delivery && !origin && !itemComment && !slash && !goalObjective && text) {
-      const candidates = this.db.all<{ id: string; name: string }>('SELECT id,name FROM bots WHERE archived=0')
-      const available = privateOwner ? candidates.filter(bot => bot.id!==privateOwner) : candidates
-      const ownerName = actor?.name || candidates.find(bot => bot.id===privateOwner)?.name
-      const intent = botDispatchIntent(required(text,200_000),available,mentionedBotIds,ownerName)
-      if (intent.error) throw new Error(intent.error)
-      if (intent.mode) {
-        dispatchIntent = intent.chooseTargets ? {...intent,targetIds:available.map(bot => bot.id)} : intent
-        if (!dispatchIntent.targetIds.length) throw new Error('当前没有可接单的 Bot。')
-      }
-    }
-    const turnOwner = privateOwner || (dispatchIntent && actor?.id)
-    if (turnOwner) recipients ??= [turnOwner]
-    let references
-    if (mentions.size) {
-      if (slash || goalObjective || origin || delivery)
-        throw new Error('请在普通消息中提及 Bot。')
-      recipients ??= mentionedBotIds
-      const targets = recipients
-      const addressedToOwner = turnOwner && Array.isArray(targets) &&
-        targets.length === 1 && targets[0] === turnOwner
-      if (!addressedToOwner && (!Array.isArray(targets) ||
-          [...mentions].some(id => !targets.includes(id)) || targets.some(id => !mentions.has(id))))
-        throw new Error('请单独将这条消息发送给所提及的 Bot。')
-      if (turnOwner) {
-        const settings = readAgentSettings(this.db)
-        references = [...mentions].map(id => ({id,name:this.chatBot(id,settings).name}))
-        recipients = [turnOwner]
-      } else if (channel && owner && recipients.includes(owner)) throw new Error('不能在 Bot 自己的聊天中提及它。')
-    }
-    if (dispatchIntent && actor && !mentions.size) {
-      if (!Array.isArray(recipients) || !recipients.length || !recipients.every(id => id===actor.id || dispatchIntent.targetIds.includes(id)))
-        throw new Error('请重新选择本轮派工的接单人。')
-      recipients = [actor.id]
-    }
-    let bots: Actor[]
-    let peerTargets: ReturnType<BotPeerGroups['targets']> = []
-    if (edit && chat.kind === 'group' && recipients?.length === 0) {
-      // An originally silent group post must stay silent even after a reply mode change.
-      bots = []
-    } else if (actor) {
-      const agentSettings = readAgentSettings(this.db)
-      if (agentSettings.agents[actor.provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
-      if (recipients == null || (Array.isArray(recipients) && recipients.length===1 && recipients[0]===actor.id)) bots = [actor]
-      else {
-        if (slash || goalObjective || !Array.isArray(recipients) || !recipients.length || recipients.length>100 ||
-            recipients.some(id => typeof id !== 'string' || id.startsWith('agent:')))
-          throw new Error('接收人必须属于当前会话。请重新选择要提及的 Bot。')
-        bots = [...new Set(recipients)].map(id => this.chatBot(id,agentSettings))
-      }
-    } else {
-      if (!Array.isArray(recipients)) throw new Error('请选择成员。')
-      if (chat.kind==='group' && !channel && !delivery && !origin && !slash && !goalObjective && !itemComment)
-        peerTargets=this.peerGroups.targets(chatId,recipients,this.botProfiles.groupMode(chatId))
-      const localRecipients=peerTargets.length ? recipients.filter(id=>!peerTargets.some(m=>m.id===id)) : recipients
-      bots = this.botProfiles.groupRecipients(chatId,recipients) ??
-        (peerTargets.length && !localRecipients.length ? [] : this.members(localRecipients))
-      const agentSettings = readAgentSettings(this.db)
-      for (const bot of bots) this.chatBot(bot.id,agentSettings)
-    }
-    if (!nativeActions || typeof nativeActions !== 'object' || Array.isArray(nativeActions) ||
-        Object.keys(nativeActions).some(id => !bots.some(bot => bot.id === id)))
-      throw new Error('请将所选扩展发给对应的成员。')
-    const extensionIdsByBot = new Map<string, string[]>()
-    for (const bot of bots) {
-      if (!session && !members.has(bot.id) && (privateOwner || (!mentions.has(bot.id) && bot.id !== itemComment?.botId)))
-        throw new Error('接收人必须属于当前会话。')
-      if (bot.accountId && this.accounts.updating?.has(bot.accountId))
-        throw new Error('账号正在更新，请在更新完成后重试。')
-      if (this.threadEdits.get(chatId + '/' + bot.id)?.terminalChatId)
-        throw new Error('此 Claude 会话正在终端中运行，请先退出终端再从聊天发送。')
-      if (this.threadEdits.has(chatId + '/' + bot.id)) throw new Error('原生会话正在更新，请稍后发送。')
-      const selection = nativeActions[bot.id]
-      if (selection !== undefined) {
-        const ids = selection?.extensionIds
-        if (!Array.isArray(ids) || ids.length > 32 ||
-            ids.some(id => typeof id !== 'string' || !id || id.length > 8192 || id.includes('\0')))
-          throw new Error('原生扩展选择无效。')
-        if (ids.length && !this.accounts.adapter(this.db.account(bot.accountId).provider).composerActions)
-          throw new Error('此成员的原生工具未提供所选扩展。')
-        if (new Set(ids).size !== ids.length) throw new Error('原生扩展选择重复。')
-        extensionIdsByBot.set(bot.id, ids.slice())
-      }
-    }
-    const hasContent = attachmentIds.length || bots.length > 0 && bots.every(bot => extensionIdsByBot.get(bot.id)?.length)
-    // Only the typed instruction above can select recipients or authorize a dispatch.
-    const typed = text
-    if (edit?.annotationSuffix) text = [text,edit.annotationSuffix.trimStart()].filter(Boolean).join('\n\n')
-    if (annotations !== undefined) {
-      if (slash || goalObjective || origin || delivery)
-        throw new Error('请在普通消息中添加注释。')
-      text = annotationMessage(text, annotations)
-    }
-    const message = hasContent && text === '' ? '' : required(text, 200_000)
-    const mentionContext = references && bots[0] && ('当前对话由 ' + JSON.stringify(bots[0].name) +
-      ' 负责。本轮提及的 Bot：' + JSON.stringify(references) + '。' +
-      (dispatchIntent ? '' : '本轮由你直接回答。用户问“你是谁”时，请介绍你自己。不要转问其他 Bot 或声称已派工。'))
-    const dispatchInstruction = dispatchIntent && ('本轮用户已授权 ' + dispatchIntent.mode +
-      '。请使用派工工具交付任务，向接单者说明目标、已有成果和交付要求。' +
-      (dispatchIntent.chooseTargets ? '从工具提供的 Bot 中选择合适的接单者。' : '接单者以本轮工具名单为准。') +
-      '以工具回执为准。')
-    if (expectedProjectCwd !== undefined && expectedProjectCwd !== chatProjectCwd(this.db,chatId))
-      throw new Error('聊天工作目录已在其他窗口更改，请确认后重新发送。')
-    const ordinaryGroup = chat.kind === 'group' && !slash && !goalObjective
-    if (replyToMessageId !== null && (!ordinaryGroup || typeof replyToMessageId !== 'string' ||
-        !this.db.get('SELECT 1 FROM messages WHERE chatId=? AND id=? AND publishSeq IS NOT NULL', chatId, replyToMessageId)))
-      throw new Error('只能引用本群已发布的文字消息，请重新选择。')
-    const imageIds = edit?.imageIds ?? [...new Set((annotations || []).map(item => item.imageId).filter((id): id is string => typeof id === 'string' && id.length > 0))]
-    const inputMeta = JSON.stringify({
-      ...(first && {draftDigest:first.digest}),
-      ...(mentions.size && {mentionedBotIds}),
-      ...(imageIds.length && {imageIds}),
-      ...((annotations?.length || edit?.annotationSuffix) && {annotationLength:message.length - redact(typed.trim()).length}),
-    } satisfies MessageMetadata)
-    const audience = JSON.stringify([...bots,...peerTargets].map(b => b.id))
-    if (edit) {
-      // Keep the stable attachment owner and timeline anchor while replacing the turn.
-      this.db.run(`UPDATE messages SET text=?,createdAt=?,recipients=?,publishSeq=NULL,replyToMessageId=NULL,
-        nativeThreadId=NULL,inputMeta=? WHERE chatId=? AND id=?`,message,now,audience,inputMeta,chatId,messageId)
-    } else this.db.run(
-      'INSERT INTO messages(id,chatId,author,botId,name,text,createdAt,recipients,replyToMessageId,inputMeta) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      messageId,
-      chatId,
-      delivery ? (delivery.sender ? 'bot' : 'system') : 'user',
-      delivery?.sender?.id || null,
-      delivery ? (delivery.systemSender || delivery.sender?.name || 'BoTeam') : origin?.senderName || '我',
-      message,
-      now,
-      audience,
-      replyToMessageId,
-      inputMeta,
-    )
-    if (sideChat) this.db.run('INSERT INTO panel_side_requests(chatId,requestId,messageId) VALUES(?,?,?)',chatId,sideChat.requestId,messageId)
-    origin?.onEnqueued(messageId)
-    // A desktop invitation inside a channel is local to BoTeam. Only the bound
-    // Bot's channel turns may enter the history used for external group replies.
-    const channelInvitation = Boolean(channel && (mentions.size || itemComment))
-    let groupCutoff = null
-    if (ordinaryGroup) {
-      groupCutoff = message && !channelInvitation ? this.db.publishGroupMessage(chatId, messageId) : this.db.groupBoundary(chatId)
-    }
-    if (ordinaryGroup && !channel && !delivery && !origin && !itemComment)
-      this.peerGroups.record(chatId,messageId,peerTargets,message,attachmentIds.length,imageIds)
-    const attached = attachmentIds.length || imageIds.length ? this.attachments.claim({
-      chatId, reuseMessageId:edit?.messageId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
-      homeBotId: chat.kind === 'direct' ? owner : null, messageId, ids: attachmentIds, imageIds,
-      imageScope: sideChat?.parentId || first?.scope || chatId,
-    }) : null
-    if (first?.scope.startsWith('draft:'))
-      this.db.run('UPDATE attachments SET scope=? WHERE scope=? AND messageId IS NULL', chatId, first.scope)
-    if (first?.scope) this.db.run(
-      'UPDATE attachments SET scope=? WHERE scope=? AND (messageId IS NULL OR messageId=?)',
-      'crop:'+chatId, 'crop:'+first.scope, messageId)
-
-    const titleDescription = bots.length > 0 && !delivery && !slash && !goalObjective && beginChatTitle(this.db, chatId, messageId, bots, message, attached?.attachments)
-    const prompt = [sideChat?.context, mentionContext, dispatchInstruction, slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
-    this.db.run('UPDATE chats SET updatedAt=? WHERE id=?', now, chatId)
-    const sharedDirect = !channel && chat.kind === 'direct' && (Boolean(sideChat) || bots.some(b => !members.has(b.id)) ||
-      Boolean(this.db.get("SELECT 1 FROM tasks WHERE chatId=? AND json_extract(runSettings,'$.guestMention')=1 LIMIT 1", chatId)))
-    const tasks = bots.map((bot, position) => {
-      const account = this.db.account(bot.accountId),
-        id = randomUUID(),
-        replyId = randomUUID()
-      this.db.run(
-        'INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)',
-        replyId,
-        chatId,
-        bot.id,
-        'bot',
-        bot.name,
-        '',
-        now,
-        '[]',
-        id,
-      )
-      const extensionIds = extensionIdsByBot.get(bot.id) || []
-      const labels = nativeActions[bot.id]?.labels
-      // Labels are for the transcript. Only catalog-validated IDs reach the native process.
-      const extensionLabels = extensionIds.map((_, index) =>
-        (Array.isArray(labels) && typeof labels[index] === 'string' &&
-         redact(labels[index]).trim().slice(0, 160)) || '原生扩展')
-      const guest = !bot.ordinary && !members.has(bot.id)
-      const settings = { ...(delivery?.settings || this.composer.read(guest ? null : chatId, bot)),
-        ...(guest && {guestMention:true}),
-        ...(delivery?.permission && {permission:delivery.permission, planMode:false}),
-        ...(origin?.permission != null && { permission: origin.permission,
-          ...(this.adapters[account.provider]?.permissionModes?.includes('plan') && { planMode: origin.permission === 'plan' }) }),
-        ...(slash && { slashCommand: slash.name }),
-        ...(extensionIds.length && { extensionIds, extensionLabels }), ...(goalObjective && { goalObjective, planMode: false }) }
-      this.db.run(
-        `INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt,runSettings,groupCutoff,inherited)
-        VALUES(?,?,?,?,?,'queued',?,?,?,?,0)`,
-        id,
-        chatId,
-        bot.id,
-        account.id,
-        messageId,
-        account.bin || account.provider,
-        now,
-        JSON.stringify(settings),
-        groupCutoff,
-      )
-      delivery?.bind({id,replyId,messageId})
-      if (itemComment) {
-        if (itemVersion !== undefined && this.botProfiles.items.row(bot.id,itemComment.id).version !== itemVersion)
-          throw new Error('事项已更新，请查看最新问题后再回复。')
-        this.db.run('UPDATE tasks SET chatItemId=? WHERE id=?',itemComment.id,id)
-        this.botProfiles.items.comment({botId:bot.id,itemId:itemComment.id,text:message,actor:'user',
-          taskId:id,messageId,attachmentIds,submission:itemSubmission,askId:itemAskId,plain:itemPlain,requestKey:'comment:'+messageId})
-      }
-      return {
-        titleDescription: position === 0 ? titleDescription : null,
-        id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort }, sharedDirect, channelInvitation,
-        account, prompt, replyId, messageId, groupCutoff, guest, dispatchIntent,
-        publishReview: chat.kind === 'group' && account.provider === 'codex' && slash?.action === 'review',
-        permission: settings.permission, planMode: settings.planMode,
-        extensionIds, goalObjective, slashCommand: slash?.action === 'extension' ? undefined : slash?.name,
-        attachments: attached?.attachments || [], origin,
-      }
-    })
-    return {messageId,tasks,delivery,orderedChatId:(session || sharedDirect || channelInvitation) && chatId}
+  prepareMessage(submission: Submission, options?: EnqueueOptions) {
+    return prepareMessage({
+      db: this.db, accounts: this.accounts, adapters: this.adapters, composer: this.composer,
+      attachments: this.attachments, botProfiles: this.botProfiles, peerGroups: this.peerGroups,
+      threadEdits: this.threadEdits,
+      chatBot: (id, settings) => this.chatBot(id, settings),
+      members: ids => this.members(ids),
+      insertChat: (id, draft) => this.insertChat(id, draft),
+    }, submission, options)
   }
   activeNativeTurn(chatId: string, botId: string) {
-    for (const [id,state] of this.running) {
-      if (state.nativeActive && state.chatId === chatId && state.botId === botId)
-        return this.taskRuns.get(id)
-    }
-    return undefined
+    return this.scheduler.activeNativeTurn(chatId, botId)
   }
   claimNativeTurn(chatId: string, botId: string, signal: AbortSignal) {
-    signal.throwIfAborted()
-    const key = chatId + '/' + botId
-    const previous = this.nativeTurns.get(key) || Promise.resolve()
-    const finished = Promise.withResolvers<void>()
-    // Even a cancelled waiter must leave later turns behind its predecessor.
-    const tail = previous.then(() => finished.promise)
-    this.nativeTurns.set(key,tail)
-    tail.then(() => {
-      if (this.nativeTurns.get(key) === tail) this.nativeTurns.delete(key)
-    })
-    return new Promise<() => void>((resolve,reject) => {
-      const abort = () => {
-        finished.resolve()
-        reject(signal.reason)
-      }
-      signal.addEventListener('abort',abort,{once:true})
-      previous.then(() => {
-        signal.removeEventListener('abort',abort)
-        resolve(finished.resolve)
-      })
-    })
+    return this.scheduler.claimNativeTurn(chatId, botId, signal)
   }
   queueTask(task: QueuedTurn, after?: Promise<unknown>, independentLane = false) {
-    // A review can inherit a checkout that an earlier review is waiting for.
-    // Let each preflight acquire its checkout before joining the recipient's native FIFO.
-    const key = task.chatId + '/' + (independentLane ? 'review:' + task.id : task.bot.id)
-    const next = Promise.all([this.lanes.get(key),after]).then(async () => {
-      if (this.closed) return
-      // A second writer turn must not mutate the same checkout during its pending review.
-      const pending = !independentLane && this.db.get<{ reviewTaskId: string }>(`SELECT r.reviewTaskId FROM group_reviews r JOIN tasks p ON p.id=r.parentTaskId
-        WHERE p.chatId=? AND p.botId=? AND r.mode='review' AND r.stopped=0 AND r.resumeTaskId IS NULL
-        AND r.parentTaskId<>? AND p.status='done' LIMIT 1`, task.chatId,task.bot.id,task.id)
-      if (pending) await this.taskRuns.get(pending.reviewTaskId)
-      return this.execute(task)
-    })
-    this.lanes.set(key,next)
-    this.taskRuns.set(task.id,next)
-    const cleanup = () => {
-      if (this.taskRuns.get(task.id)===next) this.taskRuns.delete(task.id)
-      if (this.lanes.get(key)===next) this.lanes.delete(key)
-    }
-    next.then(cleanup,cleanup)
-    return next
+    return this.scheduler.queueTask(task, after, independentLane)
   }
-  async execute(task: QueuedTurn) {
-    let { id, chatId, titleDescription, bot, account, prompt, replyId, messageId, groupCutoff, guest, sharedDirect, channelInvitation, dispatchIntent,
-    publishReview, permission, planMode, extensionIds, goalObjective, slashCommand, attachments, origin, quotaResume } = task
-    if (this.closed) return
-    const quotaClaim = quotaResume && this.usageLimits.claim(id,quotaResume)
-    if (quotaResume ? !quotaClaim : this.db.get<{ status: string }>('SELECT status FROM tasks WHERE id=?', id)?.status !== 'queued') return
-    const quotaMemory = quotaClaim?.memory
-    const parent = this.botDelegations.relation(id) || this.reviews.relation(id)
-    if (parent && parent.parentTaskId!==id && parent.parentStatus==='quota') {
-      this.db.run("UPDATE tasks SET status='waiting_parent' WHERE id=?",id)
-      return
-    }
-    if (!quotaResume) this.usageLimits.supersede(chatId,bot.id,id)
-    const controller = new AbortController()
-    const state: RunningTurn = { controller, chatId, botId:bot.id, accountId: account.id, approval: null, verified: false }
-    this.running.set(id, state)
-    const started = performance.now()
-    let groupDirectory: {release?: () => void; leaseRoot?: string} | undefined
-    let releaseNativeTurn: (() => void) | undefined
-    let serviceRelay: Awaited<ReturnType<BotServices['native']>> | undefined
-    let reply: ReturnType<typeof replyBuffer> | undefined
-    let writeFailure: Error | undefined
-    let memoryTurn: MemoryTurn | undefined, recalledThread: string | null | undefined
-    let setupHint = '', completed = false
-    try {
-      this.db.transaction(() => {
-        this.db.run("UPDATE tasks SET status='running',error='',completedAt=NULL WHERE id=?", id)
-        if (quotaMemory) this.usageLimits.clearMemorySnapshot(id)
-      })
-      this.notify()
-      const previous = quotaResume && this.db.get<{ text: string; segments: string | null }>('SELECT text,segments FROM messages WHERE id=?',replyId)
-      const stream = reply = replyBuffer(previous, quotaResume, {
-        commit: ({ text, segments }, first) => {
-          const { changes } = this.db.run('UPDATE messages SET text=?,segments=? WHERE id=?', text, segments, replyId)
-          // First text updates turn stats. Legacy agy subagent names also depend on the reply body.
-          if (!this.closed) this.notify(!first && changes && account.provider !== 'antigravity'
-            ? { id: replyId, chatId, text, segments } : undefined)
-        },
-        failed(cause: unknown) {
-          if (controller.signal.aborted) return
-          writeFailure = new Error('无法保存回复，请检查工作区和可用磁盘空间。', { cause })
-          controller.abort(writeFailure)
-          state.approval?.resolve(false)
-        },
-      })
-      if (isSystemAccount(account)) account = await this.accounts.current(account)
-      if (account.status !== 'ready') {
-        if (account.status === 'login' || account.loginState === 'signed-out') {
-          throw authExpiredError(account.reason || '此账号登录已失效，请重新授权。')
-        }
-        throw new Error(account.reason || '此账号需要重新授权或无法隔离。')
-      }
-      const eventAnswer=await this.composioEvents.answer(task,account,controller.signal)
-      if (eventAnswer) {
-        if(eventAnswer!=='interrupted') notifyTask(this,id,'completed')
-        return
-      }
-      const incoming=this.db.get<{ groupName: string; context: string }>('SELECT groupName,context FROM bot_peer_inbox WHERE taskId=?',id)
-      if (incoming) {
-        this.db.run('UPDATE tasks SET startedAt=? WHERE id=?',stamp(),id)
-        await answerPeerQuestion(this,incoming,{...task,account},controller.signal)
-        notifyTask(this,id,'completed')
-        return
-      }
-      const side = this.db.get<{ parentId: string; kind: string }>(`SELECT s.parentId,c.kind FROM panel_side_chats s JOIN chats c ON c.id=s.parentId
-        WHERE s.chatId=?`,chatId)
-      const relation = this.reviews.relation(id)
-      const dispatch = this.botDelegations.relation(id)
-      const botDelegation = dispatch?.parentTaskId===id ? null : dispatch
-      const botContinuation = botDelegation?.resumeTaskId === id
-      const memoryScope: BotPromptOptions = {allowAutomatic:false}
-      if (botDelegation && (botDelegation.stopped || botDelegation.parentStatus !== 'done'))
-        throw new Error('发起派工的原任务已停止。')
-      const delegatedTask = relation?.childId === id
-      const isolatedReview = delegatedTask && relation.mode === 'review'
-      const parallelWorker = delegatedTask && Boolean(relation.workerCwd)
-      const separateSession = isolatedReview || (parallelWorker && Boolean(relation.detachedSession))
-      const continuation = relation?.resumeTaskId === id
-      if (relation && (relation.stopped || relation.parentStatus!=='done')) throw new Error('发起委派的任务已停止。')
-      let boundThread = this.db.get<NativeThread>('SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?', chatId, bot.id)
-      let guestCwd = guest ? this.botProfiles.home(bot.id) : null
-      // Pre-migration sessions retain their original native launch directory through its verified alias.
-      if (guest && boundThread?.cwd === legacyBotFolder(this.root,bot.id)) guestCwd = boundThread.cwd
-      if (guest && boundThread && boundThread.cwd !== guestCwd) {
-        // A former group member's native session is pinned to its project checkout.
-        // Keep its worktree and public transcript, and start the invited turn in the Bot's home.
-        this.db.run('DELETE FROM threads WHERE chatId=? AND botId=?',chatId,bot.id)
-        boundThread = undefined
-      }
-      const thread = separateSession && quotaResume ? {threadId:quotaResume.threadId,cwd:quotaResume.cwd,accountId:account.id} : separateSession ? undefined : boundThread
-      if (!isolatedReview && boundThread && boundThread.accountId !== account.id) throw new Error('原生会话与绑定账号不符。')
-      let cwd: string, baseCommit: string | null | undefined, quoteIds: string[] | undefined, delegationReports: Map<string, string> | undefined
-      if (relation) {
-        const recipient = this.composer.member(chatId,bot.id)
-        if (recipient.accountId !== account.id) throw new Error('委派成员的账号已变更。')
-      }
-      if (isolatedReview || continuation) {
-        const held = this.reviews.takeCheckout(id)
-        if (held) groupDirectory = {release:held}
-        cwd = await this.reviews.directory(relation)
-        const tree = memberWorktree(this.db,chatId,relation.writerId)
-        groupDirectory ??= {release:await leaseGroupCheckout(this,tree?.root || relation.leaseRoot || relation.canonicalCwd,controller.signal)}
-        if (isolatedReview) {
-          if (account.provider!=='codex' || permission!=='read-only') throw new Error('请使用只读 Codex 评审。')
-          const base = relation.baseCommit ? '基准提交 '+relation.baseCommit+'。' : ''
-          prompt = '请在当前写入者的工作目录做只读评审，包括已提交、暂存、未暂存和未跟踪的相关文件。'+base+'\n'+prompt
-        } else {
-          if (thread?.threadId!==relation.writerThreadId) throw new Error('无法恢复原会话。')
-          const context = this.reviews.continuationContext(relation,prompt)
-          prompt = context.prompt
-          quoteIds = context.quoteIds
-          delegationReports = context.reports
-        }
-      } else if (side?.kind === 'group') {
-        const parentThread = this.db.get<{ cwd: string }>('SELECT cwd FROM threads WHERE chatId=? AND botId=?',side.parentId,bot.id)
-        const directory = await groupRunDirectory(this,{chatId:side.parentId,bot,thread:parentThread,permission,signal:controller.signal})
-        groupDirectory = directory
-        cwd = directory.cwd
-        if (boundThread && boundThread.cwd !== cwd) throw new Error('群成员的工作目录已更改，请重新打开侧边聊天。')
-      } else if (!guest && this.db.required<{ kind: string }>('SELECT kind FROM chats WHERE id=?',chatId).kind==='group') {
-        const directory = await groupRunDirectory(this,{chatId,bot,thread:boundThread,parallelWorker,permission,signal:controller.signal})
-        groupDirectory = directory
-        if (parallelWorker && (directory.cwd !== relation.workerCwd ||
-            (directory.branch ?? null) !== relation.workerBranch ||
-            Boolean(directory.detachedSession) !== Boolean(relation.detachedSession)))
-          throw new Error('接单成员的工作树已变更，请重新委派。')
-        cwd = directory.cwd
-        baseCommit = directory.baseCommit
-      } else cwd = guestCwd ?? await this.ensureChatDirectory(chatId,bot)
-      if (botContinuation) await this.botDelegations.verifyContinuation(botDelegation,thread,cwd,account.id)
-      if (groupDirectory) releaseNativeTurn = await this.claimNativeTurn(chatId,bot.id,controller.signal)
-      // Either queue can outlive a directory. Verify it again before starting the CLI.
-      if (isolatedReview || continuation) await this.reviews.directory(relation)
-      if (parallelWorker && relation.workerBranch)
-        await resolveMemberWorktree(this,{chatId,botId:bot.id,expectedCwd:cwd,parallel:Boolean(relation.detachedSession)})
-      controller.signal.throwIfAborted()
-      if (origin?.validatePermission) {
-        origin.checkAccess()
-        await origin.validatePermission()
-        controller.signal.throwIfAborted()
-      }
-      origin?.checkAccess()
-      origin?.checkPermission()
-      if (quotaResume && (thread?.threadId!==quotaResume.threadId || cwd!==quotaResume.cwd))
-        throw new Error('原生会话或工作目录已变更，无法续跑原任务。')
-      state.cwd=cwd
-      state.threadId=thread?.threadId
-      let nativeThreadId = thread?.threadId ?? null
-      const seed = !goalObjective && !slashCommand && !publishReview && groupCutoff == null &&
-        this.db.get<{ seedMessageId: string | null }>(`SELECT seedMessageId FROM ${forkContextTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)?.seedMessageId
-      const priorReply = (seen?: PriorTurn) => this.db.get<{ id: string }>(`SELECT m.id FROM messages m JOIN tasks t ON m.taskId=t.id
-        WHERE m.chatId=? AND t.status='done' AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
-        ${seen ? 'AND m.rowid>(SELECT rowid FROM messages WHERE id=?) AND m.botId<>?' : ''}
-        ORDER BY m.rowid DESC LIMIT 1`,chatId,messageId,...(seen ? [seen.messageId,seen.botId] : []))?.id
-      const requestPrompt = prompt
-      const withHistory = (through: string,seen?: PriorTurn) => directForkPrompt(this.db,this.attachments.dir,chatId,through,requestPrompt,'此前的聊天记录（从旧到新）',{seen,guest})
-      const sharesDirectHistory = (bot.ordinary || guest || sharedDirect) && groupCutoff == null && !goalObjective && !slashCommand
-      let turnSkills: BotSkill[] = []
-      let ownServers: OwnServer[] = []
-      const recoverSession = !quotaResume && !botContinuation && sharesDirectHistory && thread ? (newId: string) => {
-        controller.signal.throwIfAborted()
-        const through = priorReply()
-        if (!through && this.db.get('SELECT 1 FROM chat_forks WHERE chatId=?',chatId))
-          throw new Error('此原生分支的进程已退出，当前没有可用于恢复的本地聊天记录。')
-        const restored = through ? withHistory(through) : requestPrompt
-        if (!this.db.run(`UPDATE threads SET threadId=? WHERE chatId=? AND botId=? AND accountId=? AND threadId=?`,
-          newId,chatId,bot.id,account.id,thread.threadId).changes) throw new Error('原生会话关联已更改。')
-        this.event(id,through ? '已从本地聊天记录恢复上下文。' : '已重新启动本机智能体。')
-        return bot.ordinary ? restored : botSkillPrompt(turnSkills,account.provider,this.botProfiles.runPrompt(bot,side?.parentId || chatId,setupHint ? setupHint+'\n\n'+restored : restored,memoryScope))
-      } : undefined
-      if (sharesDirectHistory) {
-        // A resumed native thread already knows its own turns. Replay other participants'
-        // completed exchanges since its last request, including co-invitees' replies to that request.
-        const seen = thread && !seed ? this.db.get<PriorTurn>(`SELECT t.messageId,t.botId FROM messages m JOIN tasks t ON t.id=m.taskId
-          WHERE m.chatId=? AND m.botId=? AND t.status='done' AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
-          AND json_extract(t.runSettings,'$.slashCommand') IS NULL AND json_extract(t.runSettings,'$.goalObjective') IS NULL
-          ORDER BY m.rowid DESC LIMIT 1`,chatId,bot.id,messageId) : undefined
-        const through = seed || priorReply(seen)
-        if (through) prompt = withHistory(through,seen)
-      } else if (seed) prompt = directForkPrompt(this.db, this.attachments.dir, chatId, seed, prompt)
-      if (groupCutoff != null) {
-        prompt = groupPrompt(this.db, {
-          chatId, bot: { ...bot, model: bot.model || account.model }, threadId: nativeThreadId,
-          cutoff: groupCutoff, messageId, prompt, quoteIds, delegationReports,
-        })
-      }
-      const delegationScope = {id,chatId,bot,account,cwd,baseCommit,permission,planMode,
-        requireAllTargets:Boolean(dispatchIntent && !dispatchIntent.chooseTargets && dispatchIntent.targetIds.length > 1),
-        leaseRoot:!baseCommit && groupDirectory?.release ? groupDirectory.leaseRoot : null,signal:controller.signal}
-      const itemContext = bot.ordinary ? undefined : this.db.get<{chatItemId:string | null; reviewItemWrites:number | null}>(`SELECT chatItemId,
-        json_extract(runSettings,'$.reviewItemWrites') AS reviewItemWrites FROM tasks WHERE id=?`,id)
-      const linkedId = itemContext?.chatItemId
-      if (!bot.ordinary && !origin && !botDelegation && !relation && !guest && !linkedId && !goalObjective &&
-          !slashCommand && (!quotaResume || quotaMemory) && !channelInvitation && groupCutoff==null &&
-          this.botProfiles.workspaceKind(chatId,bot.id)==='private' &&
-          !this.db.get('SELECT 1 FROM channel_chats WHERE chatId=?',chatId)) {
-        memoryScope.allowAutomatic=true
-        memoryScope.taskId=id
-        memoryScope.query=ownerText(this.db,chatId,messageId,bot.id)
-        if (!quotaResume && memoryScope.query && !isReadOnlyItemRun({permission,planMode}))
-          setupHint=this.botProfiles.soulSetup.instructions(bot.id,chatId,memoryScope.query)
-      }
-      const reviewDelegation = !side && !guest && !relation && !botDelegation && !origin && !slashCommand && !goalObjective && !linkedId
-        ? groupCutoff != null ? this.reviews.tool(delegationScope) : this.botDelegations.tool(delegationScope,dispatchIntent?.targetIds,dispatchIntent?.mode)
-        : undefined
-      if (dispatchIntent && !(quotaResume && dispatch) && (!reviewDelegation || (!dispatchIntent.chooseTargets &&
-          dispatchIntent.targetIds.some(target => !reviewDelegation.members.some(member => member.id===target)))))
-        throw new Error('本次派工无法开始。请确认发起智能体支持派工，接单 Bot 已启用并支持所选操作。')
-      if (botDelegation) {
-        this.botDelegations.verifyActor(botDelegation,id,chatId,bot,account.id)
-        if (botDelegation.childMode) prompt = this.botDelegations.workerPrompt(botDelegation,prompt)
-      }
-      state.nativeActive = true
-      // Recovery can safely replay an interrupted preflight until this point.
-      this.db.run('UPDATE tasks SET startedAt=? WHERE id=?',stamp(),id)
-      if (!bot.ordinary) {
-        if (this.botProfiles.isPaused(bot.id)) throw new Error('此 Bot 已暂停。')
-        const turnMemory=this.botProfiles.turnMemory
-        const memoryWritable=!!memoryScope.allowAutomatic && !isReadOnlyItemRun({permission,planMode}) &&
-          (!quotaResume || !isReadOnlyItemRun(this.composer.read(chatId,bot)))
-        // A plan collaboration mode alone need not restrict the native sandbox.
-        memoryTurn=turnMemory.begin(bot.id,chatId,messageId,memoryScope.query ?? '',memoryWritable,
-          {readOnly:isReadOnlyItemRun({permission})})
-        if (quotaResume) {
-          if (memoryWritable) turnMemory.resume(memoryTurn,quotaMemory)
-        } else {
-          // Continuations reuse native history and do not send a new recall snapshot.
-          memoryScope.memoryInstructions=turnMemory.instructions(memoryTurn)
-          if (setupHint) prompt=setupHint+'\n\n'+prompt
-          prompt = this.botProfiles.runPrompt(bot,side?.parentId || chatId,prompt,{...memoryScope,threadId:thread?.threadId})
-        }
-        const home = this.botProfiles.home(bot.id)
-        if (!slashCommand && !goalObjective) {
-          try { turnSkills = (await botOwnSkills(home)).skills }
-          catch (error) { this.event(id,'无法加载 Bot 的本地技能：' + redact(errorMessage(error)).slice(0,240)) }
-          prompt = botSkillPrompt(turnSkills,account.provider,prompt)
-          if (!origin && !guest && ['codex','claude','antigravity'].includes(account.provider) && !isReadOnlyItemRun({permission,planMode})) {
-            try {
-              const config = this.botOwnTools.read(bot.id,home)
-              if (config.active) {
-                serviceRelay = await this.botServices.native(bot.id,config.servers,controller.signal)
-                ownServers = serviceRelay.servers
-              }
-              else this.event(id,'Bot 工具文件已变更，请在此 Bot 的工具设置中确认。')
-            } catch (error) { this.event(id,'无法加载此 Bot 的 MCP 工具：' + redact(errorMessage(error)).slice(0,200)) }
-          }
-        }
-      }
-      let itemTool
-      if (!bot.ordinary && !origin && !slashCommand && !goalObjective &&
-          ['codex','claude','antigravity'].includes(account.provider)) {
-        const items = this.botProfiles.items
-        if (linkedId) {
-          const item = items.get(bot.id,linkedId)
-          if (item.chatId !== chatId) throw new Error('当前聊天中没有这个事项。')
-          prompt = linkedItemPrompt(item,prompt,Boolean(botDelegation?.childMode || delegatedTask))
-        }
-        const itemCwd = await realpath(cwd)
-        const readOnly = isReadOnlyItemRun({permission,planMode})
-        const ownerPrivate = !guest && !relation && !botDelegation && !linkedId &&
-          this.botProfiles.workspaceKind(chatId,bot.id) === 'private'
-        itemTool = botItemTool(items, {botId:bot.id, chatId, taskId:id, replyId,
-          canAccessOwnerChat:ownerPrivate ? target => this.botProfiles.workspaceKind(target,bot.id) === 'private' : undefined,
-          attachFiles: readOnly ? undefined : (paths,record) => this.attachments.attachBotFiles({chatId,replyId,cwd:itemCwd},paths,record),
-          readOnly:readOnly &&
-            !(itemContext?.reviewItemWrites && (isolatedReview || botDelegation?.childMode === 'review')),
-          verify: () => {
-            controller.signal.throwIfAborted()
-            if (this.closed || !state.verified || !this.db.get(`SELECT 1 FROM tasks WHERE id=? AND botId=?
-              AND chatId=? AND accountId=? AND verifiedKey<>'' AND status='running'`,id,bot.id,chatId,account.id))
-              throw new Error('事项操作需要已核验的原生会话。')
-          },
-          notify: () => this.notify(),
-        })
-        if (!guest) {
-          const verify=()=>{
-            controller.signal.throwIfAborted()
-            if (!state.verified || this.bot(bot.id).accountId !== account.id || !this.db.get(
-              "SELECT 1 FROM tasks WHERE id=? AND botId=? AND chatId=? AND status='running' AND verifiedKey<>''",id,bot.id,chatId))
-              throw new Error('服务操作需要已核验的原生会话。')
-          }
-          itemTool.companions=this.botServices.google.tool(bot.id,verify,controller.signal,{readOnly})
-          if (ownerPrivate && !readOnly) {
-            if(this.adapters[account.provider]?.answerPeerQuestion)
-              itemTool.companions.push(this.botServices.webhooks.tool(bot.id,verify))
-            const memoryTool=memoryTurn && this.botProfiles.turnMemory.tool(memoryTurn,verify)
-            if (memoryTool) {
-              itemTool.companions.push(memoryTool)
-              itemTool.instructions += '\n' + memoryTool.instructions
-            }
-            itemTool.companions.push(this.botServices.cards.tool({id,botId:bot.id,chatId,accountId:account.id,verify}))
-            itemTool.instructions += '\n' + serviceCardInstructions
-          }
-        }
-      }
-      await this.accounts.adapter(account.provider).run({
-        reviewDelegation, itemTool, ownServers,
-        account,
-        bot,
-        chatId,
-        cwd,
-        // Old Claude transcripts retain the project key derived from this Bot's original launch path.
-        legacyBotCwd: account.provider === 'claude' && thread && !bot.ordinary &&
-          thread.cwd === legacyBotFolder(this.root,bot.id) ? thread.cwd : undefined,
-        threadId: thread?.threadId || null,
-        prompt:quotaResume ? 'Continue where you left off.' : prompt,
-        slashCommand,
-        publicReview: publishReview,
-        permission,
-        planMode,
-        extensionIds,
-        goalObjective:quotaResume ? undefined : goalObjective,
-        attachments,
-        titleRequest: titleDescription ? () => !this.closed && !controller.signal.aborted &&
-          this.db.get('SELECT 1 FROM chat_title_requests WHERE chatId=? AND messageId=? AND botId=?',
-            chatId, messageId, bot.id) && titleDescription : undefined,
-        ...this.protections(account, permission),
-        recoverSession,
-        adoptFork: !quotaResume && account.provider === 'codex' && isSystemAccount(account) && thread && !relation && !botContinuation && !goalObjective && !slashCommand && !publishReview
-          ? (parentId, childId) => {
-            controller.signal.throwIfAborted()
-            if (!state.verified || parentId !== thread.threadId || typeof childId !== 'string' ||
-                !childId || childId.length > 512 || childId === parentId)
-              throw new Error('原生会话关联不符。')
-            this.db.transaction(() => {
-              if (!this.db.run('UPDATE threads SET threadId=? WHERE chatId=? AND botId=? AND accountId=? AND threadId=? AND cwd=?',
-                childId,chatId,bot.id,account.id,parentId,thread.cwd).changes) throw new Error('原生会话关联已更改。')
-              this.db.run('UPDATE group_delivery SET threadId=? WHERE chatId=? AND botId=? AND threadId=?',childId,chatId,bot.id,parentId)
-              this.event(id,'原 Codex 会话正由其他进程使用，已从原生历史创建分支并继续。')
-            })
-          } : undefined,
-        sessionLifetime: separateSession ? undefined : this.lifetime.signal,
-        signal: controller.signal,
-        emit: (event) => {
-          if (this.closed || controller.signal.aborted || this.running.get(id) !== state) return
-          const val = event.type !== 'text' && 'value' in event && typeof event.value === 'string' ? redact(event.value) : ''
-          if (event.type === 'identity' && val.trim()) {
-            if (event.key && event.key !== account.identity)
-              throw new Error('原生运行身份与绑定账号不符。')
-            state.verified = true
-            this.db.run(
-              'UPDATE tasks SET identity=?,verifiedKey=? WHERE id=?',
-              val.slice(0, 300),
-              redact(event.key || '').slice(0, 500),
-              id,
-            )
-          } else {
-            if (!state.verified) throw new Error('原生工具尚未核验运行身份，已停止执行。')
-            switch (event.type) {
-              case 'session':
-                if (quotaResume && quotaResume.threadId!==val) throw new Error('原生工具没有恢复原会话。')
-                state.threadId=val
-                if (!separateSession) this.associateThread(chatId, bot.id, account.id, val, cwd)
-                nativeThreadId = val
-                break
-              case 'title':
-                applyNativeTitle(this.db, chatId, messageId, bot.id, event.value)
-                break
-              case 'goal':
-                if (goalObjective && event.value?.objective === goalObjective)
-                  this.db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
-                if (event.value?.status) this.event(id, '原生目标 · ' + event.value.status)
-                break
-              case 'text':
-                if (stream.append(event)) this.db.updateTurnStats(id, { ttftMs: Math.round(performance.now() - started) })
-                return
-              case 'tool': {
-                if (event.kind === 'memoryReceipt' || event.kind === 'botContext') break
-                const events = this.event(id, val, { ...event, segment: stream.boundary(event.kind === 'meta') })
-                // Agent events also change the roster. Legacy agy names can
-                // depend on message bodies and require the snapshot join.
-                if (events && !event.agent && account.provider !== 'antigravity') {
-                  this.notify({ id: replyId, chatId, taskId: id, events })
-                  return
-                }
-                break
-              }
-              case 'agentTranscript':
-                saveAgentEntries(this.db, id, event)
-                break
-              case 'context':
-                if (!isolatedReview) this.composer.recordContext(chatId, bot.id, event.value)
-                break
-              case 'turnStats':
-              case 'metrics':
-                this.composer.recordMetrics(chatId, bot.id, event.value, id)
-                break
-              case 'quota':
-                this.composer.recordQuota(account.id, event.value)
-                break
-            }
-          }
-          this.notify()
-        },
-        approve: (request) => this.requestApproval(id, state, request),
-        ask: (questions) => this.requestAnswers(id, state, questions),
-      })
-      if (writeFailure) throw writeFailure
-      if (!state.verified) throw new Error('工具未返回可核验的运行身份。')
-      if (!controller.signal.aborted && !this.closed) {
-        if (dispatchIntent && !this.db.get('SELECT 1 FROM bot_delegations WHERE parentTaskId=?',id))
-          throw new Error('派工未送达。这一轮没有创建接单任务。请查看发起者的回复，补充说明后可以重新派发。')
-        const { text, segments: savedSegments } = stream.finish()
-        const publish = !channelInvitation && (groupCutoff != null || publishReview) && Boolean(text.trim())
-        this.db.transaction(() => {
-          this.db.run('UPDATE messages SET text=?,segments=?,nativeThreadId=? WHERE id=?', text, savedSegments, publish ? nativeThreadId : null, replyId)
-          this.db.run("UPDATE tasks SET status='done',approval=NULL,completedAt=? WHERE id=?", stamp(), id)
-          deliverItemCommentReply(this,id)
-          if (goalObjective)
-            this.db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
-          if (seed && nativeThreadId)
-            this.db.run(`UPDATE ${forkContextTable(bot)} SET seedMessageId=NULL WHERE chatId=? AND botId=?`, chatId, bot.id)
-          if (publish) this.db.publishGroupMessage(chatId, replyId)
-          if (groupCutoff != null && nativeThreadId && !separateSession) {
-            this.db.run(`INSERT INTO group_delivery(chatId,botId,threadId,throughSeq) VALUES(?,?,?,?)
-              ON CONFLICT(chatId,botId,threadId) DO UPDATE SET throughSeq=max(throughSeq,excluded.throughSeq)`,
-              chatId, bot.id, nativeThreadId, groupCutoff)
-          }
-        })
-        completed=true
-        recalledThread=nativeThreadId
-        notifyTask(this, id, 'completed')
-      }
-    } catch (error) {
-      if (!this.closed && (!controller.signal.aborted || writeFailure)) {
-        const e = writeFailure || error
-        if (isRecord(e) && e.code === 'USAGE_LIMIT_REACHED' && typeof e.message === 'string' &&
-            this.usageLimits.stop(task, state, {message:e.message, resetsAt:e.resetsAt}, this.botProfiles.turnMemory.snapshot(memoryTurn))) return
-        const authExpired = isAuthExpiredError(e) ? 1 : 0
-        const message = authExpired && isSystemAccount(account) ? nativeLoginMessage(account.provider) :
-          redact(isRecord(e) && typeof e.message === 'string' && e.message || '原生工具执行失败。').slice(0, 1200)
-        const { changes } = this.db.run(`UPDATE tasks SET status='failed',approval=NULL,error=?,authExpired=?,completedAt=?
-          WHERE id=? AND status IN ${active}`, message, authExpired, stamp(), id)
-        if (changes) notifyTask(this, id, 'failed')
-      }
-    } finally {
-      reply?.flush()
-      state.approval?.resolve(false)
-      try {
-        if (memoryTurn) {
-          try {
-            const receipt=this.botProfiles.turnMemory.finish(memoryTurn,completed && !this.closed)
-            if (receipt) this.event(id,receipt,{kind:'memoryReceipt',status:memoryTurn.status,memory:memoryTurn.receipt})
-          }
-          catch { if (!this.closed && memoryTurn.writable) this.event(id,'记忆文件未能安全更新，请检查 Bot 的文件和记忆维护记录。',{kind:'memoryReceipt',status:'failed'}) }
-          if (!this.closed && memoryTurn.recoveredFiles?.length)
-            this.event(id,'未核实的文件改动已保存在应用数据目录的 bot-profile-recovery 中，请在 7 天内核对。'+memoryTurn.recoveredFiles.join('、'))
-          finishBotRecall(this.botProfiles,id,recalledThread,memoryTurn,completed)
-          if (completed && setupHint && !this.closed)
-            void this.accountOperation(this.botProfiles.soulSetup.afterTurn(bot.id,chatId,id)).catch(()=>{
-              if (!this.closed) this.event(id,'暂未生成灵魂建议，稍后可在灵魂设置中重试。')
-            })
-        }
-      } finally {
-        this.running.delete(id)
-        releaseNativeTurn?.()
-        serviceRelay?.close?.()
-        this.reviews.finishDirectory(id,groupDirectory)
-        // A preflight error can occur before the child claims its inherited lease.
-        this.reviews.takeCheckout(id)?.()
-      }
-      if (!this.closed) {
-        if (quotaResume && this.db.get("SELECT 1 FROM tasks WHERE id=? AND status='done'",id)) {
-          this.reviews.recover(id)
-          this.botDelegations.recover(id)
-        }
-        this.reviews.advance(id)
-        this.botDelegations.advance(id)
-        this.usageLimits.refresh()
-        this.notify()
-      }
-    }
+  execute(task: QueuedTurn) {
+    return this.runTurn(task)
   }
   event(id: string, text: string, extra: TaskEvent = {}) {
     return recordTaskEvent(this.db, id, text, extra, agentSummary(extra.agent))
@@ -1818,96 +945,25 @@ export class Workspace {
     if (changed) this.notify()
   }
   requestApproval(id: string, state: RunningTurn, request: Parameters<AgentApprove>[0]) {
-    if (this.closed || this.running.get(id) !== state || !state.verified || state.controller.signal.aborted || state.approval)
-      return Promise.resolve(false)
-    const approval = {
-      id: randomUUID(),
-      title: redact(request.title).slice(0, 250),
-      detail: redact(request.detail).slice(0, 5000),
-    }
-    return new Promise<boolean>(resolve => this.awaitUser(id, state, {...approval, resolve}))
+    return this.requests.requestApproval(id, state, request)
   }
   requestAnswers(id: string, state: RunningTurn, questions: AgentQuestion[]) {
-    if (this.closed || this.running.get(id) !== state || !state.verified || state.controller.signal.aborted || state.approval ||
-        !Array.isArray(questions) || !questions.length || questions.length > 8 ||
-        questions.some(q => !q || q.isSecret || typeof q.id !== 'string' || !q.id || q.id.length > 200 ||
-          typeof q.question !== 'string' || !q.question || (q.options && !Array.isArray(q.options))) ||
-        new Set(questions.map(q => q.id)).size !== questions.length)
-      return Promise.resolve(null)
-    const normalized = questions.map(q => ({
-      id: q.id, question: redact(q.question).slice(0, 2400), isOther: q.isOther === true,
-      options: (q.options || []).slice(0,32).filter(o => typeof o?.label === 'string' && o.label)
-        .map(o => ({ label: redact(o.label).slice(0, 300), description: redact(o.description || '').slice(0, 600) })),
-    }))
-    return new Promise<AgentAnswers | false>(resolve => this.awaitUser(id, state, {
-      id: randomUUID(), kind:'questions', questions:normalized, resolve,
-    }))
+    return this.requests.requestAnswers(id, state, questions)
   }
   awaitUser(id: string, state: RunningTurn, approval: PendingApproval) {
-    state.approval = approval
-    this.db.run(
-      "UPDATE tasks SET status='approval',approval=? WHERE id=?",
-      JSON.stringify(approval),
-      id,
-    )
-    if (approval.kind !== 'questions') notifyTask(this, id, 'approval')
-    this.notify()
+    return this.requests.awaitUser(id, state, approval)
   }
-  decide({ taskId, approvalId, allow }: CommandArgs<'approve'>) {
-    const state = this.running.get(taskId)
-    if (
-      !state?.approval ||
-      state.approval.kind === 'questions' ||
-      state.controller.signal.aborted ||
-      state.approval.id !== approvalId ||
-      typeof allow !== 'boolean'
-    )
-      throw new Error('此权限请求已结束。')
-    const pending = state.approval
-    state.approval = null
-    this.db.run("UPDATE tasks SET status='running',approval=NULL WHERE id=?", taskId)
-    this.event(taskId, (allow ? '已允许 · ' : '已拒绝 · ') + pending.title)
-    pending.resolve(allow)
-    this.notify()
+  decide(response: CommandArgs<'approve'>) {
+    return this.requests.decide(response)
   }
-  answerQuestions({ taskId, requestId, answers }: CommandArgs<'answerQuestions'>) {
-    const state = this.running.get(taskId)
-    const pending = state?.approval
-    if (!pending || pending.kind !== 'questions' || pending.id !== requestId || state.controller.signal.aborted)
-      throw new Error('此问题已结束。')
-    const result: AgentAnswers = Object.create(null)
-    for (const question of pending.questions) {
-      const answer = answers && Object.hasOwn(answers, question.id) && answers[question.id]
-      if (typeof answer !== 'string' || !answer.trim() || answer.length > 10000 ||
-          (question.options.length && !question.isOther && !question.options.some(o => o.label === answer)))
-        throw new Error('请回答原生工具提出的每个问题。')
-      result[question.id] = { answers: [answer.trim()] }
-    }
-    state.approval = null
-    this.db.run("UPDATE tasks SET status='running',approval=NULL WHERE id=?", taskId)
-    this.event(taskId, '已回复原生工具的提问')
-    pending.resolve(result)
-    this.notify()
+  answerQuestions(response: CommandArgs<'answerQuestions'>) {
+    return this.requests.answerQuestions(response)
   }
   cancel(id: string) {
-    if (!this.reviews.stop(id) && !this.botDelegations.stop(id) && !this.interruptTask(id)) throw new Error('此任务已结束。')
+    return this.scheduler.cancel(id)
   }
   interruptTask(id: string) {
-    const state = this.running.get(id)
-    const result = this.db.run(
-      `UPDATE tasks SET status='interrupted',approval=NULL,error='任务已停止。',completedAt=? WHERE id=? AND (status IN ${active} OR status IN ('waiting_parent','quota'))`,
-      stamp(), id,
-    )
-    if (!result.changes) return false
-    this.usageLimits.clearMemorySnapshot(id)
-    this.usageLimits.refresh()
-    state?.controller.abort()
-    if (state?.approval) {
-      state.approval.resolve(false)
-      state.approval = null
-    }
-    this.notify()
-    return true
+    return this.scheduler.interruptTask(id)
   }
   close() {
     if (this.closed) return this.closing
@@ -1921,12 +977,9 @@ export class Workspace {
     this.panel.terminals.close()
     const idleSessions = closeWorkspaceAcpSessions(this.lifetime.signal)
     this.lifetime.abort()
-    for (const { controller, approval } of this.running.values()) {
-      controller.abort()
-      approval?.resolve(false)
-    }
+    const pendingTurns = this.scheduler.close()
     this.accounts.cancelAllLogins()
-    const pending = [this.claudeTerminalSync.close(), ...this.peerGroups.close(), this.peers.close(), this.composioEvents.close(), ...this.usageLimits.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...this.lanes.values()]
+    const pending = [this.claudeTerminalSync.close(), ...this.peerGroups.close(), this.peers.close(), this.composioEvents.close(), ...this.usageLimits.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...pendingTurns]
     if (idleSessions) pending.push(idleSessions)
     if (pending.length) this.closing = Promise.allSettled(pending).then(() => this.db.db.close())
     else {

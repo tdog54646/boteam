@@ -1,4 +1,6 @@
-import type { Workspace } from './workspace.mts'
+import type { AutomationContext } from './bot-shared-automations.mts'
+import type { ShareServicesContext } from './bot-shared-services.mts'
+import type { BotProfiles } from './bot-profiles.mts'
 import type { BotTemplate, BotAppearance, BotShareRequest } from './bot-share-types.mts'
 import { automationParts, selectedAutomation } from './bot-shared-automations.mts'
 import { selectShareServices, serviceDescriptors } from './bot-shared-services.mts'
@@ -11,6 +13,10 @@ import { open, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { agentsById } from '../shared/agent-catalog.mts'
+
+export type BotShareContext = AutomationContext & ShareServicesContext & {
+  botProfiles: Pick<BotProfiles, 'trustedFiles'>
+}
 
 const prefix = 'boteam://bot/import#'
 const maxText = 128 * 1024
@@ -39,7 +45,7 @@ export function botTemplate(input: unknown): BotTemplate {
   return { ...automationParts(value), ...serviceDescriptors(value), ...(value.skills?.length && {skills:reviewedSkills(value.skills)}), ...(appearance && {appearance}), format:'boteam.bot', version:1, name:value.name.trim(), provider:value.provider, files }
 }
 
-export function prepareBotShare(workspace: Workspace, {id, revision, includeSoul, includeMemory, includePicture, pictureRevision, serviceSelection, automationSelection}: BotShareRequest) {
+export function prepareBotShare(workspace: BotShareContext, {id, revision, includeSoul, includeMemory, includePicture, pictureRevision, serviceSelection, automationSelection}: BotShareRequest) {
   const bot = workspace.bot(id)
   const files = workspace.botProfiles.trustedFiles(id)
   if (revision !== files.revision) throw new Error('Bot 文件已更改，请重新预览分享内容。')

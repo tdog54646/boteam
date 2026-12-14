@@ -1,6 +1,11 @@
 import type { Channel } from '../shared/renderer-models.mts'
 import type { SafeStorage } from 'electron'
-import type { Workspace } from './workspace.mts'
+import type { WorkspaceResources, ActorDirectory } from './workspace-resources.mts'
+import type { PermissionContext } from './channels/permissions.mts'
+import type { BotProfiles } from './bot-profiles.mts'
+import type { ManagedSlack } from './bot-managed-slack.mts'
+import type { Submission } from '../shared/chat-commands.mts'
+import type { ExternalOrigin, EnqueueOptions } from './workspace-types.mts'
 import type { Database } from './database.mts'
 import type {
   ChannelAction, ChannelContext, ChannelCredentials, ChannelEvent, ChannelIdentity, ChannelOptions,
@@ -18,6 +23,12 @@ import { telegram, dingtalk, discord } from './channels/gateways.mts'
 import { wecom, feishu, whatsapp, qq } from './channels/clients.mts'
 import { wechat } from './channels/wechat.mts'
 import { antigravityLocationMessage } from '../shared/antigravity-errors.mts'
+
+type ChannelHost = PermissionContext & Pick<WorkspaceResources, 'lanes'> & Pick<ActorDirectory, 'chatBot'> & {
+  botProfiles: Pick<BotProfiles, 'config' | 'row' | 'configure' | 'allows' | 'forgetChannelMembers'>
+  botServices: {slack: Pick<ManagedSlack, 'channel' | 'run'>}
+  send(input: Submission, goal: undefined, slash: undefined, first: EnqueueOptions['first'], origin: ExternalOrigin): string
+}
 
 const adapters = { slack, telegram, dingtalk, discord, qq, wechat, wecom, feishu, whatsapp }
 const diagnostic = (e: unknown) => e instanceof ChannelError ? e.message : '请检查网络、平台凭据与机器人配置。'
@@ -43,7 +54,7 @@ function discordChunks(text: string, limit: number) {
 }
 
 export class Channels {
-  readonly workspace: Workspace
+  readonly workspace: ChannelHost
   readonly db: Database
   readonly safeStorage: SafeStorage | undefined
   readonly revokeSlack: typeof revokeSlackInstallation
@@ -55,7 +66,7 @@ export class Channels {
   readonly permissions: ChannelPermissions
   closed: boolean
 
-  constructor(workspace: Workspace, { safeStorage, connectors = adapters }: ChannelOptions = {}) {
+  constructor(workspace: ChannelHost, { safeStorage, connectors = adapters }: ChannelOptions = {}) {
     this.workspace = workspace
     this.db = workspace.db
     this.safeStorage = safeStorage

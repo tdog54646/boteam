@@ -1,5 +1,5 @@
-import type { ChannelCredentials } from '../desktop/channels/fields.mts'
-import type { LocalePair, NamedEntity, SlackApp } from './renderer-models.mts'
+import type { ChannelCredentials, SlackApp } from './contracts/channels.mts'
+import type { LocalePair, NamedEntity } from './contracts/common.mts'
 
 export type { ChannelCredentials }
 

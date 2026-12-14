@@ -1,6 +1,11 @@
+import type { WorkspaceResources } from './workspace-resources.mts'
 import type { Account } from '../shared/renderer-models.mts'
-import type { Workspace } from './workspace.mts'
+import type { Accounts } from './accounts.mts'
 import { isSystemAccount } from '../shared/auth-errors.mts'
+
+type SubscriptionContext = Pick<WorkspaceResources, 'db' | 'closed' | 'lifetime' | 'adapters' | 'notify'> & {
+  accounts: Pick<Accounts, 'locateSystem'>
+}
 
 interface SubscriptionEntry {
   id: string
@@ -17,11 +22,11 @@ const retryAfter = 60_000
 // Evidence belongs to the current native login. Keep it out of saved accounts
 // and backups, which can outlive a logout or a change of workspace.
 export class AccountSubscriptions {
-  readonly workspace: Workspace
+  readonly workspace: SubscriptionContext
   readonly entries: Map<string, SubscriptionEntry>
   readonly pending: Set<Promise<void>>
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: SubscriptionContext) {
     this.workspace = workspace
     this.entries = new Map()
     this.pending = new Set()

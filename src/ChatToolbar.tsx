@@ -11,6 +11,7 @@ import SubagentGlyph from "./SubagentGlyph";
 import "./chat-toolbar.css";
 
 import type { ComposerBindings, SourceDraft } from "./Composer";
+import type { ChatFocus } from "./history/useMessageHistory";
 import type { ShowPanel } from "./panels.ts";
 
 interface Source {
@@ -24,6 +25,7 @@ interface ToolbarBindings extends Pick<ComposerBindings, "members" | "state" | "
   agents: Subagent[];
   draft: SourceDraft | null;
   pickSource: () => void;
+  onFocusChat: (request: ChatFocus) => void;
   openWorkspace: ShowPanel;
 }
 interface OverviewProps extends ToolbarBindings {
@@ -82,13 +84,7 @@ function conversationSources(messages: Message[], tasks: Task[], drafts: Attachm
   return [...sources.values()].reverse();
 }
 
-function jumpToMessage(id: string) {
-  const node = document.getElementById("message-" + id);
-  node?.focus({ preventScroll: true });
-  node?.scrollIntoView({ block: "center" });
-}
-
-function Overview({ id, chat, members, state, agents, invoke, draft, pickSource, openWorkspace, dismiss }: OverviewProps) {
+function Overview({ id, chat, members, state, agents, invoke, draft, pickSource, onFocusChat, openWorkspace, dismiss }: OverviewProps) {
   const tr = useLanguage();
   const [botId, setBotId] = useState(members[0]?.id);
   const member = members.find(bot => bot.id === botId) || members[0];
@@ -133,7 +129,7 @@ function Overview({ id, chat, members, state, agents, invoke, draft, pickSource,
         if (source.url) openWorkspace({ type: "url", url: source.url });
         else if (source.kind === "file" || source.kind === "folder")
           openWorkspace({ type: "attachment", attachmentId: source.id, title: source.title });
-        else if (source.messageId) jumpToMessage(source.messageId);
+        else if (source.messageId) onFocusChat({chatId: chat.id, messageId: source.messageId});
       }}>
         <Icon size={15} /><span>{source.title}</span>
       </button>
@@ -207,7 +203,7 @@ function Overview({ id, chat, members, state, agents, invoke, draft, pickSource,
   );
 }
 
-export function ChatToolbar({ chat, draftChat, members, state, agents, invoke, draft, pickSource, onChatMenu, onChatAction, menuOpen, workspaceVisible, toggleWorkspace, openWorkspace }: ToolbarProps) {
+export function ChatToolbar({ chat, draftChat, members, state, agents, invoke, draft, pickSource, onFocusChat, onChatMenu, onChatAction, menuOpen, workspaceVisible, toggleWorkspace, openWorkspace }: ToolbarProps) {
   const tr = useLanguage();
   const [popup, setPopup] = useState<"overview" | null>(null);
   const group = useRef<HTMLDivElement>(null);
@@ -240,6 +236,8 @@ export function ChatToolbar({ chat, draftChat, members, state, agents, invoke, d
   return (
     <div ref={group} className="chat-tools">
       {chat && <>
+        {(chat.openMode !== "terminal" || chat.archived) && <IconButton icon={Search} label={tr("在对话中查找", "Find in conversation")}
+          onClick={() => { dismiss(); onFocusChat({ chatId: chat.id, find: true }); }} />}
         <IconButton icon={Ellipsis} label={tr("更多聊天操作", "More chat actions")} aria-haspopup="menu" aria-expanded={!!menuOpen}
           onClick={event => {
             dismiss();
@@ -258,7 +256,7 @@ export function ChatToolbar({ chat, draftChat, members, state, agents, invoke, d
       {!workspaceVisible && <IconButton icon={PanelRight} label={tr("打开右侧栏", "Open right sidebar")} aria-expanded={false}
         onClick={() => { dismiss(); toggleWorkspace(); }} />}
       {popup === "overview" && overviewChat && <Overview id={id} chat={overviewChat} members={members} state={state} agents={agents} invoke={invoke}
-        draft={draft} pickSource={pickSource} openWorkspace={openWorkspace} dismiss={dismiss} />}
+        draft={draft} pickSource={pickSource} onFocusChat={onFocusChat} openWorkspace={openWorkspace} dismiss={dismiss} />}
     </div>
   );
 }

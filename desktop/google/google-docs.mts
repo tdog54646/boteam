@@ -2,7 +2,7 @@
 // `bot_google_docs_read|create|append|replace|comment`. Edits use exact text.
 // A fresh read must find exactly one occurrence unless --all is set. With --suggest, edits land as suggestions the doc's owner accepts or rejects in Docs.
 import type { GoogleFileApi } from "../bot-service-types.mts";
-import type { FileArgs } from "./google-file-tools.mts";
+import type { FileArgs } from "./file-inputs.mts";
 import { z } from "zod";
 import { pageOfText, parseGoogleJson } from "./google-api.mts";
 import { appendRequests } from "./google-docs-markdown.mts";

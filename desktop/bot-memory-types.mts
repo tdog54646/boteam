@@ -1,3 +1,9 @@
+import type { MemoryChanges, MemoryReplacement, MemorySuggestion, MemoryEvidence, MemoryCopies } from '../shared/contracts/bot-memory.mts'
+export type {
+  MemoryCheckpoint, MemoryReplacement, MemorySuggestion, MemoryEvidence, MemoryCopies,
+  FactTransfer, MemorySummary,
+} from '../shared/contracts/bot-memory.mts'
+
 export interface OwnerMessage {
   text: string
   inputMeta?: string | null
@@ -12,7 +18,6 @@ export interface MemoryEntry extends OwnerMessage {
   reply: string | null
 }
 
-export interface MemoryCheckpoint { at: string, seq: number }
 export interface MemoryContext { topics: { name: string, text: string }[], archive: string }
 export interface MemoryReference { ref: string, text: string }
 export interface MemorySource {
@@ -57,9 +62,6 @@ export interface ExtractionInput {
 }
 
 export interface SkippedOperation { index: number, op: string, reason: string }
-export interface MemoryReplacement { before: string, after: string, originalLine?: string }
-export interface MemorySuggestion { text: string, messageIds: string[] }
-export interface MemoryEvidence extends MemorySuggestion { kind: string }
 export interface ExtractionResult {
   memory: string
   automatic: string[]
@@ -70,17 +72,10 @@ export interface ExtractionResult {
   skipped: SkippedOperation[]
 }
 
-export type MemoryCopies = Record<string, string[]>
-
-export interface OrganizedMemory {
+export interface OrganizedMemory extends MemoryChanges {
   memory: string
   copies: MemoryCopies
-  merged: number
-  mergedFacts: { kept: string, archived: string[] }[]
-  replaced: MemoryReplacement[]
-  retired: { line: string, reason: string }[]
   skipped: SkippedOperation[]
-  filed: { topic: string, count: number }[]
 }
 
 // All fields originate in an untrusted model response. Validate each operation
@@ -123,7 +118,6 @@ export interface MemoryTarget {
   ownerOrder: string
 }
 
-export type FactTransfer = [from: string, to: string]
 export type TopicStamps = Map<string, string>
 export interface TopicWindow { baseline: TopicStamps, denied: TopicStamps, failed: boolean }
 
@@ -186,29 +180,3 @@ export interface MemoryRun {
 }
 
 export interface StoredMemoryRun extends MemoryRun { summary: string }
-export interface MemorySummary extends Partial<Pick<OrganizedMemory, 'filed' | 'merged' | 'retired' | 'mergedFacts' | 'replaced'>> {
-  source?: 'manual' | 'undo' | 'tidy' | 'turn' | 'suggestion'
-  undoOf?: string
-  undoable?: boolean
-  learned?: string[]
-  automatic?: string[]
-  removed?: string[]
-  evidence?: MemoryEvidence[]
-  chats?: number
-  tookMs?: number
-  checkpoint?: MemoryCheckpoint
-  chatTitle?: string
-  change?: { added: string[], removed: string[] }
-  _intermediate?: string
-  _ownerOrder?: string
-  _ownerRow?: boolean
-  _transfers?: FactTransfer[]
-  _sourceHashes?: Record<string, string>
-  _added?: string[]
-  _removed?: string[]
-  _undoId?: string
-  _undoneAt?: number
-  _homeChatId?: string | null
-  _homeAnchor?: string | null
-  _changes?: number
-}

@@ -1,6 +1,6 @@
+import type { WorkspaceResources } from './workspace-resources.mts'
 import type { Actor } from './workspace-types.mts'
 import { errorCode, errorMessage, errorStderr } from './errors.mts'
-import type { Workspace } from './workspace.mts'
 import { execFile } from 'node:child_process'
 import { constants, createWriteStream } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, open, readlink, realpath, rm, stat, symlink, unlink } from 'node:fs/promises'
@@ -8,6 +8,10 @@ import { dirname, basename, isAbsolute, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { nativeEnv } from './native.mts'
+
+type ChatWorktreeContext = Pick<WorkspaceResources, 'root' | 'lifetime'> & {
+  ensureChatDirectory(chatId: string, bot: Actor): Promise<string>
+}
 
 const exec = promisify(execFile)
 const registryOperations = new Map<string, Promise<unknown>>()
@@ -113,7 +117,7 @@ export async function managedWorktreeRoot(workspaceRoot: string, repositories: I
   return managed
 }
 
-export async function createChatWorktrees(workspace: Workspace, sourceId: string, members: Actor[]) {
+export async function createChatWorktrees(workspace: ChatWorktreeContext, sourceId: string, members: Actor[]) {
   const signal = workspace.lifetime.signal
   const repos = new Map<string, string | null>(), scopes = []
   for (const bot of members) {

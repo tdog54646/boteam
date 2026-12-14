@@ -1,13 +1,20 @@
+import type { WorkspaceResources } from './workspace-resources.mts'
 import type { CommandArgs, GatewayInput } from '../shared/ipc.mts'
 import { hasKey, isRecord } from '../shared/guards.mts'
 import type { AccountRequest, AgentAdapter, AgentModel, GatewayConnection, QuotaReport, QuotaWindow } from './adapters/types.mts'
 import type { Database } from './database.mts'
 import type { StoredAccount } from './rows.mts'
 import type { WorkspaceOptions } from './workspace-types.mts'
-import type { Workspace } from './workspace.mts'
+import type { Accounts } from './accounts.mts'
 import { randomUUID } from 'node:crypto'
 import { isClaudeGateway } from '../shared/auth-errors.mts'
 import { quotaWindow } from '../services/claude-gateway/rate-limits.mts'
+
+type GatewayContext = Pick<WorkspaceResources, 'db' | 'lifetime' | 'notify'> & {
+  accounts: Pick<Accounts, 'serialize' | 'locateSystem' | 'privateDir' | 'release' | 'remove'>
+  busyAccount(id: string): boolean
+  invalidateCatalogs(id: string): void
+}
 
 type Connection = Pick<GatewayConnection,'url' | 'key'>
 
@@ -63,12 +70,12 @@ async function readCatalog(response: Response, key: string) {
 }
 
 export class ClaudeGatewayConnections {
-  readonly ws: Workspace
+  readonly ws: GatewayContext
   readonly db: Database
   readonly storage: WorkspaceOptions['safeStorage']
   readonly fetch: typeof fetch
 
-  constructor(workspace: Workspace,{safeStorage, gatewayFetch=globalThis.fetch}: Pick<WorkspaceOptions, 'safeStorage' | 'gatewayFetch'>) {
+  constructor(workspace: GatewayContext,{safeStorage, gatewayFetch=globalThis.fetch}: Pick<WorkspaceOptions, 'safeStorage' | 'gatewayFetch'>) {
     this.ws=workspace
     this.db=workspace.db
     this.storage=safeStorage

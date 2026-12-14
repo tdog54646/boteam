@@ -1,5 +1,7 @@
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { ActorDirectory, WorkspaceResources } from './workspace-resources.mts'
+import type { BotComposioEvents } from './bot-composio-events.mts'
+import type { Schedules } from './schedules.mts'
 import { isRecord, storedJson } from '../shared/guards.mts'
 import { storedScheduleRule } from '../shared/schedule-rule.mts'
 import type { SharedAutomation, ScheduleRule, AutomationChoices, AutomationSelection, SharedSchedule } from '../shared/renderer-models.mts'
@@ -7,6 +9,11 @@ import type { ConfigureSharedSchedule } from './bot-share-types.mts'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync,writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+
+export type AutomationContext = Pick<WorkspaceResources, 'db'> & Pick<ActorDirectory, 'bot'> & {
+  composioEvents: Pick<BotComposioEvents, 'rulesFor'>
+}
+type ScheduleSetup = Pick<WorkspaceResources, 'db'> & {schedules: Pick<Schedules, 'save' | 'changed'>}
 
 const weekdays=['SU','MO','TU','WE','TH','FR','SA']
 const eventKinds: Record<string, string[]> = {
@@ -132,7 +139,7 @@ export function importedAutomation(db: Database, botId: string): SharedAutomatio
   return row ? storedAutomation(row.draft) ?? {} : {}
 }
 
-export function stageSharedAutomation(ws: Workspace, botId: string, home: string, template: SharedAutomation) {
+export function stageSharedAutomation(ws: Pick<WorkspaceResources, 'db'>, botId: string, home: string, template: SharedAutomation) {
   const parts=automationParts(template)
   if (!Object.keys(parts).length) return
   const schedules: SharedSchedule[]=[]
@@ -153,7 +160,7 @@ export function stageSharedAutomation(ws: Workspace, botId: string, home: string
     eventsSuggested:parts.eventSuggestions || [],...(parts.setupNote && {sharerNote:parts.setupNote})},null,2)+'\n',{flag:'wx',mode:0o600})
 }
 
-export function automationChoices(ws: Workspace, botId: string): AutomationChoices {
+export function automationChoices(ws: AutomationContext, botId: string): AutomationChoices {
   ws.bot(botId)
   const imported=importedAutomation(ws.db,botId)
   const schedules: AutomationChoices['schedules']=[]
@@ -175,7 +182,7 @@ export function automationChoices(ws: Workspace, botId: string): AutomationChoic
   return {schedules,eventSuggestions,setupNote:imported.setupNote || ''}
 }
 
-export function selectedAutomation(ws: Workspace, botId: string, selected: AutomationSelection) {
+export function selectedAutomation(ws: AutomationContext, botId: string, selected: AutomationSelection) {
   const choices=automationChoices(ws,botId)
   function checked<T extends {key: string; id: string}>(choices: T[], picks?: T[]) {
     if (picks===undefined) return
@@ -195,7 +202,7 @@ export function selectedAutomation(ws: Workspace, botId: string, selected: Autom
   })
 }
 
-export function configureSharedSchedule(ws: Workspace, {id,partId,name,prompt,rule,projectId}: ConfigureSharedSchedule) {
+export function configureSharedSchedule(ws: ScheduleSetup, {id,partId,name,prompt,rule,projectId}: ConfigureSharedSchedule) {
   const jobId=ws.db.transaction(()=>{
     const setup=importedAutomation(ws.db,id)
     if (!setup.schedules?.some(entry=>entry.id===partId)) throw new Error('该计划草案已配置，请刷新。')

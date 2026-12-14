@@ -1,5 +1,10 @@
 import type { Bot } from '../shared/renderer-models.mts'
-import type { Workspace } from './workspace.mts'
+import type { AccountOperations, ActorDirectory, TaskControl, WorkspaceResources } from './workspace-resources.mts'
+import type { Accounts } from './accounts.mts'
+import type { PatrolSource } from './bot-service-types.mts'
+import type { ChannelPermissions } from './channels/permissions.mts'
+import type { ChatCreation } from '../shared/chat-commands.mts'
+import type { UsageLimitRuns } from './usage-limit-runs.mts'
 import type { Database } from './database.mts'
 import type { BotRow } from './rows.mts'
 import type { BotItem } from './bot-item-types.mts'
@@ -31,12 +36,24 @@ import { agentCatalog, agentsById } from '../shared/agent-catalog.mts'
 import { nativeLoginMessage } from '../shared/auth-errors.mts'
 import { readAgentSettings } from './agent-settings.mts'
 
+type ProfileContext = AccountOperations & Pick<ActorDirectory, 'bot' | 'chatBot'> & Pick<TaskControl, 'event'> &
+  Pick<WorkspaceResources, 'db' | 'lifetime' | 'notify' | 'root' | 'closed' | 'threadEdits' | 'adapters' | 'bindingRevisions'> & {
+    accounts: Pick<Accounts, 'locateSystem' | 'systemDefault' | 'current' | 'updating'>
+    botServices: PatrolSource
+    channels: {permissions: Pick<ChannelPermissions, 'reset'>}
+    peerGroups: { save(chatId: string, members: PeerMember[]): void }
+    usageLimits: Pick<UsageLimitRuns, 'itemsChanged'>
+    members(ids: string[]): BotRow[]
+    agentPermission(provider: string): string
+    insertChat(id: string, data: ChatCreation): void
+  }
+
 const invalid = () => new Error('Bot 设置无效，请检查选项。')
 const active = "('queued','running','approval')"
 const bounded = (value: unknown, max: number): value is string => typeof value === 'string' && !value.includes('\0') && value.length <= max
 
 export class BotProfiles {
-  readonly workspace: Workspace
+  readonly workspace: ProfileContext
   readonly db: Database
   readonly homeErrors: Map<string, string>
   readonly pictures: BotPictures
@@ -46,7 +63,7 @@ export class BotProfiles {
   readonly maintenance: BotMaintenance
   readonly soulSetup: BotSoulSetup
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: ProfileContext) {
     this.workspace = workspace
     this.db = workspace.db
     this.homeErrors = new Map()

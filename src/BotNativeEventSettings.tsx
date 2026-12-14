@@ -3,7 +3,7 @@ import { ExternalLink } from "lucide-react";
 import { Button, Notice, errorText } from "./ui";
 import { useLanguage } from "./preferences";
 
-import type { NativeEventOperation, NativeProvider, ServiceReplies } from "../desktop/bot-service-types.mts";
+import type { NativeEventOperation, NativeProvider, ServiceReplies } from "../shared/contracts/services.mts";
 import type { NativeFields, NativeRequest } from "./botServices";
 
 interface EventSettingsProps {

@@ -1,4 +1,5 @@
-import { accountStatus, detectedFields } from './account-data.mts'
+import type { WorkspaceResources } from './workspace-resources.mts'
+import { accountStatus, detectedFields } from './account-fields.mts'
 import { hasKey, isRecord, storedJson } from '../shared/guards.mts'
 import type { Detection } from './adapters/types.mts'
 import { errorCode, errorMessage } from './errors.mts'
@@ -7,7 +8,6 @@ import type { CommandArgs } from '../shared/ipc.mts'
 import type { Database } from './database.mts'
 import type { StoredAccount } from './rows.mts'
 import type { WorkspaceOptions } from './workspace-types.mts'
-import type { Workspace } from './workspace.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { join, dirname, basename, isAbsolute, resolve, sep } from 'node:path'
@@ -15,6 +15,11 @@ import { homedir } from 'node:os'
 import { redact } from './native.mts'
 import { agentsById } from '../shared/agent-catalog.mts'
 import { isClaudeGateway, isSystemAccount, nativeLoginMessage } from '../shared/auth-errors.mts'
+
+type AccountContext = Pick<WorkspaceResources, 'db' | 'lifetime' | 'closed' | 'notify'> & {
+  busyAccount(id: string): boolean
+  invalidateCatalogs(id: string): void
+}
 
 interface Candidate extends Detection {
   provider: string
@@ -54,7 +59,7 @@ async function canonical(path: string): Promise<string> {
 }
 
 export class Accounts {
-  readonly workspace: Workspace
+  readonly workspace: AccountContext
   readonly db: Database
   readonly root: string
   readonly appDirectories: string[]
@@ -67,7 +72,7 @@ export class Accounts {
   readonly logins: Map<string, Login>
   writes: Promise<unknown>
 
-  constructor(workspace: Workspace,
+  constructor(workspace: AccountContext,
     options: Pick<WorkspaceOptions, 'root' | 'adapters' | 'locate' | 'discoverySources' | 'openUrl'>) {
     this.workspace = workspace
     this.db = workspace.db

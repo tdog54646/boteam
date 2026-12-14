@@ -1,11 +1,13 @@
+import type { WorkspaceResources } from './workspace-resources.mts'
 import { errorCode, errorStderr } from './errors.mts'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
 import { randomUUID } from 'node:crypto'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { makeWorktreeParents, managedWorktreeRoot, worktreeGit } from './chat-worktrees.mts'
 import { listGitWorktrees } from './panel-git.mts'
+
+type MemberWorktreeContext = Pick<WorkspaceResources, 'db' | 'root' | 'lifetime'>
 
 interface CheckoutScope {chatId: string; botId: string; sourceCwd: string; parallel?: boolean}
 export interface MemberWorktree extends Omit<CheckoutScope, 'parallel'> {
@@ -17,7 +19,7 @@ export interface MemberWorktree extends Omit<CheckoutScope, 'parallel'> {
   gitDir: string | null
   rootIdentity: string | null
 }
-const pending = new WeakMap<Workspace, Map<string, ReturnType<typeof prepare>>>()
+const pending = new WeakMap<MemberWorktreeContext, Map<string, ReturnType<typeof prepare>>>()
 const pathOutput = (stdout: string) => stdout.replace(/\r?\n$/, '')
 const tableFor = (parallel?: boolean) => parallel ? 'parallel_member_worktrees' : 'member_worktrees'
 
@@ -61,7 +63,7 @@ async function checkoutIdentity(row: MemberWorktree, signal: AbortSignal) {
   return { gitDir, rootIdentity }
 }
 
-export async function resolveMemberWorktree(workspace: Workspace, { chatId, botId, expectedCwd, parallel = false }: {chatId:string; botId:string; expectedCwd?:string; parallel?:boolean}) {
+export async function resolveMemberWorktree(workspace: MemberWorktreeContext, { chatId, botId, expectedCwd, parallel = false }: {chatId:string; botId:string; expectedCwd?:string; parallel?:boolean}) {
   const { db, lifetime } = workspace
   requireMember(db, chatId, botId)
   const row = memberWorktree(db, chatId, botId, parallel)
@@ -71,7 +73,7 @@ export async function resolveMemberWorktree(workspace: Workspace, { chatId, botI
   return row
 }
 
-async function reserve(workspace: Workspace, chatId: string, botId: string, sourceCwd: string, parallel: boolean) {
+async function reserve(workspace: MemberWorktreeContext, chatId: string, botId: string, sourceCwd: string, parallel: boolean) {
   const { db, lifetime } = workspace
   const member = requireMember(db, chatId, botId)
   let sourceRoot
@@ -102,7 +104,7 @@ async function reserve(workspace: Workspace, chatId: string, botId: string, sour
   return memberWorktree(db,chatId,botId,parallel)
 }
 
-async function prepare(workspace: Workspace, {chatId,botId,sourceCwd,parallel = false}: CheckoutScope) {
+async function prepare(workspace: MemberWorktreeContext, {chatId,botId,sourceCwd,parallel = false}: CheckoutScope) {
   const { db, lifetime } = workspace
   requireMember(db, chatId, botId)
   const canonical = await realpath(sourceCwd)
@@ -134,7 +136,7 @@ async function prepare(workspace: Workspace, {chatId,botId,sourceCwd,parallel = 
   return memberWorktree(db,chatId,botId,parallel)
 }
 
-export async function ensureMemberWorktree(workspace: Workspace, scope: CheckoutScope) {
+export async function ensureMemberWorktree(workspace: MemberWorktreeContext, scope: CheckoutScope) {
   let members = pending.get(workspace)
   if (!members) pending.set(workspace, members = new Map())
   const key = JSON.stringify([scope.chatId,scope.botId,tableFor(scope.parallel)])

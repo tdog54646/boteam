@@ -4,9 +4,11 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath, symlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
-interface SkillMetadata { name: string, description: string }
-interface SkillFile extends SkillMetadata { path: string, folder: string }
-export interface BotSkill extends SkillFile { own: boolean, loadedBy: string[] }
+import type { BotSkill } from '../shared/contracts/bot-resources.mts'
+export type { BotSkill }
+
+type SkillMetadata = Pick<BotSkill, 'name' | 'description'>
+type SkillFile = Pick<BotSkill, 'name' | 'description' | 'path' | 'folder'>
 
 const roots = {agents:'.agents',claude:'.claude'}
 const maxBytes = 256 * 1024

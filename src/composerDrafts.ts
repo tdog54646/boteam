@@ -32,7 +32,7 @@ export const composerDraftStorageKey = "boteam:composer-inputs";
 const storage = draftStorage(composerDraftStorageKey);
 
 const maxStoredDrafts = 200;
-const maxDraftTextLength = 200_000;
+export const maxDraftTextLength = 200_000;
 
 function isNonEmptyObject(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && Object.keys(value).length > 0;
@@ -138,11 +138,15 @@ function store(scope: string, entry: StoredDraft, persist = true) {
       unsaved.delete(scope);
     } catch { /* Do not let another window's storage event erase a local edit. */ }
   }
-  notifyAnnotations(scope, previous?.annotations, entry?.annotations);
+  notifyDraft(scope, previous, entry);
   return !unsaved.has(scope);
 }
 
-function notifyAnnotations(scope: string, before: Annotation[] | undefined, after: Annotation[] | undefined) {
+// Local writes and storage events publish the same immutable cache snapshot.
+// A late IPC callback may belong to a previous mount of the same editor.
+function notifyDraft(scope: string, previous: StoredDraft, entry: StoredDraft) {
+  for (const listener of subscribers.get(scope) || []) listener(entry);
+  const before = previous?.annotations, after = entry?.annotations;
   const listeners = annotationSubscribers.get(scope);
   if (!listeners?.size || JSON.stringify(before || []) === JSON.stringify(after || [])) return;
   for (const listener of listeners) listener(after || []);
@@ -187,8 +191,7 @@ function syncScope(scope: string, next = readStored(scope)) {
   if (unsaved.has(scope) || same(previous, next)) return;
   cache.delete(scope);
   if (next) cache.set(scope, next);
-  notifyAnnotations(scope, previous?.annotations, next?.annotations);
-  for (const fn of subscribers.get(scope) || []) fn(next || null);
+  notifyDraft(scope, previous, next);
 }
 
 if (typeof window !== "undefined") {
@@ -259,15 +262,37 @@ function mergeDrafts(primary: StoredDraft, incoming: StoredDraft) {
 }
 
 export function setComposerDraft(scope: DraftScope, value: Partial<ComposerDraft> | null) {
-  if (!scope) return;
+  // Loading a damaged stored value is best effort. Never truncate live edits.
+  if (!scope || (value?.text && value.text.length > maxDraftTextLength)) return false;
   const previous = cache.get(scope);
   let clean = sanitizeEntry(value && { alternates: previous?.alternates, ...value, draftDigest: undefined });
   if (clean && previous?.draftDigest && same(activeInput(previous), activeInput(clean))) clean.draftDigest = previous.draftDigest;
-  if (same(previous, clean) && !unsaved.has(scope)) return;
+  if (same(previous, clean) && !unsaved.has(scope)) return true;
   const remote = readStored(scope);
   if (remote && !same(previous, remote)) clean = mergeDrafts(clean, remote) ?? null;
   store(scope, clean);
   enforceLimit();
+  return true;
+}
+
+// List, drop and picker replies can race an edit in another window. Only
+// publish against the list the operation started with, retaining newer text.
+export function updateComposerAttachments(scope: string, expected: string[], attachmentIds: string[]) {
+  const current = latestDraft(scope);
+  if (!same(current?.attachmentIds || [], expected)) return false;
+  setComposerDraft(scope, { ...current, attachmentIds, hasAttachments: attachmentIds.length > 0 });
+  return true;
+}
+
+// A panel command consumes its own text, never a replacement typed while a
+// native lookup or navigation was pending. Settings and files are independent.
+export function finishComposerCommand(scope: string, submitted: Pick<ComposerDraft, "text" | "selected" | "slashMember">) {
+  const current = latestDraft(scope);
+  if (current && current.text === submitted.text && current.slashMember === submitted.slashMember &&
+      same(current.selected, submitted.selected)) {
+    setComposerDraft(scope, { ...current, text: "" });
+  }
+  return getComposerDraft(scope);
 }
 
 // Keep different recipients and annotations separate. Files belong to the chat
@@ -286,8 +311,7 @@ export function switchComposerDraft(scope: string) {
 export function appendComposerDraft(scope: string, ask: string) {
   const current = latestDraft(scope);
   const text = current?.text ? current.text + "\n" + ask : ask;
-  setComposerDraft(scope, { ...current, text });
-  for (const listener of subscribers.get(scope) || []) listener(getComposerDraft(scope));
+  if (!setComposerDraft(scope, { ...current, text })) throw new Error("追加后超出消息长度限制，已保留原草稿。");
 }
 
 // Keep the selected excerpt with the draft even when its composer is not mounted.
@@ -299,7 +323,20 @@ export function addComposerAnnotation(scope: string, annotation: Annotation) {
   if (index < 0) annotations.push(annotation);
   else annotations[index] = annotation;
   setComposerDraft(scope, { ...current, annotations });
-  for (const listener of subscribers.get(scope) || []) listener(getComposerDraft(scope));
+}
+
+// Only discard images that are no longer referenced after reconciling any
+// concurrent edits, including an alternate draft received from another window.
+export function removeComposerAnnotations(scope: string, items: Annotation[]) {
+  const current = latestDraft(scope);
+  if (!current?.annotations) return [];
+  const removed = new Map(items.map(item => [item.id, item]));
+  const annotations = current.annotations.filter(item => !same(removed.get(item.id), item));
+  if (annotations.length === current.annotations.length) return [];
+  setComposerDraft(scope, { ...current, annotations });
+  const retained = new Set(allAnnotations(getComposerDraft(scope)).map(item => item.imageId));
+  const images = new Set(items.map(item => item.imageId).filter(id => id != null));
+  return [...images].filter(id => !retained.has(id));
 }
 
 export function deleteComposerDraft(scope: DraftScope) {
@@ -341,7 +378,6 @@ function acknowledgeDraft(scope: string, chatId: string, current: StoredDraft, s
     const changed = !same(previous, next);
     const durable = !clean || (!changed && !unsaved.has(chatId)) || store(chatId, next);
     store(scope, null, durable);
-    if (changed) for (const listener of subscribers.get(chatId) || []) listener(next);
   }
   return getComposerDraft(chatId);
 }

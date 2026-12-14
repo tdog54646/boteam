@@ -4,7 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workspace } from '../desktop/workspace.mts'
-import { workspaceFeed, applyReplyUpdates } from '../shared/workspace-updates.mts'
+import { readWorkspaceSection } from '../desktop/workspace-snapshot.mts'
+import { workspaceFeed, applyReplyUpdates, applyWorkspaceUpdates } from '../shared/workspace-updates.mts'
 import { chatTimeline } from '../src/turnModel.ts'
 import { inlineFiles } from '../src/inlineFiles.ts'
 import { parseFileReference } from '../shared/file-preview-rules.mts'
@@ -91,7 +92,8 @@ try {
   assert.deepEqual(uncached.snapshot(), db.snapshot())
   report('Read empty database snapshot (ms)', median(() => uncached.snapshot(), 50), median(() => db.snapshot(), 50))
   db.transaction(seed)
-  const feed = workspaceFeed(() => app.snapshot())
+  const updates = {snapshot: () => ({}), versionSnapshot: () => ({})}
+  const feed = workspaceFeed(() => app.snapshot(), section => readWorkspaceSection(db, updates, section))
   let view = structuredClone(feed.read())
   assert.equal(scan(view), turns)
   assert.equal(indexed(view), turns)
@@ -123,6 +125,28 @@ try {
   assert.deepEqual(view, structuredClone(feed.read()))
   report('Write, snapshot, structured clone and merge (ms)', full, partial)
   report('Snapshot payload (JSON bytes)', fullSize, bytes(payload), 0)
+  // Same pin write, same SQLite file. Compare the legacy full-read request
+  // against the negotiated section batch, including IPC-style cloning on each.
+  const pin = db.db.prepare(`INSERT INTO chat_organization(chatId,pinned) VALUES(?,1)
+    ON CONFLICT(chatId) DO UPDATE SET pinned=1-pinned`)
+  function toggle(useSections) {
+    pin.run(chatId)
+    feed.changed('chatFlags')
+    payload = structuredClone(feed.read(view.revision, useSections))
+    view = payload.replies ? applyWorkspaceUpdates(view, payload) : payload
+  }
+  const legacy = median(() => toggle(false))
+  assert.equal(payload.replies, undefined)
+  const size = bytes(payload)
+  feed.changed()
+  view = structuredClone(feed.read())
+  const history = view.messages
+  const flags = median(() => toggle(true), 10)
+  assert.equal(payload.sections?.[0]?.section, 'chatFlags')
+  assert.equal(view.messages, history)
+  assert.deepEqual(view, structuredClone(feed.read()))
+  report('Pin chat, clone and merge (ms)', legacy, flags)
+  report('Pin update payload (JSON bytes)', size, bytes(payload), 0)
   measureFileLinks(Math.min(turns, 5000))
 } finally {
   await app.close()

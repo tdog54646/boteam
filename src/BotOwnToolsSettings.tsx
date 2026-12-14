@@ -6,7 +6,7 @@ import { BotToolSignIn } from "./BotServiceConnections";
 import { Button, errorText, Field, Notice, Select } from "./ui";
 
 import { useBotService, type ToolConfig, type ToolRow } from "./botServices";
-import type { ToolBinding } from "../desktop/bot-service-types.mts";
+import type { ToolBinding } from "../shared/contracts/services.mts";
 
 const blank = { name:"", transport:"stdio", command:"", args:"[]", url:"" };
 

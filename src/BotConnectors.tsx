@@ -25,8 +25,8 @@ import {
 } from "./botServices";
 import "./bot-connectors.css";
 
-import type { ServiceReplies, ToolState } from "../desktop/bot-service-types.mts";
-import type { ComposioState } from "../desktop/bot-composio-events.mts";
+import type { ServiceReplies, ToolState } from "../shared/contracts/services.mts";
+import type { ComposioState } from "../shared/contracts/composio.mts";
 interface Inventory {
   webhooks?: ServiceReplies["webhooks"]["list"];
   native?: ServiceReplies["nativeStatus"];

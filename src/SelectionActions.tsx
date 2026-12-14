@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { ArrowUp } from "lucide-react";
 import { validAnnotation } from "../shared/chat-annotations.mts";
 import { addComposerAnnotation, getComposerDraft, subscribeComposerAnnotations } from "./composerDrafts";
+import { textRange } from "./textRange";
 import { useLanguage } from "./preferences";
 import "./selection-actions.css";
 
@@ -53,24 +54,10 @@ function readSelection() {
 // Restore draft highlights only if the original slice still matches the saved excerpt.
 function restoreRange(source: HTMLElement, annotation: Annotation) {
   const { startOffset, endOffset } = annotation;
-  if (startOffset == null || endOffset == null || !Number.isSafeInteger(startOffset) || !(endOffset > startOffset)) return null;
-  const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
-  const range = document.createRange();
-  let offset = 0, started = false;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const next = offset + (node.nodeValue?.length ?? 0);
-    if (!started && next > startOffset) {
-      range.setStart(node, startOffset - offset);
-      started = true;
-    }
-    if (started && next >= endOffset) {
-      range.setEnd(node, endOffset - offset);
-      const compact = (text: string) => text.replace(/\s+/g, "");
-      return compact(range.toString()) === compact(annotation.text || "") ? range : null;
-    }
-    offset = next;
-  }
-  return null;
+  if (startOffset == null || endOffset == null) return null;
+  const range = textRange(source, startOffset, endOffset);
+  const compact = (text: string) => text.replace(/\s+/g, "");
+  return range && compact(range.toString()) === compact(annotation.text || "") ? range : null;
 }
 
 function visibleAnchor({ range, source, annotation }: SelectionAnchor) {

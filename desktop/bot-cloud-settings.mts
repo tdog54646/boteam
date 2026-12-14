@@ -1,14 +1,16 @@
-import type { Workspace } from './workspace.mts'
+import type { SecretStorage, WorkspaceResources } from './workspace-resources.mts'
 import type { CloudOptions } from './bot-share-types.mts'
 import { selfHostedShareOrigin } from '../shared/bot-share-service.mts'
 import { BotShareCloud } from './bot-share-cloud.mts'
 
+type CloudContext = Pick<WorkspaceResources, 'db'> & { channels: Pick<SecretStorage, 'seal' | 'unseal'> }
+
 export class BotCloudSettings {
-  readonly workspace: Workspace
+  readonly workspace: CloudContext
   readonly fetcher: typeof fetch
   readonly env: NodeJS.ProcessEnv
 
-  constructor(workspace: Workspace, { fetcher = fetch, env = process.env }: CloudOptions = {}) {
+  constructor(workspace: CloudContext, { fetcher = fetch, env = process.env }: CloudOptions = {}) {
     this.workspace = workspace
     this.fetcher = fetcher
     this.env = env

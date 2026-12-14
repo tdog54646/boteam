@@ -2,10 +2,11 @@ import type { Awaitable } from '../shared/async-types.mts'
 import type { ServiceOptions } from './bot-service-types.mts'
 import type { BrowserWindow, SafeStorage } from 'electron'
 import type { ReplyDelta } from '../shared/workspace-updates.mts'
+import type { WorkspaceSection } from '../shared/workspace-sections.mts'
 import type { CommandName, CommandResult, NotificationKind, Payload } from '../shared/ipc.mts'
 import type { BotTemplate } from '../shared/bot-commands.mts'
-import type { Approval, ModelCatalog, ChatDraft, QuestionRequest, TaskRunSettings } from '../shared/renderer-models.mts'
-import type { AgentAdapters, AgentAnswers, AgentAttachment, ComposerActions, AgentAccount, ReviewDelegation } from './adapters/types.mts'
+import type { Approval, ChatDraft, QuestionRequest, TaskRunSettings } from '../shared/renderer-models.mts'
+import type { AgentAdapters, AgentAnswers, AgentAttachment, AgentAccount, ReviewDelegation } from './adapters/types.mts'
 import type { ChannelOptions } from './channels/types.mts'
 import type { BotRow, StoredAccount } from './rows.mts'
 import type { PanelTerminals } from './panel-terminals.mts'
@@ -32,6 +33,7 @@ export interface WorkspaceOptions extends ServiceOptions {
   gatewayFetch?: typeof fetch
   openUrl: (url: string) => Promise<void>
   notify?: (change?: ReplyDelta) => void
+  notifySection?: (section: WorkspaceSection) => void
   showNotification?: ((notice: DesktopNotification) => void) | null
   isChatVisible?: (chatId: string) => boolean
   closeWindowChatTerminals?: (id: string, options?: { retainedOnly?: boolean }) => void
@@ -59,16 +61,7 @@ export type WindowHandlers<Names extends CommandName> = {
   [K in Names]: (context: WindowContext, payload: Payload<K>) => Awaitable<CommandResult<K>>
 }
 
-export interface ModelEntry {
-  key: string
-  pending?: Promise<ModelCatalog> | null
-  options?: ModelCatalog | null
-}
-export interface ActionEntry {
-  key: string
-  pending: Promise<ComposerActions> | null
-  result: ComposerActions | null
-}
+export type { ModelEntry, ActionEntry } from './native-catalogs.mts'
 export interface ThreadEdit {
   chatId: string
   botId: string
@@ -146,6 +139,14 @@ export interface QueuedTurn {
   attachments: AgentAttachment[]
   origin?: ExternalOrigin
   quotaResume?: ResumeClaim
+}
+// The same stored task can have multiple quota attempts. Native callbacks
+// may only mutate the attempt that created them.
+export interface TurnAttempt {
+  task: QueuedTurn
+  state: RunningTurn
+  started: number
+  isActive(): boolean
 }
 export interface EnqueueOptions {
   before?: () => void

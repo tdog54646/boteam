@@ -1,9 +1,9 @@
-import type { AgentSettings, Invoke } from "./model.ts";
+import type { AgentSettings, InstalledAgents, Invoke } from "./model.ts";
 import { useEffect, useState } from "react";
 import { agentCatalog } from "../shared/agent-catalog.mts";
 import { errorText } from "./ui";
 
-export function useInstalledAgents(invoke: Invoke, settings: AgentSettings, enabled = true) {
+export function useInstalledAgents(invoke: Invoke, settings: AgentSettings, enabled = true): InstalledAgents {
   const [installed, setInstalled] = useState<Set<string> | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);

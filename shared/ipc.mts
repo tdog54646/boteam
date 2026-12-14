@@ -1,21 +1,20 @@
 // Type-only contract. The sandboxed preload must not load the Node implementation.
-import type { ReplyOf } from './async-types.mts'
 import type { DetectedAgent, WorkspaceSnapshot } from './renderer-models.mts'
 import type { UpdateBatch } from './workspace-updates.mts'
 import type { ChatCommands, ChatReplies } from './chat-commands.mts'
 import type { BotCommands, BotReplies, BotTemplate } from './bot-commands.mts'
 import type { PanelCommands, PanelReplies, TerminalStart, TerminalSession, TerminalOutput, InstallationCommand } from './panel-commands.mts'
-import type { SetItemReply } from '../desktop/bot-item-types.mts'
-import type { ServiceReply } from '../desktop/bot-service-types.mts'
-import type { ComposioState, SubscriptionView } from '../desktop/bot-composio-events.mts'
-import type { AgentUpdates } from '../desktop/agent-updates.mts'
-import type { Accounts } from '../desktop/accounts.mts'
 import type { SettingsPatch } from './agent-preferences.mts'
-import type { ClaudeGatewayConnections } from '../desktop/claude-gateway-connections.mts'
+import type { AccountCandidate, AgentUpdate, AgentVersion, ProfileReport, StorageUsage } from './contracts/accounts.mts'
+import type { AgentModel } from './contracts/agents.mts'
+import type { FieldsOf } from './contracts/common.mts'
+import type { SetItemReply } from './contracts/bot-items.mts'
+import type { ServiceReply } from './contracts/services.mts'
+import type { ComposioState, SubscriptionView } from './contracts/composio.mts'
 
 type InstallationReplies = {
   install: TerminalSession
-  update: ReplyOf<AgentUpdates['start']>
+  update: FieldsOf<AgentUpdate>
 }
 
 type Provider = {provider: string}
@@ -29,7 +28,7 @@ export interface GatewayInput {id?: string; url: string; key?: string; name?: st
 export type NotificationKind = 'completed' | 'failed' | 'approval' | 'schedule'
 
 interface DesktopCommands {
-  snapshot: {since?: number} | undefined
+  snapshot: {since?: number; sections?: boolean} | undefined
   finishOnboarding: undefined
   detectAgents: undefined
   detect: {provider?: string; source?: string} | undefined
@@ -72,26 +71,26 @@ interface DesktopCommands {
 interface DesktopReplies {
   snapshot: WorkspaceSnapshot | UpdateBatch
   detectAgents: DetectedAgent[]
-  detect: ReplyOf<Accounts['detect']>
-  import: ReplyOf<Accounts['import']>
-  login: ReplyOf<Accounts['login']>
-  cancelLogin: ReplyOf<Accounts['cancelLogin']>
+  detect: AccountCandidate[]
+  import: string[]
+  login: string
+  cancelLogin: boolean
   agentLaunchAccount: string
-  agentUpdateLog: ReplyOf<AgentUpdates['read']>
-  checkAgentVersions: ReplyOf<AgentUpdates['checkVersions']>
+  agentUpdateLog: (FieldsOf<AgentUpdate> & {log: string}) | null
+  checkAgentVersions: {[provider: string]: FieldsOf<AgentVersion>}
   manageAgentInstallation: InstallationReplies[keyof InstallationReplies]
   agentInstallationTerminal: TerminalOutput | void
   setAgentSettings: WorkspaceSnapshot['agentSettings']
-  installAntigravityCli: ReplyOf<typeof import('../desktop/antigravity-install.mts').installAntigravityCli>
+  installAntigravityCli: boolean
   claudeGatewayRemove: boolean
-  claudeGatewayTest: ReplyOf<ClaudeGatewayConnections['test']>
-  claudeGatewaySave: ReplyOf<ClaudeGatewayConnections['save']>
+  claudeGatewayTest: {models: AgentModel[]}
+  claudeGatewaySave: {id: string}
   pickDirectory: string | null
-  profileStats: ReplyOf<typeof import('../desktop/profile-stats.mts').profileStats>
+  profileStats: ProfileReport
   copyMessageText: boolean
   copyConnectorSecret: boolean
   stageHtmlPreview: string
-  'data:storage': ReplyOf<typeof import('../desktop/settings-data.mts').readStorageUsage> & {cache: number}
+  'data:storage': StorageUsage
   'data:export': {path: string} | null
   'data:restore': {restarting: boolean} | null
   'data:clear-cache': boolean

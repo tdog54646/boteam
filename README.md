@@ -118,13 +118,13 @@ npm ci
 npm start
 ```
 
-应用代码使用严格模式的 TypeScript。渲染层、预加载和主进程共用[命令与窗口接口](shared/ipc.mts)。新增功能时，先在共享接口里定义参数和回复，再接入处理器。目录分工、调用示例和验收范围见 [TypeScript 开发指南](docs/typescript.md)。
+桌面端采用模块化单体架构，使用严格模式的 TypeScript。渲染层、预加载和主进程共用[命令与窗口接口](shared/ipc.mts)。领域公开类型位于 [shared/contracts](shared/contracts)。模块分工、调用流程和增量更新规则见[架构指南](docs/architecture.md)，调用示例见 [TypeScript 开发指南](docs/typescript.md)。
 
-`npm run typecheck` 检查应用与接口用例。`npm run build` 完成检查并生成前端和桌面产物。`npm run build:runtime` 可单独生成桌面端和服务端模块。Electron 从 `dist/desktop/main.mjs` 启动，修改源码后用 `npm start` 重新构建并运行。
+`npm run check` 一次执行生产构建、渲染依赖检查和离线测试。`npm run build` 包含严格类型检查和模块依赖检查。`npm run build:runtime` 可单独生成桌面端和服务端模块。Electron 从 `dist/desktop/main.mjs` 启动，修改源码后用 `npm start` 重新构建并运行。
 
 `npm test` 运行离线回归测试。`npm run verify:desktop` 打开临时数据目录中的真实桌面窗口，验证首次启动、代理设置和重启。`npm run package` 在 `release/` 生成可独立打开的应用。如果打包时 BoTeam 已经打开，等当前任务结束后按 ⌘Q 退出，再打开新包。仅重新双击会唤回原进程，群聊功能更新和旧消息迁移要在新版启动后才会生效。
 
-用 `npm run bench:workspace` 测量本地数据库、长会话和文件引用匹配的开销。运行 `npm run check:renderer` 可检查首页依赖，`npm run verify:streaming -- 600` 会在临时工作区中验证长对话、选区和双窗口同步。`npm run verify:ui` 会依次运行离线桌面验收。详见[性能记录与复测方法](docs/performance.md)。
+用 `npm run bench:workspace` 测量本地数据库、长会话和文件引用匹配的开销。运行 `npm run check:renderer` 可检查首页依赖，`npm run verify:streaming -- 600 --history` 会在临时工作区中验证历史查找、导航、选区、审批和双窗口同步。将 `--history` 换为 `--rich` 可验证长回复和密集图片，换为 `--profile` 可测量主进程快照、窗口读取和渲染内存。`npm run verify:ui` 会依次运行离线桌面验收。详见[性能记录与复测方法](docs/performance.md)。
 
 macOS 本机打包首次会下载并校验固定版本的 `rcodesign`，在 `~/Library/Application Support/BoTeam Build/identity.pem` 创建该用户专属的签名证书和私钥。后续打包会复用它。本机签名使用固定的签名时间字段，使相同应用内容和签名配置重复构建时得到相同的代码哈希。从旧打包方式首次切换时，macOS 可能要求为新哈希授权一次。请妥善保管签名文件，迁移构建机器时通过安全方式恢复并设为权限 `600`。
 

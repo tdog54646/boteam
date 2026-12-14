@@ -1,6 +1,7 @@
-import type { NamedEntity } from '../shared/renderer-models.mts'
+import type { NamedEntity } from '../shared/contracts/common.mts'
 import type { PeerMember, PeerMemberRef } from './bot-types.mts'
-import type { BotTemplate, BotMascot } from './bot-share-types.mts'
+import type { PeerRoster, PeerCreate } from '../shared/contracts/peers.mts'
+export type { PeerRoster, PeerCreate }
 
 export interface PeerEndpoint {
   address: string
@@ -18,18 +19,6 @@ export interface PeerService extends PeerEndpoint {
 export interface PeerInvitation extends PeerEndpoint {
   id: string
   ticket: string
-}
-export interface PeerRoster {
-  agents: { provider: string, name: string }[]
-  groupCrops?: boolean
-  bots: (NamedEntity & { provider: string, paused: boolean, canAnswer?: boolean })[]
-}
-export interface PeerCreate extends NamedEntity {
-  provider: string
-  requestId: string
-  template?: BotTemplate
-  picture?: string
-  mascot?: BotMascot
 }
 export interface PeerReceipt {
   hostId: string

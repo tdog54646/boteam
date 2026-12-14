@@ -91,6 +91,20 @@ test('background refreshes share a CLI query, leave the menu readable, and rejec
   assert.equal(pending.length, 3)
 })
 
+test('a model adapter that triggers a second read while starting shares the first lookup', async t => {
+  let calls = 0, observer
+  const { app } = await fixture(t, {
+    options: async () => {
+      calls++
+      if (calls === 1) observer = app.botOptions('a')
+      return { models: [{id:'current'}], defaultModel:'current' }
+    },
+  })
+  const result = await app.botOptions('a')
+  assert.deepEqual(await observer, result)
+  assert.equal(calls, 1)
+})
+
 test('a failed catalog query can be retried while another account keeps its own catalog', async t => {
   const calls = []
   let failNext = true

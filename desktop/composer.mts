@@ -1,3 +1,4 @@
+import type { ActorDirectory, WorkspaceResources } from './workspace-resources.mts'
 import { isCount } from '../shared/guards.mts'
 import type { CommandArgs } from '../shared/ipc.mts'
 import type { ActorScope } from '../shared/chat-commands.mts'
@@ -6,11 +7,19 @@ import type { ContextUsage, TurnMetrics, QuotaReport } from './adapters/types.mt
 import type { Database } from './database.mts'
 import type { BotRow, ComposerRow, MetricsRow, StoredAccount } from './rows.mts'
 import type { Actor, TurnSettings } from './workspace-types.mts'
-import type { Workspace } from './workspace.mts'
+import type { Accounts } from './accounts.mts'
+import type { NativeCatalogs } from './native-catalogs.mts'
 import { composerTable } from './agent-sessions.mts'
 import { isSystemAccount } from '../shared/auth-errors.mts'
 import { redact } from './native.mts'
 import { permissionCapability } from '../shared/permission-modes.mts'
+
+type ComposerContext = Pick<WorkspaceResources, 'db' | 'lifetime' | 'closed' | 'notify' | 'notifySection' | 'adapters' | 'bindingRevisions'> &
+  Pick<ActorDirectory, 'scopeActor' | 'bot'> & Pick<NativeCatalogs, 'botOptions' | 'composerActions'> & {
+    accounts: Pick<Accounts, 'current' | 'adapter' | 'updating'>
+    agentPermission(provider: string): string
+    agentLaunchAccount(provider: string): Promise<string>
+  }
 
 export function validateSelection(catalog: ModelCatalog, model: string | null | undefined, effort: string | null | undefined) {
   if (
@@ -30,12 +39,12 @@ export function validateSelection(catalog: ModelCatalog, model: string | null | 
 }
 
 export class ComposerSettings {
-  readonly workspace: Workspace
+  readonly workspace: ComposerContext
   readonly db: Database
   readonly pendingQuota: Map<string, Promise<Quota | null>>
   readonly recentQuota: Map<string, {value: Quota | null; until: number}>
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: ComposerContext) {
     this.workspace = workspace
     this.db = workspace.db
     this.pendingQuota = new Map()
@@ -131,7 +140,7 @@ export class ComposerSettings {
     const bot = this.member(chatId, botId)
     const save = await this.prepare(p, bot)
     this.db.transaction(() => save(chatId))
-    this.workspace.notify()
+    this.workspace.notifySection('composerSettings')
     return this.read(chatId, bot)
   }
   async prepare(p: RunSettings & {chatId?: string}, bot: Actor, draft?: ChatDraft) {

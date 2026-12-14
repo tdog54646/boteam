@@ -16,7 +16,6 @@ type MessageListing = Omit<MessageRow, 'terminalParts' | 'terminalBefore'> & { t
 
 import { chmodSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { projectSnapshot } from './projects.mts'
 
 function publishLegacyGroupHistory(db: DatabaseSync) {
   // Old replies have a slot in the transcript, but no completion timestamp.
@@ -408,6 +407,12 @@ export class Database {
   accounts() {
     return this.all<AccountRow>('SELECT * FROM accounts ORDER BY id').map(readAccount)
   }
+  composerSettings() {
+    return this.all<ComposerRow>('SELECT * FROM composer_settings UNION ALL SELECT * FROM agent_composer_settings').map(row => ({
+      ...row, permission: row.permission === 'inherit' ? null : row.permission, planMode: Boolean(row.planMode) || row.permission === 'plan',
+    }))
+  }
+
   snapshot() {
     const accounts = this.accounts().map(({ credentialSource, managed, ...account }) => account)
     // The common case is already in display order. Sorting the full text and
@@ -432,9 +437,7 @@ export class Database {
     return {
       botPermissionDefaults: this.all<{botId: string; permission: string}>('SELECT * FROM bot_permission_defaults'),
       projectPermissionDefaults: this.all<{projectId: string; provider: string; permission: string}>('SELECT * FROM project_permission_defaults'),
-      composerSettings: this.all<ComposerRow>('SELECT * FROM composer_settings UNION ALL SELECT * FROM agent_composer_settings').map(row => ({
-        ...row, permission: row.permission === 'inherit' ? null : row.permission, planMode: Boolean(row.planMode) || row.permission === 'plan',
-      })),
+      composerSettings: this.composerSettings(),
       contextUsage: this.all<import('../shared/renderer-models.mts').ContextUsage>('SELECT * FROM context_usage'),
       tokenMetrics: this.all<MetricsRow>('SELECT * FROM token_metrics').map(row => {
         const sessionInputTokens = (row.priorInputTokens || 0) + (row.inputTokens || 0)
@@ -515,4 +518,10 @@ export class Database {
       })),
     }
   }
+}
+
+export function projectSnapshot(db: Pick<Database, 'all'>) {
+  return db.all<{ id: string; name: string; pinned: number; sectionId: string | null; folders: string }>(`SELECT p.id,p.name,p.pinned,p.sectionId,(SELECT json_group_array(path ORDER BY position)
+    FROM project_folders WHERE projectId=p.id) AS folders FROM projects p ORDER BY p.pinned DESC,p.rowid`)
+    .map(p => ({ ...p, pinned: Boolean(p.pinned), folders: JSON.parse(p.folders) as string[] }))
 }

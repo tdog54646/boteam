@@ -386,7 +386,9 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
     </SidebarPopup>}
   </aside>;
 }
-export function ChatSearch({ state, select, prepareConversation }: Pick<SidebarProps, "state" | "select" | "prepareConversation">) {
+export function ChatSearch({ state, select, prepareConversation }: Pick<SidebarProps, "state" | "prepareConversation"> & {
+  select: (chatId: string, messageId?: string) => void;
+}) {
   const t = useLanguage();
   const [query, setQuery] = useState("");
   const term = query.trim();
@@ -394,7 +396,10 @@ export function ChatSearch({ state, select, prepareConversation }: Pick<SidebarP
   const { chats, projects = noProjects, messages } = state;
   const projectNames = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
   const search = useMemo(() => chatSearch(chats, projects, continuationInputs), [chats, projects, continuationInputs]);
-  const results = useMemo(() => search(term, messages), [search, term, messages]);
+  const { results, hits } = useMemo(() => {
+    const hits = new Map<string, string>();
+    return { results: search(term, messages, hits), hits };
+  }, [search, term, messages]);
   return (
     <div className="quick-search">
       <label className="quick-search-input">
@@ -412,7 +417,7 @@ export function ChatSearch({ state, select, prepareConversation }: Pick<SidebarP
         {results.map((chat) => {
           const Icon = chat.kind === "group" ? UsersRound : MessageSquare;
           return (
-            <button key={chat.id} onPointerEnter={prepareConversation} onFocus={prepareConversation} onClick={() => select(chat.id)}>
+            <button key={chat.id} onPointerEnter={prepareConversation} onFocus={prepareConversation} onClick={() => select(chat.id, hits.get(chat.id))}>
               <Icon size={16} />
               <ChatRowTitle>{chat.name}</ChatRowTitle>
               {chat.projectId && projectNames.has(chat.projectId) && <small className="search-result-project">{projectNames.get(chat.projectId)}</small>}

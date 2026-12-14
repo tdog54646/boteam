@@ -1,6 +1,11 @@
+import type { WorkspaceResources } from './workspace-resources.mts'
 import type { Database } from './database.mts'
 import type { ThreadEdit } from './workspace-types.mts'
-import type { Workspace } from './workspace.mts'
+
+type TerminalSyncContext = Pick<WorkspaceResources, 'db' | 'root' | 'closed' | 'notify' | 'threadEdits'> & {
+  attachments: {readonly dir: string}
+}
+
 interface TranscriptBinding {
   terminalChatId: string
   chatId: string
@@ -91,14 +96,14 @@ async function readWindow(file: FileHandle,row: TranscriptCursor,size: number,op
 }
 
 export class ClaudeTerminalSync {
-  readonly workspace: Workspace
+  readonly workspace: TerminalSyncContext
   readonly db: Database
 
   readonly jobs = new Map<string, SyncJob>()
   readonly preparing = new Set<Promise<unknown>>()
   closed=false
 
-  constructor(workspace: Workspace) { this.workspace=workspace; this.db=workspace.db }
+  constructor(workspace: TerminalSyncContext) { this.workspace=workspace; this.db=workspace.db }
 
   binding(id: string) {
     const row=this.db.get<TranscriptBinding & {identity: string}>(bindingQuery,id)

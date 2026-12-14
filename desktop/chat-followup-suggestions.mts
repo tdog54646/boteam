@@ -1,11 +1,22 @@
+import type { WorkspaceResources } from './workspace-resources.mts'
 import type { CommandArgs } from '../shared/ipc.mts'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { Accounts } from './accounts.mts'
+import type { ComposerSettings } from './composer.mts'
+import type { BotGroupPolicy } from './bot-types.mts'
+import type { Actor } from './workspace-types.mts'
 import { createHash } from 'node:crypto'
 import { agentsById } from '../shared/agent-catalog.mts'
 import { readAgentSettings } from './agent-settings.mts'
 import { isSystemAccount } from '../shared/auth-errors.mts'
 import { redact } from './native.mts'
+
+type FollowupContext = Pick<WorkspaceResources, 'db' | 'lifetime' | 'closed' | 'adapters' | 'bindingRevisions'> & {
+  accounts: Pick<Accounts, 'current' | 'updating'>
+  composer: Pick<ComposerSettings, 'read'>
+  botProfiles: Pick<BotGroupPolicy, 'groupMode' | 'isPaused'>
+  conversationActors(chatId: string): Actor[]
+}
 
 interface SuggestionEntry {
   key: string
@@ -53,11 +64,11 @@ function excerpt(text: string, limit: number) {
 }
 
 export class ChatFollowupSuggestions {
-  readonly workspace: Workspace
+  readonly workspace: FollowupContext
   readonly db: Database
   readonly cache: Map<string, SuggestionEntry>
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: FollowupContext) {
     this.workspace = workspace
     this.db = workspace.db
     this.cache = new Map()

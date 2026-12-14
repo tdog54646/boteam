@@ -1,15 +1,22 @@
 import { errorMessage } from './errors.mts'
-import type { CommandCall, CommandName } from '../shared/ipc.mts'
+import type { CommandArgs, CommandCall, CommandName, CommandResult } from '../shared/ipc.mts'
 import type { ScheduleInput } from '../shared/chat-commands.mts'
 import type { ScheduleRule, ScheduleRun, Schedule } from '../shared/renderer-models.mts'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
-import type { ResumeWindow } from './usage-limit-runs.mts'
+import type { ActorDirectory, AccountOperations, WorkspaceResources } from './workspace-resources.mts'
+import type { WorkspaceOptions } from './workspace-types.mts'
+import type { ResumeWindow, UsageLimitRuns } from './usage-limit-runs.mts'
 import { hourlyMinute, scheduleRule, storedScheduleRule } from '../shared/schedule-rule.mts'
 import { deliverNotification } from './notifications.mts'
 import { randomUUID } from 'node:crypto'
 import { redact } from './native.mts'
 import { draftProjectCwd } from './projects.mts'
+
+type ScheduleContext = Pick<WorkspaceResources, 'db' | 'closed' | 'notify'> & AccountOperations &
+  Pick<ActorDirectory, 'chatBot'> & Pick<WorkspaceOptions, 'showNotification'> & {
+    usageLimits: Pick<UsageLimitRuns, 'enabled' | 'queued'>
+    sendDraft(input: CommandArgs<'sendDraft'>): Promise<CommandResult<'sendDraft'>>
+  }
 
 type ScheduleJob = Omit<Schedule, 'busy' | 'runs'>
 export type ScheduleRow = Omit<ScheduleJob, 'rule' | 'enabled'> & {rule: string; enabled: number}
@@ -75,13 +82,13 @@ function requiredRule(job: ScheduleJob) {
 }
 
 export class Schedules {
-  readonly workspace: Workspace
+  readonly workspace: ScheduleContext
   readonly db: Database
   localZone?: string
   timer?: NodeJS.Timeout
   stopped?: boolean
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: ScheduleContext) {
     this.workspace = workspace
     this.db = workspace.db
     this.db.db.exec(`

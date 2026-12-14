@@ -1,16 +1,15 @@
-import type { ReplyOf } from './async-types.mts'
-import type { ComposioAction } from '../desktop/bot-composio-events.mts'
-import type { AvatarRequest, BotAvatarGeneration } from '../desktop/bot-avatar-generation.mts'
-import type { ServiceAction, ServiceCardAnswer } from '../desktop/bot-service-types.mts'
-import type { BotAccess, BotRef, BotProfileCommands, BotProfileReplies } from '../desktop/bot-types.mts'
-import type { ItemCommentInput } from '../desktop/bot-item-types.mts'
-import type { ChannelCommands, ChannelReplies } from '../desktop/channels/types.mts'
-import type { ChannelPermissions } from '../desktop/channels/permissions.mts'
-import type { BotPeers } from '../desktop/bot-peers.mts'
-import type { BotShareCloud } from '../desktop/bot-share-cloud.mts'
-import type { PeerCreate } from '../desktop/bot-peer-types.mts'
-import type { OwnToolEdit } from '../desktop/bot-own-tools.mts'
-import type { BotTemplate, BotShareRequest as ShareRequest, ShareVersion, ConfigureSharedSchedule } from '../desktop/bot-share-types.mts'
+import type { ComposioAction, ComposioState, SubscriptionView } from './contracts/composio.mts'
+import type { ServiceAction, ServiceReply, ServiceCardAnswer } from './contracts/services.mts'
+import type { BotAccess, BotRef, BotProfileCommands, BotProfileReplies, AvatarRequest } from './contracts/bot-profile.mts'
+import type { ItemCommentInput } from './contracts/bot-items.mts'
+import type { ChannelCommands, ChannelReplies, ChannelPermission, ChannelPermissionOptions } from './contracts/channels.mts'
+import type { PeerCreate, PeerList, PeerRoster, PeerSettings } from './contracts/peers.mts'
+import type { OwnToolEdit, OwnTools, BotSkill } from './contracts/bot-resources.mts'
+import type { FieldsOf, NamedEntity } from './contracts/common.mts'
+import type {
+  BotTemplate, BotShareRequest as ShareRequest, ShareVersion, ConfigureSharedSchedule,
+  AutomationChoices, ShareStatus, ShareLink, SkillPreview,
+} from './contracts/sharing.mts'
 export type { BotTemplate, ShareRequest }
 
 export type BotPictureRequest = { png: string } | {mascot: string; color?: string; outfit?: string}
@@ -77,44 +76,41 @@ export interface BotCommands extends BotProfileCommands, AdditionalChannels {
   channelSetPermission: ChannelRef & {permission: string; expectedRevision: string}
 }
 
-type PublicProfileReplies = Omit<BotProfileReplies, 'botRunPatrol' | 'botRunTidy'>
-export interface BotReplies extends PublicProfileReplies, ChannelReplies {
-  botRunPatrol: {ok: boolean}
-  botRunTidy: {ok: boolean}
+export interface BotReplies extends BotProfileReplies, ChannelReplies {
   createBot: string
   editBot: string
-  botItemComment: ReplyOf<typeof import('../desktop/bot-item-turns.mts').sendItemComment>
-  botServices: ReplyOf<import('../desktop/bot-services.mts').BotServices['action']>
-  botServiceCard: ReplyOf<import('../desktop/bot-service-cards.mts').BotServiceCards['answer']>
-  botAvatarCapability: ReplyOf<BotAvatarGeneration['capability']>
-  botAvatarGenerate: ReplyOf<BotAvatarGeneration['generate']>
-  botComposioEvents: ReplyOf<import('../desktop/bot-composio-events.mts').BotComposioEvents['handle']>
-  botConfigureSharedSchedule: ReplyOf<typeof import('../desktop/bot-shared-automations.mts').configureSharedSchedule>
-  botShareAutomationChoices: ReplyOf<typeof import('../desktop/bot-shared-automations.mts').automationChoices>
-  botShareSkillChoices: ReplyOf<typeof import('../desktop/bot-share-skills.mts').previewShareSkills>
-  botOwnSkills: ReplyOf<typeof import('../desktop/bot-own-skills.mts').botOwnSkills>
-  botOwnTools: ReplyOf<import('../desktop/bot-own-tools.mts').BotOwnTools['read']>
-  botSetOwnTool: ReplyOf<import('../desktop/bot-own-tools.mts').BotOwnTools['save']>
+  botItemComment: string
+  botServices: ServiceReply<ServiceAction>
+  botServiceCard: {state: string} | undefined
+  botAvatarCapability: {agent: AvatarRequest['agent']; status: string}[]
+  botAvatarGenerate: {mimeType: string; base64: string}
+  botComposioEvents: ComposioState | SubscriptionView
+  botConfigureSharedSchedule: string
+  botShareAutomationChoices: AutomationChoices
+  botShareSkillChoices: SkillPreview[]
+  botOwnSkills: {directory: string; skills: BotSkill[]}
+  botOwnTools: OwnTools
+  botSetOwnTool: OwnTools
   botRevealSkills: string
-  botPeerList: ReplyOf<BotPeers['list']>
-  botPeerSettings: ReplyOf<BotPeers['view']>
-  botPeerOffer: ReplyOf<BotPeers['offer']>
-  botPeerStop: ReplyOf<BotPeers['stop']>
-  botPeerRevoke: ReplyOf<BotPeers['revoke']>
-  botPeerRemove: ReplyOf<BotPeers['remove']>
-  botPeerPair: ReplyOf<BotPeers['pair']>
-  botPeerRoster: ReplyOf<BotPeers['roster']>
-  botPeerCreate: ReplyOf<BotPeers['create']>
-  botCloudConnect: ReplyOf<import('../desktop/bot-cloud-settings.mts').BotCloudSettings['connect']>
-  botCloudDisconnect: ReplyOf<import('../desktop/bot-cloud-settings.mts').BotCloudSettings['disconnect']>
-  botCloudReceive: ReplyOf<BotShareCloud['receive']>
-  botCloudStatus: ReplyOf<BotShareCloud['status']>
-  botCloudPublish: ReplyOf<BotShareCloud['publish']>
-  botCloudStop: ReplyOf<BotShareCloud['stop']>
+  botPeerList: PeerList
+  botPeerSettings: PeerSettings
+  botPeerOffer: {link: string; expiresAt: number}
+  botPeerStop: PeerSettings
+  botPeerRevoke: PeerSettings
+  botPeerRemove: PeerSettings
+  botPeerPair: FieldsOf<NamedEntity>
+  botPeerRoster: PeerRoster
+  botPeerCreate: NamedEntity & {provider: string}
+  botCloudConnect: void
+  botCloudDisconnect: void
+  botCloudReceive: Omit<BotTemplate, 'omitted'> & {omitted: string[]}
+  botCloudStatus: ShareStatus
+  botCloudPublish: {signedIn: boolean; share: FieldsOf<ShareLink>}
+  botCloudStop: void
   botShareImport: BotTemplate | null
   botShareExport: boolean
   botShareCopy: boolean
   claimBotImport: BotTemplate | null
-  channelPermissionOptions: ReplyOf<ChannelPermissions['options']>
-  channelSetPermission: ReplyOf<ChannelPermissions['save']>
+  channelPermissionOptions: ChannelPermissionOptions
+  channelSetPermission: ChannelPermission | undefined
 }

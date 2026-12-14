@@ -1,3 +1,4 @@
+import { ChannelError } from './errors.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ChannelContext, ChannelCredentials } from './types.mts'
 
@@ -25,11 +26,8 @@ interface SocketSession {
   fail(reason: unknown): void
 }
 
-// Only explicitly constructed diagnostics may reach the renderer. SDK errors
-// can contain an entire HTTP request, including tokens embedded in its URL.
-export class ChannelError extends Error { declare slackCode?: string }
-export class PairingExpired extends ChannelError {}
-export class PairingRestart extends ChannelError {}
+export { ChannelError, PairingExpired, PairingRestart } from './errors.mts'
+
 export function appCredentials({ id, secret }: ChannelCredentials) {
   if (typeof id !== 'string' || !id || typeof secret !== 'string' || !secret) throw new ChannelError('请填写完整的平台凭据。')
   return { id, secret }

@@ -1,6 +1,8 @@
 import type { Account, Participant, PickId, SlashCommand } from "./model.ts";
 import { useLanguage } from "./preferences";
 import React, {
+  useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -25,6 +27,10 @@ interface SlashQuery {
   match: RegExpExecArray | null;
   target?: Participant | null;
   actions: ReturnType<typeof useComposerActions>;
+  text: string;
+  textarea: React.RefObject<HTMLTextAreaElement | null>;
+  enabled: boolean;
+  onSubmit: () => void;
 }
 interface SlashMenuProps extends Pick<SlashQuery, "target"> {
   slash: ReturnType<typeof useComposerSlash>;
@@ -64,12 +70,9 @@ const commandIcons: Record<string, LucideIcon> = {
   teamwork: Network,
 };
 
-// A second slash in the first token is a filesystem path.
-export function slashToken(text: string) {
-  return /^\/([^\s/\\]*)(?:(\s)([\s\S]*))?$/u.exec(text.trimStart());
-}
+export { slashToken } from "./composer/input";
 
-export function useComposerSlash({ match, target, actions }: SlashQuery) {
+export function useComposerSlash({ match, target, actions, text, textarea, enabled, onSubmit }: SlashQuery) {
   const name = match?.[1] ?? "";
   const hasArguments = Boolean(match?.[2]);
   const args = match?.[3]?.trim() || "";
@@ -93,6 +96,32 @@ export function useComposerSlash({ match, target, actions }: SlashQuery) {
   const index = target
     ? Math.min(active, Math.max(0, rows.length - 1))
     : active;
+  const open = Boolean(enabled && match && !hidden && (!hasArguments || !target || !ready || error));
+  const pending = useRef<{text: string; botId: string; scope: string} | null>(null);
+  const submit = useEffectEvent(onSubmit);
+  useEffect(() => {
+    const request = pending.current;
+    if (!request) return;
+    if (text !== request.text || target?.id !== request.botId || actions.scope !== request.scope || error) {
+      pending.current = null;
+    } else if (ready) {
+      pending.current = null;
+      submit();
+    }
+  }, [text, target?.id, actions.scope, ready, error]);
+  function dismiss() {
+    pending.current = null;
+    setHidden(true);
+  }
+  useEffect(() => {
+    if (!open) return;
+    function outside(event: PointerEvent) {
+      if (event.target !== textarea.current &&
+          (!(event.target instanceof Element) || !event.target.closest(".slash-menu"))) dismiss();
+    }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open, textarea]);
   return {
     listId,
     match,
@@ -107,15 +136,16 @@ export function useComposerSlash({ match, target, actions }: SlashQuery) {
     error,
     note: ready && (actions.error || actions.data?.note),
     retry: actions.retry,
-    open: Boolean(
-      match && !hidden && (!hasArguments || !target || !ready || error),
-    ),
+    open,
+    dismiss,
+    waitForCatalog() {
+      if (target && !ready && name) pending.current = { text, botId: target.id, scope: actions.scope };
+      if (error) actions.retry?.();
+    },
+    cancelPending() { pending.current = null; },
     reveal() {
       setHidden(false);
       setActive(0);
-    },
-    dismiss() {
-      setHidden(true);
     },
   };
 }

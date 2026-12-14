@@ -1,21 +1,26 @@
+import type { WorkspaceResources } from './workspace-resources.mts'
 import { errorStderr } from './errors.mts'
 import type { NativeThread } from './rows.mts'
 import type { Actor } from './workspace-types.mts'
-import type { Workspace } from './workspace.mts'
 import { createHash } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { worktreeGit } from './chat-worktrees.mts'
 import { ensureMemberWorktree, memberWorktree, resolveMemberWorktree } from './member-worktrees.mts'
 
-const leases = new WeakMap<Workspace, Set<{path: string; done: Promise<void>}>>()
+export type GroupDirectoryContext = Pick<WorkspaceResources, 'db' | 'root' | 'lifetime'> & {
+  ensureChatDirectory(chatId: string, bot: Actor): Promise<string>
+  ensureDirectory(cwd: string, bot: Actor): Promise<string>
+}
+
+const leases = new WeakMap<GroupDirectoryContext, Set<{path: string; done: Promise<void>}>>()
 
 // A historical thread can share a checkout with another chat or use a nested project folder.
 export function checkoutPathsOverlap(a: string,b: string) {
   return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep) || b.startsWith(a.endsWith(sep) ? a : a + sep)
 }
 
-export async function leaseGroupCheckout(workspace: Workspace, path: string, signal = workspace.lifetime.signal) {
+export async function leaseGroupCheckout(workspace: GroupDirectoryContext, path: string, signal = workspace.lifetime.signal) {
   signal.throwIfAborted()
   let queue = leases.get(workspace)
   if (!queue) leases.set(workspace,queue = new Set())
@@ -50,7 +55,7 @@ export async function checkoutRoot(cwd: string, signal: AbortSignal) {
   }
 }
 
-async function scratchDirectory(workspace: Workspace,chatId: string,bot: Actor,sourceCwd: string) {
+async function scratchDirectory(workspace: GroupDirectoryContext,chatId: string,bot: Actor,sourceCwd: string) {
   const managed = join(workspace.root,'workspaces')
   if (sourceCwd !== join(managed,chatId) || bot.cwd) return sourceCwd
   const { n } = workspace.db.required<{ n: number }>(`SELECT count(*) AS n FROM members m JOIN bots b ON b.id=m.botId
@@ -67,7 +72,7 @@ async function scratchDirectory(workspace: Workspace,chatId: string,bot: Actor,s
   return cwd
 }
 
-export async function groupRunDirectory(workspace: Workspace, {chatId,bot,thread,permission,parallelWorker = false,signal = workspace.lifetime.signal}: {chatId:string; bot:Actor; thread?:Pick<NativeThread, 'cwd'>; permission:string; parallelWorker?:boolean; signal?:AbortSignal}) {
+export async function groupRunDirectory(workspace: GroupDirectoryContext, {chatId,bot,thread,permission,parallelWorker = false,signal = workspace.lifetime.signal}: {chatId:string; bot:Actor; thread?:Pick<NativeThread, 'cwd'>; permission:string; parallelWorker?:boolean; signal?:AbortSignal}) {
   signal.throwIfAborted()
   const scope = {chatId,botId:bot.id}
   const stored = memberWorktree(workspace.db,chatId,bot.id)

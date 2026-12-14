@@ -1,5 +1,5 @@
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { MessageQueue, WorkspaceResources } from './workspace-resources.mts'
 import type { HostTool } from './adapters/types.mts'
 import type { BotServices } from './bot-services.mts'
 import type { WebhookAction } from './bot-service-types.mts'
@@ -16,6 +16,10 @@ import { redact } from './native.mts'
 import { ProviderEvents } from './bot-provider-events.mts'
 import { z } from 'zod'
 import { filterOptions, type WebhookFilters, type WebhookCall, matchesWebhookCall, webhookBodyFits, webhookCallSubject, webhookFiltersProblem, webhookPicks } from './bot-webhook-filters.mts'
+
+export type WebhookContext = Pick<WorkspaceResources, 'closed' | 'notify'> & Pick<MessageQueue, 'enqueueMessage'> & {
+  botProfiles: {insertSideChat(chatId: string, botId: string): void}
+}
 
 interface WebhookSummary {
   id: string
@@ -79,7 +83,7 @@ function readWebhookBody(bytes: Buffer, contentType: string): unknown {
 
 export class BotWebhooks {
   readonly host: BotServices
-  readonly ws: Workspace
+  readonly ws: WebhookContext
   readonly db: Database
   readonly providerEvents: ProviderEvents
   server?: Server

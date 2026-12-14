@@ -1,14 +1,20 @@
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { WorkspaceResources, SecretStorage } from './workspace-resources.mts'
+import type { BotOwnTools } from './bot-own-tools.mts'
+import type { BotNativeConnectors } from './bot-native-connectors.mts'
 import type { BotServices } from './bot-services.mts'
-import type { SharedTool, ShareServices } from './bot-share-types.mts'
+import type { SharedTool, ShareServices, SharedSetup } from '../shared/contracts/sharing.mts'
 import { randomUUID } from 'node:crypto'
 import { scanBotText } from './bot-share-text.mts'
 
+export type ShareServicesContext = Pick<WorkspaceResources, 'db'> & {
+  botProfiles: {home(id: string): string}
+  botOwnTools: Pick<BotOwnTools, 'read'>
+  botServices: {nativeConnectors: Pick<BotNativeConnectors, 'entries'>}
+  channels: Pick<SecretStorage, 'unseal'>
+}
+
 interface SetupRow { id: string, kind: 'tool' | 'connector', name: string, setup: string }
-type SharedSetup =
-  | (SharedTool & { id: string, kind: 'tool' })
-  | { id: string, name: string, kind: 'connector' }
 
 const connectorKinds=new Set(['github','slack','linear','google','composio'])
 const forbiddenHeader=/^(?:host|cookie|set-cookie|content-length|connection|proxy-.*|forwarded|x-forwarded-.*|transfer-encoding|origin|referer|upgrade|accept|content-type|mcp-.*)$/i
@@ -44,7 +50,7 @@ export function serviceDescriptors(value: ShareServices): ShareServices {
   if (new Set(entries.map(e=>e.name.toLowerCase())).size!==entries.length || hints.some(h=>!connectorKinds.has(h))) throw new Error('分享中的工具名称重复或连接器未知。')
   return {...(entries.length && {tools:entries}),...(hints.length && {connectors:hints.map(kind=>({kind}))})}
 }
-export function selectShareServices(ws: Workspace, id: string, selection?: ShareServices) {
+export function selectShareServices(ws: ShareServicesContext, id: string, selection?: ShareServices) {
   const config=ws.botOwnTools.read(id,ws.botProfiles.home(id))
   const tools: SharedTool[]=[]
   const hints=new Set<string>()

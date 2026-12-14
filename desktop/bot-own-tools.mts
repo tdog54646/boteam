@@ -1,4 +1,4 @@
-import type { OwnServer } from './adapters/types.mts'
+import type { OwnServer, OwnToolEdit } from '../shared/contracts/bot-resources.mts'
 import type { Database } from './database.mts'
 import { errorCode } from './errors.mts'
 import { createHash } from 'node:crypto'
@@ -6,7 +6,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { dirname, join } from 'node:path'
 import { replacePrivateFile } from './private-files.mts'
 
-export interface OwnToolEdit { revision: string, previous?: string, tool?: OwnServer, activate?: boolean }
+export type { OwnToolEdit }
 
 const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length<=max && !value.includes('\0')
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')

@@ -1,8 +1,7 @@
 import type { IncomingMessage } from 'node:http'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
 import type { BotServices } from './bot-services.mts'
-import type { BotWebhooks, EventReceipt } from './bot-webhooks.mts'
+import type { BotWebhooks, EventReceipt, WebhookContext } from './bot-webhooks.mts'
 import type { NativeAction, NativeProvider } from './bot-service-types.mts'
 import type { ProviderHook, ProviderGrant, ProviderReceipt, ProviderPayload, ProviderEvent, DeliveryContext } from './bot-provider-types.mts'
 import { gitHubInstalls, type NativeGrant } from './bot-native-connectors.mts'
@@ -62,7 +61,7 @@ export class ProviderEvents {
   readonly hooks: BotWebhooks
   readonly host: BotServices
   readonly db: Database
-  readonly ws: Workspace
+  readonly ws: WebhookContext
   readonly replies: ProviderReplies
 
   constructor(hooks: BotWebhooks) {

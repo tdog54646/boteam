@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
-import { ChannelError } from './transport.mts'
+import { ChannelError } from './errors.mts'
 
 const text = z.string().optional()
 const credentials = z.object({id:text, region:text, owner:text, token:text, secret:text})

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUp, MessageSquare, Square, X } from "lucide-react";
 import { NativeQuestions } from "./Conversation";
 import { AttachmentPreview } from "./AttachmentPreview";
-import { getComposerDraft, setComposerDraft, subscribeComposerDraft } from "./composerDrafts";
+import { getComposerDraft, maxDraftTextLength, setComposerDraft, subscribeComposerDraft } from "./composerDrafts";
 import { MarkdownContent } from "./MarkdownContent";
 import { useLanguage } from "./preferences";
 import { Button, errorText, IconButton, Spinner } from "./ui";
@@ -48,9 +48,14 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, ope
   }
   function changeRecipient(id: string) {
     const destination = sideChatDraftScope(chatId,id);
+    if (destination === scope) return;
     const saved = getComposerDraft(destination);
     const annotations = new Map([...(saved?.annotations || []),...pending].map(item => [item.id,item]));
-    setComposerDraft(destination,{...saved,text:[saved?.text,draft?.text].filter(Boolean).join("\n"),annotations:[...annotations.values()]});
+    const text = [saved?.text, draft?.text].filter(Boolean).join("\n");
+    if (!setComposerDraft(destination, {...saved, text, annotations: [...annotations.values()]})) {
+      setError(tr("合并后超出消息长度限制，已保留两份草稿。", "These drafts exceed the message limit. Both are unchanged."));
+      return;
+    }
     writeDraft(null);
     chooseBot(id);
   }
@@ -121,7 +126,7 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, ope
         <div><small>{[item.source,item.locator].filter(Boolean).join(" · ")}</small><blockquote title={item.text}>{item.text}</blockquote></div>
         <IconButton icon={X} label={tr("移除所选文本", "Remove selected text")} disabled={busy} onClick={() => void remove(item)}/>
       </div>)}</div>}
-      <textarea ref={input} value={question} maxLength={200000} disabled={busy} rows={2}
+      <textarea ref={input} value={question} maxLength={maxDraftTextLength} disabled={busy} rows={2}
         aria-label={tr("侧边聊天问题", "Side chat question")} placeholder={tr("在侧边聊天中提问…", "Ask in side chat…")}
         onChange={event => writeDraft({...getComposerDraft(scope),text:event.target.value})}
         onKeyDown={event => {

@@ -1,6 +1,11 @@
-import type { Workspace } from './workspace.mts'
+import type { WebhookContext } from './bot-webhooks.mts'
+import type { CardContext } from './bot-service-cards.mts'
+import type { ManagedSlackContext } from './bot-managed-slack.mts'
+import type { ShareServicesContext } from './bot-shared-services.mts'
+import type { BotOwnTools } from './bot-own-tools.mts'
+import type { BotComposioEvents } from './bot-composio-events.mts'
+import type { SecretStorage } from './workspace-resources.mts'
 import type { Database } from './database.mts'
-import type { Channels } from './channels.mts'
 import type { OwnServer } from './adapters/types.mts'
 import type {
   ServiceOptions, OpenServiceUrl, ServiceRequest, ServiceAction, ServiceReply, ToolLoginAction, LoginPage,
@@ -24,6 +29,13 @@ import { openServiceRelay } from './bot-service-relay.mts'
 import { serviceFetch } from './bot-service-network.mts'
 import { readBotServicePatrol } from './bot-service-patrol.mts'
 
+type ServiceContext = WebhookContext & CardContext & ManagedSlackContext & ShareServicesContext & {
+  channels: SecretStorage
+  botOwnTools: Pick<BotOwnTools, 'save'>
+  botProfiles: { isPaused(id: string): boolean }
+  composioEvents: Pick<BotComposioEvents, 'exclusive' | 'sameProject' | 'changeKey' | 'closeServer'>
+}
+
 interface ToolAttempt {
   id: string
   name: string
@@ -36,9 +48,9 @@ interface ToolAttempt {
 type HttpServer = Extract<OwnServer, { url: string }>
 
 export class BotServices {
-  readonly workspace: Workspace
+  readonly workspace: ServiceContext
   readonly db: Database
-  readonly secrets: Channels
+  readonly secrets: SecretStorage
   readonly open: OpenServiceUrl
   readonly send?: ServiceRequest
   readonly attempts: Map<string, ToolAttempt>
@@ -53,7 +65,7 @@ export class BotServices {
   readonly google: BotGoogle
   readonly slack: ManagedSlack
 
-  constructor(workspace: Workspace, {openServiceUrl, serviceRequest}: ServiceOptions={}) {
+  constructor(workspace: ServiceContext, {openServiceUrl, serviceRequest}: ServiceOptions={}) {
     this.workspace=workspace
     this.db=workspace.db
     this.secrets=workspace.channels

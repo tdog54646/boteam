@@ -1,4 +1,4 @@
-import type { Workspace } from './workspace.mts'
+import type { BotShareContext } from './bot-sharing.mts'
 import type { BotShareRequest, CloudOptions, ShareVersion, ShareStatus, ShareDownload } from './bot-share-types.mts'
 import { errorStatus } from './errors.mts'
 import { previewShareSkills } from './bot-share-skills.mts'
@@ -113,7 +113,7 @@ export class BotShareCloud {
     const share = current ? {id:id(current.id),url:current.url,versionId:id(current.pinnedVersionId),packageId:id(current.packageId)} : null
     return {signedIn:true,share}
   }
-  async publish(workspace: Workspace, payload: BotShareRequest & { expected?: ShareVersion | null }) {
+  async publish(workspace: BotShareContext, payload: BotShareRequest & { expected?: ShareVersion | null }) {
     const {id:botId,expected} = payload
     const template = prepareBotShare(workspace,payload)
     if (payload.selectedSkills?.length) {

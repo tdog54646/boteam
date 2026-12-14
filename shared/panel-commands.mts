@@ -1,6 +1,5 @@
-import type { ReplyOf } from './async-types.mts'
 import type { Annotation, ChatDraft } from './renderer-models.mts'
-import type { SentMessage } from './chat-commands.mts'
+import type { SentMessage } from './contracts/common.mts'
 
 export interface PanelScope {
   chatId?: string | null
@@ -146,5 +145,5 @@ export interface PanelReplies {
   panelChanges: ChangeList
   panelDiff: {diff: string; truncated: boolean}
   panelSideChatSend: SentMessage
-  panelFileMenu: ReplyOf<typeof import('../desktop/file-context-menu.mts').showFileMenu>
+  panelFileMenu: 'preview' | null | void
 }

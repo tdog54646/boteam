@@ -25,7 +25,7 @@ type WindowCommand = Exclude<CommandName, WorkspaceCommand> | 'snapshot' | Maint
 interface Options {
   workspace: Workspace
   host: typeof import('electron')
-  feed: {read(since?: number): CommandResult<'snapshot'>}
+  feed: {read(since?: number, sections?: boolean): CommandResult<'snapshot'>}
   updates: AgentUpdates
   openLink: (url: string) => void
   openWindow: (chatId: string) => void
@@ -58,7 +58,7 @@ export function createWindowCommands({workspace, host, feed, updates, openLink, 
 
   const handlers: Partial<WindowHandlers<CommandName>> = {
     ...data.commands,
-    snapshot: (_, p) => feed.read(p.since),
+    snapshot: (_, p) => feed.read(p.since, p.sections === true),
     checkAgentVersions: (_, p) => updates.checkVersions(p),
     agentUpdateLog: (_, p) => updates.read(p.provider),
     agentOpenGuide(_, {provider}) {

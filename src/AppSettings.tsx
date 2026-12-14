@@ -68,7 +68,7 @@ export function AppSettings({ page, state, invoke, refresh }: SettingsProps) {
     setError("");
     try {
       await invoke("setNotificationSetting", { type, enabled });
-      await refresh();
+      await refresh(true);
     } catch (e) { setError(errorText(e)); }
     finally { setPending(current => ({ ...current, [type]: null })); }
   }

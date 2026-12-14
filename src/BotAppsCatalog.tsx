@@ -12,7 +12,7 @@ import { useBotService, type ConnectorItem, type ServiceInventory } from "./botS
 import { requestSequence } from "./requestSequence";
 import { Button, Modal, Notice, errorText } from "./ui";
 
-import type { ServiceReplies } from "../desktop/bot-service-types.mts";
+import type { ServiceReplies } from "../shared/contracts/services.mts";
 type Listing = Partial<ServiceReplies["apps"]> & { busy?: boolean; error?: string };
 interface CatalogProps extends BotBinding {
   apps: (ConnectorApp & {detail: string})[];

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { PeerInboxContext } from './bot-peer-inbox.mts'
+import type { SecretStorage } from './workspace-resources.mts'
 import type { NamedEntity, DetectedAgent } from '../shared/renderer-models.mts'
 import type { PeerService, PeerHost, PeerRoster, PeerCreate, PeerQuestion, PeerReceipt, PeerRequests } from './bot-peer-types.mts'
 import { errorStatus } from './errors.mts'
@@ -14,6 +15,12 @@ import { botTemplate } from './bot-sharing.mts'
 import { scanBotText } from './bot-share-text.mts'
 import { addresses, invitation, newTlsIdentity, peerRequest, peerBodyLimit, readJsonBody, token, validId, validLabel, validToken } from './bot-peer-transport.mts'
 
+type PeerContext = PeerInboxContext & {
+  channels: SecretStorage
+  handle(method: 'detectAgents'): Promise<DetectedAgent[]>
+  saveBot(input: Omit<PeerCreate, 'id' | 'requestId'>, editing: false, created: (id: string) => void): Promise<string>
+}
+
 // Fields remain optional until each incoming route validates its own payload.
 type IncomingBody = Partial<PeerRequests['/v1/bots'] & PeerRequests['/v1/questions']>
 
@@ -21,7 +28,7 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const forbidden = () => Object.assign(new Error('配对授权已失效，请重新配对。'),{status:403})
 
 export class BotPeers {
-  readonly ws: Workspace
+  readonly ws: PeerContext
   readonly db: Database
   readonly pending: Map<symbol | string, Promise<unknown>>
   offerGeneration: number
@@ -32,7 +39,7 @@ export class BotPeers {
   offering?: boolean
   stopping?: boolean
 
-  constructor(ws: Workspace) {
+  constructor(ws: PeerContext) {
     this.ws = ws
     this.db = ws.db
     this.pending = new Map()

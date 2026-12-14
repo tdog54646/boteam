@@ -3,7 +3,8 @@ import { recoverDelegatedTurn } from './turn-recovery.mts'
 import type { Delegation } from '../shared/renderer-models.mts'
 import { turnSettings } from './turn-data.mts'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { ActorDirectory, MessageQueue, TaskControl, WorkspaceResources } from './workspace-resources.mts'
+import type { ComposerSettings } from './composer.mts'
 import type { TaskRow, ThreadRow } from './rows.mts'
 import type { Assignment } from './adapters/types.mts'
 import { errorMessage } from './errors.mts'
@@ -14,8 +15,15 @@ import { readAgentSettings } from './agent-settings.mts'
 import { isReadOnlyItemRun } from './bot-item-tool.mts'
 import { redact } from './native.mts'
 import { markUnseenBotChat } from './notifications.mts'
+import type { DispatchActor, DispatchSettings, DelegationScope, DelegationTools, WorkspaceOptions } from './workspace-types.mts'
 
-import type { DispatchActor, DispatchSettings, DelegationScope, DelegationTools } from './workspace-types.mts'
+type DelegationContext = MessageQueue & Omit<TaskControl, 'activeNativeTurn'> &
+  Pick<WorkspaceResources, 'db' | 'adapters' | 'taskRuns' | 'notify'> & Pick<WorkspaceOptions, 'isChatVisible'> &
+  Pick<ActorDirectory, 'scopeActor' | 'chatBot'> & {
+    composer: Pick<ComposerSettings, 'read'>
+    botProfiles: { insertSideChat(chatId: string, botId: string): void }
+  }
+
 type DelegationBase = Pick<Delegation, 'id' | 'sourceChatId' | 'parentTaskId' | 'resumeTaskId' | 'stopped'>
 export interface BotDelegation extends DelegationBase {
   callId: string
@@ -75,10 +83,10 @@ function restrictDispatchPermission(settings: DispatchSettings, provider: string
 }
 
 export class BotDelegations {
-  readonly ws: Workspace
+  readonly ws: DelegationContext
   readonly db: Database
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: DelegationContext) {
     this.ws = workspace
     this.db = workspace.db
     this.db.db.exec(`

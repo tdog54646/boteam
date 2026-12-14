@@ -1,4 +1,5 @@
-import type { Chat, Labels, Translate, WorkspaceSnapshot } from "./model.ts";
+import type { Chat, Labels, WorkspaceSnapshot } from "../shared/renderer-models.mts";
+import type { Translate } from "./preferenceChoices.ts";
 import { delegatedAnswer } from "../shared/turn-final-answer.mts";
 
 export interface DelegationView {

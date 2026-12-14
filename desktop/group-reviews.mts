@@ -2,8 +2,10 @@ import { recoverDelegatedTurn } from './turn-recovery.mts'
 import { turnSettings } from './turn-data.mts'
 import { errorMessage } from './errors.mts'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
-import type { DelegationScope, DelegationTools, EnqueuedMessage, TurnSettings } from './workspace-types.mts'
+import type { ActorDirectory, MessageQueue, TaskControl, WorkspaceResources } from './workspace-resources.mts'
+import type { ComposerSettings } from './composer.mts'
+import type { GroupDirectoryContext } from './group-working-directory.mts'
+import type { DelegationScope, DelegationTools, EnqueuedMessage, TurnSettings, WorkspaceOptions } from './workspace-types.mts'
 import type { Assignment } from './adapters/types.mts'
 import type { TaskRow, NativeThread } from './rows.mts'
 import { delegatedAnswer } from '../shared/turn-final-answer.mts'
@@ -14,6 +16,10 @@ import { memberWorktree, resolveMemberWorktree } from './member-worktrees.mts'
 import { checkoutPathsOverlap, checkoutRoot, groupRunDirectory } from './group-working-directory.mts'
 import { redact } from './native.mts'
 import { markUnseenBotChat } from './notifications.mts'
+
+type ReviewContext = GroupDirectoryContext & MessageQueue & TaskControl &
+  Pick<WorkspaceResources, 'closed' | 'taskRuns' | 'notify'> & Pick<WorkspaceOptions, 'isChatVisible'> &
+  Pick<ActorDirectory, 'bot'> & { composer: Pick<ComposerSettings, 'member' | 'read'> }
 
 interface ReviewRow {
   id: string
@@ -70,10 +76,10 @@ function delegationItems(assignments: Assignment[], members: Peer[], batch: bool
 
 export class GroupReviews {
   readonly heldCheckouts: Map<string, () => void>
-  readonly ws: Workspace
+  readonly ws: ReviewContext
   readonly db: Database
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: ReviewContext) {
     this.heldCheckouts = new Map()
     this.ws = workspace
     this.db = workspace.db

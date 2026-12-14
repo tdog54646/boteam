@@ -4,7 +4,8 @@ import { spawnSync } from 'node:child_process'
 // Keep an explicit offline list. Other verification scripts can use real accounts.
 const cases = [
   'desktop', 'desktop --account-rail', 'desktop --channel-pairing',
-  'subagents', 'streaming-ui', 'streaming-ui 5 --hover', 'streaming-ui 5 --focus',
+  'subagents', 'streaming-ui', 'streaming-ui 600 --history', 'streaming-ui 600 --rich',
+  'streaming-ui 5 --hover', 'streaming-ui 5 --focus',
   'message-navigator', 'composer-ui', 'composer-ui --draft-recovery', 'composer-ui --selection-chat',
   'codex-chat-ui', 'chat-actions', 'session-routes', 'project-sidebar', 'workspace-editor',
   'bot-sidebar', 'bot-workbench', 'bot-connectors', 'bot-memory-navigation',

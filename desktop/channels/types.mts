@@ -1,10 +1,12 @@
-import type { ChannelAccess, SlackApp } from '../../shared/renderer-models.mts'
+import type { SlackApp, ChannelStatus, ChannelCommand, ChannelCommands } from '../../shared/contracts/channels.mts'
 import type { ChannelCredentials } from './fields.mts'
 import type { SafeStorage } from 'electron'
 
 export type { SlackApp, ChannelCredentials }
+export type {
+  ChannelStatus, ChannelPermission, ChannelCommand, SenderGrant, ChannelCommands, ChannelReplies,
+} from '../../shared/contracts/channels.mts'
 
-export type ChannelStatus = 'connecting' | 'connected' | 'error' | 'scanned' | 'pairing' | 'pin' | 'expired'
 export interface ChannelIdentity { id: string, botId: string, generation: string, credentials?: Uint8Array }
 export interface ChannelRow extends ChannelIdentity { enabled: number, credentials: Uint8Array }
 
@@ -78,39 +80,6 @@ export interface ChannelOptions {
   connectors?: Record<string, ChannelConnector>
 }
 
-export interface ChannelPermission {
-  permission: string | null
-  permissionRevision: string
-}
-
-export interface ChannelCommand {
-  channelBeginSetup: { setupId: string, refresh?: boolean, initialBotId?: string }
-  channelCancelSetup: { setupId: string }
-  channelSetAccess: { access: ChannelAccess, expectedAccess?: ChannelAccess }
-  channelSetBot: { botId: string | null, expectedBotId?: string, expectedRevision?: string, grantConnector?: boolean }
-  channelSave: { botId?: string, initialBotId?: string, fields?: ChannelCredentials }
-  channelDisconnect: object
-  channelRemove: { revokeSlack?: boolean }
-  channelRefresh: object
-  channelGrantSender: SenderGrant & { grantId?: string, sender: string }
-  channelPair: Partial<SenderGrant> & { setupId?: string, pin?: string, revoke?: boolean, requestId?: string, expectedBotId?: string }
-}
-
-export interface SenderGrant {
-  grantBotId: string
-  expectedRevision: string
-  expectedAccessMode: 'owner' | 'channel' | 'allowlist'
-  grantConnector?: boolean
-}
-
 export type ChannelAction = {
   [K in keyof ChannelCommand]: [method: K, payload: ChannelCommands[K], owner?: unknown, removingManaged?: boolean]
 }[keyof ChannelCommand]
-
-export type ChannelCommands = {
-  [K in keyof ChannelCommand]: ChannelCommand[K] & { expectedSlackRevision?: string } &
-    (K extends 'channelRefresh' ? { id?: string } : { id: string })
-}
-export type ChannelReplies = {
-  [K in keyof ChannelCommand]: K extends 'channelSetBot' ? ChannelPermission : void
-}

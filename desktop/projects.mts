@@ -1,7 +1,10 @@
 import { errorMessage } from './errors.mts'
-import type { CommandArgs, CommandCall, CommandName } from '../shared/ipc.mts'
-import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { CommandArgs, CommandCall, CommandName, CommandResult } from '../shared/ipc.mts'
+import { projectSnapshot, type Database } from './database.mts'
+import type { WorkspaceResources } from './workspace-resources.mts'
+import type { WorkspaceOptions } from './workspace-types.mts'
+import type { PanelTerminals } from './panel-terminals.mts'
+import type { ChatActivity, ChatTerminals } from './chat-management.mts'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { basename, isAbsolute, relative, sep } from 'node:path'
@@ -9,6 +12,15 @@ import { listGitWorktrees } from './panel-git.mts'
 import { protectedNativePaths } from './codex-permissions.mts'
 import { redact } from './native.mts'
 import { closeArchivedTerminal, insertSection, requireSection, requireIdleChats } from './chat-management.mts'
+
+export { projectSnapshot }
+
+type ProjectContext = ChatActivity & ChatTerminals & Pick<WorkspaceResources, 'lifetime' | 'root' | 'notify'> &
+  Pick<WorkspaceOptions, 'hasWindowChatTerminal' | 'openProjectDirectory'> & {
+    revealProjectDirectory?: WorkspaceOptions['revealProjectDirectory']
+    chatDirectories(chatId: string): CommandResult<'chatDirectories'>
+    panel: {pendingWrites: {has(chatId: string): boolean}; terminals: Pick<PanelTerminals, 'hasLiveChat'>}
+  }
 
 function canonicalFolder(path: string) {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0'))
@@ -60,7 +72,7 @@ function within(root: string, directory: string) {
 // Only a user importing a matching folder can adopt existing conversations.
 // An explicit move, including removing a project, leaves a chat_projects row,
 // so re-importing the same folder cannot undo a user's organization.
-function adoptMatchingChats(workspace: Workspace, projectId: string, folders: string[]) {
+function adoptMatchingChats(workspace: ProjectContext, projectId: string, folders: string[]) {
   const { db } = workspace
   const rows = db.all<{chatId:string; threadCwd:string | null; forkCwd:string | null; botCwd:string; accountCwd:string | null}>(`SELECT m.chatId,t.cwd AS threadCwd,f.cwd AS forkCwd,b.cwd AS botCwd,
     a.cwd AS accountCwd FROM members m JOIN bots b ON b.id=m.botId
@@ -126,7 +138,7 @@ export function inheritProject(db: Database, sourceChatId: string, chatId: strin
     SELECT ?,projectId,coalesce(?,cwd) FROM chat_projects WHERE chatId=?`, chatId,destinationCwd,sourceChatId)
 }
 
-export async function projectWorktrees(workspace: Workspace, projectId: string) {
+export async function projectWorktrees(workspace: ProjectContext, projectId: string) {
   requireProject(workspace.db, projectId)
   const folders = workspace.db.all<{ path: string }>('SELECT path FROM project_folders WHERE projectId=? ORDER BY position', projectId)
   const rows = new Map<string, Awaited<ReturnType<typeof listGitWorktrees>>[number]>(), issues = []
@@ -142,7 +154,7 @@ export async function projectWorktrees(workspace: Workspace, projectId: string) 
   return { rows: [...rows.values()], issues }
 }
 
-export function projectDirectories(workspace: Workspace, projectId: string) {
+export function projectDirectories(workspace: ProjectContext, projectId: string) {
   requireProject(workspace.db, projectId)
   const chats = workspace.db.all<{ id: string; name: string }>(`SELECT c.id,c.name FROM chat_projects p JOIN chats c ON c.id=p.chatId
     WHERE p.projectId=? ORDER BY c.updatedAt DESC`, projectId)
@@ -150,14 +162,8 @@ export function projectDirectories(workspace: Workspace, projectId: string) {
     ({ chatId:chat.id, chatName:chat.name, names, directory })))
 }
 
-export function projectSnapshot(db: Database) {
-  return db.all<{ id: string; name: string; pinned: number; sectionId: string | null; folders: string }>(`SELECT p.id,p.name,p.pinned,p.sectionId,(SELECT json_group_array(path ORDER BY position)
-    FROM project_folders WHERE projectId=p.id) AS folders FROM projects p ORDER BY p.pinned DESC,p.rowid`)
-    .map(p => ({ ...p, pinned: Boolean(p.pinned), folders: JSON.parse(p.folders) as string[] }))
-}
-
 // Both initial selection and import-and-select call this inside their own transaction.
-function bindInitialChatProject(workspace: Workspace, p: CommandArgs<'setInitialChatProject'>) {
+function bindInitialChatProject(workspace: ProjectContext, p: CommandArgs<'setInitialChatProject'>) {
   const { db } = workspace
   const { chatId, projectId } = p
   if (typeof chatId !== 'string' || !db.get('SELECT 1 FROM initial_project_chats WHERE chatId=?',chatId))
@@ -184,12 +190,12 @@ export const projectActions = [
   'archiveProjectChats',
 ] as const satisfies readonly CommandName[]
 
-export function manageProject(workspace: Workspace, ...call: CommandCall<'createChatSection'>): string
-export function manageProject(workspace: Workspace, ...call: CommandCall<typeof projectActions[number]>): ReturnType<typeof runProjectCommand>
-export function manageProject(workspace: Workspace, ...call: CommandCall<typeof projectActions[number] | 'createChatSection'>) {
+export function manageProject(workspace: ProjectContext, ...call: CommandCall<'createChatSection'>): string
+export function manageProject(workspace: ProjectContext, ...call: CommandCall<typeof projectActions[number]>): ReturnType<typeof runProjectCommand>
+export function manageProject(workspace: ProjectContext, ...call: CommandCall<typeof projectActions[number] | 'createChatSection'>) {
   return runProjectCommand(workspace, ...call)
 }
-function runProjectCommand(workspace: Workspace, ...[method, p]: CommandCall<typeof projectActions[number] | 'createChatSection'>) {
+function runProjectCommand(workspace: ProjectContext, ...[method, p]: CommandCall<typeof projectActions[number] | 'createChatSection'>) {
   const { db } = workspace
   if (method === 'setInitialChatProject') {
     const binding = db.transaction(() => bindInitialChatProject(workspace,p))

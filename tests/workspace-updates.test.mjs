@@ -167,6 +167,7 @@ test('malformed incremental data requests a fresh snapshot without editing the c
   for (const bad of [
     {...update, segments:'invalid JSON'}, {...update, segments:'{}'}, {...update, segments:'[null]'},
     {...update, segments:'[{"text":2}]'}, {...update, text:42},
+    {...update, events:'[]'}, {...update, segments:undefined}, {...update, taskId:'t', events:'[]'},
     {id:main.id, chatId:main.chatId, taskId:task.id, events:'not json'},
     {id:main.id, chatId:main.chatId, taskId:task.id, events:'[false]'},
   ]) {

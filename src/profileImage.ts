@@ -1,4 +1,4 @@
-import type { Translate } from "./model.ts";
+import type { Translate } from "./preferenceChoices.ts";
 const formats = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/bmp", "image/x-ms-bmp"];
 export const profileImageAccept = formats.join(",");
 

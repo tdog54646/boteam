@@ -1,5 +1,7 @@
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { WorkspaceResources } from './workspace-resources.mts'
+import type { BotPeers } from './bot-peers.mts'
+import type { BotRow } from './rows.mts'
 import type { WorkspaceSnapshot, NamedEntity } from '../shared/renderer-models.mts'
 import type { PeerMember, PeerMemberRef, BotGroupMode } from './bot-types.mts'
 import type { PeerAsk, PeerAskRow, PeerMemberRow } from './bot-peer-types.mts'
@@ -11,6 +13,12 @@ import { inlineImages } from './adapters/usage.mts'
 import { maxPeerCropBytes, validId } from './bot-peer-transport.mts'
 import { redact } from './native.mts'
 
+type PeerGroupContext = Pick<WorkspaceResources, 'db' | 'closed' | 'notify'> & {
+  attachments: {readonly dir: string}
+  members(ids: string[]): BotRow[]
+  peers: Pick<BotPeers, 'answer' | 'ask' | 'list' | 'roster'>
+}
+
 function publicText(text: string) {
   return redact(text)
     .replace(/!\[[^\]]*\]\((?!https?:\/\/)[^)]*\)/giu,'[image]')
@@ -18,12 +26,12 @@ function publicText(text: string) {
 }
 
 export class BotPeerGroups {
-  readonly ws: Workspace
+  readonly ws: PeerGroupContext
   readonly db: Database
   readonly active: Map<string, Promise<void>>
   timer?: NodeJS.Timeout
 
-  constructor(ws: Workspace) {
+  constructor(ws: PeerGroupContext) {
     this.ws=ws
     this.db=ws.db
     this.active=new Map()

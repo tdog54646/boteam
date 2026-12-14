@@ -1,5 +1,7 @@
-import type { AppDialog, Bot, ChatDraft, CommandCall, CommandName, CommandResult, Invoke, RendererState, Timer, WorkspaceSnapshot } from "./model.ts";
-import { isRecord } from "../shared/guards.mts";
+import type { Bot, ChatDraft, Timer } from "./model.ts";
+import { bindDraft } from "./workspace/drafts";
+import { botSettingsPrefix, channelChatPrefix, chatIdForPage, homeKey, schedulePrefix } from "./workspace/navigation";
+import { invoke, navigationStorage, useWorkspace } from "./workspace/useWorkspace";
 import { FileMenuError } from "./fileMenu";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -13,7 +15,6 @@ import "./settings.css";
 import { AgentSettings } from "./AgentSettings";
 import { AppSettings } from "./AppSettings";
 import { AgentTerminal } from "./AgentInstallation";
-import { agentsById } from "../shared/agent-catalog.mts";
 import { openAgentMode } from "../shared/agent-preferences.mts";
 import { ChatToolbar } from "./ChatToolbar";
 import { ChatActionMenu } from "./ChatActionMenu";
@@ -21,13 +22,12 @@ import { ChatActionDialog, useChatActions } from "./ChatActions";
 import "./chat-management.css";
 import { SelectionActions } from "./SelectionActions";
 import { useWebLinkMenu, WebLinkMenu } from "./WebLinkMenu";
-import { delegationViews } from "./botDelegationViews";
 import { listSubagents } from "./subagentStatus";
 import { Sidebar, ChatSearch } from "./Sidebar";
 import { ProjectActionDialog, ProjectDialog } from "./ProjectDialog";
 import { Home } from "./Home";
 import { platformById } from "../shared/channel-catalog.mts";
-import { ScheduleNavigation, SchedulesPage, scheduleCreatePages } from "./Schedules";
+import { ScheduleNavigation, SchedulesPage } from "./Schedules";
 import { ArchivedChats, HistoryButtons, SidebarTitlebar, WorkspaceNavigation } from "./WorkspaceNavigation";
 import { SettingsNavigation, settingsPages } from "./SettingsNavigation";
 import { useInstalledAgents } from "./useInstalledAgents";
@@ -35,9 +35,7 @@ import { conversationActors, conversationSpeakers } from "./conversationActors";
 import { useAccountTokenUsage } from "./accountTokenUsage";
 import { useLanguage, usePreferences } from "./preferences";
 import { shortcutFromEvent } from "./shortcuts";
-import { composerScope, hasComposerDraft, pruneComposerDrafts, recoverComposerDraft, savedDraftScopes } from "./composerDrafts";
-import { draftStorage } from "./draftStorage";
-import { applyReplyUpdates, queueRefresh } from "../shared/workspace-updates.mts";
+import { composerScope, hasComposerDraft } from "./composerDrafts";
 import {
   PANEL_MAX_WIDTH,
   PANEL_MIN_WIDTH,
@@ -51,14 +49,12 @@ import {
 } from "./PaneResizer";
 import { Button, errorText, IconButton, lazyView, Modal, Notice, Spinner } from "./ui";
 
-import type { ArgsFor, CommandRequest } from "../shared/ipc.mts";
 import type { ChatCreation } from "../shared/chat-commands.mts";
 import type { SourceControl, SourceDraft } from "./Composer";
-import type { TaskFocus } from "./Conversation";
+import type { ChatFocus } from "./history/useMessageHistory";
 import type { BotSettingsProps } from "./BotSettings";
 import type { PanelRequest, ShowPanel } from "./panels.ts";
 
-type DraftPages = Record<string, ChatDraft>;
 interface AgentLaunch { key?: string; replaceDraft?: ChatDraft }
 type AppPanel = {key: string} & (
   | {kind: "workspace"; visible: boolean; expanded: boolean; request?: PanelRequest}
@@ -90,111 +86,19 @@ function ChatPanel(props: React.ComponentProps<typeof WorkspacePanel>) {
   return opened || props.visible ? <WorkspacePanel {...props} /> : null;
 }
 
-const empty: RendererState = {
-  revision: -1,
-  onboarded: false,
-  sideChats: [],
-  quotas: [],
-  botDelegations: [],
-  groupReviews: [],
-  composerSettings: [],
-  botPermissionDefaults: [],
-  projectPermissionDefaults: [],
-  agentPermissionDefaults: {},
-  chatAgentPermissions: [],
-  permissionModes: {},
-  contextUsage: [],
-  tokenMetrics: [],
-  channels: [],
-  schedules: [],
-  nativeThreads: [],
-  agentSettings: { openMode: "chat", permission: "full", autoFallback: "native", defaultAgent: null, agents: {} },
-  agentVersions: {},
-  agentUpdates: {},
-  notifications: {},
-  desktopNotificationsSupported: false,
-  delegation: delegationViews({}),
-  timeline: [],
-  taskTimeline: [],
-  accounts: [],
-  bots: [],
-  chats: [],
-  chatSections: [],
-  projects: [],
-  messages: [],
-  tasks: [],
-};
-const invoke = bindDraft();
-const initialChat = window.boteam?.initialChatId;
-const navigationStorage = initialChat ? sessionStorage : localStorage;
-const builtInPages = new Set(["home", "schedules", "channels", "profile", ...settingsPages, ...scheduleCreatePages]);
-const schedulePrefix = "schedule:";
-const channelChatPrefix = "channel-chat:";
-const previousPages = new Map([["channel-chats", "channels"], ["accounts", "local-accounts"], ["usage", "local-accounts"]]);
-const normalizePage = (id: string) => previousPages.get(id) || id;
-const chatIdForPage = (page: string) => page.startsWith(channelChatPrefix) ? page.slice(channelChatPrefix.length) : page;
-const homeKey = "home:agent";
 const lastAgentKey = "boteam:last-session-agent";
-const botSettingsPrefix = "bot-settings:";
 const isSettingsPage = (page: string) => settingsPages.includes(page) || page.startsWith(botSettingsPrefix);
-const draftPagesStore = draftStorage("boteam:chat-drafts", { sessionFallback: true });
-// Keep the full preload contract, including the no-argument snapshot overload.
-// Draft chats use the same commands but do not have a persistent chat ID yet.
-function bindDraft(resolve?: (chatId?: string) => ChatDraft | undefined): Invoke {
-  function send(method: "snapshot"): Promise<WorkspaceSnapshot>;
-  function send<K extends CommandName>(method: K, ...args: ArgsFor<NoInfer<K>>): Promise<CommandResult<K>>;
-  function send(...call: CommandRequest): Promise<CommandResult<CommandName>>;
-  function send(...call: CommandRequest) {
-    const [method, payload] = call;
-    const chatId = payload && "chatId" in payload && typeof payload.chatId === "string" ? payload.chatId : undefined;
-    const draft = resolve?.(chatId);
-    if (draft && method === "attachmentPreview" && payload && "attachmentId" in payload)
-      return window.boteam.invoke(method, { ...payload, chatId: composerScope(null, draft) });
-    if (draft && (method.startsWith("panel") || method === "composerActions" || method === "slashInfo")) {
-      type Scoped = Extract<CommandName, `panel${string}` | "composerActions" | "slashInfo">;
-      const scoped = [method, { ...payload, chatId: undefined, draft }] as CommandCall<Scoped>;
-      return window.boteam.invoke(...scoped);
-    }
-    return window.boteam.invoke(...call);
-  }
-  return send;
-}
-
-function readDrafts(): DraftPages {
-  try {
-    const drafts: DraftPages = {};
-    for (const [key, raw] of draftPagesStore.all()) {
-      if (!isRecord(raw)) continue;
-      const {id, kind, provider} = raw;
-      const members = raw.members ?? [];
-      if (typeof id !== "string" || !Array.isArray(members) ||
-          !members.every((member: unknown): member is string => typeof member === "string")) continue;
-      const draftKey = "draft:" + id;
-      if (kind === "agent") {
-        if (typeof provider !== "string" || !Object.hasOwn(agentsById, provider) || (key !== homeKey && key !== draftKey)) continue;
-        drafts[key] = { ...raw, id, kind, provider, members };
-      } else if ((kind === "direct" || kind === "group") && members.length &&
-                 (key === draftKey || (raw.legacyHome && key === "home:" + members[0]))) {
-        drafts[key] = { ...raw, id, kind, members };
-      }
-    }
-    return drafts;
-  } catch { return {}; }
-}
 export default function App() {
   const { t, shortcuts } = usePreferences();
   const lastSettingsPage = useRef("local-accounts");
   const settingsSearch = useRef<HTMLInputElement | null>(null);
-  const [state, setState] = useState(empty);
+  const {
+    state, latest, ready, loadError, setLoadError, error, setError, refresh,
+    page, currentPage, select, history, dialog, setDialog, botNavigation, pickerProjectId, setPickerProjectId,
+    draft, draftKey, drafts, draftPages, currentDraftId, updateDraft, finishDraft,
+  } = useWorkspace();
   const accountTokenUsage = useAccountTokenUsage(state.taskTimeline);
-  const [ready, setReady] = useState(false);
-  const [loadError, setLoadError] = useState("");
-  const [error, setError] = useState("");
   const [fileError, setFileError] = useState("");
-  const [page, setPage] = useState(
-    () => normalizePage(navigationStorage.getItem("boteam:page") || initialChat || "home"),
-  );
-  const [dialog, setDialog] = useState<AppDialog | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(() =>
     readStoredPaneWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
@@ -203,7 +107,6 @@ export default function App() {
     readStoredPaneWidth(PANEL_WIDTH_KEY, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH),
   );
   const shellRef = useRef<HTMLDivElement>(null);
-  const [pickerProjectId, setPickerProjectId] = useState<string | null>(null);
   const installed = useInstalledAgents(invoke, state.agentSettings, ready && !isSettingsPage(page));
   const [lastAgent, setLastAgent] = useState(() => localStorage.getItem(lastAgentKey));
   const defaultProvider = installed.agents.find(agent => agent.id === state.agentSettings?.defaultAgent)?.id
@@ -212,43 +115,16 @@ export default function App() {
   const [preparing, setPreparing] = useState(false);
   const [composerBusy, setComposerBusy] = useState(false);
   const [panel, setPanel] = useState<AppPanel | null>(null);
-  const [taskFocus, setTaskFocus] = useState<TaskFocus | null>(null);
-  const clearTaskFocus = useCallback(() => setTaskFocus(null), []);
+  const [chatFocus, setChatFocus] = useState<ChatFocus | null>(null);
+  const clearChatFocus = useCallback(() => setChatFocus(null), []);
   const panelSequence = useRef(0);
-  const botNavigation = useRef(0);
   const sourceControl = useRef<SourceControl | null>(null);
   const [sourceDraft, setSourceDraft] = useState<SourceDraft | null>(null);
-  const [drafts, setDrafts] = useState(readDrafts);
-  const draftPages = useRef(drafts);
-  const updateDraft = useCallback((key: string, draft: ChatDraft | null) => {
-    const next = { ...draftPages.current };
-    if (draft) next[key] = draft;
-    else delete next[key];
-    draftPages.current = next;
-    setDrafts(next);
-    try { draftPagesStore.write(key, draft); } catch {}
-  }, []);
-  const draftKey = page === "home" ? homeKey : page;
-  const draft = Object.hasOwn(drafts, draftKey) ? drafts[draftKey] : undefined;
-  const currentDraftId = useRef<string | undefined>(null);
-  currentDraftId.current = draft?.id;
   const [projectBusy, setProjectBusy] = useState(false);
-  const currentPage = useRef(page);
-  currentPage.current = page;
-  const trail = useRef([page]);
-  const [position, setPosition] = useState(0);
-  const historyPosition = useRef(0);
-  const latest = useRef(empty);
-  const hasLaunched = useRef(false);
   useEffect(() => {
     function syncSelection(event: StorageEvent) {
       if (event.storageArea !== localStorage) return;
       if (event.key === lastAgentKey || event.key === null) setLastAgent(localStorage.getItem(lastAgentKey));
-      if (draftPagesStore.matches(event.key)) {
-        const next = readDrafts();
-        draftPages.current = next;
-        setDrafts(next);
-      }
       if (event.key === SIDEBAR_WIDTH_KEY || event.key === null)
         setSidebarWidth(readStoredPaneWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH));
       if (event.key === PANEL_WIDTH_KEY || event.key === null)
@@ -257,134 +133,6 @@ export default function App() {
     window.addEventListener("storage", syncSelection);
     return () => window.removeEventListener("storage", syncSelection);
   }, []);
-  const refresh = useMemo(() => queueRefresh(async incremental => {
-    const before = latest.current;
-    let response = await invoke("snapshot", incremental === true ? { since: before.revision } : {});
-    if (response.replies) {
-      const next = applyReplyUpdates(before, response);
-      if (next) {
-        latest.current = next;
-        setState(next);
-        return next;
-      }
-      response = await invoke("snapshot");
-    }
-    // Text and non-agent tool updates cannot change task status, prompts,
-    // participants or completed handoffs. Keep their indexes until a full read.
-    const snapshot: RendererState = { ...empty, ...response, timeline: response.messages, taskTimeline: response.tasks,
-      delegation: delegationViews(response) };
-    latest.current = snapshot;
-    if (!hasLaunched.current) {
-      hasLaunched.current = true;
-      const lastPage = navigationStorage.getItem("boteam:page");
-      if (lastPage && previousPages.has(lastPage)) navigationStorage.setItem("boteam:page", normalizePage(lastPage));
-      // A reload can interrupt navigation after the first message has committed.
-      const savedIds = new Set(snapshot.chats.map(chat => chat.id));
-      const firstMessages = new Map(snapshot.messages.filter(m => m.id === m.chatId && m.author === "user").map(m => [m.chatId, m]));
-      // A failed destination write can leave a durable source after the
-      // page was already retired. Retry the move on the next launch.
-      for (const scope of savedDraftScopes()) {
-        const id = scope.slice("draft:".length);
-        if (savedIds.has(id)) recoverComposerDraft(scope, firstMessages.get(id) || { chatId: id });
-      }
-      for (const [key, candidate] of Object.entries(draftPages.current)) {
-        if (!savedIds.has(candidate.id)) continue;
-        if (candidate.legacyHome)
-          recoverComposerDraft(composerScope(null, candidate), firstMessages.get(candidate.id) || { chatId: candidate.id });
-        updateDraft(key, null);
-        if (currentPage.current === key || (currentPage.current === "home" && key === homeKey)) {
-          trail.current = [candidate.id];
-          currentPage.current = candidate.id;
-          setPage(candidate.id);
-          navigationStorage.setItem("boteam:page", candidate.id);
-        }
-      }
-      const opened = snapshot.chats.find(chat => chat.id === chatIdForPage(currentPage.current));
-      if (initialChat && opened?.unread) {
-        invoke("setChatUnread", { chatId: opened.id, unread: false }).catch((e: unknown) => setError(errorText(e)));
-      }
-    }
-    const savedChatIds = new Set(snapshot.chats.map(c => c.id));
-    const draftKeys = new Set(Object.keys(draftPages.current));
-    pruneComposerDrafts(savedChatIds, new Set([...draftKeys, ...Object.values(draftPages.current).map(d => "draft:" + d.id)]));
-    const channelChatIds = new Set((snapshot.channels || []).flatMap(channel => (channel.chats || []).map(chat => chat.id)));
-    const channelPages = snapshot.chats.filter(chat => !chat.archived && channelChatIds.has(chat.id))
-      .map(chat => channelChatPrefix + chat.id);
-    const schedulePages = (snapshot.schedules || []).map(job => schedulePrefix + job.id);
-    const accessible = new Set([...builtInPages, ...draftKeys, ...savedChatIds, ...channelPages, ...schedulePages,
-      ...snapshot.bots.filter(bot => !bot.archived).map(bot => botSettingsPrefix + bot.id)]);
-    setDialog(current => (current?.type === "project" || current?.type === "projectAction") && current.id &&
-      !snapshot.projects?.some(project => project.id === current.id) ? null : current);
-    const retired = new Set(before.chats.filter(c => !accessible.has(c.id)).map(c => c.id));
-    for (const c of snapshot.chats) if (c.archived) retired.add(c.id);
-    if (retired.size) {
-      setDialog(current => current && ["chatAction", "directory", "group"].includes(current.type)
-        && (!current.id || !accessible.has(current.id)) ? null : current);
-    }
-    const previous = trail.current;
-    const valid = previous.filter(id => accessible.has(id));
-    let index = previous.slice(0, historyPosition.current + 1).filter(id => accessible.has(id)).length - 1;
-    if (!accessible.has(currentPage.current)) {
-      let fallback = valid[index] || "home";
-      if (currentPage.current.startsWith(channelChatPrefix)) fallback = "channels";
-      if (currentPage.current.startsWith(schedulePrefix)) fallback = "schedules";
-      if (valid[index] !== fallback) valid.splice(++index, 0, fallback);
-      currentPage.current = fallback;
-      setPage(fallback);
-      navigationStorage.setItem("boteam:page", fallback);
-    }
-    if (valid.length !== previous.length || index !== historyPosition.current || valid[index] !== previous[index]) {
-      trail.current = valid;
-      historyPosition.current = Math.max(0, index);
-      setPosition(historyPosition.current);
-    }
-    setState(snapshot);
-    setReady(true);
-    setLoadError("");
-    return snapshot;
-  }), [updateDraft]);
-  useEffect(() => {
-    if (!window.boteam) {
-      setLoadError("请从 BoTeam 桌面应用打开工作台。");
-      return;
-    }
-    refresh().catch((e: unknown) => setLoadError(errorText(e)));
-    return window.boteam.subscribe(incremental =>
-      refresh(incremental).catch((e: unknown) => setError(errorText(e))),
-    );
-  }, [refresh]);
-  const visit = useCallback((id: string) => {
-    botNavigation.current++;
-    setPickerProjectId(null);
-    currentPage.current = id;
-    setPage(id);
-    navigationStorage.setItem("boteam:page", id);
-    setDialog(null);
-    const chatId = chatIdForPage(id);
-    if (latest.current.chats.find(chat => chat.id === chatId)?.unread) {
-      invoke("setChatUnread", { chatId, unread: false }).catch((e: unknown) => setError(errorText(e)));
-    }
-  }, []);
-  function move(direction: number) {
-    const index = historyPosition.current + direction;
-    const destination = trail.current[index];
-    if (destination == null) return;
-    historyPosition.current = index;
-    setPosition(index);
-    visit(destination);
-  }
-  const select = useCallback((destination: string) => {
-    const id = normalizePage(destination);
-    const index = historyPosition.current;
-    if (trail.current[index] !== id) {
-      trail.current = [...trail.current.slice(0, index + 1), id];
-      historyPosition.current = trail.current.length - 1;
-      setPosition(historyPosition.current);
-    }
-    visit(id);
-  }, [visit]);
-  useEffect(() => window.boteam?.onOpenChat?.(select), [select]);
-  useEffect(() => window.boteam?.onImportBot?.(template => setDialog({ type: "bot", template, key: crypto.randomUUID() })), []);
   const openChannelChat = (id: string) => select(channelChatPrefix + id);
   const actions = useChatActions({ state, page: chatIdForPage(page), currentPage, dialog, setDialog, invoke, select, refresh, setError });
   const close = () => setDialog(current => current?.returnTo || null);
@@ -398,20 +146,9 @@ export default function App() {
       if (!latest.current.chats.some(c => c.id === id)) return;
     }
     if (!latest.current.chats.some(c => c.id === id)) return;
-    setTaskFocus(taskId ? { chatId: id, taskId } : null);
+    setChatFocus(taskId ? { chatId: id, taskId } : null);
     if (currentPage.current === channelChatPrefix + id) openChannelChat(id);
     else select(id);
-  }
-  async function finishDraft(chatId: string) {
-    try { await refresh(); } catch (e) { setError(errorText(e)); }
-    const here = currentPage.current === page && currentDraftId.current === chatId;
-    if (draftPages.current[draftKey]?.id === chatId) updateDraft(draftKey, null);
-    // Back/forward should open the saved conversation in place of its draft.
-    if (page !== "home") trail.current = trail.current.map(id => id === page ? chatId : id);
-    if (here) {
-      trail.current[historyPosition.current] = chatId;
-      visit(chatId);
-    }
   }
   const startDraft = useCallback((spec: ChatCreation) => {
     const botId = spec.kind === "direct" && spec.members?.length === 1 ? spec.members[0] : undefined;
@@ -541,6 +278,10 @@ export default function App() {
       invoke("syncNotificationLanguage", { language }).catch((e: unknown) => setError(errorText(e)));
   }, [ready, language, state.desktopNotificationsSupported]);
   const chat = state.chats.find((c) => c.id === chatIdForPage(page));
+  useEffect(() => {
+    if (chatFocus && (chatFocus.chatId !== chat?.id || (chat.openMode === "terminal" && !chat.archived)))
+      setChatFocus(null);
+  }, [chatFocus, chat]);
   useEffect(() => {
     if (!ready) return;
     const viewed = () => invoke("setViewedChat", { chatId: chat?.id || null }).catch(() => {});
@@ -688,7 +429,6 @@ export default function App() {
     if (isSettingsPage(settingsPage)) lastSettingsPage.current = settingsPage;
   }, [settingsPage]);
   const hasSecondary = !collapsed && !profilePage;
-  const history = { back: position > 0, forward: position + 1 < trail.current.length, move };
   const pageTitle = chat?.name || draftTitle || ({
     bots: t("Bot 管理", "Bots"), archived: t("已归档会话", "Archived chats"),
     schedules: t("定时任务", "Schedules"), channels: t("频道", "Channels"),
@@ -814,7 +554,7 @@ export default function App() {
             )}
             {workPage && <ChatToolbar key={panelKey} chat={chat} draftChat={draft?.legacyHome ? null : draft} members={panelMembers} state={state} agents={agents}
               invoke={draft ? invokeDraft : invoke} draft={chat?.archived ? null : sourceDraft} pickSource={() => sourceControl.current?.pickFiles()} onChatMenu={actions.showMenu} onChatAction={actions.act}
-              menuOpen={actions.menu?.variant === "header"}
+              onFocusChat={setChatFocus} menuOpen={actions.menu?.variant === "header"}
               workspaceVisible={panelVisible} toggleWorkspace={showChatPanel} openWorkspace={showPanel} />}
           </div>
         </header>
@@ -891,8 +631,8 @@ export default function App() {
             sourceControl={sourceControl}
             onDraftFiles={setSourceDraft}
             onOpenChat={finishChat}
-            taskFocus={taskFocus}
-            onTaskFocused={clearTaskFocus}
+            focusRequest={chatFocus}
+            onFocused={clearChatFocus}
             onNewDraft={startDraft}
             openWorkspace={showPanel}
             key={chat.id}
@@ -988,7 +728,10 @@ export default function App() {
       )}
       {dialog?.type === "search" && (
         <Modal title={t("搜索对话", "Search chats")} onClose={close}>
-          <ChatSearch state={state} select={select} prepareConversation={Conversation.preload} />
+          <ChatSearch state={state} prepareConversation={Conversation.preload} select={(chatId, messageId) => {
+            setChatFocus(messageId ? { chatId, messageId } : null);
+            select(chatId);
+          }} />
         </Modal>
       )}
       {dialogPlatform && <ChannelSetupDialog key={dialogPlatform.id} platform={dialogPlatform}

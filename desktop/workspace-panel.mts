@@ -1,8 +1,13 @@
-import type { Actor } from './workspace-types.mts'
+import type { Actor, WorkspaceOptions } from './workspace-types.mts'
 import { readTaskEvents } from '../shared/timeline-data.mts'
 import type { PanelScope, PanelCommands, PanelMethod, TerminalSession } from '../shared/panel-commands.mts'
 import type { StoredAccount, BotRow } from './rows.mts'
-import type { Workspace } from './workspace.mts'
+import type { ActorDirectory, WorkspaceResources } from './workspace-resources.mts'
+import type { AgentTerminalContext } from './agent-terminal.mts'
+import type { SideChatContext } from './side-chats.mts'
+import type { BotProfiles } from './bot-profiles.mts'
+import type { CommandResult } from '../shared/ipc.mts'
+import type { ChatDraft } from '../shared/renderer-models.mts'
 import { agentTerminalCommand } from './agent-terminal.mts'
 import { saveBotProfileDocument } from './bot-files.mts'
 import { botHomesRoot } from './bot-home-storage.mts'
@@ -17,6 +22,14 @@ import { PanelTerminals, releaseTerminalProgram } from './panel-terminals.mts'
 import { sendSideChat } from './side-chats.mts'
 import { chatProjectCwd, draftProjectCwd } from './projects.mts'
 import { resolveMemberWorktree } from './member-worktrees.mts'
+
+type PanelHost = AgentTerminalContext & SideChatContext & Pick<ActorDirectory, 'scopeActor'> &
+  Pick<WorkspaceResources, 'root' | 'closed' | 'notify'> & Pick<WorkspaceOptions, 'makeThumbnail'> & {
+    botProfiles: Pick<BotProfiles, 'home' | 'writableFiles' | 'saveProfile'>
+    ensureChatDirectory(chatId: string | null, actor: Actor, draft?: ChatDraft): Promise<string>
+    chatDirectories(chatId: string): CommandResult<'chatDirectories'>
+    revealProjectDirectory?: WorkspaceOptions['revealProjectDirectory']
+  }
 
 const sessionUuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const fileTarget = Symbol('fileTarget')
@@ -48,12 +61,12 @@ function isScratchProject(root: string, target: string, accounts: StoredAccount[
 }
 
 export class WorkspacePanel {
-  readonly workspace: Workspace
+  readonly workspace: PanelHost
   writes: Map<string, ReturnType<typeof panelSave>>
   readonly pendingWrites: Map<string, number>
   readonly terminals: PanelTerminals
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: PanelHost) {
     this.workspace = workspace
     this.writes = new Map()
     this.pendingWrites = new Map()

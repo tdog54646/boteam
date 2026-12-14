@@ -133,7 +133,7 @@ export function useChatActions({ state, page, currentPage, dialog, setDialog, in
         default:
           return;
       }
-      await refresh();
+      await refresh(action === "pin" || action === "unread");
     } catch (error) {
       announce("");
       setError(errorText(error));

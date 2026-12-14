@@ -11,10 +11,13 @@ import {
   type GitHubGrant, type GitHubInstallation,
 } from './bot-github-signin.mts'
 
+import type { NativeAccount, NativeView } from '../shared/contracts/native-connectors.mts'
+export type { NativeView }
+
 interface GrantSummary {
   account: string
   label: string
-  state: 'connected' | 'install' | 'expired'
+  state: NativeAccount['state']
   installations: string
 }
 export interface NativeGrant extends GrantSummary {
@@ -34,14 +37,7 @@ interface NativeLogin {
   record: GitHubGrant | OAuthRecord
   installs?: GitHubInstallation[]
 }
-export interface NativeView {
-  eventsAvailable: boolean
-  accounts: ReturnType<BotNativeConnectors['rows']>
-  registered: boolean
-  pending: NativeAction['operation'] | null
-  canReopen: boolean
-  failed: boolean
-}
+
 export function gitHubInstalls(row: Pick<GrantSummary, 'installations'>): GitHubInstallation[] {
   return JSON.parse(row.installations)
 }

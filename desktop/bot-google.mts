@@ -1,8 +1,8 @@
 import { hasKey } from '../shared/guards.mts'
 import type { Database } from './database.mts'
-import type { Channels } from './channels.mts'
+import type { SecretStorage } from './workspace-resources.mts'
 import type { HostTool } from './adapters/types.mts'
-import type { BotServices } from './bot-services.mts'
+import type { ServiceAccess } from './bot-service-access.mts'
 import type { GoogleChoice, GoogleSetupStep, GoogleFileApi, RunGoogleFileTool, ServiceRequest } from './bot-service-types.mts'
 // A computer owns its desktop OAuth client and signed-in accounts. Each Bot has a separate grant to use those accounts.
 import {createHash,randomBytes,randomUUID} from 'node:crypto'
@@ -59,14 +59,14 @@ function googleRequest(action: string, key?: string | null, text?: string | null
   return path+'?'+query
 }
 export class BotGoogle {
-  readonly host: BotServices
+  readonly host: ServiceAccess
   readonly db: Database
-  readonly secrets: Channels
+  readonly secrets: SecretStorage
   readonly send: ServiceRequest
   readonly pending: Map<string, GoogleLogin>
   readonly refreshes: Map<string, Promise<string>>
 
-  constructor(services: BotServices) {
+  constructor(services: ServiceAccess) {
     this.host=services
     this.db=services.db
     this.secrets=services.secrets

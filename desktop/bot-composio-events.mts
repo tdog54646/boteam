@@ -1,5 +1,11 @@
+import type {
+  EventRule, SubscriptionAction, TriggerAction, SaveRuleAction, ComposioAction, ComposioState,
+  SubscriptionView,
+} from '../shared/contracts/composio.mts'
 import type { AgentAccount, AgentBot } from './adapters/types.mts'
-import type { Workspace } from './workspace.mts'
+import type { AccountOperations, ActorDirectory, MessageQueue, SecretStorage, WorkspaceResources } from './workspace-resources.mts'
+import type { BotServices } from './bot-services.mts'
+import type { BotProfiles } from './bot-profiles.mts'
 import type { Database } from './database.mts'
 import type { EventReceipt } from './bot-webhooks.mts'
 import { errorStatus } from './errors.mts'
@@ -12,22 +18,21 @@ import {closeServer} from './lifecycle.mts'
 import {automationParts,consumeSharedEvent} from './bot-shared-automations.mts'
 import {signingKey,verifyEvent,proxyOrigin} from './bot-event-webhook.mts'
 
+type ComposioContext = AccountOperations & Pick<ActorDirectory, 'bot' | 'chatBot'> & Pick<MessageQueue, 'enqueueMessage'> &
+  Pick<WorkspaceResources, 'db' | 'lifetime' | 'adapters' | 'closed' | 'notify'> & {
+    channels: Pick<SecretStorage, 'seal' | 'unseal'>
+    botProfiles: Pick<BotProfiles, 'insertSideChat' | 'openHome'>
+    botServices: Pick<BotServices, 'api' | 'webhooks'>
+  }
+
+export type { EventRule, SaveRuleAction, ComposioAction, ComposioState, SubscriptionView }
+
 interface EventProject {
   project: string
   hook: string
   origin: string
   port: number
   secret: Uint8Array | null
-  enabled: number
-}
-export interface EventRule {
-  id: string
-  name: string
-  prompt: string
-  trigger: string
-  textContains: string
-  source: string | null
-  event: string | null
   enabled: number
 }
 interface EventSubscription { id: string, webhook_url: string, enabled_events?: string[], secret?: string }
@@ -38,32 +43,6 @@ interface ComposioEvent {
   data?: { id?: string, toolkit?: { slug?: string } }
 }
 type EventSignature = ReturnType<typeof verifyEvent>
-type SubscriptionAction =
-  | { id: string, action: 'inspect' }
-  | { id: string, action: 'register' | 'unregister', expected: string }
-interface TriggerAction { id: string, action: 'activateTrigger', ruleId: string, config: string }
-export interface SaveRuleAction {
-  id: string
-  action: 'saveRule'
-  name: string
-  prompt: string
-  trigger?: string
-  allTriggers?: boolean
-  textContains?: string
-  ruleId?: string
-  draftId?: string
-  source?: string
-  event?: string
-  enabled?: boolean
-}
-export type ComposioAction =
-  | { id: string, action: 'state' | 'stop' }
-  | { id: string, action: 'prepare', origin: string, port: number }
-  | { id: string, action: 'sign', secret: string }
-  | { id: string, action: 'removeRule', ruleId: string }
-  | SubscriptionAction | TriggerAction | SaveRuleAction
-export type ComposioState = ReturnType<BotComposioEvents['state']>
-export type SubscriptionView = Awaited<ReturnType<BotComposioEvents['inspect']>>['view']
 
 const triggerPattern=/^[A-Z0-9_]{1,128}$/
 const pathOf=(p: EventProject)=>'/hooks/composio/'+p.hook
@@ -72,14 +51,14 @@ const validText=(s: unknown, max: number)=>typeof s==='string' && s.trim() && s.
 const refused=()=>Object.assign(new Error('此入口尚未启用。'),{status:404})
 
 export class BotComposioEvents {
-  readonly ws: Workspace
+  readonly ws: ComposioContext
   readonly db: Database
   readonly upkeep: NodeJS.Timeout
   lane: Promise<unknown>
   listenError?: string
   server?: Server | null
 
-  constructor(ws: Workspace) {
+  constructor(ws: ComposioContext) {
     this.ws=ws
     this.db=ws.db
     this.lane=Promise.resolve()

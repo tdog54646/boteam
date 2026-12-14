@@ -4,7 +4,7 @@ import {Button,Field,Notice,errorText} from "./ui";
 import {useLanguage} from "./preferences";
 
 import { useBotService, type NativeView } from "./botServices";
-import type { NativePeopleOperation, NativeProvider } from "../desktop/bot-service-types.mts";
+import type { NativePeopleOperation, NativeProvider } from "../shared/contracts/services.mts";
 
 type Account = NativeView["accounts"][number];
 interface NativePeopleProps extends BotBinding {

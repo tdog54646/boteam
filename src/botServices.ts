@@ -1,7 +1,7 @@
 import type { BotBinding, CommandResult, Invoke } from "./model.ts";
 import { useCallback } from "react";
 
-import type { NativeAction, NativeEventOperation, ServiceAction, ServiceReplies, ServiceStatus } from "../desktop/bot-service-types.mts";
+import type { NativeAction, NativeEventOperation, ServiceAction, ServiceReplies, ServiceStatus } from "../shared/contracts/services.mts";
 import type { ConnectorCategory, McpConnector } from "../shared/bot-connector-catalog.mts";
 
 type Grouped = Extract<ServiceAction, {operation: string}>;

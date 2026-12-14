@@ -1,16 +1,18 @@
+import type { TaskControl, WorkspaceResources } from './workspace-resources.mts'
 import type { TaskRow } from './rows.mts'
-import type { Workspace } from './workspace.mts'
 import type { Actor } from './workspace-types.mts'
 import { errorMessage } from './errors.mts'
 import { redact } from './native.mts'
 import { turnSettings } from './turn-data.mts'
+
+type RecoveryContext = Pick<WorkspaceResources, 'db'> & Pick<TaskControl, 'queueTask'>
 
 type PendingTurn = Pick<TaskRow, 'id' | 'chatId' | 'botId' | 'accountId' | 'messageId' | 'runSettings' | 'groupCutoff'>
   & {prompt: string; replyId: string}
 
 // Replay only work that never entered an adapter. A damaged assignment cannot
 // block startup, skip the original actor check, or inherit default permissions.
-export function recoverDelegatedTurn(ws: Workspace, id: string, resolve: (task: PendingTurn) => Actor, independentLane = false) {
+export function recoverDelegatedTurn(ws: RecoveryContext, id: string, resolve: (task: PendingTurn) => Actor, independentLane = false) {
   const {db} = ws
   const task = db.get<PendingTurn>(`SELECT t.id,t.chatId,t.botId,t.accountId,t.messageId,t.runSettings,t.groupCutoff,m.text AS prompt,r.id AS replyId
     FROM tasks t JOIN messages m ON m.id=t.messageId JOIN messages r ON r.taskId=t.id

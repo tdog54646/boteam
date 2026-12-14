@@ -1,9 +1,20 @@
 import type { CommandCall, CommandName } from '../shared/ipc.mts'
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { WorkspaceResources } from './workspace-resources.mts'
+import type { WorkspaceOptions } from './workspace-types.mts'
+import type { AttachmentStore } from './attachments.mts'
+import type { PanelTerminals } from './panel-terminals.mts'
 import { randomUUID } from 'node:crypto'
 import { redact } from './native.mts'
 import { closeChatAcpSessions } from './adapters/acp-session-pool.mts'
+
+export type ChatActivity = Pick<WorkspaceResources, 'db' | 'threadEdits' | 'lanes'>
+export type ChatTerminals = Pick<WorkspaceResources, 'db'> & Pick<WorkspaceOptions, 'closeWindowChatTerminals'> & {
+  panel: {terminals: Pick<PanelTerminals, 'closeChat'>}
+}
+type ChatManagementContext = ChatActivity & ChatTerminals & Pick<WorkspaceResources, 'lifetime' | 'notify' | 'notifySection'> & {
+  attachments: Pick<AttachmentStore, 'discardSnapshots'>
+}
 
 function nameOf(value: unknown) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 120 || /[\u0000-\u001f\u007f]/u.test(value.trim()))
@@ -16,7 +27,7 @@ function exists(db: Database, chatId: string) {
     throw new Error('聊天已不存在。')
 }
 
-export function requireSettledBotDelegations(workspace: Workspace, chatIds: string[], {includeWorkers = false} = {}) {
+export function requireSettledBotDelegations(workspace: Pick<WorkspaceResources, 'db'>, chatIds: string[], {includeWorkers = false} = {}) {
   const pending = workspace.db.get(`WITH selected(id) AS (SELECT value FROM json_each(?))
     SELECT 1 FROM bot_delegations d WHERE d.stopped=0 AND d.resumeTaskId IS NULL AND (
       d.sourceChatId IN (SELECT id FROM selected) OR (? AND EXISTS (
@@ -27,7 +38,7 @@ export function requireSettledBotDelegations(workspace: Workspace, chatIds: stri
   if (pending) throw new Error('请等待派工结果送达，或先停止派工。')
 }
 
-export function requireIdleChats(workspace: Workspace, chatIds: string[], options?: {includeWorkers?:boolean}) {
+export function requireIdleChats(workspace: ChatActivity, chatIds: string[], options?: {includeWorkers?:boolean}) {
   chatIds = [...chatIds,...workspace.db.all<{ chatId: string }>(`SELECT chatId FROM panel_side_chats WHERE parentId IN
     (SELECT value FROM json_each(?))`,JSON.stringify(chatIds)).map(row => row.chatId)]
   requireSettledBotDelegations(workspace,chatIds,options)
@@ -104,7 +115,7 @@ function deleteRecords(db: Database, chatId: string) {
   return unlinked
 }
 
-export function closeArchivedTerminal(workspace: Workspace,chatId: string) {
+export function closeArchivedTerminal(workspace: ChatTerminals,chatId: string) {
   if (!workspace.db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?',chatId)) return
   workspace.panel.terminals.closeChat(chatId,{retainedOnly:true})
   workspace.closeWindowChatTerminals?.(chatId,{retainedOnly:true})
@@ -115,9 +126,9 @@ export const chatActions = [
   'deleteChat',
 ] as const satisfies readonly CommandName[]
 
-export function manageChat(workspace: Workspace, ...call: CommandCall<'createChatSection'>): Promise<string>
-export function manageChat(workspace: Workspace, ...call: CommandCall<typeof chatActions[number]>): Promise<void>
-export async function manageChat(workspace: Workspace, ...[method, p]: CommandCall<typeof chatActions[number] | 'createChatSection'>): Promise<string | void> {
+export function manageChat(workspace: ChatManagementContext, ...call: CommandCall<'createChatSection'>): Promise<string>
+export function manageChat(workspace: ChatManagementContext, ...call: CommandCall<typeof chatActions[number]>): Promise<void>
+export async function manageChat(workspace: ChatManagementContext, ...[method, p]: CommandCall<typeof chatActions[number] | 'createChatSection'>): Promise<string | void> {
   const { db } = workspace
   if (method === 'createChatSection') {
     const { chatId } = p
@@ -167,5 +178,6 @@ export async function manageChat(workspace: Workspace, ...[method, p]: CommandCa
     }
     default: throw new Error('未知的聊天操作。')
   }
-  workspace.notify()
+  if (method === 'setChatPinned' || method === 'setChatUnread') workspace.notifySection('chatFlags')
+  else workspace.notify()
 }

@@ -31,6 +31,9 @@ import { delegationFinished } from "./botDelegationViews";
 import { Composer, type ComposerBindings } from "./Composer";
 import { TurnStatus, TurnSteps, TurnOutput } from "./TurnActivity";
 import { MessageNavigator } from "./MessageNavigator";
+import { historyPages } from "./history/pages";
+import { HistoryFind } from "./history/HistoryFind";
+import { useMessageHistory, type ChatFocus } from "./history/useMessageHistory";
 import { MessageQuote } from "./MessageQuote";
 import { MessageCopyButton, SentMessageEditor } from "./SentMessage";
 import { activeAgentStates } from "./subagentStatus";
@@ -48,14 +51,13 @@ type Editing = Omit<CommandArgs<"editMessage">, "text">;
 type TaskUpdates = Map<string, Task> | null;
 type RenderGroup = (messages: Message[], updates?: TaskUpdates) => React.ReactNode;
 type TurnAction = "cancel" | "continueUsageLimit" | "cancelUsageLimitContinue" | "answerQuestions" | "approve";
-export interface TaskFocus { chatId: string; taskId: string }
 interface ConversationProps extends ComposerBindings {
   chat: Chat;
   agents: Subagent[];
   open: OpenDialog;
   onOpenChat: OpenChat;
-  taskFocus?: TaskFocus | null;
-  onTaskFocused: () => void;
+  focusRequest?: ChatFocus | null;
+  onFocused: () => void;
   onForkTurn: (messageId: string, inNewWorktree?: boolean) => void;
   openWorkspace: ShowPanel;
   restoreChat: () => void;
@@ -65,6 +67,7 @@ interface ConversationProps extends ComposerBindings {
 }
 interface RowActions extends Pick<ConversationProps, "openBotItem" | "onForkTurn"> {
   openTask: OpenChat;
+  openMessage: PickId;
   beginEdit: (message: Message) => void;
   cancelEdit: () => void;
   sendEdit: (text: string) => Promise<void>;
@@ -105,7 +108,7 @@ interface HeaderProps {
 }
 interface NoteProps { event: TaskEvent; onOpen: PickId }
 
-const messagesPerGroup = 32;
+
 
 const localTime = (s: string, tr: Translate) =>
   s && !Number.isNaN(Date.parse(s))
@@ -667,6 +670,7 @@ function conversationView({ chat, members, agents, accounts, bots, channels, del
     onConfigureChannel: channel ? () => open({ type: "channelSetup", id: channel.id }) : undefined,
     openBotItem: (...args: Parameters<OpenReceipt>) => actions.current.openBotItem(...args),
     openTask: (...args: Parameters<OpenChat>) => actions.current.openTask(...args),
+    openMessage: (id: string) => actions.current.openMessage(id),
     onForkTurn: (...args: Parameters<RowActions["onForkTurn"]>) => actions.current.onForkTurn(...args),
     beginEdit: (message: Message) => actions.current.beginEdit(message),
     cancelEdit: () => actions.current.cancelEdit(),
@@ -674,9 +678,9 @@ function conversationView({ chat, members, agents, accounts, bots, channels, del
   };
 }
 
-function PendingTurns({ tasks, view }: {tasks?: Task[]; view: ConversationView}) {
+function PendingTurns({ tasks, view, hidden }: {tasks?: Task[]; view: ConversationView; hidden?: boolean}) {
   return tasks?.map(task => (
-    <div key={task.id} id={`turn-task-${task.id}`} tabIndex={-1} className="pending-turn">
+    <div key={task.id} id={`turn-task-${task.id}`} tabIndex={-1} className="pending-turn" hidden={hidden}>
       <AssistantTurnBody message={null} task={task} view={view} />
     </div>
   ));
@@ -728,11 +732,7 @@ const MessageRow = React.memo(function MessageRow({ message: m, task, pending, q
                 className="quote-card sent-quote"
                 aria-label={tr("查看引用原文", "View quoted message")}
                 aria-describedby={`quote-preview-${m.id}`}
-                onClick={() => {
-                  const original = document.getElementById(`message-${quoted.id}`);
-                  original?.focus({ preventScroll: true });
-                  original?.scrollIntoView({ block: "center" });
-                }}
+                onClick={() => view.openMessage(quoted.id)}
               >
                 <MessageQuote message={quoted} descriptionId={`quote-preview-${m.id}`} />
               </button>
@@ -741,7 +741,7 @@ const MessageRow = React.memo(function MessageRow({ message: m, task, pending, q
               <div className="sent-attachments">
                 {m.attachments.map((file) => (
                   <span key={file.id} title={file.name}>
-                    <AttachmentPreview file={file} scope={m.chatId} />
+                    <AttachmentPreview file={file} scope={m.chatId} defer />
                     <Paperclip size={13} />
                     <span>{file.name}</span>
                   </span>
@@ -803,8 +803,8 @@ export function Conversation({
   invoke,
   open,
   onOpenChat,
-  taskFocus,
-  onTaskFocused,
+  focusRequest,
+  onFocused,
   onForkTurn,
   onNewDraft,
   openWorkspace,
@@ -827,7 +827,7 @@ export function Conversation({
   }, [tasks, taskTimeline]);
   const group = chat.kind === "group";
   const pausedBot = !group && members.find(member => member.paused);
-  const { byTask, pending, parentIds, publicMessages, positions, turns, latest: latestVisible } = useMemo(
+  const { byTask, pending, parentIds, publicMessages, positions, turns, liveMessages, latest: latestVisible } = useMemo(
     () => chatTimeline(timeline, chat, jobs, delegation.continuationInputs), [timeline, chat, jobs, delegation],
   );
   const followupAnchor = latestVisible?.author === "bot" &&
@@ -839,6 +839,9 @@ export function Conversation({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [edit, setEdit] = useState<Editing | null>(null);
   const editingId = edit && parentIds.has(edit.messageId) ? edit.messageId : null;
+  const pages = useMemo(() => historyPages(timeline, positions, liveMessages), [timeline, positions, liveMessages]);
+  const history = useMessageHistory(pages, scroll, !!editingId);
+  const { start, end, reveal } = history;
   function beginEdit(message: Message) {
     const last = messages.findLast(m => m.chatId === chat.id);
     if (!last) return;
@@ -866,23 +869,50 @@ export function Conversation({
     jumpToConversationBottom();
   }
 
+  const alignBottom = useCallback(() => {
+    // Include the log's bottom padding, including after thumbnails reflow.
+    const log = scroll.current;
+    if (log && bottom.current) log.scrollTop = log.scrollHeight;
+  }, []);
   useEffect(() => {
-    if (follow.current && !editingId) bottom.current?.scrollIntoView({ block: "end" });
-  }, [messages, tasks, editingId]);
+    if (follow.current && !editingId) alignBottom();
+  }, [messages, tasks, editingId, alignBottom]);
+
+  const openMessage = useCallback((id: string, taskId?: string) => {
+    follow.current = false;
+    reveal(id, message => {
+      const target = taskId && (document.getElementById(`delegation-assignment-${taskId}`)
+        || document.getElementById(`turn-task-${taskId}`));
+      const focus = target && scroll.current?.contains(target) ? target : message;
+      focus.focus({ preventScroll: true });
+      focus.scrollIntoView({ block: "center" });
+    });
+  }, [reveal]);
 
   const focusTask = useCallback((taskId: string) => {
     const turn = document.getElementById(`delegation-assignment-${taskId}`)
       || document.getElementById(`turn-task-${taskId}`);
-    if (!turn || !scroll.current?.contains(turn)) return false;
-    follow.current = false;
-    turn.focus({ preventScroll: true });
-    turn.scrollIntoView({ block: "center" });
+    if (turn && scroll.current?.contains(turn) && !turn.closest('[hidden]')) {
+      follow.current = false;
+      turn.focus({ preventScroll: true });
+      turn.scrollIntoView({ block: "center" });
+      return true;
+    }
+    const task = byTask.get(taskId);
+    if (!task) return false;
+    const id = delegation.incoming.has(task.messageId) ? task.messageId
+      : timeline.find(m => m.taskId === taskId && parentIds.has(m.id))?.id ?? task.messageId;
+    if (!parentIds.has(id)) return false;
+    openMessage(id, taskId);
     return true;
-  }, []);
+  }, [byTask, delegation.incoming, openMessage, parentIds, timeline]);
 
   useEffect(() => {
-    if (taskFocus?.chatId === chat.id && focusTask(taskFocus.taskId)) onTaskFocused?.();
-  }, [chat.id, focusTask, onTaskFocused, taskFocus]);
+    if (focusRequest?.chatId !== chat.id || "find" in focusRequest) return;
+    if ("messageId" in focusRequest) openMessage(focusRequest.messageId);
+    else if (!focusTask(focusRequest.taskId)) return;
+    onFocused();
+  }, [chat.id, focusTask, onFocused, focusRequest, openMessage]);
 
   function openTask(chatId: string, taskId?: string) {
     if (chatId === chat.id) { if (taskId) focusTask(taskId); }
@@ -891,9 +921,9 @@ export function Conversation({
 
   // Event handlers must see the latest message at edit time, even when React
   // can reuse an earlier row throughout a long stream.
-  const actions = useRef<RowActions>({ beginEdit, cancelEdit, sendEdit, openBotItem, openTask, onForkTurn });
+  const actions = useRef<RowActions>({ beginEdit, cancelEdit, sendEdit, openBotItem, openTask, openMessage, onForkTurn });
   useLayoutEffect(() => {
-    actions.current = { beginEdit, cancelEdit, sendEdit, openBotItem, openTask, onForkTurn };
+    actions.current = { beginEdit, cancelEdit, sendEdit, openBotItem, openTask, openMessage, onForkTurn };
   });
   const view = useMemo(() => conversationView({
     chat, members, agents, accounts, bots, channels, delegation, groupReviews, jobs, group, pausedBot,
@@ -901,8 +931,8 @@ export function Conversation({
   }), [chat, members, agents, accounts, bots, channels, delegation, groupReviews, jobs, group, pausedBot,
     tr, invoke, open, onError, openWorkspace]);
   const { byAccount } = view;
-  // Keep the complete, keyed history in the DOM for selection, find, and
-  // navigation. Only changed rows need new React elements during a stream.
+  // Retain stable group keys when prepending history. During a stream React
+  // only needs new elements for the group containing the live reply.
   const { notes, renderRows } = useMemo(() => {
     const notes = new Map<string | null, React.ReactNode[]>();
     for (const note of chat.tidyNotes || []) {
@@ -919,9 +949,9 @@ export function Conversation({
       </React.Fragment>
     );
     const groups: RenderGroup[] = [];
-    for (let start = 0; start < positions.length; start += messagesPerGroup) {
-      const slots = positions.slice(start, start + messagesPerGroup);
-      const group: RenderGroup = (rows, updates) => <div className="message-group" key={start}
+    for (const page of pages.mounted(start, end)) {
+      const slots = positions.slice(page.start, page.end);
+      const group: RenderGroup = (rows, updates) => <div className="message-group" key={page.first} hidden={page.hidden}
         data-history={rows === timeline && !updates ? "" : undefined}>
         {slots.map(i => {
           const message = rows[i];
@@ -933,12 +963,12 @@ export function Conversation({
         ? group(live, updates) : history);
     }
     return { notes, renderRows: (live: Message[], updates: TaskUpdates) => groups.map(render => render(live, updates)) };
-  }, [chat, parentIds, openWorkspace, byTask, pending, publicMessages, editingId, edit, view, positions, timeline]);
+  }, [chat, parentIds, openWorkspace, byTask, pending, publicMessages, editingId, edit, view, pages, start, end, positions, timeline]);
   // Let Chromium record real group heights before skipping offscreen work.
   // Full refreshes and width changes can reflow every message.
   useLayoutEffect(() => {
-    const log = bottom.current?.parentElement;
-    if (!log || positions.length < messagesPerGroup * 4) return;
+    const log = scroll.current?.querySelector<HTMLElement>(".message-log");
+    if (!log) return;
     let width = 0;
     let frame: number | undefined;
     const reset = () => {
@@ -946,7 +976,8 @@ export function Conversation({
       delete log.dataset.measured;
     };
     const observer = new ResizeObserver(([entry]) => {
-      if (!entry || entry.contentRect.width === width) return;
+      if (follow.current && !editingId) alignBottom();
+      if (!entry || end - start < 4 || entry.contentRect.width === width) return;
       width = entry.contentRect.width;
       reset();
       if (width) frame = requestAnimationFrame(() => { log.dataset.measured = ""; });
@@ -956,19 +987,24 @@ export function Conversation({
       observer.disconnect();
       reset();
     };
-  }, [renderRows, positions.length]);
+  }, [renderRows, start, end, alignBottom, editingId]);
   const empty = !positions.length && !jobs.length && !chat.sourceChatId && !notes.size;
   const directAccount = group ? undefined : byAccount.get(members[0]?.accountId || "");
 
   function jumpToConversationBottom() {
     follow.current = true;
     setShowScrollBottom(false);
-    scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" });
+    const last = pages.groups.at(-1)?.last;
+    if (history.later && last) reveal(last, alignBottom);
+    else scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" });
   }
 
   return (
     <section className={`conversation${empty ? " is-empty" : ""}`} aria-label={chat.name || tr("对话", "Chat")}>
       <div className="message-scroll-stage">
+        <HistoryFind messages={messages} positions={positions} reveal={reveal} stopFollowing={() => { follow.current = false; }}
+          requested={focusRequest?.chatId === chat.id && "find" in focusRequest} onOpened={onFocused}
+          showAll={history.earlier || history.later ? history.showAll : undefined} />
         <div
           className="message-scroll"
           ref={scroll}
@@ -978,13 +1014,14 @@ export function Conversation({
             if (y.scrollTop === navigatorScrollTop.current) return;
             navigatorScrollTop.current = null;
             const dist = y.scrollHeight - y.clientHeight - y.scrollTop;
-            follow.current = dist < 100;
+            follow.current = !history.later && dist < 100;
             setShowScrollBottom(dist > 180);
+            history.onScroll(y);
           }}
         >
           {!empty ? (
             <div className="message-log" role="log" aria-live="polite" aria-label={tr("消息记录", "Messages")}>
-              {chat.sourceChatId && (
+              {!history.earlier && chat.sourceChatId && (
                 <p className="fork-origin">
                   {tr("分支自「", "Branched from ")}{state.chats.find((c) => c.id === chat.sourceChatId)?.name || tr("原会话", "Original chat")}{tr("」", "")}
                   <button className="text-btn" onClick={() => chat.sourceChatId && onOpenChat(chat.sourceChatId)}>
@@ -992,10 +1029,14 @@ export function Conversation({
                   </button>
                 </p>
               )}
-              {notes.get(null)}
+              {!history.earlier && notes.get(null)}
               {renderRows(messages, liveJobs)}
-              <PendingTurns tasks={pending.get(null)} view={view} />
-              <div ref={bottom} />
+              <PendingTurns tasks={pending.get(null)} view={view} hidden={history.later} />
+              {history.later ? (
+                <button type="button" className="text-btn history-expand" onClick={jumpToConversationBottom}>
+                  {tr("跳到最新消息", "Jump to latest message")}
+                </button>
+              ) : <div ref={bottom} />}
             </div>
           ) : (
             <div className="conversation-empty">
@@ -1026,7 +1067,7 @@ export function Conversation({
           )}
         </div>
 
-        {showScrollBottom && !empty && (
+        {(showScrollBottom || history.later) && !empty && (
           <button
             type="button"
             className="conv-scroll-bottom"
@@ -1042,11 +1083,14 @@ export function Conversation({
       <MessageNavigator
         messages={messages}
         entries={turns}
+        firstSlot={pages.groups[start]?.start ?? 0}
+        hasLater={history.later}
+        reveal={reveal}
         scrollRef={scroll}
         onNavigate={(scroller) => {
           navigatorScrollTop.current = scroller.scrollTop;
           const dist = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-          follow.current = dist <= 2;
+          follow.current = !!bottom.current && dist <= 2;
           setShowScrollBottom(dist > 180);
         }}
       />
@@ -1062,6 +1106,7 @@ export function Conversation({
         </div>
       ) : (
         <Composer
+          onSent={jumpToConversationBottom}
           onOpenChat={onOpenChat}
           onNewDraft={onNewDraft}
           chat={chat}

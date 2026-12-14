@@ -5,7 +5,7 @@ import { useLanguage } from "./preferences";
 import { readServiceAccounts, useBotService, type ConnectorProps, type ToolRow } from "./botServices";
 import { requestSequence } from "./requestSequence";
 
-import type { ServiceStatus, ServiceReplies, ToolState } from "../desktop/bot-service-types.mts";
+import type { ServiceStatus, ServiceReplies, ToolState } from "../shared/contracts/services.mts";
 interface ServiceProps extends ConnectorProps {
   initialApp?: string;
   accountId?: string;

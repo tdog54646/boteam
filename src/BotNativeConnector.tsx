@@ -9,7 +9,7 @@ import { useLanguage } from "./preferences";
 import { BotNativeEventSettings } from "./BotNativeEventSettings";
 import "./bot-native-connect.css";
 import { useBotService, type ConnectorScreenProps, type NativeRequest, type NativeView, type NativeFields, type NativeSetup } from "./botServices";
-import type { NativeProvider } from "../desktop/bot-service-types.mts";
+import type { NativeProvider } from "../shared/contracts/services.mts";
 
 export function BotNativeConnector({bot,invoke,provider,accountId,onChange,onClose,onBack}: ConnectorScreenProps & {provider: NativeProvider; accountId?: string}) {
   const t=useLanguage();

@@ -1,4 +1,4 @@
-import type { Translate } from "./model.ts";
+import { choices, type Translate } from "./preferenceChoices.ts";
 import React, { createContext, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import { defaultShortcuts, readShortcuts } from "./shortcuts";
@@ -9,6 +9,7 @@ import type { ShortcutId, Shortcuts } from "./shortcuts.ts";
 import { isRecord } from "../shared/guards.mts";
 import { readStoredObject } from "./storedValues.ts";
 
+export { choices };
 export type Profile = typeof defaultProfile;
 type ChoiceValues = { [K in keyof typeof choices]: (typeof choices)[K][number] };
 interface PreferencesData extends ChoiceValues {
@@ -26,11 +27,6 @@ interface PreferencesContext extends PreferencesData {
 }
 
 const storageKey = "boteam.user-preferences.v1";
-export const choices = {
-  theme: ["system", "light", "dark"],
-  fontSize: ["small", "standard", "large"],
-  language: ["zh-CN", "en"],
-} as const;
 function isChoice<K extends keyof ChoiceValues>(key: K, value: unknown): value is ChoiceValues[K] {
   return choices[key].some(option => option === value);
 }

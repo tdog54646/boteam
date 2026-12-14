@@ -1,70 +1,31 @@
-import type { ScheduleRule } from './schedule-rule.mts'
-// Public workspace data sent to the renderer. These shapes describe the snapshot
-// after private account fields are removed and database JSON columns are decoded.
-export type LocalePair = [zh: string, en: string]
-export type Labels = Record<string, LocalePair>
-
-export interface NamedEntity {
-  id: string
-  name: string
-}
-
-import type { AccountFields } from '../desktop/account-data.mts'
-export interface Account extends Omit<AccountFields, 'credentialSource' | 'managed'> {
-  id: string
-  name?: string
-  provider: string
-  identity: string
-  note: string
-  bindingRevision: number
-  gatewayUrl?: string
-  subscription?: {key: string, email: string, plan: string, expiresAt: number}
-}
-
+import type { Schedule } from './contracts/schedules.mts'
+import type { NamedEntity } from './contracts/common.mts'
+import type { Account, Quota, AgentSettings, AgentVersion, AgentUpdate } from './contracts/accounts.mts'
+import type { BotConfig, BotGroupMode } from './contracts/bot-profile.mts'
+import type { Channel } from './contracts/channels.mts'
+import type { BotItem as ItemRecord, ItemStatus } from './contracts/bot-items.mts'
+import type { SharedAutomation, ShareServices as SharedServices } from './contracts/sharing.mts'
 import type {
   ActivityDetails, AgentExtension, AgentModel, AgentOptions, ComposerActions as NativeComposerActions,
-  ContextUsage as NativeUsage, QuotaReport, QuotaWindow as NativeQuotaWindow, Subagent,
-  TranscriptEntry, TurnMetrics, TurnStats as NativeStats,
-} from '../desktop/adapters/types.mts'
+  ContextUsage as NativeUsage, Subagent, TranscriptEntry, TurnMetrics, TurnStats as NativeStats,
+} from './contracts/agents.mts'
 
-export interface QuotaWindow extends Omit<NativeQuotaWindow, "resetsAt"> {
-  resetsAt?: number | null
-  label?: string
-}
-
-export interface Quota extends Pick<QuotaReport, 'scope'> {
-  accountId: string
-  model: string
-  windows: QuotaWindow[]
-  updatedAt: string
-}
-
-export interface AgentPreferences {
-  enabled?: boolean
-  openMode?: "terminal" | "chat"
-  permission?: string
-}
-
-export interface AgentSettings extends Required<Pick<AgentPreferences, "openMode" | "permission">> {
-  agents: Record<string, AgentPreferences>
-  autoFallback: "full" | "native"
-  autoContinueUsageLimits?: boolean
-  defaultAgent: string | null
-}
-
-export interface AgentUpdate {
-  id: string
-  status: 'running' | 'success' | 'failed'
-  code: number | null
-  error: string | null
-}
-
-export interface AgentVersion {
-  checking: boolean
-  installed: string | null
-  latest: string | null
-  available: boolean | null
-}
+export type { ScheduleRule, ScheduleRun, Schedule } from './contracts/schedules.mts'
+export type { NamedEntity, LocalePair, Labels } from './contracts/common.mts'
+export type {
+  Account, QuotaWindow, Quota, AgentPreferences, AgentSettings, AgentUpdate, AgentVersion,
+  DetectedAgent, ProfileStats,
+} from './contracts/accounts.mts'
+export type { BotConfig, BotAccess, SoulFile } from './contracts/bot-profile.mts'
+export type { MemoryFact, MemoryHistoryRow } from './contracts/bot-memory.mts'
+export type { ChannelGroup, ChannelAccess, Pairing, SlackApp, Channel } from './contracts/channels.mts'
+export type { ItemChange, ItemLink, ItemEvent as ItemActivity, ItemStatus } from './contracts/bot-items.mts'
+export type { CatalogEntry as ModelOption, SlashCommand } from './contracts/agents.mts'
+export type {
+  SharedSchedule, SharedEvent, SharedAutomation, AutomationChoices, AutomationSelection,
+  SkillPreview as ShareSkill, ShareStatus as CloudStatus, BotTemplate, SharedSetup,
+} from './contracts/sharing.mts'
+export type { PeerRoster, PeerSettings } from './contracts/peers.mts'
 
 export interface Project extends NamedEntity {
   pinned: boolean
@@ -99,9 +60,6 @@ export interface PeerMember extends Participant {
   provider: string
 }
 
-import type { BotConfig, BotGroupMode } from '../desktop/bot-types.mts'
-export type { MemoryFact, BotConfig, BotAccess } from '../desktop/bot-types.mts'
-
 export interface MaintenanceRun {
   at: number
   trigger: string
@@ -124,44 +82,9 @@ export interface Suggestion {
 
 export type { ItemQuestion, ItemAnswer } from './bot-item-questions.mts'
 
-export type { ItemChange, ItemLink, ItemEvent as ItemActivity, ItemStatus } from '../desktop/bot-item-types.mts'
-import type { BotItem as ItemRecord, ItemStatus } from '../desktop/bot-item-types.mts'
-
 export interface BotItem extends ItemRecord {
   storedStatus?: ItemStatus
   stale?: boolean
-}
-
-interface AutomationPart extends NamedEntity {
-  prompt: string
-  results: string
-}
-
-export interface SharedSchedule extends AutomationPart {
-  rrule: string
-  timezone?: string
-}
-
-export interface SharedEvent extends AutomationPart {
-  source: string
-  event: string
-  textContains?: string
-}
-
-export interface SharedAutomation {
-  schedules?: SharedSchedule[]
-  eventSuggestions?: SharedEvent[]
-  setupNote?: string
-}
-
-export interface AutomationChoices {
-  schedules: (SharedSchedule & { key: string })[]
-  eventSuggestions: (SharedEvent & { key: string })[]
-  setupNote: string
-}
-
-export interface AutomationSelection extends Partial<AutomationChoices> {
-  includeSetupNote?: boolean
 }
 
 export interface Bot extends Participant, BotConfig {
@@ -436,71 +359,6 @@ export interface GroupReview extends Assignment {
   reviewerId: string
 }
 
-export type { ScheduleRule }
-
-export interface ScheduleRun {
-  id: string
-  startedAt: number
-  source: string
-  status: string
-  error: string
-  chatId: string | null
-}
-
-export interface Schedule extends NamedEntity {
-  botId: string
-  projectId: string | null
-  prompt: string
-  rule: ScheduleRule | null
-  enabled: boolean
-  busy: boolean
-  nextRunAt: number | null
-  revision: number
-  runs: ScheduleRun[]
-}
-
-export interface ChannelGroup {
-  room: string
-  allowFrom: string[]
-  requireMention: boolean
-}
-
-export interface ChannelAccess {
-  allowFrom: string[]
-  groups: ChannelGroup[]
-  dmPolicy: 'pairing' | 'allowlist' | 'open' | 'disabled'
-  delivery: {ackReaction: string, replyMode: 'first' | 'all' | 'off', chunkSize: number, mentionPatterns: string[]}
-}
-
-export interface Pairing extends NamedEntity {
-  sender: string
-  room: string
-}
-
-export interface SlackApp {appId: string, teamId: string, teamName: string, botUserId: string, owner: string}
-
-import type { ChannelFields } from '../desktop/channels/fields.mts'
-import type { ChannelStatus } from '../desktop/channels/types.mts'
-export interface Channel {
-  id: string
-  access: ChannelAccess
-  permission?: string | null
-  permissionRevision?: string
-  configured: boolean
-  botId: string
-  fields: ChannelFields
-  enabled: boolean
-  status: ChannelStatus | 'disconnected'
-  detail: string
-  account: string
-  qr: string
-  pending: (Pairing & {expiresAt: number, code: string})[]
-  setup: {setupId: string, status: ChannelStatus, qr: string, detail: string} | null
-  slack?: SlackApp
-  allowed: Pairing[]
-  chats: (NamedEntity & {updatedAt: string, channel: string, unconfirmed: number})[]
-}
-
 export interface ChatMember {
   chatId: string
   botId: string
@@ -531,6 +389,7 @@ export interface TokenMetrics extends ChatMember {
   sessionCacheHitPercent: number | null
 }
 
+// Snapshot after private account fields are removed and database JSON columns are decoded.
 export interface WorkspaceSnapshot {
   revision: number
   replies?: never
@@ -564,53 +423,15 @@ export interface WorkspaceSnapshot {
   desktopNotificationsSupported: boolean
 }
 
-export interface DetectedAgent {
-  provider: string
-  bin: string | null
-  teamPanes?: boolean
-}
-
-export type { CatalogEntry as ModelOption, SlashCommand } from '../desktop/adapters/types.mts'
-
 // Cached selections and gateway model lists can omit optional catalog metadata.
 export type Extension = Pick<AgentExtension, 'id' | 'label'> & Partial<AgentExtension>
 export type NativeModel = Pick<AgentModel, 'id'> & Partial<AgentModel>
 export type ModelCatalog = Partial<Omit<AgentOptions, 'models'>> & { models: NativeModel[], cached?: boolean }
 export type ComposerActions = Pick<NativeComposerActions, 'extensions'> & Partial<NativeComposerActions> & {cached?: boolean}
 
-export interface SoulFile {
-  soul: string
-  revision: string
-}
-
-export type MemoryHistoryRow = ReturnType<import('../desktop/bot-memory-tidy.mts').BotMemoryTidy['history']>[number]
-
 export interface SubagentEntry extends Pick<TranscriptEntry, 'id' | 'text'> {
   role: string
   meta?: TaskEvent
 }
 
-export interface ProfileStats {
-  dailyTokens: {date: string, tokens: number}[]
-  totalTokens: number
-  undatedTokens: number
-  peakTokens: number
-  longestTaskMs: number
-  longestStreak: number
-  currentStreak: number
-  topEffort?: {id: string, percent: number} | null
-  topPlugins: {id: string, label: string, count: number}[]
-  runCount: number
-  uniqueSkills: number
-  skillUses: number
-}
-
-import type { ShareServices as SharedServices } from '../desktop/bot-share-types.mts'
-export type { SkillPreview as ShareSkill, ShareStatus as CloudStatus } from '../desktop/bot-share-types.mts'
-export type { PeerRoster } from '../desktop/bot-peer-types.mts'
-export type { BotTemplate } from '../desktop/bot-share-types.mts'
 export type ShareServices = Required<SharedServices>
-
-export type PeerSettings = ReturnType<import('../desktop/bot-peers.mts').BotPeers['view']>
-
-export type SharedSetup = import('../desktop/bot-service-types.mts').ServiceReplies["sharedSetup"][number]

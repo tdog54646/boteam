@@ -1,9 +1,10 @@
-import type { ReplyOf } from './async-types.mts'
-import type { ComposerActions, ModelCatalog, Annotation, Attachment, ChatDraft, RunSettings, ScheduleRule } from './renderer-models.mts'
-import type { ThreadGoal } from '../desktop/adapters/types.mts'
-import type { PeerMemberRef, BotGroupMode } from '../desktop/bot-types.mts'
+import type { ScheduleInput } from './contracts/schedules.mts'
+import type { ComposerActions, ModelCatalog, Annotation, Attachment, ChatDraft, RunSettings, Quota, SubagentEntry } from './renderer-models.mts'
+import type { ThreadGoal } from './contracts/agents.mts'
+import type { PeerMemberRef, BotGroupMode } from './contracts/bot-profile.mts'
+import type { ChatRef, SentMessage } from './contracts/common.mts'
+export type { ChatRef, SentMessage, ScheduleInput }
 
-export interface ChatRef { chatId: string }
 export interface ActorScope {
   chatId?: string | null
   draft?: ChatDraft
@@ -36,7 +37,6 @@ export interface DraftSubmission extends MessageInput {
   pausedGoals?: Record<string, string>
   chatId?: never
 }
-export type SentMessage = ChatRef & { messageId: string }
 export type ChatCreation = Pick<ChatDraft, 'kind' | 'members' | 'name' | 'provider' | 'accountId' |
   'terminal' | 'projectId' | 'folder' | 'sideBotId'>
 type AgentChatInput = Pick<ChatDraft, 'projectId' | 'folder'> & {
@@ -63,15 +63,6 @@ export interface FileInput {
   name: string
   bytes?: Uint8Array | ArrayBuffer
   text?: string
-}
-export type ScheduleInput = {
-  id?: string
-  revision?: number
-  name: string
-  prompt: string
-  botId: string
-  projectId?: string | null
-  rule: ScheduleRule
 }
 type ScheduleRef = {id: string; revision?: number}
 type AttachmentRef = {scope: string; id: string}
@@ -162,26 +153,29 @@ export interface ChatReplies {
   send: string
   sendDraft: SentMessage
   editMessage: string
-  chatFollowupSuggestion: ReplyOf<import('../desktop/chat-followup-suggestions.mts').ChatFollowupSuggestions['request']>
+  chatFollowupSuggestion: {text: string; recipientBotId?: string} | null
   forkChat: string
   forkChatInWorktree: string
   createChat: string
   createAgentChat: string
   createChatSection: string
   chatDirectories: {botId:string | null; names:string[]; directory:string}[]
-  suggestChatTitle: ReplyOf<typeof import('../desktop/chat-titles.mts').suggestChatTitle>
-  chatOpenTargets: ReplyOf<typeof import('../desktop/chat-open-targets.mts').chatOpenTargets>
+  suggestChatTitle: string | null
+  chatOpenTargets: {id: string; label: string}[]
   createBotTerminal: string
   createLocalAgentTerminal: string
   createProject: string
-  projectDirectories: ReplyOf<typeof import('../desktop/projects.mts').projectDirectories>
-  projectWorktrees: ReplyOf<typeof import('../desktop/projects.mts').projectWorktrees>
+  projectDirectories: {chatId: string; chatName: string; names: string[]; directory: string}[]
+  projectWorktrees: {
+    rows: {path: string; branch: string | null; commit: string | null; bare: boolean; locked: boolean; prunable: boolean}[]
+    issues: {path: string; message: string}[]
+  }
   botOptions: ModelCatalog
   setComposerSettings: RunSettings
   composerActions: ComposerActions
   slashInfo: {title: string; lines: string[]}
   threadGoal: {threadId: string | null; goal: Partial<ThreadGoal> | null; queued?: boolean; messageId?: string}
-  agentTranscript: ReplyOf<typeof import('../desktop/subagents.mts').agentEntries>
+  agentTranscript: SubagentEntry[]
   pickAttachments: Attachment[]
   addAttachments: Attachment[]
   stageAnnotationImage: {id: string}
@@ -194,6 +188,6 @@ export interface ChatReplies {
   setInitialChatProject: {projectId: string | null; cwd: string | null}
   archiveProjectChats: number
   moveProjectToSection: string | null
-  refreshQuota: ReplyOf<import('../desktop/composer.mts').ComposerSettings['refresh']>
-  settingsAccountQuota: ReplyOf<import('../desktop/composer.mts').ComposerSettings['accountQuota']>
+  refreshQuota: Quota | null
+  settingsAccountQuota: Quota | null
 }

@@ -3,7 +3,7 @@ import {useEffect,useState} from 'react';
 import {Button,Field,Notice,errorText} from './ui';
 import {useLanguage} from './preferences';
 
-import type { ComposioAction, ComposioState, SubscriptionView, SaveRuleAction } from "../desktop/bot-composio-events.mts";
+import type { ComposioAction, ComposioState, SubscriptionView, SaveRuleAction } from "../shared/contracts/composio.mts";
 
 type EventDraft = Omit<SaveRuleAction, "action" | "id"> & {trigger: string};
 type EventInput<T = ComposioAction> = T extends ComposioAction ? Omit<T, "id"> : never;

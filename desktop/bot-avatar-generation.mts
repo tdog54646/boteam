@@ -1,4 +1,4 @@
-import type { Workspace } from './workspace.mts'
+import type { WorkspaceResources } from './workspace-resources.mts'
 import { spawn } from 'node:child_process'
 import { access, mkdtemp, open, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -6,9 +6,12 @@ import { homedir, tmpdir } from 'node:os'
 import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { locate, localAgentEnv } from './native.mts'
 import { readAgentSettings } from './agent-settings.mts'
+import type { AvatarAgent, AvatarRequest } from '../shared/contracts/bot-profile.mts'
 
-type AvatarAgent = 'codex' | 'grok'
-export interface AvatarRequest { requestId: string, agent: AvatarAgent, description: string }
+type AvatarContext = Pick<WorkspaceResources, 'db' | 'lifetime'>
+
+export type { AvatarRequest }
+
 interface RunOptions { env: NodeJS.ProcessEnv, cwd: string, signal: AbortSignal, input?: string }
 interface GenerationEvent {
   type: string
@@ -120,10 +123,10 @@ async function installed(agent: AvatarAgent, signal: AbortSignal) {
 }
 
 export class BotAvatarGeneration {
-  readonly ws: Workspace
+  readonly ws: AvatarContext
   readonly requests: Map<string, { owner: unknown, controller: AbortController }>
 
-  constructor(ws: Workspace) {this.ws=ws;this.requests=new Map()}
+  constructor(ws: AvatarContext) {this.ws=ws;this.requests=new Map()}
   async capability() {
     const enabled=readAgentSettings(this.ws.db).agents
     const signal=AbortSignal.any([this.ws.lifetime.signal,AbortSignal.timeout(10000)])

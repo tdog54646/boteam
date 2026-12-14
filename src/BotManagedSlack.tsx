@@ -8,7 +8,7 @@ import {Button,Field,Notice,errorText} from "./ui";
 import {useLanguage} from "./preferences";
 import "./managed-slack.css";
 
-import type { ManagedSlackTeam, ManagedSlackStatus, ServiceReplies, SlackPostingIdentity } from "../desktop/bot-service-types.mts";
+import type { ManagedSlackTeam, ManagedSlackStatus, ServiceReplies, SlackPostingIdentity } from "../shared/contracts/services.mts";
 
 type SlackReplies = ServiceReplies["slackManaged"];
 interface TeamProps {

@@ -1,4 +1,4 @@
-import type { Task } from "./model.ts";
+import type { Task } from "../shared/renderer-models.mts";
 import { useEffect, useMemo, useState } from "react";
 
 export type TokenUsage = Map<string, {today: number, week: number, month: number}>;

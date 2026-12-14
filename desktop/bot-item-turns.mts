@@ -1,16 +1,21 @@
-import type { Workspace } from './workspace.mts'
+import type { MessageQueue, WorkspaceResources } from './workspace-resources.mts'
+import type { BotItems } from './bot-items.mts'
 import type { ItemCommentInput } from './bot-item-types.mts'
+
+type ItemTurnContext = Pick<WorkspaceResources, 'db'> & Pick<MessageQueue, 'enqueueMessage'> & {
+  botProfiles: {items: Pick<BotItems, 'row' | 'comment'>}
+}
 
 // Source messages, item activity and their native turns share one database transaction.
 // The renderer supplies an item reference. Its owner and source chat come from storage.
-export function sendItemComment(workspace: Workspace, {id, itemId, version, text = '', attachmentIds = [],submission,askId,plain}: ItemCommentInput) {
+export function sendItemComment(workspace: ItemTurnContext, {id, itemId, version, text = '', attachmentIds = [],submission,askId,plain}: ItemCommentInput) {
   const item = workspace.botProfiles.items.row(id,itemId)
   return workspace.enqueueMessage({chatId:item.chatId,recipients:[item.botId],text,attachmentIds}, {itemComment:item,itemVersion:version,itemSubmission:submission,itemAskId:askId,itemPlain:plain})
 }
 
 // Replying to an item comment also delivers the Bot's answer in that item's activity.
 // A turn ending, failing, or returning text has no bearing on its acceptance criteria.
-export function deliverItemCommentReply(workspace: Workspace, taskId: string) {
+export function deliverItemCommentReply(workspace: ItemTurnContext, taskId: string) {
   const task = workspace.db.get<{ botId: string, chatItemId: string, text: string, segments: string | null, replyId: string }>(`SELECT t.botId,t.chatItemId,m.text,m.segments,m.id AS replyId
     FROM tasks t JOIN messages m ON m.taskId=t.id
     WHERE t.id=? AND t.status='done' AND t.chatItemId IS NOT NULL

@@ -1,5 +1,8 @@
 import { storedAutomation } from './bot-shared-automations.mts'
 import type { GroupReview } from '../shared/renderer-models.mts'
+import type { AgentUpdates } from './agent-updates.mts'
+import type { Database } from './database.mts'
+import type { SectionUpdate, WorkspaceSection } from '../shared/workspace-sections.mts'
 import type { WorkspaceData } from '../shared/workspace-updates.mts'
 import type { Workspace } from './workspace.mts'
 import { readAgentSettings } from './agent-settings.mts'
@@ -8,6 +11,25 @@ import { attachEditState } from './message-edit.mts'
 import { notificationSettings } from './notifications.mts'
 import { splitSideChatState } from './side-chats.mts'
 import { labelLegacySubagents } from './subagent-names.mts'
+
+// Only projections that can be read independently of message and task history.
+export function readWorkspaceSection(db: Database, updates: Pick<AgentUpdates, 'snapshot' | 'versionSnapshot'>,
+  section: WorkspaceSection): SectionUpdate {
+  switch (section) {
+    case 'notifications': return { section, notifications: notificationSettings(db) }
+    case 'composerSettings': return { section, composerSettings: db.composerSettings() }
+    case 'installations': return { section, agentUpdates: updates.snapshot(), agentVersions: updates.versionSnapshot() }
+    case 'chatFlags': {
+      const chats = db.all<{ id: string; pinned: number; unread: number }>(
+        `SELECT o.chatId AS id,o.pinned,o.unread FROM chat_organization o WHERE (o.pinned OR o.unread)
+        AND NOT EXISTS (SELECT 1 FROM panel_side_chats s WHERE s.chatId=o.chatId)`)
+        .map(row => ({ id: row.id, pinned: Boolean(row.pinned), unread: Boolean(row.unread) }))
+      const unreadReviews = db.all<{ taskId: string }>('SELECT taskId FROM group_review_children WHERE unread=1')
+        .map(row => row.taskId)
+      return { section, chats, unreadReviews }
+    }
+  }
+}
 
 // Decode database rows once, then attach live state before partitioning side chats.
 // Every window and full refresh gets the same public data contract.

@@ -13,7 +13,7 @@ import docsLogo from "./assets/google-products/docs.svg";
 import sheetsLogo from "./assets/google-products/sheets.svg";
 import "./bot-google.css";
 
-import type { ServiceReplies, GoogleChoice } from "../desktop/bot-service-types.mts";
+import type { ServiceReplies, GoogleChoice } from "../shared/contracts/services.mts";
 
 import { isRecord } from "../shared/guards.mts";
 

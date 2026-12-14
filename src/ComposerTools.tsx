@@ -396,7 +396,6 @@ export function ComposerTools({
   const account = state.accounts.find((a) => a.id === bot?.accountId);
   const { catalog, loading, refresh } = useModelCatalog(account, invoke, { refreshOnEntry: true });
   const [pending, setPending] = useState<{botId: string; patch: RunSettings} | null>(null);
-  const saveChain = useRef<Promise<RunSettings | void>>(Promise.resolve());
   const saveSeq = useRef(0);
   const stored = (bot && draftSettings?.[bot.id]) || state.composerSettings?.find(
     (s) => s.chatId === chatId && s.botId === bot?.id,
@@ -554,10 +553,8 @@ export function ComposerTools({
     setPending({ botId: bot.id, patch: nextPatch });
     if (closeAfter) setPopup(null);
     setError("");
-    const runSave = saveChain.current.catch(() => {}).then(() => saveSettings(bot.id, values));
-    saveChain.current = runSave;
     try {
-      await runSave;
+      await saveSettings(bot.id, values);
     } catch (e) {
       if (saveSeq.current === seq) {
         setPending(previous);

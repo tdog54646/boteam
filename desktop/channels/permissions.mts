@@ -1,16 +1,25 @@
-import type { Workspace } from '../workspace.mts'
+import type { AgentAdapters } from '../adapters/types.mts'
+import type { ComposerActions } from '../../shared/renderer-models.mts'
 import type { Database } from '../database.mts'
 import type { ChannelPermission } from './types.mts'
 import { randomUUID } from 'node:crypto'
 import { permissionCapability, permissionModesForCatalog } from '../../shared/permission-modes.mts'
 
+export interface PermissionContext {
+  db: Database
+  lifetime: Pick<AbortController, 'signal'>
+  adapters: AgentAdapters
+  composerActions(input: {botId: string; refresh: boolean}): Promise<ComposerActions>
+  notify(): void
+}
+
 const stale = () => new Error('频道绑定或操作权限已更改，请检查最新设置后重试。')
 
 export class ChannelPermissions {
-  readonly workspace: Workspace
+  readonly workspace: PermissionContext
   readonly db: Database
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: PermissionContext) {
     this.workspace = workspace
     this.db = workspace.db
     // Existing channels have no row and continue using their chat's settings.

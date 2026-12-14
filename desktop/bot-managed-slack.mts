@@ -1,15 +1,25 @@
 import type { Database } from './database.mts'
-import type { Workspace } from './workspace.mts'
+import type { AccountOperations, ActorDirectory, WorkspaceResources } from './workspace-resources.mts'
+import type { Channels } from './channels.mts'
+import type { BotProfiles } from './bot-profiles.mts'
 import type { NamedEntity, SlackMirror } from '../shared/renderer-models.mts'
 import type { ChannelContext, SlackApp } from './channels/types.mts'
 import type { SlackInboxEvent, SlackInstallState, SlackGrant, SlackPost } from '../services/slack-host.mts'
-import type { BotServices } from './bot-services.mts'
+import type { ServiceAccess } from './bot-service-access.mts'
 import type { ManagedSlackAction, ManagedSlackStatus, ManagedSlackTeam } from './bot-service-types.mts'
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { limitedBytes, serviceFetch } from './bot-service-network.mts'
 import { delegatedAnswer } from '../shared/turn-final-answer.mts'
+
+type SlackHostAccess = ServiceAccess & {workspace: ManagedSlackContext}
+
+export type ManagedSlackContext = AccountOperations & Pick<ActorDirectory, 'bot'> &
+  Pick<WorkspaceResources, 'lanes' | 'notify'> & {
+    botProfiles: Pick<BotProfiles, 'config' | 'row' | 'configure'>
+    channels: Pick<Channels, 'action' | 'grantConnector' | 'start'>
+  }
 
 interface SlackHost { origin: string, revision: string, secret: Uint8Array }
 interface SlackGrants { teams?: SlackGrant[], grants?: SlackGrant[] }
@@ -49,8 +59,8 @@ function installLink(raw: string) {
 }
 
 export class ManagedSlack {
-  readonly host: BotServices
-  readonly ws: Workspace
+  readonly host: SlackHostAccess
+  readonly ws: ManagedSlackContext
   readonly db: Database
   readonly credentials: Map<string, string>
   readonly reads: Map<string, Promise<ManagedSlackStatus>>
@@ -59,7 +69,7 @@ export class ManagedSlack {
   closed: boolean
   nextReconcile: number
 
-  constructor(host: BotServices) {
+  constructor(host: SlackHostAccess) {
     this.host=host
     this.ws=host.workspace
     this.db=host.db

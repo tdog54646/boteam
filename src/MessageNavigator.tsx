@@ -5,14 +5,18 @@ import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef,
 import "./message-navigator.css";
 
 import type { PromptLocation } from "./turnModel.ts";
+import type { RevealMessage } from "./history/useMessageHistory.ts";
 
 interface NavigatorProps {
   messages: Message[];
   entries: PromptLocation[];
+  firstSlot: number;
+  hasLater: boolean;
+  reveal: RevealMessage;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   onNavigate: (scroller: HTMLDivElement) => void;
 }
-interface RailTurn extends Pick<PromptLocation, "id" | "reply"> { prompt: string }
+interface RailTurn extends Pick<PromptLocation, "id" | "reply" | "slot"> { prompt: string }
 interface RailProps extends Omit<NavigatorProps, "entries"> { turns: RailTurn[] }
 interface MarkerProps {
   turns: RailTurn[];
@@ -32,14 +36,15 @@ function excerpt(text: string, limit: number) {
   return characters.length <= limit ? characters.join("") : characters.slice(0, limit - 1).join("").trimEnd() + "…";
 }
 
-function turnAt(turns: RailTurn[], line: number, origin: number) {
+function turnAt(turns: RailTurn[], line: number, origin: number, firstSlot: number) {
   let low = 0;
   let high = turns.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
     const turn = turns[middle];
+    if (turn && turn.slot < firstSlot) { low = middle + 1; continue; }
     const node = turn && document.getElementById(`message-${turn.id}`);
-    if (node && node.getBoundingClientRect().top - origin <= line) low = middle + 1;
+    if (node && !node.closest('[hidden]') && node.getBoundingClientRect().top - origin <= line) low = middle + 1;
     else high = middle;
   }
   return Math.max(0, low - 1);
@@ -52,15 +57,15 @@ function revealMarker(list: HTMLElement, marker: Element) {
   else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
 }
 
-export function MessageNavigator({ messages, entries, scrollRef, onNavigate }: NavigatorProps) {
+export function MessageNavigator({ entries, ...props }: NavigatorProps) {
   const tr = useLanguage();
-  const turns = useMemo(() => entries.map(({ id, text, reply }) => ({
-    id, prompt: excerpt(text || "", 120) || tr("图片或附件消息", "Image or attachment"), reply,
+  const turns = useMemo(() => entries.map(({ id, text, reply, slot }) => ({
+    id, slot, prompt: excerpt(text || "", 120) || tr("图片或附件消息", "Image or attachment"), reply,
   })), [entries, tr]);
-  return turns.length > 1 && <TurnRail turns={turns} messages={messages} scrollRef={scrollRef} onNavigate={onNavigate} />;
+  return turns.length > 1 && <TurnRail turns={turns} {...props} />;
 }
 
-function TurnRail({ turns, messages, scrollRef, onNavigate }: RailProps) {
+function TurnRail({ turns, messages, scrollRef, onNavigate, firstSlot, hasLater, reveal }: RailProps) {
   const tr = useLanguage();
   const nav = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -120,10 +125,10 @@ function TurnRail({ turns, messages, scrollRef, onNavigate }: RailProps) {
       }
       const origin = bounds.top;
       const height = scroller.clientHeight;
-      const first = turnAt(turns, 0, origin);
-      const last = turnAt(turns, height - 0.5, origin);
-      const atBottom = scroller.scrollHeight - height - scroller.scrollTop <= 2;
-      const active = atBottom ? turns.length - 1 : turnAt(turns, height * 0.25, origin);
+      const first = turnAt(turns, 0, origin, firstSlot);
+      const last = turnAt(turns, height - 0.5, origin, firstSlot);
+      const atBottom = !hasLater && scroller.scrollHeight - height - scroller.scrollTop <= 2;
+      const active = atBottom ? turns.length - 1 : turnAt(turns, height * 0.25, origin, firstSlot);
       setPosition(previous => previous.visible && previous.active === active && previous.first === first && previous.last === last
         ? previous : { active, first, last, visible });
     }
@@ -140,7 +145,7 @@ function TurnRail({ turns, messages, scrollRef, onNavigate }: RailProps) {
       scroller.removeEventListener("scroll", schedule);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [scrollRef, turns, show]);
+  }, [scrollRef, turns, show, firstSlot, hasLater]);
 
   useLayoutEffect(() => {
     if (!visible || focusIndex >= 0 || gesture.current || !list.current) return;
@@ -181,8 +186,10 @@ function TurnRail({ turns, messages, scrollRef, onNavigate }: RailProps) {
     const scroller = scrollRef.current;
     const turn = turns[index];
     if (!turn || !scroller) return;
-    const message = document.getElementById(`message-${turn.id}`);
-    if (!message) return;
+    reveal(turn.id, message => positionMessage(scroller, message));
+  }
+
+  function positionMessage(scroller: HTMLDivElement, message: HTMLElement) {
     const top = scroller.scrollTop + message.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
     scroller.scrollTo({ top: top - 12, behavior: "instant" });
     onNavigate(scroller);
@@ -328,8 +335,28 @@ function TurnRail({ turns, messages, scrollRef, onNavigate }: RailProps) {
 // Only the preview needs the live reply. Keep keyboard and pointer controls
 // mounted when a new text chunk doesn't change any marker.
 const Markers = React.memo(function Markers({ turns, active, first, last, target, preview, previewId, focusIndex }: MarkerProps) {
-  return turns.map((turn, index) => (
-    <button
+  // Keep every button in the same flat DOM list for keyboard and drag
+  // navigation. Only groups touched by the move need to reconcile.
+  const size = 128;
+  const groups = useMemo(() => Array.from({ length: Math.ceil(turns.length / size) },
+    (_, i) => turns.slice(i * size, (i + 1) * size)), [turns]);
+  return groups.map((rows, i) => {
+    const start = i * size, end = start + rows.length;
+    const local = (index: number, margin = 0) => index >= start - margin && index < end + margin ? index : -1;
+    const visible = last >= start && first < end;
+    return <MarkerGroup key={start} start={start} turns={rows} active={local(active)}
+      first={visible ? Math.max(first, start) : -1} last={visible ? Math.min(last, end - 1) : -1}
+      focusIndex={local(focusIndex < 0 ? active : focusIndex)} target={local(target, fanout.length - 1)}
+      preview={local(preview)} previewId={previewId} />;
+  });
+});
+
+const MarkerGroup = React.memo(function MarkerGroup({
+  start, turns, active, first, last, target, preview, previewId, focusIndex,
+}: MarkerProps & { start: number }) {
+  return turns.map((turn, offset) => {
+    const index = start + offset;
+    return <button
       type="button"
       className="message-nav-marker"
       key={turn.id}
@@ -339,10 +366,10 @@ const Markers = React.memo(function Markers({ turns, active, first, last, target
       aria-label={turn.prompt}
       aria-current={active === index ? "location" : undefined}
       aria-describedby={preview === index ? previewId : undefined}
-      tabIndex={index === (focusIndex < 0 ? active : focusIndex) ? 0 : -1}
+      tabIndex={index === focusIndex ? 0 : -1}
       style={{ "--marker-progress": target < 0 ? 0 : fanout[Math.abs(index - target)] || 0 } as React.CSSProperties}
     >
       <span className="message-nav-tick" aria-hidden="true" />
-    </button>
-  ));
+    </button>;
+  });
 });

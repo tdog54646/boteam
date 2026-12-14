@@ -1,0 +1,194 @@
+import { botDispatchIntent } from '../../shared/bot-dispatch-intent.mts'
+import { annotationMessage } from '../../shared/chat-annotations.mts'
+import type { Submission } from '../../shared/chat-commands.mts'
+import type { Accounts } from '../accounts.mts'
+import { agentActor } from '../agent-sessions.mts'
+import { readAgentSettings } from '../agent-settings.mts'
+import type { BotPeerGroups } from '../bot-peer-groups.mts'
+import type { BotGroupPolicy } from '../bot-types.mts'
+import type { Database } from '../database.mts'
+import { redact } from '../native.mts'
+import { chatProjectCwd } from '../projects.mts'
+import type { BotRow } from '../rows.mts'
+import type { MessageMetadata } from '../turn-data.mts'
+import type { Actor, EnqueueOptions, QueuedTurn, ThreadEdit } from '../workspace-types.mts'
+
+export interface RecipientContext {
+  db: Database
+  accounts: Pick<Accounts, 'updating' | 'adapter'>
+  botProfiles: Pick<BotGroupPolicy, 'groupMode' | 'groupRecipients'>
+  peerGroups: Pick<BotPeerGroups, 'targets'>
+  threadEdits: ReadonlyMap<string, ThreadEdit>
+  chatBot(id: string, settings: ReturnType<typeof readAgentSettings>): BotRow
+  members(ids: string[]): BotRow[]
+}
+
+export function required(value: unknown, max = 120) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max)
+    throw new Error('内容为空或超过长度限制。')
+  return redact(value.trim())
+}
+
+// Only an explicit instruction in the current user's text can authorize a
+// private dispatch. Resolve it before combining annotations or attachments.
+function privateDispatch(db: Database, {text, mentionedBotIds = []}: Submission,
+  {sideChat, delivery, origin, itemComment, slash, goalObjective}: EnqueueOptions,
+  actor: Actor | undefined, privateOwner: string | null | undefined): QueuedTurn['dispatchIntent'] {
+  if (!(actor || privateOwner) || sideChat || delivery || origin || itemComment || slash || goalObjective || !text) return
+  const candidates = db.all<{id: string; name: string}>('SELECT id,name FROM bots WHERE archived=0')
+  const available = privateOwner ? candidates.filter(bot => bot.id !== privateOwner) : candidates
+  const ownerName = actor?.name || candidates.find(bot => bot.id === privateOwner)?.name
+  const intent = botDispatchIntent(required(text, 200_000), available, mentionedBotIds, ownerName)
+  if (intent.error) throw new Error(intent.error)
+  if (!intent.mode) return
+  const selected = intent.chooseTargets ? {...intent, targetIds:available.map(bot => bot.id)} : intent
+  if (!selected.targetIds.length) throw new Error('当前没有可接单的 Bot。')
+  return selected
+}
+
+function resolveRecipients(ctx: RecipientContext, input: Submission, options: EnqueueOptions) {
+  const {db} = ctx
+  const {chatId, mentionedBotIds = [], attachmentIds = []} = input
+  let {recipients} = input
+  const {goalObjective, slash, origin, delivery, itemComment, edit} = options
+  if (db.get<{ archived: number }>('SELECT archived FROM chat_organization WHERE chatId=?', chatId)?.archived)
+    throw new Error('请先恢复已归档的聊天，再发送消息。')
+  if (!Array.isArray(attachmentIds)) throw new Error('附件列表无效。')
+  if (db.get('SELECT 1 FROM agent_terminal_chats WHERE chatId=?',chatId)) throw new Error('请在智能体终端中输入消息。')
+  const chat = db.get<{ kind: string }>('SELECT kind FROM chats WHERE id=?', chatId)
+  if (!chat) throw new Error('会话已不存在。')
+  const session = db.get<{ provider: string }>('SELECT provider FROM agent_sessions WHERE chatId=?',chatId)
+  const channel = db.get<{ botId: string }>('SELECT botId FROM channel_chats WHERE chatId=?',chatId)
+  const members = new Set(db.all<{ botId: string }>('SELECT botId FROM members WHERE chatId=?',chatId).map(m => m.botId))
+  const owner = channel?.botId || (chat.kind === 'direct' ? members.values().next().value : undefined)
+  if (!Array.isArray(mentionedBotIds) || mentionedBotIds.length > 100 ||
+      mentionedBotIds.some(id => typeof id !== 'string' || !id || id.startsWith('agent:')))
+    throw new Error('请重新选择要提及的 Bot。')
+  const mentions = new Set(mentionedBotIds)
+  const privateChat = !channel && chat.kind === 'direct'
+  if (privateChat && (!owner || members.size !== 1)) throw new Error('此聊天的 Bot 已不可用。')
+  const privateOwner = privateChat ? owner : null
+  const actor = session && agentActor(db,session.provider)
+  const dispatchIntent = privateDispatch(db, input, options, actor, privateOwner)
+  const turnOwner = privateOwner || (dispatchIntent && actor?.id)
+  if (turnOwner) recipients ??= [turnOwner]
+  let references
+  if (mentions.size) {
+    if (slash || goalObjective || origin || delivery)
+      throw new Error('请在普通消息中提及 Bot。')
+    recipients ??= mentionedBotIds
+    const targets = recipients
+    const addressedToOwner = turnOwner && Array.isArray(targets) &&
+      targets.length === 1 && targets[0] === turnOwner
+    if (!addressedToOwner && (!Array.isArray(targets) ||
+        [...mentions].some(id => !targets.includes(id)) || targets.some(id => !mentions.has(id))))
+      throw new Error('请单独将这条消息发送给所提及的 Bot。')
+    if (turnOwner) {
+      const settings = readAgentSettings(db)
+      references = [...mentions].map(id => ({id,name:ctx.chatBot(id,settings).name}))
+      recipients = [turnOwner]
+    } else if (channel && owner && recipients.includes(owner)) throw new Error('不能在 Bot 自己的聊天中提及它。')
+  }
+  if (dispatchIntent && actor && !mentions.size) {
+    if (!Array.isArray(recipients) || !recipients.length || !recipients.every(id => id===actor.id || dispatchIntent.targetIds.includes(id)))
+      throw new Error('请重新选择本轮派工的接单人。')
+    recipients = [actor.id]
+  }
+  let bots: Actor[]
+  let peerTargets: ReturnType<BotPeerGroups['targets']> = []
+  if (edit && chat.kind === 'group' && recipients?.length === 0) {
+    // An originally silent group post must stay silent even after a reply mode change.
+    bots = []
+  } else if (actor) {
+    const agentSettings = readAgentSettings(db)
+    if (agentSettings.agents[actor.provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
+    if (recipients == null || (Array.isArray(recipients) && recipients.length===1 && recipients[0]===actor.id)) bots = [actor]
+    else {
+      if (slash || goalObjective || !Array.isArray(recipients) || !recipients.length || recipients.length>100 ||
+          recipients.some(id => typeof id !== 'string' || id.startsWith('agent:')))
+        throw new Error('接收人必须属于当前会话。请重新选择要提及的 Bot。')
+      bots = [...new Set(recipients)].map(id => ctx.chatBot(id,agentSettings))
+    }
+  } else {
+    if (!Array.isArray(recipients)) throw new Error('请选择成员。')
+    if (chat.kind==='group' && !channel && !delivery && !origin && !slash && !goalObjective && !itemComment)
+      peerTargets=ctx.peerGroups.targets(chatId,recipients,ctx.botProfiles.groupMode(chatId))
+    const localRecipients=peerTargets.length ? recipients.filter(id=>!peerTargets.some(m=>m.id===id)) : recipients
+    bots = ctx.botProfiles.groupRecipients(chatId,recipients) ??
+      (peerTargets.length && !localRecipients.length ? [] : ctx.members(localRecipients))
+    const agentSettings = readAgentSettings(db)
+    for (const bot of bots) ctx.chatBot(bot.id,agentSettings)
+  }
+  return {bots, peerTargets, mentions, references, dispatchIntent, chat, owner, members, channel, session, privateOwner}
+}
+
+function validateActions(ctx: RecipientContext, {chatId, nativeActions = {}}: Submission, {itemComment}: EnqueueOptions,
+  {bots, session, members, privateOwner, mentions}: ReturnType<typeof resolveRecipients>) {
+  const {db} = ctx
+  if (!nativeActions || typeof nativeActions !== 'object' || Array.isArray(nativeActions) ||
+      Object.keys(nativeActions).some(id => !bots.some(bot => bot.id === id)))
+    throw new Error('请将所选扩展发给对应的成员。')
+  const extensionIdsByBot = new Map<string, string[]>()
+  for (const bot of bots) {
+    if (!session && !members.has(bot.id) && (privateOwner || (!mentions.has(bot.id) && bot.id !== itemComment?.botId)))
+      throw new Error('接收人必须属于当前会话。')
+    if (bot.accountId && ctx.accounts.updating?.has(bot.accountId))
+      throw new Error('账号正在更新，请在更新完成后重试。')
+    if (ctx.threadEdits.get(chatId + '/' + bot.id)?.terminalChatId)
+      throw new Error('此 Claude 会话正在终端中运行，请先退出终端再从聊天发送。')
+    if (ctx.threadEdits.has(chatId + '/' + bot.id)) throw new Error('原生会话正在更新，请稍后发送。')
+    const selection = nativeActions[bot.id]
+    if (selection !== undefined) {
+      const ids = selection?.extensionIds
+      if (!Array.isArray(ids) || ids.length > 32 ||
+          ids.some(id => typeof id !== 'string' || !id || id.length > 8192 || id.includes('\0')))
+        throw new Error('原生扩展选择无效。')
+      if (ids.length && !ctx.accounts.adapter(db.account(bot.accountId).provider).composerActions)
+        throw new Error('此成员的原生工具未提供所选扩展。')
+      if (new Set(ids).size !== ids.length) throw new Error('原生扩展选择重复。')
+      extensionIdsByBot.set(bot.id, ids.slice())
+    }
+  }
+  return extensionIdsByBot
+}
+
+export function messageInput(ctx: RecipientContext, input: Submission, options: EnqueueOptions) {
+  const {db} = ctx
+  const route = resolveRecipients(ctx, input, options)
+  const extensionIdsByBot = validateActions(ctx, input, options, route)
+  const {chatId, expectedProjectCwd, replyToMessageId = null, attachmentIds = [], mentionedBotIds = [], annotations} = input
+  let {text = ''} = input
+  const {goalObjective, slash, first, origin, delivery, edit} = options
+  const {chat, references, bots, mentions, dispatchIntent} = route
+  const hasContent = attachmentIds.length || bots.length > 0 && bots.every(bot => extensionIdsByBot.get(bot.id)?.length)
+  // Only the typed instruction above can select recipients or authorize a dispatch.
+  const typed = text
+  if (edit?.annotationSuffix) text = [text,edit.annotationSuffix.trimStart()].filter(Boolean).join('\n\n')
+  if (annotations !== undefined) {
+    if (slash || goalObjective || origin || delivery)
+      throw new Error('请在普通消息中添加注释。')
+    text = annotationMessage(text, annotations)
+  }
+  const message = hasContent && text === '' ? '' : required(text, 200_000)
+  const mentionContext = references && bots[0] && ('当前对话由 ' + JSON.stringify(bots[0].name) +
+    ' 负责。本轮提及的 Bot：' + JSON.stringify(references) + '。' +
+    (dispatchIntent ? '' : '本轮由你直接回答。用户问“你是谁”时，请介绍你自己。不要转问其他 Bot 或声称已派工。'))
+  const dispatchInstruction = dispatchIntent && ('本轮用户已授权 ' + dispatchIntent.mode +
+    '。请使用派工工具交付任务，向接单者说明目标、已有成果和交付要求。' +
+    (dispatchIntent.chooseTargets ? '从工具提供的 Bot 中选择合适的接单者。' : '接单者以本轮工具名单为准。') +
+    '以工具回执为准。')
+  if (expectedProjectCwd !== undefined && expectedProjectCwd !== chatProjectCwd(db,chatId))
+    throw new Error('聊天工作目录已在其他窗口更改，请确认后重新发送。')
+  const ordinaryGroup = chat.kind === 'group' && !slash && !goalObjective
+  if (replyToMessageId !== null && (!ordinaryGroup || typeof replyToMessageId !== 'string' ||
+      !db.get('SELECT 1 FROM messages WHERE chatId=? AND id=? AND publishSeq IS NOT NULL', chatId, replyToMessageId)))
+    throw new Error('只能引用本群已发布的文字消息，请重新选择。')
+  const imageIds = edit?.imageIds ?? [...new Set((annotations || []).map(item => item.imageId).filter((id): id is string => typeof id === 'string' && id.length > 0))]
+  const inputMeta = JSON.stringify({
+    ...(first && {draftDigest:first.digest}),
+    ...(mentions.size && {mentionedBotIds}),
+    ...(imageIds.length && {imageIds}),
+    ...((annotations?.length || edit?.annotationSuffix) && {annotationLength:message.length - redact(typed.trim()).length}),
+  } satisfies MessageMetadata)
+  return {...route, extensionIdsByBot, message, mentionContext, dispatchInstruction, ordinaryGroup, imageIds, inputMeta}
+}

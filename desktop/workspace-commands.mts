@@ -163,7 +163,7 @@ const commands = {
     if (!context.window) return
     context.viewedChatId = typeof p.chatId === 'string' && p.chatId.length <= 120 ? p.chatId : null
     if (context.viewedChatId && context.window.isFocused() && ws.db.run(
-      'UPDATE chat_organization SET unread=0 WHERE chatId=? AND unread=1', context.viewedChatId).changes) ws.notify()
+      'UPDATE chat_organization SET unread=0 WHERE chatId=? AND unread=1', context.viewedChatId).changes) ws.notifySection('chatFlags')
   },
   setAgentSettings(ws, p) {
     const settings = saveAgentSettings(ws.db, p)
@@ -173,7 +173,7 @@ const commands = {
   },
   setNotificationSetting(ws, p) {
     setNotificationSetting(ws.db, p)
-    ws.notify()
+    ws.notifySection('notifications')
   },
   finishOnboarding(ws) {
     ws.db.run("INSERT OR REPLACE INTO settings VALUES ('onboarded','yes')")

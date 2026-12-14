@@ -3,10 +3,18 @@ import { readRecipients } from '../shared/timeline-data.mts'
 import { readMessageMetadata, readTaskSettings, type MessageMetadata } from './turn-data.mts'
 import type { Task } from '../shared/renderer-models.mts'
 import type { EditMessage, NativeAction } from '../shared/chat-commands.mts'
-import type { Workspace } from './workspace.mts'
+import type { ChatParticipants, WorkspaceResources, MessageQueue } from './workspace-resources.mts'
+import type { ChatActivity } from './chat-management.mts'
+import type { AttachmentStore } from './attachments.mts'
 import { forkContextTable } from './agent-sessions.mts'
 import { closeChatAcpSessions } from './adapters/acp-session-pool.mts'
 import { releaseMessageAttachments, requireIdleChats } from './chat-management.mts'
+
+type EditContext = ChatActivity & ChatParticipants & Pick<WorkspaceResources, 'lifetime'> &
+  Pick<MessageQueue, 'enqueueMessage'> & {
+    attachments: Pick<AttachmentStore, 'discardSnapshots'>
+    schedules: {canResume(id: string, options: {editing: boolean}): boolean}
+  }
 
 type Editable = TimelineRow & {kind: string}
 
@@ -42,7 +50,7 @@ export function attachEditState(state: { tasks: Task[]; messages: StagedMessage[
 
 // Called inside the same transaction as prepareMessage. Never touch files or
 // live provider sessions until both the rewind and the replacement have committed.
-function rewind(ws: Workspace, original: Editable, later: Pick<TimelineRow, 'id' | 'taskId'>[]) {
+function rewind(ws: EditContext, original: Editable, later: Pick<TimelineRow, 'id' | 'taskId'>[]) {
   const {db} = ws
   const {chatId, id, kind, position, atPosition, arrival} = original
   const discarded = later.map(m => m.id)
@@ -87,7 +95,7 @@ function rewind(ws: Workspace, original: Editable, later: Pick<TimelineRow, 'id'
   return unlinked
 }
 
-export async function editMessage(ws: Workspace, {chatId,messageId,text,expectedCreatedAt,expectedLastMessageId,expectedLastCreatedAt}: EditMessage) {
+export async function editMessage(ws: EditContext, {chatId,messageId,text,expectedCreatedAt,expectedLastMessageId,expectedLastCreatedAt}: EditMessage) {
   const {db} = ws
   if (typeof chatId !== 'string' || typeof messageId !== 'string' || typeof text !== 'string' || text.length > 200_000)
     throw new Error('要编辑的消息无效。')
