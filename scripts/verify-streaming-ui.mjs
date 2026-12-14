@@ -42,6 +42,15 @@ if (process.versions.electron) {
 } else {
   assert.ok(Number.isSafeInteger(turns) && turns > 0 && turns <= 5000)
   const intent = process.argv[3]
+  const sampleCount = Number(process.env.BOTEAM_STREAM_SAMPLES ?? 7)
+  assert.ok(Number.isSafeInteger(sampleCount) && sampleCount >= 7 && sampleCount <= 100)
+  function report(kind, values) {
+    const sorted = [...values].sort((a, b) => a - b)
+    const median = (sorted[Math.floor((sampleCount - 1) / 2)] + sorted[Math.floor(sampleCount / 2)]) / 2
+    const p95 = sorted[Math.ceil(.95 * sampleCount) - 1]
+    console.log(`${turns} turns, median ${kind} → DOM (${values.length} samples): ${median.toFixed(1)} ms, P95 ${p95.toFixed(1)} ms`)
+    if (process.env.BOTEAM_STREAM_SAMPLES) console.log(JSON.stringify({turns, kind, median, p95, samples: values}))
+  }
   const { launchCredentialFixture } = await import('./isolated-credential-storage.mjs')
   const { expect } = await import('@playwright/test')
   const { Database } = await import('../dist/desktop/database.mjs')
@@ -120,7 +129,23 @@ if (process.versions.electron) {
     if (paged) {
       assert.ok(shown >= 96 && shown <= 112, 'first paint should mount only the recent message groups, got ' + shown)
       await expect(page.locator('#message-p0')).toHaveCount(0)
-      await expect(page.locator('.message-nav-marker')).toHaveCount(turns)
+      if (turns<=1024) await expect(page.locator('.message-nav-marker')).toHaveCount(turns)
+      else {
+        // Every prompt remains reachable. Only the rail's viewport, endpoints,
+        // focus, active and captured marker groups should be mounted.
+        const list=page.locator('.message-nav-list')
+        await expect(list).toHaveAttribute('data-turn-count',String(turns))
+        const found=new Set()
+        for(let i=0;i<turns;i+=128) {
+          const row=await scrollRail(page,i)
+          await expect(row).toHaveAttribute('aria-label','检查工作区')
+          const positions=await list.locator('[data-turn]').evaluateAll(rows=>rows.map(n=>Number(n.dataset.turn)))
+          assert.ok(positions.length<=1024)
+          for(const number of positions)found.add(number)
+        }
+        assert.deepEqual([...found].sort((a,b)=>a-b),Array.from({length:turns},(_,i)=>i))
+        await scrollRail(page,turns-1)
+      }
     } else assert.equal(shown, turns)
     const historyTime = await page.evaluate(() => window.historyReadyMs)
     assert.ok(Number.isFinite(historyTime))
@@ -129,6 +154,10 @@ if (process.versions.electron) {
     if (intent === '--history') await checkHistory(page, turns, expect)
     if (intent === '--profile') await profileHistory(driver, page, expect, turns)
     if (paged && intent === '--all') await showAll(page, expect, turns)
+    const expandedRows = paged && (intent === '--profile' || intent === '--all')
+      ? await Promise.all([Math.floor(turns / 2), turns - 112, turns - 1]
+          .map(i => page.locator('#message-p' + i).elementHandle()))
+      : []
     if (intent === '--history') {
       // Submitting from a distant page must reveal the user's turn, even if
       // the previous last message wasn't mounted when the IPC call started.
@@ -148,14 +177,14 @@ if (process.versions.electron) {
     const work = async () => (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'TaskDuration').value
     const chunk = value => driver.evaluate(({ app }, value) => { app.chunk(value) }, value)
     const tools = []
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < sampleCount + 2; i++) {
       const start = performance.now()
       await driver.evaluate(({ app }, i) => { app.tool(i) }, i)
       await page.waitForFunction(({ replyId, i }) =>
         document.getElementById(replyId)?.querySelectorAll('.codex-tool-item').length === i + 1, { replyId, i })
       if (i >= 2) tools.push(performance.now() - start)
     }
-    console.log(`${turns} turns, median tool event → DOM (7 samples): ${tools.sort((a, b) => a - b)[3].toFixed(1)} ms`)
+    report('tool event', tools)
     await chunk('继续')
     await expect(tail(page)).toHaveText('继续', { timeout: 30_000 })
     const times = []
@@ -166,7 +195,7 @@ if (process.versions.electron) {
     })
     assert.equal(await selectCode(), 'build')
     let before
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < sampleCount + 2; i++) {
       if (i === 2) before = await work()
       const start = performance.now()
       await chunk(' 第' + i + '段')
@@ -176,7 +205,15 @@ if (process.versions.electron) {
     }
     console.log(`Mean renderer task duration per update: ${(1000 * (await work() - before) / times.length).toFixed(1)} ms`)
     await cdp.detach()
-    console.log(`${turns} turns, median adapter → DOM (7 samples): ${times.sort((a, b) => a - b)[3].toFixed(1)} ms`)
+    report('adapter', times)
+    if (expandedRows.length) {
+      await expect(page.locator('.user-message')).toHaveCount(turns + 1)
+      for (const row of expandedRows) {
+        const detached = await row.evaluate(el => el.isConnected ? null : el.id)
+        assert.equal(detached, null, 'a new reply remounted ' + detached)
+        await row.dispose()
+      }
+    }
     assert.equal(await page.evaluate(() => getSelection().toString()), 'build', 'stream replaced the selection in an earlier answer')
 
     await chunk(' `正在选择`')
@@ -196,7 +233,7 @@ if (process.versions.electron) {
     await page.evaluate(() => window.boteam.invoke('openChatWindow', { chatId: 'chat' }))
     const second = await opened
     second.on('pageerror', error => errors.push(error.message))
-    await expect(tail(second)).toContainText('第8段')
+    await expect(tail(second)).toContainText(`第${sampleCount + 1}段`)
     await chunk(' 同步')
     for (const window of [page, second]) await expect(tail(window)).toContainText('同步')
     await tail(second).locator('code').evaluate(element => getSelection().selectAllChildren(element))
@@ -230,7 +267,7 @@ if (process.versions.electron) {
         const narrow = await resize('142px')
         assert.ok(narrow > original)
         const index = Math.floor(turns / 4)
-        await page.locator(`.message-nav-marker[data-turn="${index}"]`).evaluate(node => node.click())
+        await (await scrollRail(page,index)).evaluate(node => node.click())
         const prompt = page.locator('#message-p' + index)
         await expect(prompt).toBeInViewport()
         assert.equal(await height(), narrow)
@@ -362,15 +399,26 @@ async function checkQuestion(page, driver, expect) {
   await expect.poll(() => driver.evaluate(({app}) => app.answer)).toBe('先核对数据库')
 }
 
+async function scrollRail(page,index) {
+  const list=page.locator('.message-nav-list')
+  await list.evaluate((el,index)=>{
+    const height=el.querySelector('[data-turn]').getBoundingClientRect().height
+    el.scrollTop=index*height
+  },index)
+  const marker=list.locator('[data-turn="'+index+'"]')
+  await marker.waitFor({state:'attached'})
+  return marker
+}
+
 async function checkHistory(page, turns, expect) {
   const scroller = page.locator('.message-scroll')
   // Interact before any of the old turns has entered the page. A navigation
-  // marker must synchronously reveal its target even during a drag.
-  const jump = index => page.locator('.message-nav-marker[data-turn="' + index + '"]').evaluate(n => n.click())
+  // marker must reveal its target even during a drag.
+  const jump = async index => (await scrollRail(page,index)).evaluate(n => n.click())
   const marker = i => page.locator('.message-nav-marker[data-turn="' + i + '"]')
   // Move keyboard focus across a group boundary. The focused and active
   // markers may be thousands of messages apart, with exactly one tab stop.
-  await marker(127).focus()
+  await (await scrollRail(page,127)).focus()
   await page.keyboard.press('ArrowDown')
   await expect(marker(128)).toBeFocused()
   await expect(marker(128)).toHaveAttribute('data-target', 'true')

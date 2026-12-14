@@ -2,7 +2,26 @@ import type { Awaitable } from '../shared/async-types.mts'
 import type { BotProfileReplies } from './bot-types.mts'
 import type { CommandCall, CommandName, CommandResult, Payload } from '../shared/ipc.mts'
 import type { PanelMethod } from '../shared/panel-commands.mts'
-import type { Workspace } from './workspace.mts'
+import type { AccountOperations, WorkspaceResources } from './workspace-resources.mts'
+import type { WorkspaceOptions } from './workspace-types.mts'
+import type { WorkspaceData } from '../shared/workspace-updates.mts'
+import type { ChatCreation } from '../shared/chat-commands.mts'
+import type { Accounts } from './accounts.mts'
+import type { AttachmentStore } from './attachments.mts'
+import type { BotAvatarGeneration } from './bot-avatar-generation.mts'
+import type { BotComposioEvents } from './bot-composio-events.mts'
+import type { BotOwnTools } from './bot-own-tools.mts'
+import type { BotPeerGroups } from './bot-peer-groups.mts'
+import type { BotPeers } from './bot-peers.mts'
+import type { BotProfiles } from './bot-profiles.mts'
+import type { BotServices } from './bot-services.mts'
+import type { Channels } from './channels.mts'
+import type { ChatFollowupSuggestions } from './chat-followup-suggestions.mts'
+import type { ClaudeGatewayConnections } from './claude-gateway-connections.mts'
+import type { ComposerSettings } from './composer.mts'
+import type { Schedules } from './schedules.mts'
+import type { UsageLimitRuns } from './usage-limit-runs.mts'
+import type { WorkspacePanel } from './workspace-panel.mts'
 import type { WindowContext } from './workspace-types.mts'
 import { agentCatalog } from '../shared/agent-catalog.mts'
 import { saveAgentSettings } from './agent-settings.mts'
@@ -22,13 +41,53 @@ import { profileStats } from './profile-stats.mts'
 import { projectActions, manageProject, projectDirectories, projectWorktrees } from './projects.mts'
 import { agentEntries } from './subagents.mts'
 
+// The dispatcher composes the command capabilities. Keep domain requirements
+// owned by the consuming operations and payloads owned by the public contract.
+type Operation<K extends CommandName> = (payload: Payload<K>) => Awaitable<CommandResult<K>>
+type CommandContext = AccountOperations & Pick<WorkspaceResources,'db'|'closed'|'lifetime'|'notify'|'notifySection'|'startup'> &
+  Pick<WorkspaceOptions,'pickFiles'|'makeThumbnail'|'pickDirectory'|'openAntigravityInstall'|'installAntigravityCli'> &
+  Parameters<typeof manageChat>[0] & Parameters<typeof manageProject>[0] & Parameters<typeof forkConversation>[0] &
+  Parameters<typeof createBotTerminal>[0] & Parameters<typeof editMessage>[0] & Parameters<typeof sendItemComment>[0] &
+  Parameters<typeof configureSharedSchedule>[0] & Parameters<typeof automationChoices>[0] & {
+    accounts: Pick<Accounts, 'detect'|'import'|'login'|'remove'|'locateSystem'|'cancelLogin'>
+    attachments: Parameters<typeof attachmentPreview>[0] & Pick<AttachmentStore,'pick'|'add'|'stageAnnotationImage'|'discardAnnotationImage'|'remove'|'thumbnail'|'annotationThumbnail'|'list'>
+    avatarGeneration: Pick<BotAvatarGeneration,'capability'|'generate'|'cancel'>
+    botOwnTools: Pick<BotOwnTools,'read'|'save'>
+    botProfiles: Pick<BotProfiles,'home'|'group'|'handle'>
+    botServices: Pick<BotServices,'action'|'reconcile'> & {
+      cards: Pick<BotServices['cards'],'answer'>
+      slack: Pick<BotServices['slack'],'mirrorOwner'>
+    }
+    channels: Pick<Channels,'action'|'permissions'>
+    claudeGateways: Pick<ClaudeGatewayConnections,'test'|'save'|'remove'>
+    composer: Pick<ComposerSettings,'setDefaultPermission'|'set'|'refresh'|'accountQuota'>
+    composioEvents: Pick<BotComposioEvents,'handle'>
+    followupSuggestions: Pick<ChatFollowupSuggestions,'request'>
+    panel: Pick<WorkspacePanel,'handle'>
+    peerGroups: Pick<BotPeerGroups,'resolve'>
+    peers: Pick<BotPeers,'list'|'view'|'offer'|'stop'|'revoke'|'pair'|'remove'|'roster'|'create'>
+    schedules: Pick<Schedules,'handle'>
+    usageLimits: Pick<UsageLimitRuns,'cancelAuto'|'resume'|'refresh'>
+    agentLaunchAccount(provider: string): Promise<string>
+    botOptions(id:string,refresh:boolean): Awaitable<CommandResult<'botOptions'>>
+    cancel(id:string): void
+    createChat(p:ChatCreation): string
+    refreshSubagents(id:string): Awaitable<CommandResult<'refreshSubagents'>>
+    saveBot(p:Payload<'createBot'|'editBot'>,editing:boolean): Promise<string>
+    send(p:Payload<'send'>): string
+    snapshot(): WorkspaceData
+    decide: Operation<'approve'>
+    sendSlash: Operation<'send'>
+  } & {[K in 'answerQuestions'|'composerActions'|'createAgentChat'|'createLocalAgentTerminal'|'editGroup'|
+    'forkChat'|'removeBot'|'sendDraft'|'slashInfo'|'threadGoal']: Operation<K>}
+
 export type WorkspaceResult<K extends CommandName> = K extends 'snapshot'
-  ? ReturnType<Workspace['snapshot']>
+  ? WorkspaceData
   : K extends 'botRunPatrol' | 'botRunTidy' ? BotProfileReplies[K]
   : CommandResult<K>
 type Context = Partial<WindowContext>
 type Handlers = {
-  [K in CommandName]?: (ws: Workspace, payload: Payload<K>, context: Context) =>
+  [K in CommandName]?: (ws: CommandContext, payload: Payload<K>, context: Context) =>
     Awaitable<WorkspaceResult<K>>
 }
 
@@ -202,12 +261,13 @@ export type WorkspaceCommand = keyof typeof tracked | keyof typeof commands
   | Exclude<PanelMethod, 'panelFileMenu'> | 'send' | 'sendDraft'
 
 // Preserve the relationship between method and payload at the dynamic lookup.
-function handler<K extends CommandName>(table: Handlers, ws: Workspace, [method, payload]: CommandCall<K>, context: Context) {
+function handler<K extends CommandName>(table: Handlers, ws: CommandContext, [method, payload]: CommandCall<K>, context: Context) {
   return table[method]?.(ws, payload, context)
 }
 
-export async function dispatchWorkspaceCommand(ws: Workspace, call: CommandCall, context: Context) {
+export async function dispatchWorkspaceCommand(ws: CommandContext, call: CommandCall, context: Context) {
   const [method, p] = call
+  if (ws.startup && method !== 'snapshot') await ws.startup
   if (ws.closed) throw new Error('工作台已关闭。')
   if (typeof method !== 'string') throw new Error('不支持的工作台操作。')
   if (isSession(call) && 'chatId' in p && typeof p.chatId === 'string') {

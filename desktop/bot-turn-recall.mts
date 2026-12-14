@@ -1,5 +1,7 @@
 import type { Database } from './database.mts'
-import type { BotProfiles } from './bot-profiles.mts'
+import type { MemoryAccess, ProfileStore, TopicOwner } from './bot-profile-access.mts'
+import type { MemoryVersions } from './bot-memory-versions.mts'
+import type { TaskControl, WorkspaceResources } from './workspace-resources.mts'
 import type { BotFiles, BotPromptOptions, BotWorkspaceKind } from './bot-types.mts'
 import type { BotRow } from './rows.mts'
 import type {
@@ -14,6 +16,12 @@ import { withoutWithdrawals } from './bot-turn-statements.mts'
 import { indexUpdate, type RecallIndex } from './bot-recall-index.mts'
 import { closeTopicWindow, installTopicGuard, openTopicWindow, topicFilter } from './bot-topic-guard.mts'
 import { datePrefix, memoryLines } from './bot-memory-archive.mts'
+
+type RecallOwner = Pick<ProfileStore,'db'|'row'|'config'> & {
+  workspace: Pick<WorkspaceResources,'closed'> & Pick<TaskControl,'event'>
+  turnMemory: Pick<MemoryAccess,'active'|'forRecall'>
+  maintenance: {memory:{versions:Pick<MemoryVersions,'withdrawalFilter'>}}
+}
 
 type RecallBot = Pick<BotRow, 'id' | 'name' | 'accountId'>
 type ChangedField = 'soul' | 'memory'
@@ -61,7 +69,7 @@ interface ChatSummaryRow {
 }
 
 const digest = (text: string)=>createHash('sha256').update(text).digest('hex')
-const sessions = new WeakMap<BotProfiles, RecallCache>()
+const sessions = new WeakMap<Pick<ProfileStore,'db'>, RecallCache>()
 const key = (scope: RecallScope, threadId?: string | null)=>JSON.stringify([...scope,threadId])
 
 // Keep only opaque marks of the context last delivered to this owner chat.
@@ -96,7 +104,7 @@ function contextNotice(changed: ChangedField[]) {
 
 // Status lines do not become conversation inputs, replayed messages, or tools.
 // The ledger owns the lifetime of a tidy link, including after Undo.
-export function attachBotNotices(profiles: BotProfiles, state: NoticeState) {
+export function attachBotNotices(profiles: Pick<ProfileStore,'db'>, state: NoticeState) {
   const pending=sessions.get(profiles)?.pending
   if (pending?.size) for (const task of state.tasks) {
     const entry=pending.get(task.id)
@@ -120,7 +128,7 @@ export function attachBotNotices(profiles: BotProfiles, state: NoticeState) {
 
 // Delivery is not guaranteed when a prompt is assembled. Rebuilding a lost
 // native session replaces the pending entry for the same task with a full seed.
-export function finishBotRecall(profiles: BotProfiles, taskId: string, threadId?: string | null, turn?: MemoryTurn, completed=Boolean(threadId)) {
+export function finishBotRecall(profiles: RecallOwner, taskId: string, threadId?: string | null, turn?: MemoryTurn, completed=Boolean(threadId)) {
   const cache = sessions.get(profiles)
   const pending = cache?.pending.get(taskId)
   if (!cache || !pending) return
@@ -208,7 +216,7 @@ function quietReply(reply: string | null) {
   return reply?.split(/\r?\n/u).filter(line=>!/^\s*[`*_]*NO_REPLY(?:[`*_.!]*|[^\s_]\S{0,15})\s*$/u.test(line)).join('\n')
 }
 
-function recentChats(profiles: BotProfiles, bot: RecallBot, chatId: string, cutoff: MemoryCheckpoint | undefined, blocked: ReturnType<typeof withdrawals>) {
+function recentChats(profiles: RecallOwner, bot: RecallBot, chatId: string, cutoff: MemoryCheckpoint | undefined, blocked: ReturnType<typeof withdrawals>) {
   const {db}=profiles
   const rows = db.all<ChatSummaryRow>(`WITH own(id) AS (
       SELECT homeChatId FROM bot_profiles WHERE botId=$bot
@@ -361,18 +369,18 @@ export function changedTopics(before: TopicStamps, homePath: string) {
     .map(name=>'memory/'+name)
 }
 
-export function beginTopicTurn(profiles: BotProfiles, turn: MemoryTurn) {
+export function beginTopicTurn(profiles: Pick<ProfileStore,'db'>, turn: MemoryTurn) {
   if (!turn.record.topicWindow) openTopicWindow(profiles,turn,snapshotTopics(turn.record.homePath))
 }
 
-export function finishTopicTurn(profiles: BotProfiles, turn: MemoryTurn, authorized: boolean) {
+export function finishTopicTurn(profiles: Pick<ProfileStore,'db'>, turn: MemoryTurn, authorized: boolean) {
   closeTopicWindow(profiles,turn,authorized,snapshotTopics)
 }
 
 // Maintenance and recall use different length limits and topic-name rules.
 // Restrict maintenance to the intersection so a name skipped by the safe
 // scanner (including passwords or tokens in filenames) never reaches a model.
-export function hiddenTopicNames(profiles: BotProfiles, id: string, homePath: string, topics: { name: string }[]) {
+export function hiddenTopicNames(profiles: TopicOwner, id: string, homePath: string, topics: { name: string }[]) {
   const names=new Set<string>()
   if (!topics.length) return names
   const hidden=topicFilter(profiles,id)
@@ -479,7 +487,7 @@ function recallNotes(home: string, query: string, prior: RecallSnapshot | undefi
   return changes.length>0
 }
 
-export function recallPrompt(profiles: BotProfiles, bot: RecallBot, chatId: string, kind: BotWorkspaceKind | undefined, files: BotFiles, prompt: string, {allowAutomatic=true,threadId,taskId,query}: BotPromptOptions={}) {
+export function recallPrompt(profiles: RecallOwner, bot: RecallBot, chatId: string, kind: BotWorkspaceKind | undefined, files: BotFiles, prompt: string, {allowAutomatic=true,threadId,taskId,query}: BotPromptOptions={}) {
   const parts: string[] = []
   const {db}=profiles
   // A concurrent native turn may have written the files without verification.

@@ -12,7 +12,7 @@ export type ChatActivity = Pick<WorkspaceResources, 'db' | 'threadEdits' | 'lane
 export type ChatTerminals = Pick<WorkspaceResources, 'db'> & Pick<WorkspaceOptions, 'closeWindowChatTerminals'> & {
   panel: {terminals: Pick<PanelTerminals, 'closeChat'>}
 }
-type ChatManagementContext = ChatActivity & ChatTerminals & Pick<WorkspaceResources, 'lifetime' | 'notify' | 'notifySection'> & {
+type ChatManagementContext = ChatActivity & ChatTerminals & Pick<WorkspaceOptions, 'notifyChats'> & Pick<WorkspaceResources, 'lifetime' | 'notify' | 'notifySection'> & {
   attachments: Pick<AttachmentStore, 'discardSnapshots'>
 }
 
@@ -179,5 +179,6 @@ export async function manageChat(workspace: ChatManagementContext, ...[method, p
     default: throw new Error('未知的聊天操作。')
   }
   if (method === 'setChatPinned' || method === 'setChatUnread') workspace.notifySection('chatFlags')
+  else if (workspace.notifyChats) workspace.notifyChats([chatId])
   else workspace.notify()
 }

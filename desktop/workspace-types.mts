@@ -26,6 +26,7 @@ export interface WorkspaceOptions extends ServiceOptions {
   root: string
   adapters: AgentAdapters
   codexExecutable?: string | null
+  discoverCodex?: (signal: AbortSignal) => Promise<string | null>
   locate: typeof import('./native.mts').locate
   discoverySources?: typeof import('./native.mts').discoverySources
   safeStorage?: SafeStorage
@@ -33,6 +34,7 @@ export interface WorkspaceOptions extends ServiceOptions {
   gatewayFetch?: typeof fetch
   openUrl: (url: string) => Promise<void>
   notify?: (change?: ReplyDelta) => void
+  notifyChats?: (chatIds: string[]) => void
   notifySection?: (section: WorkspaceSection) => void
   showNotification?: ((notice: DesktopNotification) => void) | null
   isChatVisible?: (chatId: string) => boolean
@@ -54,6 +56,7 @@ export interface WindowContext {
   initialChatId: string | null
   terminals: PanelTerminals
   viewedChatId?: string | null
+  documentRevision?: number
   storageRead?: AbortController | null
   botImport: BotTemplate | null
 }

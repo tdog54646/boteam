@@ -5,6 +5,7 @@ import { forkContextTable, goalTable } from '../agent-sessions.mts'
 import { applyNativeTitle } from '../chat-titles.mts'
 import type { ComposerSettings } from '../composer.mts'
 import type { Database } from '../database.mts'
+import { turnMetadata } from '../turn-sql.mts'
 import { redact } from '../native.mts'
 import { replyBuffer } from '../reply-buffer.mts'
 import { saveAgentEntries } from '../subagents.mts'
@@ -16,7 +17,7 @@ export interface ReplyContext {
   db: Database
   lifetime: AbortSignal
   composer: Pick<ComposerSettings, 'recordContext' | 'recordMetrics' | 'recordQuota'>
-  notify(change?: ReplyDelta): void
+  notify(change?: ReplyDelta, chatId?: string): void
   event(id: string, text: string, extra?: TaskEvent): string | undefined
   associateThread(chatId: string, botId: string, accountId: string, id: string, cwd: string): void
   deliverItemReply(id: string): void
@@ -32,7 +33,7 @@ function openStream(ctx: ReplyContext, {task, state}: TurnAttempt, failed: (erro
       const { changes } = db.run('UPDATE messages SET text=?,segments=? WHERE id=?', text, segments, replyId)
       // First text updates turn stats. Legacy agy subagent names also depend on the reply body.
       if (!ctx.lifetime.aborted) ctx.notify(!first && changes && account.provider !== 'antigravity'
-        ? { id: replyId, chatId, text, segments } : undefined)
+        ? { id: replyId, chatId, text, segments } : undefined, chatId)
     },
     failed(cause: unknown) {
       if (controller.signal.aborted) return
@@ -110,7 +111,7 @@ export function turnReply(ctx: ReplyContext, attempt: TurnAttempt, session: Turn
           break
       }
     }
-    ctx.notify()
+    ctx.notify(undefined, chatId)
   }
 
   function complete(seeded: boolean) {
@@ -140,7 +141,7 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
   const publish = !channelInvitation && (groupCutoff != null || publishReview) && Boolean(text.trim())
   db.transaction(() => {
     db.run('UPDATE messages SET text=?,segments=?,nativeThreadId=? WHERE id=?', text, savedSegments, publish ? nativeThreadId : null, replyId)
-    db.run("UPDATE tasks SET status='done',approval=NULL,completedAt=? WHERE id=?", new Date().toISOString(), id)
+    db.run(turnMetadata.complete, new Date().toISOString(), id)
     ctx.deliverItemReply(id)
     if (goalObjective)
       db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)

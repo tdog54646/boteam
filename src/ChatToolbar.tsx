@@ -1,4 +1,6 @@
-import type { Attachment, Chat, ChatAction, ChatDraft, CommandResult, Message, ShowChatMenu, Task, Translate } from "./model.ts";
+import { usePanel } from "./workspace/useQuery";
+import { conversationSources, type Source } from "../shared/conversation-sources.mts";
+import type { Attachment, Chat, ChatAction, ChatDraft, CommandResult, ShowChatMenu } from "./model.ts";
 import { useLanguage } from "./preferences";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -14,13 +16,6 @@ import type { ComposerBindings, SourceDraft } from "./Composer";
 import type { ChatFocus } from "./history/useMessageHistory";
 import type { ShowPanel } from "./panels.ts";
 
-interface Source {
-  id: string;
-  title: string;
-  kind: "file" | "folder" | "url" | "search";
-  url?: string;
-  messageId: string | null;
-}
 interface ToolbarBindings extends Pick<ComposerBindings, "members" | "state" | "invoke"> {
   agents: Subagent[];
   draft: SourceDraft | null;
@@ -53,37 +48,6 @@ function OverviewIcon({ size, strokeWidth }: {size: number; strokeWidth?: number
   </svg>;
 }
 
-function conversationSources(messages: Message[], tasks: Task[], drafts: Attachment[], tr: Translate) {
-  const sources = new Map<string, Source>();
-  const addFile = (file: Attachment, messageId: string | null) => sources.set(file.id, {
-    id: file.id, title: file.name, kind: file.kind === "folder" ? "folder" : "file", messageId,
-  });
-  function addUrl(raw: string, messageId: string | null) {
-    try {
-      const url = new URL(raw);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
-      sources.set(url.href, { id: url.href, kind: "url", title: url.host + url.pathname + url.search, url: url.href, messageId });
-    } catch { /* Plain text may end in an incomplete address. */ }
-  }
-  for (const message of messages) {
-    for (const file of message.attachments || []) addFile(file, message.id);
-    for (const match of message.text?.matchAll(/https?:\/\/[^\s<>"'\u3000-\u303f\uff00-\uffef\])]+/gi) || []) {
-      addUrl(match[0].replace(/[.,;:!?]+$/, ""), message.id);
-    }
-  }
-  for (const task of tasks) {
-    for (const [index, event] of (task.events || []).entries()) {
-      if (event.source?.url) addUrl(event.source.url, task.messageId);
-      else if (event.source || ["搜索网页", "WebSearch", "WebFetch"].includes(event.text || "")) {
-        const id = task.id + "/" + index;
-        sources.set(id, { id, kind: "search", title: event.source?.title || tr("网页搜索", "Web search"), messageId: task.messageId });
-      }
-    }
-  }
-  for (const file of drafts) addFile(file, null);
-  return [...sources.values()].reverse();
-}
-
 function Overview({ id, chat, members, state, agents, invoke, draft, pickSource, onFocusChat, openWorkspace, dismiss }: OverviewProps) {
   const tr = useLanguage();
   const [botId, setBotId] = useState(members[0]?.id);
@@ -97,16 +61,22 @@ function Overview({ id, chat, members, state, agents, invoke, draft, pickSource,
   const [filter, setFilter] = useState("");
   const jobs = useMemo(() => state.tasks.filter(t => t.chatId === chat.id), [state.tasks, chat.id]);
   const files = draft?.chatId === chat.id ? draft.files : noFiles;
-  const sources = useMemo(() => conversationSources(
-    state.messages.filter(m => m.chatId === chat.id), jobs, files, tr,
-  ), [state.messages, jobs, chat.id, files, tr]);
+  const remote = usePanel(invoke,state.view?.page?.chatId===chat.id ? {kind:"sources",chatId:chat.id} : null,state.revision);
+  const sources = useMemo(() => {
+    const label = tr("网页搜索", "Web search");
+    if (!state.view) return conversationSources(state.messages.filter(m=>m.chatId===chat.id && !state.delegation.continuationInputs.has(m.id)),jobs,files,label);
+    const drafts = conversationSources([],[],files,label);
+    const ids = new Set(drafts.map(s=>s.id));
+    return drafts.concat((remote.data?.sources ?? []).filter(s=>!ids.has(s.id)).map(s=>
+      s.kind==="search" && !s.title ? {...s,title:label} : s));
+  }, [state.messages, state.delegation, !!state.view, jobs, chat.id, files, tr, remote.data]);
   const filteredSources = sources.filter(s => s.title.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const complete = agents.filter(a => a.status === "completed").length;
   const waitingAgents = agents.filter(agent => !finishedAgentStates.has(agent.status));
   const summaryAgents = (waitingAgents.length ? waitingAgents : agents).slice(0, 4);
   const ended = agents.length - waitingAgents.length;
   const endedLabel = ended + (complete === ended ? tr(" 个已完成", " completed") : tr(" 个已结束", " finished"));
-  const settled = jobs.filter(job => !["queued", "running", "approval"].includes(job.status)).length;
+  const settled = state.view?.historyVersion ?? jobs.filter(job => !["queued", "running", "approval"].includes(job.status)).length;
   useEffect(() => {
     if (!memberId || !showChanges) return;
     let current = true;
@@ -192,7 +162,8 @@ function Overview({ id, chat, members, state, agents, invoke, draft, pickSource,
                 onClick={() => { dismiss(); pickSource(); }} />
             </div>
             {sources.slice(0, 3).map(sourceRow)}
-            {!sources.length && <p>{tr("暂无来源", "No sources yet")}</p>}
+            {remote.error && <p role="alert">{remote.error}</p>}
+            {remote.loading ? <Spinner/> : !remote.error && !sources.length && <p>{tr("暂无来源", "No sources yet")}</p>}
             {sources.length > 0 && <button className="overview-row overview-all" onClick={() => setAllSources(true)}>
               <Link2 size={15} /><span>{tr("查看全部", "View all")}</span>
             </button>}

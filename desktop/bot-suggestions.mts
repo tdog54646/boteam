@@ -1,3 +1,4 @@
+import { openSuggestionAge } from '../shared/workspace-deadlines.mts'
 import type { Database } from './database.mts'
 import { randomUUID } from 'node:crypto'
 import { redact } from './native.mts'
@@ -46,13 +47,13 @@ export class BotSuggestions {
   }
   listed(now = Date.now()) {
     return this.db.all<BotSuggestion>(`SELECT id,botId,title,why,ask,link,createdAt,seen FROM bot_suggestions
-      WHERE status='open' AND createdAt>=? ORDER BY createdAt,rowid`,now-3*day)
+      WHERE status='open' AND createdAt>=? ORDER BY createdAt,rowid`,now-openSuggestionAge)
   }
   history(id: string, now = Date.now()) {
     const history: Record<SuggestionStatus, string[]> = {open:[],started:[],dismissed:[]}
     for (const {title,status} of this.db.all<{ title: string, status: SuggestionStatus }>(`SELECT title,status FROM bot_suggestions WHERE botId=? AND
       ((status='open' AND createdAt>=?) OR (status='started' AND resolvedAt>=?) OR
-       (status='dismissed' AND resolvedAt>=?)) ORDER BY rowid`,id,now-3*day,now-14*day,now-30*day)) {
+       (status='dismissed' AND resolvedAt>=?)) ORDER BY rowid`,id,now-openSuggestionAge,now-14*day,now-30*day)) {
       history[status].push(title)
     }
     return history
@@ -62,7 +63,7 @@ export class BotSuggestions {
     let added = 0
     const write = () => {
       this.db.run(`DELETE FROM bot_suggestions WHERE botId=? AND
-        ((status='open' AND createdAt<?) OR (status<>'open' AND resolvedAt<?))`,id,now-3*day,now-30*day)
+        ((status='open' AND createdAt<?) OR (status<>'open' AND resolvedAt<?))`,id,now-openSuggestionAge,now-30*day)
       const dismissed = new Set(this.db.all<{ subject: string }>("SELECT subject FROM bot_suggestions WHERE botId=? AND status='dismissed'",id).map(row=>row.subject))
       const current = new Map<string, string | null>(this.db.all<{ id: string, subject: string }>("SELECT id,subject FROM bot_suggestions WHERE botId=? AND status='open'",id).map(row=>[row.subject,row.id]))
       const retained = new Set<string>()
@@ -99,7 +100,7 @@ export class BotSuggestions {
     if (!['started','dismissed'].includes(status)) throw unavailable()
     const now = Date.now()
     const row = this.db.get<{ ask: string }>(`UPDATE bot_suggestions SET status=?, resolvedAt=? WHERE botId=? AND id=?
-      AND status='open' AND createdAt>=? RETURNING ask`,status,now,id,suggestionId,now-3*day)
+      AND status='open' AND createdAt>=? RETURNING ask`,status,now,id,suggestionId,now-openSuggestionAge)
     if (!row) throw unavailable()
     return row.ask
   }

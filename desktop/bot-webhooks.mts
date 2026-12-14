@@ -1,7 +1,6 @@
 import type { Database } from './database.mts'
-import type { MessageQueue, WorkspaceResources } from './workspace-resources.mts'
+import type { EventReceipt, WebhookContext, ProviderHost } from './bot-provider-types.mts'
 import type { HostTool } from './adapters/types.mts'
-import type { BotServices } from './bot-services.mts'
 import type { WebhookAction } from './bot-service-types.mts'
 import { errorStatus } from './errors.mts'
 import {
@@ -16,10 +15,6 @@ import { redact } from './native.mts'
 import { ProviderEvents } from './bot-provider-events.mts'
 import { z } from 'zod'
 import { filterOptions, type WebhookFilters, type WebhookCall, matchesWebhookCall, webhookBodyFits, webhookCallSubject, webhookFiltersProblem, webhookPicks } from './bot-webhook-filters.mts'
-
-export type WebhookContext = Pick<WorkspaceResources, 'closed' | 'notify'> & Pick<MessageQueue, 'enqueueMessage'> & {
-  botProfiles: {insertSideChat(chatId: string, botId: string): void}
-}
 
 interface WebhookSummary {
   id: string
@@ -46,7 +41,6 @@ interface RecentWebhook {
   status: string | null
   chatId: string | null
 }
-export interface EventReceipt { prompt: string, payload: string, allowed: number }
 
 const hash = (text: string) => createHash('sha256').update(text).digest()
 const key = () => randomBytes(32).toString('base64url')
@@ -82,14 +76,14 @@ function readWebhookBody(bytes: Buffer, contentType: string): unknown {
 }
 
 export class BotWebhooks {
-  readonly host: BotServices
+  readonly host: ProviderHost
   readonly ws: WebhookContext
   readonly db: Database
   readonly providerEvents: ProviderEvents
   server?: Server
   starting?: Promise<number> | null
 
-  constructor(host: BotServices) {
+  constructor(host: ProviderHost) {
     this.host=host
     this.ws=host.workspace
     this.db=host.db
@@ -110,6 +104,8 @@ export class BotWebhooks {
     if (!columns.some(row=>row.name==='adapter')) this.db.db.exec('ALTER TABLE bot_webhooks ADD COLUMN adapter TEXT')
     if (!columns.some(row=>row.name==='signingSecret')) this.db.db.exec('ALTER TABLE bot_webhooks ADD COLUMN signingSecret BLOB')
     this.providerEvents=new ProviderEvents(this)
+  }
+  startConfigured() {
     if(this.db.get('SELECT 1 FROM bot_webhooks UNION ALL SELECT 1 FROM bot_provider_hooks WHERE enabled=1 LIMIT 1')) void this.listen().catch(()=>{})
   }
   async listen(): Promise<number> {

@@ -114,7 +114,7 @@ export function ProfilePage({ state, invoke }: {state: RendererState, invoke: In
   const [attempt, setAttempt] = useState(0);
   const [scrolled, setScrolled] = useState(false);
   // Snapshots also change during streamed output. Reload just when recorded activity changes.
-  const lastTaskChange = state.tasks.reduce((last, task) => {
+  const lastTaskChange = state.view?.activity.tasks ?? state.tasks.reduce((last, task) => {
     const date = task.completedAt || task.startedAt || task.createdAt;
     return date > last ? date : last;
   }, "");

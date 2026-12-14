@@ -1,9 +1,7 @@
 import type { IncomingMessage } from 'node:http'
 import type { Database } from './database.mts'
-import type { BotServices } from './bot-services.mts'
-import type { BotWebhooks, EventReceipt, WebhookContext } from './bot-webhooks.mts'
 import type { NativeAction, NativeProvider } from './bot-service-types.mts'
-import type { ProviderHook, ProviderGrant, ProviderReceipt, ProviderPayload, ProviderEvent, DeliveryContext } from './bot-provider-types.mts'
+import type { ProviderHost, EventReceipt, WebhookContext, ProviderHook, ProviderGrant, ProviderReceipt, ProviderPayload, ProviderEvent, DeliveryContext } from './bot-provider-types.mts'
 import { gitHubInstalls, type NativeGrant } from './bot-native-connectors.mts'
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { proxyOrigin } from './bot-event-webhook.mts'
@@ -57,14 +55,21 @@ function linearEvent(p: ProviderPayload, account: string, handle: string, labelI
   return {thread:issueId,title:text(d.title || d.issue?.title || d.identifier),body,url:text(p.url),reason:mentioned?'mention':assigned?'assigned':'label'}
 }
 
+interface HookAccess {
+  host: ProviderHost
+  ws: WebhookContext
+  db: Database
+  listen(): Promise<number>
+}
+
 export class ProviderEvents {
-  readonly hooks: BotWebhooks
-  readonly host: BotServices
+  readonly hooks: HookAccess
+  readonly host: ProviderHost
   readonly db: Database
   readonly ws: WebhookContext
   readonly replies: ProviderReplies
 
-  constructor(hooks: BotWebhooks) {
+  constructor(hooks: HookAccess) {
     this.hooks=hooks
     this.host=hooks.host
     this.db=hooks.db

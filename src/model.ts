@@ -1,3 +1,4 @@
+import type { DelegationFacts, DraftReceipt, HistoryPage, ViewActivity, ViewVersion } from '../shared/contracts/workspace-views.mts';
 import type { WorkspaceSnapshot } from "../shared/renderer-models.mts";
 import type { delegationViews } from "./botDelegationViews.ts";
 export type * from "../shared/renderer-models.mts";
@@ -10,7 +11,18 @@ export type ShowError = (message: string) => void;
 export type OpenChat = (chatId: string, taskId?: string) => void;
 export type { Awaitable } from "../shared/async-types.mts";
 
+export interface WindowView {
+  version: ViewVersion;
+  refreshAt: number;
+  receipts: DraftReceipt[];
+  activity: Omit<ViewActivity,"live">;
+  delegations: DelegationFacts;
+  page: (Omit<HistoryPage,"messages"|"tasks"> & {pinned: number; firstId?:string; lastId?:string}) | null;
+  historyVersion: number;
+  sideVersion: number;
+}
 export interface RendererState extends WorkspaceSnapshot {
+  view?: WindowView;
   timeline: WorkspaceSnapshot["messages"];
   taskTimeline: WorkspaceSnapshot["tasks"];
   delegation: ReturnType<typeof delegationViews>;

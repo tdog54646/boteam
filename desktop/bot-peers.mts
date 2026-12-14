@@ -53,6 +53,8 @@ export class BotPeers {
         id TEXT PRIMARY KEY, name TEXT NOT NULL, tokenHash TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS bot_peer_created (
         clientId TEXT NOT NULL, requestId TEXT NOT NULL, fingerprint TEXT NOT NULL, botId TEXT NOT NULL, PRIMARY KEY(clientId,requestId));`)
+  }
+  startConfigured() {
     const config = this.config()
     if (config?.enabled) this.start(config).catch(error => {this.startError=error.message})
   }

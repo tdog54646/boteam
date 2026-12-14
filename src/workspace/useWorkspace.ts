@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppDialog, ChatDraft } from "../model";
 import { composerScope, pruneComposerDrafts, recoverComposerDraft, savedDraftScopes } from "../composerDrafts";
-import { scheduleCreatePages } from "../Schedules";
 import { settingsPages } from "../SettingsNavigation";
 import { errorText } from "../ui";
 import { bindDraft, draftPagesStore, readDrafts } from "./drafts";
-import { accessiblePages, chatIdForPage, homeKey, normalizePage, reconcileTrail } from "./navigation";
-import { createWorkspaceSync, emptyWorkspace } from "./sync";
+import { accessiblePages, chatIdForPage, homeKey, normalizePage, reconcileTrail, scheduleCreatePages } from "./navigation";
+import { createWorkspaceSync, emptyWorkspace, type ReadMode } from "./sync";
 
 export const invoke = bindDraft();
 const initialChat = window.boteam?.initialChatId;
 export const navigationStorage = initialChat ? sessionStorage : localStorage;
 const builtInPages = new Set(["home", "schedules", "channels", "profile", ...settingsPages, ...scheduleCreatePages]);
+
+function readMode(): ReadMode {
+  const mode = sessionStorage.getItem("boteam:workspace-mode") ?? localStorage.getItem("boteam:workspace-mode");
+  return mode === "v1" || mode === "compare" || mode === "views" ? mode : "scoped";
+}
+function interest(page: string) {
+  return builtInPages.has(page) || /^(draft|schedule|bot-settings|home):/.test(page) ? null : chatIdForPage(page);
+}
 
 export function useWorkspace() {
   const [state, setState] = useState(emptyWorkspace);
@@ -63,7 +70,8 @@ export function useWorkspace() {
       const lastPage = navigationStorage.getItem("boteam:page");
       if (lastPage && lastPage !== normalizePage(lastPage)) navigationStorage.setItem("boteam:page", normalizePage(lastPage));
       // A reload can interrupt navigation after the first message has committed.
-      const firstMessages = new Map(snapshot.messages.filter(m => m.id === m.chatId && m.author === "user").map(m => [m.chatId, m]));
+      const sent = snapshot.view?.receipts ?? snapshot.messages.filter(m => m.id === m.chatId && m.author === "user");
+      const firstMessages = new Map(sent.map(m => [m.chatId, m]));
       // A failed destination write can leave a durable source after the
       // page was already retired. Retry the move on the next launch.
       for (const scope of savedDraftScopes()) {
@@ -111,6 +119,14 @@ export function useWorkspace() {
     setState(snapshot);
     setReady(true);
     setLoadError("");
+  }, {
+    mode: readMode(),
+    chatId: interest(currentPage.current),
+    draftChatIds: () => [...new Set([
+      ...savedDraftScopes().map(scope => scope.slice("draft:".length)),
+      ...Object.values(draftPages.current).map(draft => draft.id),
+    ])],
+    report: event => { if (event !== "stale") console.warn("workspace sync", event); },
   }));
   const { refresh } = latest;
   useEffect(() => {
@@ -118,13 +134,44 @@ export function useWorkspace() {
       setLoadError("请从 BoTeam 桌面应用打开工作台。");
       return;
     }
+    const fail = (e: unknown) => setError(errorText(e));
+    const unsubscribe = window.boteam.subscribe(latest.listener(fail));
     refresh().catch((e: unknown) => setLoadError(errorText(e)));
-    return window.boteam.subscribe(latest.listener(error => setError(errorText(error))));
+    let zone = new Date().getTimezoneOffset();
+    function check() {
+      if (document.hidden || latest.mode === "v1" || !latest.current.view) return;
+      const offset = new Date().getTimezoneOffset();
+      const due = offset !== zone || Date.now() >= latest.current.view.refreshAt;
+      zone = offset;
+      latest.check(due ? "clock" : "resume").catch(fail);
+    }
+    // A dropped last notification must not require another write to recover.
+    const timer = window.setInterval(check, 30_000);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      unsubscribe();
+      latest.invalidate();
+      clearInterval(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
   }, [latest, refresh]);
+  useEffect(() => {
+    if (ready) latest.select(interest(page)).catch((e: unknown) => setError(errorText(e)));
+  }, [ready, page, latest]);
+  const deadline = state.view?.refreshAt;
+  useEffect(() => {
+    if (!deadline) return;
+    const timer = setTimeout(() => latest.check("clock").catch((e: unknown) => setError(errorText(e))),
+      Math.max(1, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deadline, latest]);
   const visit = useCallback((id: string) => {
     botNavigation.current++;
     setPickerProjectId(null);
     currentPage.current = id;
+    latest.select(interest(id)).catch((e: unknown) => setError(errorText(e)));
     setPage(id);
     navigationStorage.setItem("boteam:page", id);
     setDialog(null);

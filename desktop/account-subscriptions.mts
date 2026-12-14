@@ -3,7 +3,7 @@ import type { Account } from '../shared/renderer-models.mts'
 import type { Accounts } from './accounts.mts'
 import { isSystemAccount } from '../shared/auth-errors.mts'
 
-type SubscriptionContext = Pick<WorkspaceResources, 'db' | 'closed' | 'lifetime' | 'adapters' | 'notify'> & {
+type SubscriptionContext = Pick<WorkspaceResources, 'db' | 'closed' | 'lifetime' | 'adapters' | 'notify' | 'startup'> & {
   accounts: Pick<Accounts, 'locateSystem'>
 }
 
@@ -44,7 +44,7 @@ export class AccountSubscriptions {
     const active = new Set()
     for (const account of accounts) {
       delete account.subscription
-      if (account.status !== 'ready' || !this.workspace.adapters[account.provider]?.subscription) continue
+      if (this.workspace.startup || account.status !== 'ready' || !this.workspace.adapters[account.provider]?.subscription) continue
       active.add(account.id)
       const binding = JSON.stringify([account.provider,account.identity,account.source,account.bin,account.bindingRevision])
       let entry = this.entries.get(account.id)

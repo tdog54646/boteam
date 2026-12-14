@@ -7,6 +7,7 @@ import type { BotItems } from '../bot-items.mts'
 import { beginChatTitle } from '../chat-titles.mts'
 import type { ComposerSettings } from '../composer.mts'
 import type { Database } from '../database.mts'
+import { turnMetadata } from '../turn-sql.mts'
 import { redact } from '../native.mts'
 import type { Actor, EnqueueOptions, EnqueuedMessage, QueuedTurn } from '../workspace-types.mts'
 import { messageInput, type RecipientContext } from './message-input.mts'
@@ -107,7 +108,7 @@ function storeMessage(ctx: SubmissionContext, input: Submission, options: Enqueu
 
   const titleDescription = bots.length > 0 && !delivery && !slash && !goalObjective && beginChatTitle(db, chatId, messageId, bots, message, attached?.attachments)
   const prompt = [sideChat?.context, mentionContext, dispatchInstruction, slash ? slash.args : message, attached?.context].filter(Boolean).join('\n\n')
-  db.run('UPDATE chats SET updatedAt=? WHERE id=?', now, chatId)
+  db.run(turnMetadata.touchChat, now, chatId)
   const sharedDirect = !channel && chat.kind === 'direct' && (Boolean(sideChat) || bots.some(b => !members.has(b.id)) ||
     Boolean(db.get("SELECT 1 FROM tasks WHERE chatId=? AND json_extract(runSettings,'$.guestMention')=1 LIMIT 1", chatId)))
   return {messageId, chatId, now, message, attachmentIds, nativeActions, bots, chat, members,
@@ -126,18 +127,7 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
   const account = db.account(bot.accountId),
     id = randomUUID(),
     replyId = randomUUID()
-  db.run(
-    'INSERT INTO messages(id,chatId,botId,author,name,text,createdAt,recipients,taskId) VALUES(?,?,?,?,?,?,?,?,?)',
-    replyId,
-    chatId,
-    bot.id,
-    'bot',
-    bot.name,
-    '',
-    now,
-    '[]',
-    id,
-  )
+  db.run(turnMetadata.reserveReply, replyId, chatId, bot.id, bot.name, now, id)
   const extensionIds = extensionIdsByBot.get(bot.id) || []
   const labels = nativeActions[bot.id]?.labels
   // Labels are for the transcript. Only catalog-validated IDs reach the native process.

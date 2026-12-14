@@ -2,9 +2,13 @@ import { readRecipients, readSegments, readTaskEvents } from '../shared/timeline
 import { readAccount, readQuotaWindows } from './account-data.mts'
 import { readApproval, readTaskSettings, readTurnStats } from './turn-data.mts'
 import { DatabaseSync } from 'node:sqlite'
+import { turnMetadata } from './turn-sql.mts'
 import { prepare, type Statement, type SqlBindings, type RawRow } from './sqlite.mts'
 import type { StagedMessage, DecodedTask, AccountRow, BotRow, ChatRow, ComposerRow, MessageRow, MetricsRow, QuotaRow, TaskRow } from './rows.mts'
 import type { Attachment, Chat, ChatMember, NamedEntity, Quota, TurnStats } from '../shared/renderer-models.mts'
+
+// Explicit ID lists keep a scoped read distinct from an unrestricted legacy read.
+export interface ListingScope { messages: string[]; tasks: string[] }
 
 type SessionRow = { chatId: string; provider: string; accountId: string | null }
 type ChatListing = ChatRow & {
@@ -71,14 +75,38 @@ function addColumns(db: DatabaseSync, table: string, definitions: Record<string,
   return existing
 }
 
+const metadataWrites = new Set<string>(Object.values(turnMetadata))
+
+function shortValue(value: unknown) {
+  return value === null || typeof value === 'number' || typeof value === 'bigint' ||
+    (typeof value === 'string' && value.length <= 512)
+}
+
+function cacheableBinding(value: SqlBindings[number]) {
+  if (value === null || typeof value !== 'object') return shortValue(value)
+  // Named parameters are used repeatedly for Bot and chat lookups. Check
+  // plain data properties without evaluating accessors or retaining blobs.
+  if (Object.getPrototypeOf(value) !== Object.prototype) return false
+  const keys = Object.getOwnPropertyNames(value)
+  return keys.length <= 32 && keys.every(key => {
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    return field && 'value' in field && shortValue(field.value)
+  })
+}
+
 export class Database {
   readonly db: DatabaseSync
-  #reads = new Map<string, Statement>()
+  #statements = new Map<string, Statement>()
+  #afterCommit?: (() => void)[]
 
   constructor(root: string) {
     mkdirSync(root, { recursive: true, mode: 0o700 })
     const path = join(root, 'workspace.sqlite3')
     this.db = new DatabaseSync(path)
+    // Keep Date.parse semantics for legacy, offset and local timestamps.
+    // Only application queries can call this connection-local function.
+    this.db.function('boteam_time_ms', { directOnly: true }, value =>
+      typeof value === 'string' ? Date.parse(value) : null)
     chmodSync(path, 0o600)
     this.db.exec(`
       PRAGMA journal_mode=WAL;
@@ -352,16 +380,16 @@ export class Database {
     return row.publishSeq
   }
   #read(sql: string, args: SqlBindings): Statement {
-    // StatementSync retains its last bindings. Keep the cache local to this
-    // connection and exclude writes (including RETURNING), blobs and long text.
-    if (!/^\s*SELECT\b/i.test(sql) || sql.length > 4096 || args.some(value =>
-      typeof value === 'string' ? value.length > 512 : value !== null && typeof value === 'object'))
+    if (!/^\s*SELECT\b/i.test(sql) || sql.length > 4096 || !args.every(cacheableBinding))
       return prepare(this.db, sql)
-    let query = this.#reads.get(sql)
+    return this.#cached(sql)
+  }
+  #cached(sql: string): Statement {
+    let query = this.#statements.get(sql)
     if (!query) {
       query = prepare(this.db, sql)
-      if (this.#reads.size >= 256) this.#reads.delete(this.#reads.keys().next().value!)
-      this.#reads.set(sql, query)
+      if (this.#statements.size >= 256) this.#statements.delete(this.#statements.keys().next().value!)
+      this.#statements.set(sql, query)
     }
     return query
   }
@@ -380,23 +408,41 @@ export class Database {
     return statement.all(...args) as T[]
   }
   run(sql: string, ...args: SqlBindings) {
-    const statement = prepare(this.db, sql)
+    const statement = metadataWrites.has(sql) && args.every(shortValue) ? this.#cached(sql) : prepare(this.db, sql)
     return statement.run(...args)
   }
   updateTurnStats(taskId: string, stats: TurnStats, totalTokens: number | null = null) {
     this.run(`UPDATE tasks SET turnStats=json_patch(coalesce(turnStats,'{}'),?),
       totalTokens=coalesce(?,totalTokens) WHERE id=?`, JSON.stringify(stats), totalTokens, taskId)
   }
+  afterCommit(publish: () => void) {
+    if (this.#afterCommit) this.#afterCommit.push(publish)
+    else this.#publish(publish)
+  }
+  #publish(listener: () => void) {
+    // A write may already be durable. Don't signal a failed send or prevent
+    // the next observer from publishing. Never log the listener payload.
+    try { listener() }
+    catch { console.warn('Workspace notification failed after commit') }
+  }
   transaction<T>(action: () => T): T {
     this.db.exec('BEGIN IMMEDIATE')
+    const pending: (() => void)[] = []
+    this.#afterCommit = pending
+    let result: T
     try {
-      const result = action()
+      result = action()
       this.db.exec('COMMIT')
-      return result
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
+    } finally {
+      this.#afterCommit = undefined
     }
+    // A listener may immediately start another transaction. In particular,
+    // a listener failure must never cause a ROLLBACK after a successful COMMIT.
+    for (const publish of pending) this.#publish(publish)
+    return result
   }
   account(id: string | null) {
     if (!id) throw new Error('账号已移除。')
@@ -413,12 +459,50 @@ export class Database {
     }))
   }
 
-  snapshot() {
-    const accounts = this.accounts().map(({ credentialSource, managed, ...account }) => account)
+  history(scope?: ListingScope) {
+    const ids = scope ? [JSON.stringify(scope.messages)] : []
+    const selected = ' IN (SELECT value FROM json_each(?))'
+    const byId = scope ? ' WHERE id' + selected : ''
     // The common case is already in display order. Sorting the full text and
     // joining the entire history is necessary only for recovered terminal turns.
     const anchored = this.get('SELECT 1 FROM messages WHERE terminalBefore IS NOT NULL LIMIT 1')
-    const timeline = anchored ? 'message_timeline ORDER BY position,atPosition,arrival' : 'messages ORDER BY rowid'
+    const timeline = anchored ? 'message_timeline' + byId + ' ORDER BY position,atPosition,arrival'
+      : 'messages' + byId + ' ORDER BY rowid'
+    const byMessage = new Map<string, Attachment[]>()
+    for (const {messageId, fileCount, skippedCount, ...file} of this.all<Attachment & { messageId: string }>(
+      `SELECT ma.messageId,a.id,name,size,kind,fileCount,skippedCount FROM message_attachments ma
+       JOIN attachments a ON a.id=ma.attachmentId LEFT JOIN attachment_folders f ON f.id=a.id${scope ? " WHERE ma.messageId" + selected : ""} ORDER BY a.rowid`, ...ids,
+    )) {
+      if (!byMessage.has(messageId)) byMessage.set(messageId, [])
+      byMessage.get(messageId)!.push(file.kind === 'folder' ? { ...file, fileCount, skippedCount } : file)
+    }
+    return {
+      messages: this.all<MessageListing>(`SELECT id,chatId,botId,author,name,text,createdAt,recipients,taskId,
+        publishSeq,replyToMessageId,nativeThreadId,segments,inputMeta,terminalParts IS NOT NULL AS terminalInput FROM ${timeline}`, ...ids).map((m): StagedMessage => {
+        const recipients = readRecipients(m.recipients)
+        return {
+          ...m,
+          attachments: byMessage.get(m.id) || [],
+          recipients: recipients ?? [],
+          ...(!recipients && {editable:false}),
+          segments: m.segments ? readSegments(m.segments) : null,
+        }
+      }),
+      tasks: this.all<TaskRow>(scope
+        ? 'SELECT * FROM tasks WHERE messageId' + selected + ' OR id' + selected + ' ORDER BY rowid'
+        : 'SELECT * FROM tasks ORDER BY rowid', ...ids, ...(scope ? [JSON.stringify(scope.tasks)] : [])).map((t): DecodedTask => ({
+        ...t,
+        turnStats: readTurnStats(t.turnStats),
+        authExpired: Boolean(t.authExpired),
+        runSettings: readTaskSettings(t.runSettings),
+        events: readTaskEvents(t.events) ?? [],
+        approval: readApproval(t.approval),
+      })),
+    }
+  }
+
+  snapshot(scope?: ListingScope) {
+    const accounts = this.accounts().map(({ credentialSource, managed, ...account }) => account)
     const byChat = new Map<string, string[]>()
     for (const { chatId, botId } of this.all<ChatMember>('SELECT * FROM members ORDER BY rowid')) {
       if (!byChat.has(chatId)) byChat.set(chatId, [])
@@ -426,14 +510,6 @@ export class Database {
     }
     const sessions = new Map(this.all<SessionRow>(`SELECT s.chatId,s.provider,a.id AS accountId FROM agent_sessions s
       LEFT JOIN accounts a ON a.provider=s.provider AND a.identity='native:' || s.provider`).map(row => [row.chatId,row]))
-    const byMessage = new Map<string, Attachment[]>()
-    for (const {messageId, fileCount, skippedCount, ...file} of this.all<Attachment & { messageId: string }>(
-      `SELECT ma.messageId,a.id,name,size,kind,fileCount,skippedCount FROM message_attachments ma
-       JOIN attachments a ON a.id=ma.attachmentId LEFT JOIN attachment_folders f ON f.id=a.id ORDER BY a.rowid`,
-    )) {
-      if (!byMessage.has(messageId)) byMessage.set(messageId, [])
-      byMessage.get(messageId)!.push(file.kind === 'folder' ? { ...file, fileCount, skippedCount } : file)
-    }
     return {
       botPermissionDefaults: this.all<{botId: string; permission: string}>('SELECT * FROM bot_permission_defaults'),
       projectPermissionDefaults: this.all<{projectId: string; provider: string; permission: string}>('SELECT * FROM project_permission_defaults'),
@@ -497,25 +573,7 @@ export class Database {
           actorId:'agent:' + sessions.get(c.id)!.provider }),
         members: byChat.get(c.id) || [],
       })),
-      messages: this.all<MessageListing>(`SELECT id,chatId,botId,author,name,text,createdAt,recipients,taskId,
-        publishSeq,replyToMessageId,nativeThreadId,segments,inputMeta,terminalParts IS NOT NULL AS terminalInput FROM ${timeline}`).map((m): StagedMessage => {
-        const recipients = readRecipients(m.recipients)
-        return {
-          ...m,
-          attachments: byMessage.get(m.id) || [],
-          recipients: recipients ?? [],
-          ...(!recipients && {editable:false}),
-          segments: m.segments ? readSegments(m.segments) : null,
-        }
-      }),
-      tasks: this.all<TaskRow>('SELECT * FROM tasks ORDER BY rowid').map((t): DecodedTask => ({
-        ...t,
-        turnStats: readTurnStats(t.turnStats),
-        authExpired: Boolean(t.authExpired),
-        runSettings: readTaskSettings(t.runSettings),
-        events: readTaskEvents(t.events) ?? [],
-        approval: readApproval(t.approval),
-      })),
+      ...this.history(scope),
     }
   }
 }

@@ -5,6 +5,7 @@ import type { BotComposioEvents } from '../bot-composio-events.mts'
 import type { BotDelegations } from '../bot-delegations.mts'
 import type { TurnSelection } from '../bot-memory-types.mts'
 import type { Database } from '../database.mts'
+import { turnMetadata } from '../turn-sql.mts'
 import type { GroupReviews } from '../group-reviews.mts'
 import { redact } from '../native.mts'
 import type { UsageLimitRuns } from '../usage-limit-runs.mts'
@@ -28,7 +29,7 @@ export interface LifecycleContext {
   botDelegations: Pick<BotDelegations, 'relation' | 'advance' | 'recover'>
   answerPeer(incoming: PeerQuestion, task: QueuedTurn, signal: AbortSignal): Promise<void>
   notifyTask(id: string, status: 'completed' | 'failed'): void
-  notify(): void
+  notify(change?: undefined, chatId?: string): void
 }
 
 export interface TurnServices {
@@ -86,7 +87,7 @@ async function handleRestrictedDelivery(ctx: LifecycleContext, attempt: TurnAtte
   controller.signal.throwIfAborted()
   const incoming = db.get<PeerQuestion>('SELECT groupName,context FROM bot_peer_inbox WHERE taskId=?', id)
   if (!incoming) return false
-  db.run('UPDATE tasks SET startedAt=? WHERE id=?', new Date().toISOString(), id)
+  db.run(turnMetadata.start, new Date().toISOString(), id)
   await ctx.answerPeer(incoming, attempt.task, controller.signal)
   ctx.notifyTask(id, 'completed')
   return true
@@ -105,7 +106,7 @@ function fail(ctx: LifecycleContext, {task, state}: TurnAttempt, e: unknown, mem
   if (changes) ctx.notifyTask(id, 'failed')
 }
 
-function advance(ctx: LifecycleContext, {id, quotaResume}: QueuedTurn) {
+function advance(ctx: LifecycleContext, {id, quotaResume, chatId}: QueuedTurn) {
   if (ctx.lifetime.aborted) return
   const {db} = ctx
   if (quotaResume && db.get("SELECT 1 FROM tasks WHERE id=? AND status='done'",id)) {
@@ -115,7 +116,7 @@ function advance(ctx: LifecycleContext, {id, quotaResume}: QueuedTurn) {
   ctx.reviews.advance(id)
   ctx.botDelegations.advance(id)
   ctx.usageLimits.refresh()
-  ctx.notify()
+  ctx.notify(undefined, chatId)
 }
 
 export async function executeTurn(ctx: LifecycleContext, services: TurnServices, task: QueuedTurn) {
@@ -134,13 +135,13 @@ export async function executeTurn(ctx: LifecycleContext, services: TurnServices,
     // Superseding an older quota wait can notify a listener that cancels
     // this turn. Only its original queued state can authorize a start.
     const started = db.transaction(() => {
-      const {changes} = db.run("UPDATE tasks SET status='running',error='',completedAt=NULL WHERE id=? AND status=?",
+      const {changes} = db.run(turnMetadata.claim,
         id, task.quotaResume ? 'quota' : 'queued')
       if (changes && quotaMemory) ctx.usageLimits.clearMemorySnapshot(id)
       return changes
     })
     if (!started) return
-    ctx.notify()
+    ctx.notify(undefined, task.chatId)
     if (await handleRestrictedDelivery(ctx, attempt)) return
     const binding = await openSession(session, attempt.task, state, lease)
     reply = turnReply(replies, attempt, binding)

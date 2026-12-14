@@ -1,4 +1,4 @@
-import type { WebhookContext } from './bot-webhooks.mts'
+import type { WebhookContext } from './bot-provider-types.mts'
 import type { CardContext } from './bot-service-cards.mts'
 import type { ManagedSlackContext } from './bot-managed-slack.mts'
 import type { ShareServicesContext } from './bot-shared-services.mts'
@@ -96,6 +96,11 @@ export class BotServices {
     this.nativePeople=new BotNativePeople(this)
     this.google=new BotGoogle(this)
     this.slack=new ManagedSlack(this)
+  }
+  start() {
+    this.cards.watch()
+    this.webhooks.startConfigured()
+    this.slack.start()
   }
   close() {this.cards.close();this.slack.close();this.controller.abort();this.webhooks.close()}
   config(id: string) {

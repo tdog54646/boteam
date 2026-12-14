@@ -1,4 +1,4 @@
-import type { BotProfiles } from './bot-profiles.mts'
+import type { WorkspaceResources } from './workspace-resources.mts'
 import type { BotProfileText } from './bot-types.mts'
 import type { Database } from './database.mts'
 import { errorCode } from './errors.mts'
@@ -13,6 +13,8 @@ import {
   readFileSync, readSync, unlinkSync, writeFileSync, type Stats,
 } from 'node:fs'
 import { botFiles, profileByteLimit, profileNames, profileRevision, saveBotFiles } from './bot-files.mts'
+
+type RecoveryOwner = Pick<WorkspaceResources,'db'> & {workspace:Pick<WorkspaceResources,'root'>}
 
 const invalid = () => new Error('无法核实 Bot 文件恢复副本，请检查应用数据目录中的 bot-profile-recovery。')
 const snapshot = (id: string, revision: string) => createHash('sha256').update(JSON.stringify([id,revision])).digest('hex')+'.pending'
@@ -75,7 +77,7 @@ export class BotProfileRecovery {
   readonly root: string
   readonly pending: Map<string, string>
 
-  constructor(profiles: BotProfiles) {
+  constructor(profiles: RecoveryOwner) {
     this.db=profiles.db
     this.root=profiles.workspace.root
     this.db.db.exec(`CREATE TABLE IF NOT EXISTS bot_profile_pending(

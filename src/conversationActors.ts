@@ -29,7 +29,7 @@ export function mentionAudience(session: Session, state: WorkspaceSnapshot) {
 }
 
 // Turn authors can include invited Bots even though the original roster is unchanged.
-export function conversationSpeakers(session: Session | null | undefined, actors: Participant[], bots: Bot[], tasks: Task[]) {
+export function conversationSpeakers(session: Session | null | undefined, actors: Participant[], bots: Bot[], tasks: Pick<Task,'chatId'|'botId'>[]) {
   if (!session) return actors;
   const guests = new Set(tasks.filter(task => task.chatId === session.id).map(task => task.botId));
   for (const actor of actors) guests.delete(actor.id);

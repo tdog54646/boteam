@@ -1,5 +1,5 @@
 import type { Database } from './database.mts'
-import type { BotProfiles } from './bot-profiles.mts'
+import type { MemoryAccess, ProfileRuntime, ProfileStore } from './bot-profile-access.mts'
 import type { BotFiles, BotProfileRow } from './bot-types.mts'
 import type {
   MemoryCheckpoint, MemoryCopies, MemoryEntry, MemoryRequest, MemoryRun, MemorySuggestion, MemorySummary,
@@ -19,6 +19,11 @@ import { readAgentSettings } from './agent-settings.mts'
 import { isSystemAccount } from '../shared/auth-errors.mts'
 import { memoryReviewInput, applyMemoryOperations, appendMemoryCopies, readMemoryContext, datedCorrectionTargets } from './bot-memory-operations.mts'
 import { maskMemory, explicitMemory, originalText, ownerMessageText, extractionInput, extractionRequest, applyExtraction, memoryKey, safeMemoryText, declinesRetention } from './bot-auto-memory.mts'
+
+export type TidyOwner = Omit<ProfileStore,'workspaceKind'> & {
+  workspace: ProfileRuntime
+  turnMemory: Pick<MemoryAccess,'active'|'trustedMemory'>
+}
 
 interface SuppressionOptions {
   ownerOnly?: boolean
@@ -109,12 +114,12 @@ function restoreSnapshot<T extends StoredMemoryRun>(run: T, files: BotFiles) {
 }
 
 export class BotMemoryTidy {
-  readonly profiles: BotProfiles
+  readonly profiles: TidyOwner
   readonly db: Database
   readonly running: Map<string, Promise<void>>
   readonly versions: MemoryVersions
 
-  constructor(profiles: BotProfiles) {
+  constructor(profiles: TidyOwner) {
     this.profiles = profiles
     this.db = profiles.db
     this.running = new Map()

@@ -1,4 +1,4 @@
-import type { Account, Chat, CommandArgs, CommandCall, FileReference, Message, OpenChat, OpenDialog, Participant, PickId, QuestionRequest, RendererState, ShowError, Task, TaskEvent, Translate } from "./model.ts";
+import type { Account, Chat, CommandArgs, CommandCall, FileReference, Message, OpenChat, OpenDialog, Participant, PickId, QuestionRequest, Refresh, ShowError, Task, TaskEvent, Translate } from "./model.ts";
 import { useFileMenu } from "./fileMenu";
 import { buildTurnModel, chatTimeline } from "./turnModel";
 import { usageLimitWords } from "./usageLimitWords";
@@ -31,6 +31,8 @@ import { delegationFinished } from "./botDelegationViews";
 import { Composer, type ComposerBindings } from "./Composer";
 import { TurnStatus, TurnSteps, TurnOutput } from "./TurnActivity";
 import { MessageNavigator } from "./MessageNavigator";
+import { historyContext } from "./history/window";
+import { useReadingWindow } from "./history/useReadingWindow";
 import { historyPages } from "./history/pages";
 import { HistoryFind } from "./history/HistoryFind";
 import { useMessageHistory, type ChatFocus } from "./history/useMessageHistory";
@@ -47,11 +49,13 @@ import type { Subagent } from "./subagentStatus.ts";
 import type { ToolEvent } from "./turnModel.ts";
 
 type Answers = CommandArgs<"answerQuestions">["answers"];
+type QuestionDrafts = Map<string,{answers: Answers; custom: Record<string,boolean>}>;
 type Editing = Omit<CommandArgs<"editMessage">, "text">;
 type TaskUpdates = Map<string, Task> | null;
 type RenderGroup = (messages: Message[], updates?: TaskUpdates) => React.ReactNode;
 type TurnAction = "cancel" | "continueUsageLimit" | "cancelUsageLimitContinue" | "answerQuestions" | "approve";
 interface ConversationProps extends ComposerBindings {
+  refresh: Refresh;
   chat: Chat;
   agents: Subagent[];
   open: OpenDialog;
@@ -72,13 +76,14 @@ interface RowActions extends Pick<ConversationProps, "openBotItem" | "onForkTurn
   cancelEdit: () => void;
   sendEdit: (text: string) => Promise<void>;
 }
-interface ViewInput extends Pick<ConversationProps, "chat" | "members" | "agents" | "invoke" | "open" | "onError" | "openWorkspace">,
-  Pick<RendererState, "accounts" | "bots" | "channels" | "delegation" | "groupReviews"> {
+interface ViewInput extends Pick<ConversationProps, "invoke" | "open" | "onError" | "openWorkspace">,
+  ReturnType<typeof historyContext> {
   jobs: Task[];
   group: boolean;
   pausedBot?: Participant | false;
   tr: Translate;
   actions: React.RefObject<RowActions>;
+  questionDrafts: QuestionDrafts;
 }
 type ConversationView = ReturnType<typeof conversationView>;
 interface MessageRowProps {
@@ -98,7 +103,7 @@ interface AssistantProps {
 interface HeaderProps {
   task: Task;
   bot?: Participant;
-  account?: Account;
+  account?: Pick<Account, "provider">;
   showName: boolean;
   duration: string;
   expanded: boolean;
@@ -174,10 +179,13 @@ function liveTurnHeadline(task: Task | null | undefined, resolvedAgents: Subagen
   return tr("正在思考", "Thinking");
 }
 
-export function NativeQuestions({ request, busy, submit }: { request: QuestionRequest; busy: boolean; submit: (answers: Answers) => void }) {
+export function NativeQuestions({ request, busy, submit, drafts }: {
+  request: QuestionRequest; busy: boolean; submit: (answers: Answers) => void; drafts?: QuestionDrafts;
+}) {
   const tr = useLanguage();
-  const [answers, setAnswers] = useState<Answers>({});
-  const [custom, setCustom] = useState<Record<string, boolean>>({});
+  const [answers, setAnswers] = useState<Answers>(()=>drafts?.get(request.id)?.answers ?? {});
+  const [custom, setCustom] = useState<Record<string, boolean>>(()=>drafts?.get(request.id)?.custom ?? {});
+  useLayoutEffect(()=>{ drafts?.set(request.id,{answers,custom}); },[drafts,request.id,answers,custom]);
   const answer = (id: string, value: string) => setAnswers((previous) => ({ ...previous, [id]: value }));
   return (
     <form
@@ -558,6 +566,7 @@ function AssistantTurnBody({ message, task, annotationSource, view }: AssistantP
         <NativeQuestions
           key={approval.id}
           request={approval}
+          drafts={view.questionDrafts}
           busy={busy}
           submit={(answers) => act("answerQuestions", { taskId: task.id, requestId: approval.id, answers })}
         />
@@ -614,13 +623,12 @@ function AssistantTurnBody({ message, task, annotationSource, view }: AssistantP
 }
 
 // Snapshot-level projections stay referentially stable during reply updates.
-function conversationView({ chat, members, agents, accounts, bots, channels, delegation, groupReviews,
-  jobs, group, pausedBot, tr, invoke, open, onError, openWorkspace, actions }: ViewInput) {
+function conversationView({ chat, members, agents, accounts, bots, channelId, delegation, groupReviews,
+  jobs, group, pausedBot, tr, invoke, open, onError, openWorkspace, actions, questionDrafts }: ViewInput) {
   const speakers = conversationSpeakers(chat, members, bots, jobs);
   const byBot = new Map<string, Participant>((chat.kind === "agent" ? speakers : bots).map(bot => [bot.id, bot]));
   for (const peer of chat.peerMembers || []) if (!byBot.has(peer.id)) byBot.set(peer.id, peer);
   const botName = (id: string) => byBot.get(id)?.name || tr("已归档 Bot", "Archived bot");
-  const channel = channels?.find(c => c.configured && c.chats?.some(entry => entry.id === chat.id));
   const sentExtensions = new Map<string, string[]>();
   for (const job of jobs) {
     const labels = job.runSettings?.extensionLabels;
@@ -655,7 +663,7 @@ function conversationView({ chat, members, agents, accounts, bots, channels, del
   }
 
   return {
-    chat, group, pausedBot, byBot, botName, tr, delegation, sentExtensions, linkChatText,
+    chat, group, pausedBot, byBot, botName, tr, delegation, sentExtensions, linkChatText, questionDrafts,
     memberIds: new Set(members.map(bot => bot.id)),
     showAuthor: group || speakers.length > 1,
     byAccount: new Map(accounts.map(account => [account.id, account])),
@@ -667,7 +675,7 @@ function conversationView({ chat, members, agents, accounts, bots, channels, del
     }),
     invoke, onError, openWorkspace,
     onLogin: (id: string) => open({ type: "login", id }),
-    onConfigureChannel: channel ? () => open({ type: "channelSetup", id: channel.id }) : undefined,
+    onConfigureChannel: channelId ? () => open({ type: "channelSetup", id: channelId }) : undefined,
     openBotItem: (...args: Parameters<OpenReceipt>) => actions.current.openBotItem(...args),
     openTask: (...args: Parameters<OpenChat>) => actions.current.openTask(...args),
     openMessage: (id: string) => actions.current.openMessage(id),
@@ -801,6 +809,7 @@ export function Conversation({
   state,
   agents,
   invoke,
+  refresh,
   open,
   onOpenChat,
   focusRequest,
@@ -817,18 +826,40 @@ export function Conversation({
   firstProject,
 }: ConversationProps) {
   const tr = useLanguage();
-  const { accounts, bots, channels, delegation, groupReviews, messages, tasks, timeline, taskTimeline } = state;
+  const { accounts, bots, channels, delegation, groupReviews, tasks } = state;
+  const [edit, setEdit] = useState<Editing | null>(null);
+  const { rows, messages, remote, showingAll, reset:resetReadingRange } = useReadingWindow(state,invoke,refresh,onError,edit?.messageId);
+  const expandedContext = useRef<ReturnType<typeof historyContext> | null>(null);
+  const context = useMemo(
+    () => historyContext({ chat, members, agents, accounts, bots, channels, delegation, groupReviews },
+      showingAll ? expandedContext.current : null),
+    [chat, members, agents, accounts, bots, channels, delegation, groupReviews, showingAll],
+  );
+  useLayoutEffect(() => {
+    expandedContext.current = showingAll ? context : null;
+  }, [context, showingAll]);
+  const {timeline,taskTimeline} = rows;
   const jobs = useMemo(() => taskTimeline.filter(t => t.chatId === chat.id), [taskTimeline, chat.id]);
+  // A backfill may move the question into another group. Retain only
+  // in-flight answers, scoped to this conversation and this window.
+  const [questionDrafts] = useState<QuestionDrafts>(()=>new Map());
+  useLayoutEffect(()=>{
+    if (!questionDrafts.size) return;
+    const active = new Set(jobs.filter(job=>job.status==="approval").map(job=>job.approval?.id));
+    for (const id of questionDrafts.keys()) if (!active.has(id)) questionDrafts.delete(id);
+  },[questionDrafts,jobs]);
   const liveJobs = useMemo(() => {
-    if (tasks === taskTimeline) return null;
+    if (tasks === state.taskTimeline) return null;
     const updates = new Map<string, Task>();
-    tasks.forEach((task, i) => { if (task !== taskTimeline[i]) updates.set(task.id, task); });
+    tasks.forEach((task, i) => { if (task !== state.taskTimeline[i]) updates.set(task.id, task); });
     return updates;
-  }, [tasks, taskTimeline]);
+  }, [tasks, state.taskTimeline]);
+  const { chat: historyChat, delegation: historyDelegation } = context;
   const group = chat.kind === "group";
-  const pausedBot = !group && members.find(member => member.paused);
+  const pausedBot = !group && context.members.find(member => member.paused);
   const { byTask, pending, parentIds, publicMessages, positions, turns, liveMessages, latest: latestVisible } = useMemo(
-    () => chatTimeline(timeline, chat, jobs, delegation.continuationInputs), [timeline, chat, jobs, delegation],
+    () => chatTimeline(timeline, historyChat, jobs, historyDelegation.continuationInputs, rows),
+    [timeline, historyChat, jobs, historyDelegation, rows],
   );
   const followupAnchor = latestVisible?.author === "bot" &&
     (latestVisible.peerAnswer || byTask.get(latestVisible.taskId || "")?.status === "done") ? latestVisible.id : null;
@@ -837,13 +868,19 @@ export function Conversation({
   const follow = useRef(true);
   const navigatorScrollTop = useRef<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [edit, setEdit] = useState<Editing | null>(null);
   const editingId = edit && parentIds.has(edit.messageId) ? edit.messageId : null;
-  const pages = useMemo(() => historyPages(timeline, positions, liveMessages), [timeline, positions, liveMessages]);
-  const history = useMessageHistory(pages, scroll, !!editingId);
-  const { start, end, reveal } = history;
+  const pages = useMemo(() => historyPages(timeline, positions, liveMessages, rows), [timeline, positions, liveMessages, rows]);
+  const history = useMessageHistory(pages, scroll, !!editingId, remote);
+  useLayoutEffect(()=>{
+    const editor = document.activeElement;
+    if (editingId && editor instanceof HTMLTextAreaElement && editor.form?.classList.contains("sent-message-editor") &&
+      scroll.current?.contains(editor)) editor.form.scrollIntoView({ block: "nearest" });
+  },[editingId, timeline]);
+  const { start, end, reveal, jump } = history;
+  const attention = [...rows.requests].find(([taskId,id])=>
+    byTask.has(taskId) && parentIds.has(id) && !pages.visible(id,start,end));
   function beginEdit(message: Message) {
-    const last = messages.findLast(m => m.chatId === chat.id);
+    const last = state.messages.findLast(m => m.chatId === chat.id);
     if (!last) return;
     setEdit({
       chatId: chat.id,
@@ -865,8 +902,13 @@ export function Conversation({
   async function sendEdit(text: string) {
     if (!edit) return;
     await invoke("editMessage", { ...edit, text });
+    // Editing replaces the entire following branch, including its cursors.
+    // Never attempt to reveal the deleted last message after a successful send.
+    follow.current = true;
+    setShowScrollBottom(false);
     setEdit(null);
-    jumpToConversationBottom();
+    resetReadingRange();
+    history.reset();
   }
 
   const alignBottom = useCallback(() => {
@@ -899,13 +941,21 @@ export function Conversation({
       return true;
     }
     const task = byTask.get(taskId);
-    if (!task) return false;
+    if (!task || !parentIds.has(task.messageId) && !timeline.some(m=>m.taskId===taskId)) {
+      follow.current = false;
+      return jump({taskId},message=>{
+        const target = document.getElementById(`delegation-assignment-${taskId}`)
+          || document.getElementById(`turn-task-${taskId}`) || message;
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:"center"});
+      });
+    }
     const id = delegation.incoming.has(task.messageId) ? task.messageId
       : timeline.find(m => m.taskId === taskId && parentIds.has(m.id))?.id ?? task.messageId;
     if (!parentIds.has(id)) return false;
     openMessage(id, taskId);
     return true;
-  }, [byTask, delegation.incoming, openMessage, parentIds, timeline]);
+  }, [byTask, delegation.incoming, openMessage, parentIds, timeline, jump]);
 
   useEffect(() => {
     if (focusRequest?.chatId !== chat.id || "find" in focusRequest) return;
@@ -926,20 +976,19 @@ export function Conversation({
     actions.current = { beginEdit, cancelEdit, sendEdit, openBotItem, openTask, openMessage, onForkTurn };
   });
   const view = useMemo(() => conversationView({
-    chat, members, agents, accounts, bots, channels, delegation, groupReviews, jobs, group, pausedBot,
-    tr, invoke, open, onError, openWorkspace, actions,
-  }), [chat, members, agents, accounts, bots, channels, delegation, groupReviews, jobs, group, pausedBot,
-    tr, invoke, open, onError, openWorkspace]);
+    ...context, jobs, group, pausedBot, tr, invoke, open, onError, openWorkspace, actions, questionDrafts,
+  }), [context, jobs, group, pausedBot,
+    tr, invoke, open, onError, openWorkspace, questionDrafts]);
   const { byAccount } = view;
   // Retain stable group keys when prepending history. During a stream React
   // only needs new elements for the group containing the live reply.
   const { notes, renderRows } = useMemo(() => {
     const notes = new Map<string | null, React.ReactNode[]>();
-    for (const note of chat.tidyNotes || []) {
+    for (const note of historyChat.tidyNotes || []) {
       const anchor = note.after && parentIds.has(note.after) ? note.after : null;
       if (!notes.has(anchor)) notes.set(anchor, []);
       notes.get(anchor)?.push(<BotTidyNote key={note.runId} note={note}
-        onOpen={memoryRunId => chat.homeBotId && openWorkspace?.({ type: "botProfile", botId: chat.homeBotId, section: "memory", memoryRunId })}/>);
+        onOpen={memoryRunId => historyChat.homeBotId && openWorkspace?.({ type: "botProfile", botId: historyChat.homeBotId, section: "memory", memoryRunId })}/>);
     }
     const row = (m: Message, updates?: TaskUpdates) => (
       <React.Fragment key={m.id}>
@@ -951,7 +1000,9 @@ export function Conversation({
     const groups: RenderGroup[] = [];
     for (const page of pages.mounted(start, end)) {
       const slots = positions.slice(page.start, page.end);
-      const group: RenderGroup = (rows, updates) => <div className="message-group" key={page.first} hidden={page.hidden}
+      // Keep the active editor mounted if a page boundary moves under it.
+      const key = editingId && slots.some(i => timeline[i]?.id === editingId) ? "edit:" + editingId : "page:" + page.first;
+      const group: RenderGroup = (rows, updates) => <div className="message-group" key={key} hidden={page.hidden}
         data-history={rows === timeline && !updates ? "" : undefined}>
         {slots.map(i => {
           const message = rows[i];
@@ -963,7 +1014,7 @@ export function Conversation({
         ? group(live, updates) : history);
     }
     return { notes, renderRows: (live: Message[], updates: TaskUpdates) => groups.map(render => render(live, updates)) };
-  }, [chat, parentIds, openWorkspace, byTask, pending, publicMessages, editingId, edit, view, pages, start, end, positions, timeline]);
+  }, [historyChat, parentIds, openWorkspace, byTask, pending, publicMessages, editingId, edit, view, pages, start, end, positions, timeline]);
   // Let Chromium record real group heights before skipping offscreen work.
   // Full refreshes and width changes can reflow every message.
   useLayoutEffect(() => {
@@ -994,7 +1045,7 @@ export function Conversation({
   function jumpToConversationBottom() {
     follow.current = true;
     setShowScrollBottom(false);
-    const last = pages.groups.at(-1)?.last;
+    const last = remote?.lastId ?? pages.groups.at(-1)?.last;
     if (history.later && last) reveal(last, alignBottom);
     else scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" });
   }
@@ -1002,7 +1053,7 @@ export function Conversation({
   return (
     <section className={`conversation${empty ? " is-empty" : ""}`} aria-label={chat.name || tr("对话", "Chat")}>
       <div className="message-scroll-stage">
-        <HistoryFind messages={messages} positions={positions} reveal={reveal} stopFollowing={() => { follow.current = false; }}
+        <HistoryFind invoke={invoke} chatId={state.view ? chat.id : undefined} revision={state.revision} messages={messages} positions={positions} reveal={reveal} stopFollowing={() => { follow.current = false; }}
           requested={focusRequest?.chatId === chat.id && "find" in focusRequest} onOpened={onFocused}
           showAll={history.earlier || history.later ? history.showAll : undefined} />
         <div
@@ -1067,6 +1118,9 @@ export function Conversation({
           )}
         </div>
 
+        {attention && <button type="button" className="history-attention" onClick={()=>focusTask(attention[0])}>
+          <ShieldCheck size={15} aria-hidden="true"/>{tr("查看待处理请求", "Review pending request")}
+        </button>}
         {(showScrollBottom || history.later) && !empty && (
           <button
             type="button"
@@ -1081,6 +1135,9 @@ export function Conversation({
       </div>
 
       <MessageNavigator
+        invoke={invoke}
+        chatId={state.view?.page?.before ? chat.id : undefined}
+        revision={state.view?.historyVersion ?? state.revision}
         messages={messages}
         entries={turns}
         firstSlot={pages.groups[start]?.start ?? 0}

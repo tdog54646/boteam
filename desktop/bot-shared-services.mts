@@ -2,7 +2,7 @@ import type { Database } from './database.mts'
 import type { WorkspaceResources, SecretStorage } from './workspace-resources.mts'
 import type { BotOwnTools } from './bot-own-tools.mts'
 import type { BotNativeConnectors } from './bot-native-connectors.mts'
-import type { BotServices } from './bot-services.mts'
+import type { ServiceAccess, ToolConfigAccess } from './bot-service-access.mts'
 import type { SharedTool, ShareServices, SharedSetup } from '../shared/contracts/sharing.mts'
 import { randomUUID } from 'node:crypto'
 import { scanBotText } from './bot-share-text.mts'
@@ -12,6 +12,10 @@ export type ShareServicesContext = Pick<WorkspaceResources, 'db'> & {
   botOwnTools: Pick<BotOwnTools, 'read'>
   botServices: {nativeConnectors: Pick<BotNativeConnectors, 'entries'>}
   channels: Pick<SecretStorage, 'unseal'>
+}
+
+interface SharedToolHost extends Pick<ServiceAccess,'db'|'checkBot'|'secrets'>, ToolConfigAccess {
+  workspace: Pick<ShareServicesContext,'botProfiles'> & {botOwnTools:Pick<BotOwnTools,'save'>}
 }
 
 interface SetupRow { id: string, kind: 'tool' | 'connector', name: string, setup: string }
@@ -85,10 +89,10 @@ export function stageSharedServices(db: Database, botId: string, template: Share
   for (const tool of template.tools || []) db.run("INSERT INTO bot_shared_services VALUES(?,?,'tool',?,?)",randomUUID(),botId,tool.name,JSON.stringify(tool))
   for (const {kind} of template.connectors || []) db.run("INSERT INTO bot_shared_services VALUES(?,?,'connector',?,'{}')",randomUUID(),botId,kind)
 }
-export function sharedSetup(services: BotServices, id: string): SharedSetup[] {
+export function sharedSetup(services: Pick<ServiceAccess,'db'>, id: string): SharedSetup[] {
   return services.db.all<SetupRow>('SELECT id,kind,name,setup FROM bot_shared_services WHERE botId=? ORDER BY rowid',id).map(({setup,...row})=>({...row,...JSON.parse(setup)}))
 }
-export function installSharedTool(services: BotServices, botId: string, id: string, headers?: Record<string, string>) {
+export function installSharedTool(services: SharedToolHost, botId: string, id: string, headers?: Record<string, string>) {
   services.checkBot(botId)
   const source=sharedSetup(services,botId).find(row=>row.id===id && row.kind==='tool')
   if (!source || source.kind!=='tool') throw new Error('找不到这份待确认工具。')

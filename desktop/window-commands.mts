@@ -1,4 +1,7 @@
+import type { ScopedChanges } from '../shared/workspace-updates.mts'
 import type { CommandCall, CommandName, CommandRequest, CommandResult } from '../shared/ipc.mts'
+import { workspaceHistory } from './workspace-snapshot.mts'
+import { createViewQueries } from './queries/views.mts'
 import type { AgentUpdates } from './agent-updates.mts'
 import type { Workspace } from './workspace.mts'
 import type { WindowContext, WindowHandlers } from './workspace-types.mts'
@@ -25,7 +28,7 @@ type WindowCommand = Exclude<CommandName, WorkspaceCommand> | 'snapshot' | Maint
 interface Options {
   workspace: Workspace
   host: typeof import('electron')
-  feed: {read(since?: number, sections?: boolean): CommandResult<'snapshot'>}
+  feed: {readonly revision?: number; orderRevision?(chatId:string):number; scoped?(since: number): ScopedChanges | 'unknown' | 'gap'; read(since?: number, sections?: boolean): CommandResult<'snapshot'>}
   updates: AgentUpdates
   openLink: (url: string) => void
   openWindow: (chatId: string) => void
@@ -40,6 +43,12 @@ function requireLink(raw: string) {
 
 export function createWindowCommands({workspace, host, feed, updates, openLink, openWindow, busyForRestore}: Options) {
   const {clipboard, dialog, shell} = host
+  const views = createViewQueries({
+    db: workspace.db, updates, project: scope => workspace.snapshot(scope),
+    turns: scope => workspaceHistory(workspace,scope),
+    revision: () => feed?.revision ?? 0, scoped: feed?.scoped, orderRevision:feed?.orderRevision,
+    member: (chatId,botId) => workspace.composer.member(chatId,botId),
+  })
   const secrets = secretClipboard(clipboard)
   const data = createDataCommands(workspace, host, busyForRestore)
   const botCloud = new BotCloudSettings(workspace)
@@ -59,6 +68,10 @@ export function createWindowCommands({workspace, host, feed, updates, openLink, 
   const handlers: Partial<WindowHandlers<CommandName>> = {
     ...data.commands,
     snapshot: (_, p) => feed.read(p.since, p.sections === true),
+    readViews: (context, p) => views.readViews(context,p),
+    readHistory: (_, p) => views.readHistory(p),
+    readPanel: (_, p) => views.readPanel(p),
+    findMessages: (_, p) => views.findMessages(p),
     checkAgentVersions: (_, p) => updates.checkVersions(p),
     agentUpdateLog: (_, p) => updates.read(p.provider),
     agentOpenGuide(_, {provider}) {
@@ -202,5 +215,5 @@ export function createWindowCommands({workspace, host, feed, updates, openLink, 
     if (isWindowCall(call)) return handleWindow(context, call)
     return workspace.handle(...call, context)
   }
-  return {invoke, get restoring() { return data.restoring }, clearSecrets: secrets.clear}
+  return {invoke, get revision() { return feed?.revision ?? 0 }, get restoring() { return data.restoring }, clearSecrets: secrets.clear}
 }

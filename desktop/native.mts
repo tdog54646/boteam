@@ -138,7 +138,7 @@ export function redactParts(parts: string[]) {
 
 // The model catalog depends on the app-server release. Use the desktop app's
 // signed CLI for both enumeration and execution when the user has it installed.
-export async function desktopCodexExecutable() {
+export async function desktopCodexExecutable(signal?: AbortSignal) {
   if (process.platform !== 'darwin') return null
   for (const dir of applicationDirs) {
     for (const relative of [
@@ -147,15 +147,17 @@ export async function desktopCodexExecutable() {
     ]) {
       const bin = join(dir, relative)
       try {
+        signal?.throwIfAborted()
         await access(bin, constants.X_OK)
         if (!(await stat(bin)).isFile()) continue
         await execFileAsync('/usr/bin/codesign', [
           '--verify', '--strict',
           '-R=anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"',
           bin,
-        ])
+        ], { signal })
+        signal?.throwIfAborted()
         return bin
-      } catch {}
+      } catch { signal?.throwIfAborted() }
     }
   }
   return null
@@ -233,14 +235,23 @@ export interface NativeLocation {
   tmuxBin?: string | null
 }
 
-export async function locate(provider: string, source?: string, { userData = defaultUserData, systemDefault = false } = {}): Promise<NativeLocation> {
+interface LocateOptions {
+  userData?: string
+  systemDefault?: boolean
+  signal?: AbortSignal
+}
+
+export async function locate(
+  provider: string, source?: string, { userData = defaultUserData, systemDefault = false, signal }: LocateOptions = {}
+): Promise<NativeLocation> {
+  signal?.throwIfAborted()
   const agent = agentsById[provider]
   if (!agent) throw new Error('无法识别此原生工具。')
   const config = providers[provider] || { config: () => base, extras: [], apps: [] }
   if (!agent.managedLogin && source && source !== base)
     throw new Error('此智能体使用本机 CLI 的原生配置，请检测当前用户的安装。')
   if (provider === 'codex' && !systemDefault) {
-    const bin = await desktopCodexExecutable()
+    const bin = await desktopCodexExecutable(signal)
     if (bin) return { bin, source: source || config.config(), appInstalled: true }
   }
   const dirs = [...new Set([...(nativeEnv().PATH || '').split(delimiter), ...await versionManagerBins()])]
@@ -260,7 +271,7 @@ export async function locate(provider: string, source?: string, { userData = def
     } catch {}
   }
   if (!bin && systemDefault && provider === 'codex') {
-    const embedded = await desktopCodexExecutable()
+    const embedded = await desktopCodexExecutable(signal)
     if (embedded) return {bin:embedded,source:source || config.config(),appInstalled:true}
   }
   if (bin && agent.requiredCommands.length) {

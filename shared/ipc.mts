@@ -1,5 +1,6 @@
 // Type-only contract. The sandboxed preload must not load the Node implementation.
 import type { DetectedAgent, WorkspaceSnapshot } from './renderer-models.mts'
+import type { PanelReply, ViewInputs, ViewReplies } from './contracts/workspace-views.mts'
 import type { UpdateBatch } from './workspace-updates.mts'
 import type { ChatCommands, ChatReplies } from './chat-commands.mts'
 import type { BotCommands, BotReplies, BotTemplate } from './bot-commands.mts'
@@ -96,8 +97,8 @@ interface DesktopReplies {
   'data:clear-cache': boolean
 }
 
-interface Inputs extends ChatCommands, BotCommands, PanelCommands, DesktopCommands {}
-interface Replies extends ChatReplies, BotReplies, PanelReplies, DesktopReplies {}
+interface Inputs extends ChatCommands, BotCommands, PanelCommands, DesktopCommands, ViewInputs {}
+interface Replies extends ChatReplies, BotReplies, PanelReplies, DesktopReplies, ViewReplies {}
 
 export type CommandName = keyof Inputs
 export type CommandArgs<K extends CommandName> = Inputs[K]
@@ -128,6 +129,7 @@ export type BotOperationResult<C> =
   : never
 
 export interface Invoke {
+  <P extends Inputs['readPanel']>(method: 'readPanel', payload: P): Promise<PanelReply<P['kind']>>
   (method: 'snapshot'): Promise<WorkspaceSnapshot>
   <const C extends CommandCall<BotOperation>>(...call: C): Promise<BotOperationResult<C>>
   <P extends Inputs['manageAgentInstallation']>(method: 'manageAgentInstallation', payload: P): Promise<InstallationReplies[P['action']]>
@@ -141,6 +143,14 @@ export interface WindowEvents {
   'workspace:openChat': string
   'workspace:previewLinkMenu': PreviewLink
   'workspace:changed': 'incremental' | undefined
+}
+
+// Optional transport metadata, consumed inside preload. The public Invoke
+// result and the legacy two-argument IPC call keep their original shapes.
+export interface RevisionReply {
+  kind: 'revision-v1'
+  revision: number
+  result: CommandResult<CommandName>
 }
 
 // Only the preload may translate a Chromium File into a native path.

@@ -621,3 +621,11 @@ test('scoped crops survive draft restart and failed sends, and reach the CLI as 
   assert.equal(snapshot.sideChats.find(s => s.chatId===side.chatId).messages[0].attachments[0].id,image.id)
   assert.equal(snapshot.messages.filter(m => m.chatId===chatId && m.author==='user').length,1)
 })
+
+test('a projected legacy receipt with attachments cannot acknowledge plain text without its files',()=>{
+  const chatId='projected-legacy', scope='draft:'+chatId
+  setComposerDraft(scope,{text:'保留附件'})
+  recoverComposerDraft(scope,{chatId,text:'保留附件',recipients:[],hasAttachments:true})
+  assert.equal(getComposerDraft(chatId)?.text,'保留附件')
+  setComposerDraft(chatId,null)
+})

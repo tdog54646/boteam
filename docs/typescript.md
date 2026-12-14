@@ -29,6 +29,25 @@ npm run verify:ui
 
 `CommandArgs<K>` 与 `CommandResult<K>` 按命令名给出参数和结果。直接调用时由 `Invoke` 推断具体回复。批量转发时使用 `CommandRequest`，让命令名和参数始终成对传递。
 
+渲染端通过[工作区同步器](../src/workspace/sync.ts)获取目录、当前会话和增量。目录中没有历史数组，首屏未包含某条消息不能说明它已删除。需要访问更早的记录时，使用同一聊天返回的游标。例如下面的函数只读取一页旧消息。
+
+```ts
+import type { Invoke } from '../shared/ipc.mts'
+import type { HistoryPage } from '../shared/contracts/workspace-views.mts'
+
+export async function previousPage(invoke: Invoke, page: HistoryPage) {
+  if (!page.before) return null
+  const result = await invoke('readHistory', {
+    chatId: page.chatId,
+    anchor: { kind: 'before', cursor: page.before },
+  })
+  if (result.kind === 'page') return result.page
+  throw new Error(result.kind === 'gone' ? '会话已删除' : '历史已更新，请重新定位')
+}
+```
+
+在界面中用[阅读窗口](../src/history/useReadingWindow.ts)统一处理取消、前插、选区和编辑状态。`readViews` 由每个窗口的同步器独占，其他组件使用 `readHistory`、`findMessages`、`readPanel`。保留兼容调用时可按下面的方式区分完整快照和旧增量。
+
 ```ts
 const { invoke } = window.boteam
 const initial = await invoke('snapshot')

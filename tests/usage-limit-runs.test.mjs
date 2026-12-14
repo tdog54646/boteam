@@ -39,6 +39,55 @@ test('Claude infers the year of a January reset using the provider’s local Dec
   assert.equal(reset('Jan 1, 2028, 3am'), null)
 })
 
+test('the completion check probes sparse quota records without scanning unrelated tasks', async t => {
+  const { fixture } = await import('./fixtures/workspace-views.mjs')
+  const { ws, db } = await fixture(t, [400])
+  const reads = t.mock.method(db, 'all')
+  ws.usageLimits.refresh()
+  const check = reads.mock.calls.find(call => call.arguments[0].includes('FROM usage_limit_runs'))
+  assert.ok(check)
+  const [sql, ...values] = check.arguments
+  const plan = db.all('EXPLAIN QUERY PLAN ' + sql, ...values).map(row => row.detail)
+  assert.ok(!plan.some(step => /^SCAN (t|tasks)\b/i.test(step)), plan.join('\n'))
+  assert.deepEqual(check.result, [])
+
+  // A historical record for a completed task must not become resumable.
+  for (const id of ['t0-3', 't0-222']) {
+    db.run(`INSERT INTO usage_limit_runs(taskId,threadId,cwd,chain,endedAt,context)
+      VALUES(?,'thread','cwd',0,1,'{}')`, id)
+  }
+  db.run("UPDATE tasks SET status='quota' WHERE id='t0-222'")
+  assert.deepEqual(db.all(sql, ...values).map(row => row.taskId), ['t0-222'])
+  assert.equal(ws.usageLimits.cut('t0-3'), undefined)
+  assert.equal(ws.usageLimits.cut('t0-222').replyId, 'r0-222')
+})
+
+test('the quota read stops forcing per-record lookups on large archives without dropping active waits', async t => {
+  const { fixture } = await import('./fixtures/workspace-views.mjs')
+  const { ws, db } = await fixture(t, [700])
+  const { mock } = t.mock.method(db, 'all')
+  function refresh() {
+    ws.usageLimits.refresh()
+    const call = mock.calls.findLast(c => c.arguments[0].includes('FROM usage_limit_runs'))
+    assert.ok(call)
+    return { sql: call.arguments[0], ids: call.result.map(row => row.taskId).sort() }
+  }
+  db.run(`INSERT INTO usage_limit_runs(taskId,threadId,cwd,chain,endedAt,context)
+    SELECT id,'thread','cwd',0,1,'{}' FROM tasks ORDER BY rowid LIMIT 512`)
+  db.run("UPDATE tasks SET status='quota' WHERE id IN ('t0-2','t0-511','t0-512')")
+  const small = refresh()
+  assert.deepEqual(small.ids, ['t0-2','t0-511'])
+  db.run(`INSERT INTO usage_limit_runs(taskId,threadId,cwd,chain,endedAt,context)
+    VALUES('t0-512','thread','cwd',0,1,'{}')`)
+  const large = refresh()
+  assert.notEqual(large.sql, small.sql)
+  assert.deepEqual(large.ids, ['t0-2','t0-511','t0-512'])
+  db.run("DELETE FROM usage_limit_runs WHERE taskId='t0-2'")
+  const reduced = refresh()
+  assert.equal(reduced.sql, small.sql)
+  assert.deepEqual(reduced.ids, ['t0-511','t0-512'])
+})
+
 test('a quota-stopped dispatch survives restart and finishes once in its original chat and item',async t=>{
   const root = await mkdtemp(join(tmpdir(),'boteam-quota-'))
   let botId, thread, item, attempts=0, returns=0, ws

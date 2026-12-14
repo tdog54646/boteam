@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Database } from './database.mts'
-import type { BotProfiles } from './bot-profiles.mts'
+import type { TopicOwner } from './bot-profile-access.mts'
 import type { MemoryTurn, TopicStamps } from './bot-memory-types.mts'
 
 // Native sessions share a Bot's directory. A failed or untrusted writer can
@@ -55,13 +55,13 @@ export async function restoredTopicGuard(row: TopicGuardRow, names: Iterable<str
   return JSON.stringify([...denied])
 }
 
-export function topicFilter(profiles: BotProfiles, id: string) {
+export function topicFilter(profiles: TopicOwner, id: string) {
   const state=profiles.turnMemory.active.get(id)?.topicWindow ?? saved(profiles.db,id)
   if (!state.baseline && !state.denied.size) return null
   return (name: string, stamp: string)=>hidden(state,key(name),stamp)
 }
 
-export function openTopicWindow(profiles: BotProfiles, turn: MemoryTurn, snapshot: TopicStamps) {
+export function openTopicWindow(profiles: Pick<TopicOwner,'db'>, turn: MemoryTurn, snapshot: TopicStamps) {
   const {record,id}=turn
   if (record.topicWindow) return
   const previous=saved(profiles.db,id)
@@ -75,7 +75,7 @@ export function openTopicWindow(profiles: BotProfiles, turn: MemoryTurn, snapsho
   if (turn.writable && turn.query) turn.topics=snapshot
 }
 
-export function closeTopicWindow(profiles: BotProfiles, turn: MemoryTurn, authorized: boolean, snapshotTopics: (homePath: string) => TopicStamps) {
+export function closeTopicWindow(profiles: Pick<TopicOwner,'db'>, turn: MemoryTurn, authorized: boolean, snapshotTopics: (homePath: string) => TopicStamps) {
   const {id,record}=turn
   const state=record.topicWindow
   if (!state) return

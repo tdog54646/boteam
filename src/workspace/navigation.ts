@@ -1,6 +1,9 @@
 import type { WorkspaceSnapshot } from "../model.ts";
 
 export const schedulePrefix = "schedule:";
+// Validate saved navigation without importing the scheduler UI and templates.
+export const schedulePresetIds = ["reading", "prices", "concerts", "weekend", "meals", "spending"] as const;
+export const scheduleCreatePages = ["schedule:new", ...schedulePresetIds.map(id => "schedule:new:" + id)];
 export const channelChatPrefix = "channel-chat:";
 export const botSettingsPrefix = "bot-settings:";
 export const homeKey = "home:agent";

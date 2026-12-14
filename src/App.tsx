@@ -12,9 +12,6 @@ import {
 } from "lucide-react";
 import { LoginDialog } from "./Accounts";
 import "./settings.css";
-import { AgentSettings } from "./AgentSettings";
-import { AppSettings } from "./AppSettings";
-import { AgentTerminal } from "./AgentInstallation";
 import { openAgentMode } from "../shared/agent-preferences.mts";
 import { ChatToolbar } from "./ChatToolbar";
 import { ChatActionMenu } from "./ChatActionMenu";
@@ -27,7 +24,6 @@ import { Sidebar, ChatSearch } from "./Sidebar";
 import { ProjectActionDialog, ProjectDialog } from "./ProjectDialog";
 import { Home } from "./Home";
 import { platformById } from "../shared/channel-catalog.mts";
-import { ScheduleNavigation, SchedulesPage } from "./Schedules";
 import { ArchivedChats, HistoryButtons, SidebarTitlebar, WorkspaceNavigation } from "./WorkspaceNavigation";
 import { SettingsNavigation, settingsPages } from "./SettingsNavigation";
 import { useInstalledAgents } from "./useInstalledAgents";
@@ -63,6 +59,11 @@ type AppPanel = {key: string} & (
   | {kind: "closed"}
 );
 
+const AgentSettings = lazyView(() => import("./AgentSettings"), "AgentSettings");
+const AppSettings = lazyView(() => import("./AppSettings"), "AppSettings");
+const AgentTerminal = lazyView(() => import("./AgentInstallation"), "AgentTerminal");
+const ScheduleNavigation = lazyView(() => import("./Schedules"), "ScheduleNavigation");
+const SchedulesPage = lazyView(() => import("./Schedules"), "SchedulesPage");
 const BotList = lazyView(() => import("./Bots"), "BotList");
 const BotDialog = lazyView(() => import("./Bots"), "BotDialog");
 const ChatDialog = lazyView(() => import("./Bots"), "ChatDialog");
@@ -97,7 +98,7 @@ export default function App() {
     page, currentPage, select, history, dialog, setDialog, botNavigation, pickerProjectId, setPickerProjectId,
     draft, draftKey, drafts, draftPages, currentDraftId, updateDraft, finishDraft,
   } = useWorkspace();
-  const accountTokenUsage = useAccountTokenUsage(state.taskTimeline);
+  const accountTokenUsage = useAccountTokenUsage(state.taskTimeline,state.view?.activity.usage);
   const [fileError, setFileError] = useState("");
   const [collapsed, setCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(() =>
@@ -291,9 +292,10 @@ export default function App() {
   }, [ready, chat?.id]);
   const panelMembers = useMemo(() => conversationActors(chat || draft, { bots: state.bots, accounts: state.accounts }),
     [chat, draft, state.bots, state.accounts]);
-  const agents = useMemo(() => listSubagents(chat?.id, state.taskTimeline,
-    conversationSpeakers(chat, panelMembers, state.bots, state.taskTimeline), state.accounts),
-    [chat, state.taskTimeline, panelMembers, state.bots, state.accounts]);
+  const agentTasks = state.view?.activity.agents ?? state.taskTimeline;
+  const agents = useMemo(() => listSubagents(chat?.id, agentTasks,
+    conversationSpeakers(chat, panelMembers, state.bots, agentTasks), state.accounts),
+    [chat, agentTasks, panelMembers, state.bots, state.accounts]);
   const activeChatId = chat?.id, archived = chat?.archived;
   const nativeAgents = agents.filter(agent => agent.id.startsWith("agy:"));
   const watchNativeAgents = nativeAgents.some(agent => ["pendingInit", "dispatched", "running", "unconfirmed"].includes(agent.status));
@@ -617,8 +619,13 @@ export default function App() {
           </div>
         ) : chat?.openMode === "terminal" && !chat.archived ? (
           <AgentTerminal key={chat.id} chatId={chat.id} botId={chat.members[0]} invoke={invoke}/>
+        ) : chat && state.view && state.view.page?.chatId!==chat.id ? (
+          <div className="loading"><Spinner size={22}/>
+            {error && <Button onClick={()=>refresh().catch((e:unknown)=>setError(errorText(e)))}>{t("重试","Retry")}</Button>}
+          </div>
         ) : chat ? (
           <Conversation
+            refresh={refresh}
             members={panelMembers}
             agents={agents}
             openBotItem={(botId, itemId) => groupItemsAvailable && chat.members.includes(botId)
@@ -728,7 +735,7 @@ export default function App() {
       )}
       {dialog?.type === "search" && (
         <Modal title={t("搜索对话", "Search chats")} onClose={close}>
-          <ChatSearch state={state} prepareConversation={Conversation.preload} select={(chatId, messageId) => {
+          <ChatSearch state={state} invoke={invoke} prepareConversation={Conversation.preload} select={(chatId, messageId) => {
             setChatFocus(messageId ? { chatId, messageId } : null);
             select(chatId);
           }} />

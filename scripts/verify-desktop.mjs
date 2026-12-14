@@ -104,8 +104,8 @@ async function verifyChannelPermissions(page) {
     const providers = new Map(['codex', 'antigravity'].map(id => [id, Promise.withResolvers()]))
     // Only render these isolated fixtures as ready. Their stored accounts stay
     // blocked and their native catalogs are resolved entirely in memory.
-    Workspace.prototype.snapshot = function () {
-      const state = original.snapshot.call(this)
+    Workspace.prototype.snapshot = function (scope) {
+      const state = original.snapshot.call(this,scope)
       for (const account of state.accounts) if (providers.has(account.id)) account.status = 'ready'
       return state
     }
@@ -145,14 +145,17 @@ async function verifyChannelPairing() {
     const { Workspace } = load('./dist/desktop/workspace.mjs')
     const snapshot = Workspace.prototype.snapshot
     let ws
-    Workspace.prototype.snapshot = function () {
+    Workspace.prototype.snapshot = function (scope) {
       ws = this
       Workspace.prototype.snapshot = snapshot
-      return snapshot.call(this)
+      return snapshot.call(this,scope)
     }
     const contexts = new Map(), replies = []
     return {
-      install() {
+      async install() {
+        // Inject transports after configured channels have been restored. Starting
+        // them twice would discard the pending pairing from the first session.
+        await ws.startup
         ws.channels.safeStorage = { isEncryptionAvailable:() => true, decryptString:bytes => bytes.toString() }
         ws.adapters.codex = { permissionModes:['default', 'full'], options:async () => ({models:[]}), run:async ({account, emit}) => {
           emit({type:'identity', key:account.identity, value:'Local fixture'})
@@ -203,7 +206,9 @@ async function verifyChannelPairing() {
     expect(await fixture.evaluate(f => f.replies())).toEqual([expect.stringContaining(channel.pending[0].code)])
     await approve.click()
     await expect(approve).toHaveCount(0)
-    const consent = (await snapshot()).bots.find(bot => bot.id === 'codex')
+    const approved = await snapshot()
+    expect(approved.channels.find(c => c.id === 'wechat').allowed.map(row => row.sender)).toEqual(['fixture-sender'])
+    const consent = approved.bots.find(bot => bot.id === 'codex')
     expect(consent.access).toEqual({mode:'allowlist', members:[{channel:'wechat', sender:'fixture-sender'}]})
     expect(consent.connectors).toEqual(['wechat'])
     await fixture.evaluate(f => f.receive('followup'))
@@ -356,8 +361,8 @@ async function verifyAccountRail(page) {
     const snapshot = Workspace.prototype.snapshot
     const refresh = () => BrowserWindow.getAllWindows().forEach(win => win.webContents.send('workspace:changed'))
     let verified = false
-    Workspace.prototype.snapshot = function () {
-      const state = snapshot.call(this)
+    Workspace.prototype.snapshot = function (scope) {
+      const state = snapshot.call(this,scope)
       const codex = state.accounts.find(account => account.id === 'codex')
       const agy = state.accounts.find(account => account.id === 'antigravity')
       const proof = (key, plan) => verified ? {key, email:key + '@example.test', plan, expiresAt:Date.now()+60_000} : undefined

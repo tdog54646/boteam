@@ -1,5 +1,8 @@
 import type { Database } from './database.mts'
-import type { BotProfiles } from './bot-profiles.mts'
+import type { ProfileStore } from './bot-profile-access.mts'
+import type { BotMemoryTidy } from './bot-memory-tidy.mts'
+import type { BotSoulSetup } from './bot-soul-setup.mts'
+import type { WorkspaceResources } from './workspace-resources.mts'
 import type { BotFiles } from './bot-types.mts'
 import type {
   FactTransfer, MemoryEvidence, MemoryRecord, MemoryTurn, OwnerMessage, TurnSelection,
@@ -13,6 +16,12 @@ import { isManagementRequest, parseManagement, resolveChange } from './bot-turn-
 import { memoryBullets, preferenceKey, turnStatements } from './bot-turn-statements.mts'
 import { profileRevision, saveBotFiles } from './bot-files.mts'
 import { BotProfileRecovery } from './bot-profile-recovery.mts'
+
+type TurnOwner = Pick<ProfileStore,'db'|'config'|'row'|'workspaceKind'|'files'> & {
+  workspace: Pick<WorkspaceResources,'root'|'closed'>
+  maintenance: {memory:Pick<BotMemoryTidy,'versions'|'suppressed'|'keepOut'|'commitChange'>}
+  soulSetup: Pick<BotSoulSetup,'acceptEdit'|'confirmEdit'>
+}
 
 const notices: Partial<Record<NonNullable<MemoryTurn['status']>, string>>={
   conflict:'记忆已在其他操作中更新，已跳过冲突的变更。',
@@ -55,12 +64,12 @@ export function ownerText(db: Database, chatId: string, messageId: string, botId
 // A bot can have several native sessions in flight. Keep a single trusted
 // baseline, advanced by settings, undo, upkeep and completed turns only.
 export class BotTurnMemory {
-  readonly profiles: BotProfiles
+  readonly profiles: TurnOwner
   readonly active: Map<string, MemoryRecord>
   readonly soulVersions: Map<string, number>
   readonly recovery: BotProfileRecovery
 
-  constructor(profiles: BotProfiles) {
+  constructor(profiles: TurnOwner) {
     this.profiles=profiles
     this.active=new Map()
     this.soulVersions=new Map()

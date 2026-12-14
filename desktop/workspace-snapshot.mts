@@ -1,16 +1,39 @@
+import { hideContinuations } from './queries/delegations.mts'
 import { storedAutomation } from './bot-shared-automations.mts'
-import type { GroupReview } from '../shared/renderer-models.mts'
+import type { Chat, GroupReview } from '../shared/renderer-models.mts'
 import type { AgentUpdates } from './agent-updates.mts'
-import type { Database } from './database.mts'
+import type { Database, ListingScope } from './database.mts'
 import type { SectionUpdate, WorkspaceSection } from '../shared/workspace-sections.mts'
 import type { WorkspaceData } from '../shared/workspace-updates.mts'
-import type { Workspace } from './workspace.mts'
+import type { WorkspaceResources } from './workspace-resources.mts'
+import type { WorkspaceOptions } from './workspace-types.mts'
+import type { BotServices } from './bot-services.mts'
+import type { BotProfiles } from './bot-profiles.mts'
+import type { BotPeerGroups } from './bot-peer-groups.mts'
+import type { BotDelegations } from './bot-delegations.mts'
+import type { AccountSubscriptions } from './account-subscriptions.mts'
+import type { UsageLimitRuns } from './usage-limit-runs.mts'
+import type { Schedules } from './schedules.mts'
+import type { Channels } from './channels.mts'
 import { readAgentSettings } from './agent-settings.mts'
 import { attachBotNotices } from './bot-turn-recall.mts'
 import { attachEditState } from './message-edit.mts'
 import { notificationSettings } from './notifications.mts'
 import { splitSideChatState } from './side-chats.mts'
 import { labelLegacySubagents } from './subagent-names.mts'
+
+type SnapshotContext = Pick<WorkspaceResources,'db'|'adapters'|'bindingRevisions'> &
+  Pick<WorkspaceOptions,'showNotification'> & {
+    botProfiles: Pick<BotProfiles,'snapshot'> & Parameters<typeof attachBotNotices>[0]
+    botServices: {cards: Pick<BotServices['cards'],'attach'>; slack: Pick<BotServices['slack'],'attach'>}
+    botDelegations: Pick<BotDelegations,'snapshot'>
+    channels: Pick<Channels,'snapshot'>
+    peerGroups: Pick<BotPeerGroups,'snapshot'>
+    schedules: Pick<Schedules,'snapshot'>
+    subscriptions: Pick<AccountSubscriptions,'attach'>
+    usageLimits: Pick<UsageLimitRuns,'snapshot'>
+    agentPermission(provider: string, settings: ReturnType<typeof readAgentSettings>): string
+  }
 
 // Only projections that can be read independently of message and task history.
 export function readWorkspaceSection(db: Database, updates: Pick<AgentUpdates, 'snapshot' | 'versionSnapshot'>,
@@ -31,23 +54,41 @@ export function readWorkspaceSection(db: Database, updates: Pick<AgentUpdates, '
   }
 }
 
+type TurnData = ReturnType<Database['history']> & {chats: Chat[]}
+
+function attachTurns(ws: SnapshotContext, state: TurnData) {
+  ws.botServices.cards.attach(state.tasks)
+  ws.usageLimits.snapshot(state.tasks)
+  attachBotNotices(ws.botProfiles,state)
+  ws.peerGroups.snapshot(state)
+  labelLegacySubagents(ws.db,state.tasks,state.messages)
+  attachEditState(state)
+}
+
+// Paging has no need for the account, project or Bot directory. Use exactly
+// the same decoding, authorization metadata and live decorations as a snapshot.
+export function workspaceHistory(ws: SnapshotContext, scope: ListingScope) {
+  const rows = ws.db.history(scope)
+  attachTurns(ws,{...rows,chats:[]})
+  hideContinuations(ws.db,rows.messages)
+  return rows
+}
+
 // Decode database rows once, then attach live state before partitioning side chats.
 // Every window and full refresh gets the same public data contract.
-export function workspaceSnapshot(ws: Workspace): WorkspaceData {
+export function workspaceSnapshot(ws: SnapshotContext, scope?: ListingScope): WorkspaceData {
   const {db, adapters} = ws
-  const state = db.snapshot()
-  ws.botServices.cards.attach(state.tasks)
+  const state = db.snapshot(scope)
   ws.botServices.slack.attach(state.chats)
-  ws.usageLimits.snapshot(state.tasks)
   const bots = ws.botProfiles.snapshot(state)
-  attachBotNotices(ws.botProfiles,state)
+  attachTurns(ws,state)
+  if (scope) hideContinuations(db,state.messages)
   const sharedSetup = new Map(db.all<{botId: string; draft: string}>('SELECT botId,draft FROM bot_shared_automation')
     .map(row => [row.botId,storedAutomation(row.draft)]))
   for (const bot of bots) {
     const draft = sharedSetup.get(bot.id)
     if (draft) bot.sharedAutomation = draft
   }
-  ws.peerGroups.snapshot(state)
   const groupReviews = db.all<GroupReview>(`SELECT r.chatId,r.parentTaskId,c.taskId AS reviewTaskId,c.detachedSession,c.unread,r.resumeTaskId,r.stopped,r.mode,
     p.botId AS writerId,t.botId AS reviewerId,t.status AS childStatus FROM group_reviews r
     JOIN group_review_children c ON c.delegationId=r.id
@@ -55,12 +96,10 @@ export function workspaceSnapshot(ws: Workspace): WorkspaceData {
   const agentSettings = readAgentSettings(db)
   const terminalChats = new Set(db.all<{chatId: string}>('SELECT chatId FROM agent_terminal_chats').map(row => row.chatId))
   for (const chat of state.chats) if (terminalChats.has(chat.id)) chat.openMode = 'terminal'
-  labelLegacySubagents(db, state.tasks, state.messages)
   const accounts = state.accounts.map(account => Object.assign(account, {
     bindingRevision: ws.bindingRevisions.get(account.id) || 0,
   }))
   ws.subscriptions.attach(accounts)
-  attachEditState(state)
   const sideChats = splitSideChatState(db,state)
   return {
     ...state, accounts, bots, groupReviews, sideChats, agentSettings,

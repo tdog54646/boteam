@@ -125,7 +125,6 @@ export class Schedules {
         WHERE status IN ${activeRuns};
     `)
     this.syncTimezone(Date.now())
-    this.arm()
   }
 
   syncTimezone(now: number) {

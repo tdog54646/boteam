@@ -44,6 +44,17 @@
   --marker-opacity: 0.4;
 }
 
+.message-nav-list[data-windowed] {
+  display: block;
+  position: relative;
+  overflow-anchor: none;
+}
+
+.message-nav-list[data-windowed] .message-nav-marker {
+  position: absolute;
+  left: 0;
+}
+
 .message-nav-tick {
   position: absolute;
   top: 4px;

@@ -7,11 +7,11 @@ import {
 import { Button, Field, IconButton, Modal, Notice, Select, errorText, providerName } from "./ui";
 import { MenuItem, SidebarPopup, type SidebarAnchor } from "./SidebarParts";
 import { useLanguage } from "./preferences";
+import { scheduleCreatePages, schedulePresetIds } from "./workspace/navigation";
 import "./schedules.css";
 
 
 interface SchedulePreset {
-  id: string;
   icon: string;
   name: LocalePair;
   description: LocalePair;
@@ -53,45 +53,45 @@ function ruleLabel(rule: Schedule["rule"], t: Translate) {
   const names = weekdays.filter(day => rule.days.includes(day)).map(day => t(shortDays[day], englishDays[day]));
   return t(`每周${names.join("、")} ${rule.time}`, `${names.join(", ")} at ${rule.time}`);
 }
-const templates: SchedulePreset[] = [
-  {
-    id: "reading", icon: "📖", name: ["寻找周末读物", "Find a weekend read"],
+const presets: Record<(typeof schedulePresetIds)[number], SchedulePreset> = {
+  reading: {
+    icon: "📖", name: ["寻找周末读物", "Find a weekend read"],
     description: ["每周六给我发送一篇值得一读的文章。", "Send me an article worth reading every Saturday."],
     instructions: ["推荐一篇适合周末阅读的文章，附上标题、原文链接和简短推荐理由。优先选择我指定的主题。", "Recommend one article for the weekend with its title, original link, and a brief reason to read it. Prioritize the topics I specify."],
     rule: { frequency: "weekly", time: "09:00", days: [6] },
   },
-  {
-    id: "prices", icon: "🏷️", name: ["价格提醒", "Price alerts"],
+  prices: {
+    icon: "🏷️", name: ["价格提醒", "Price alerts"],
     description: ["每天查看我关注的商品价格，并在降价时提醒我。", "Check the prices of products I follow every day and flag price drops."],
     instructions: ["检查以下商品的当前售价，与上次价格或目标价对比。请在指定的项目目录中保存价格记录，下次遇到降价时列出商品、降幅和链接。\n商品链接和目标价：", "Check the prices of these products against their last recorded prices or my targets. Keep a price history in the specified project directory and report price drops with the product, change, and link.\nProduct links and target prices:"],
     rule: { frequency: "daily", time: "09:00" },
   },
-  {
-    id: "concerts", icon: "🎟️", name: ["查找音乐演出", "Find live music"],
+  concerts: {
+    icon: "🎟️", name: ["查找音乐演出", "Find live music"],
     description: ["每周帮我查找符合我喜好的新音乐演出。", "Find new shows that match my music taste each week."],
     instructions: ["查找所在城市近期新公布的音乐演出，优先推荐我喜欢的艺人和音乐类型。列出演出日期、场地和官方售票链接。\n城市与音乐偏好：", "Find recently announced concerts in my city that match my favorite artists and genres. Include dates, venues, and official ticket links.\nCity and music preferences:"],
     rule: { frequency: "weekly", time: "09:00", days: [1] },
   },
-  {
-    id: "weekend", icon: "🎉", name: ["帮我安排周末", "Plan my weekend"],
+  weekend: {
+    icon: "🎉", name: ["帮我安排周末", "Plan my weekend"],
     description: ["每周四给我推荐本地周末活动。", "Recommend local weekend events every Thursday."],
     instructions: ["推荐三个适合本周末参加的本地活动，注明时间、地点、价格和信息来源。\n城市、兴趣与预算：", "Recommend three local events for this weekend with times, venues, prices, and sources.\nCity, interests, and budget:"],
     rule: { frequency: "weekly", time: "09:00", days: [4] },
   },
-  {
-    id: "meals", icon: "🥗", name: ["每周饮食计划", "Weekly meal plan"],
+  meals: {
+    icon: "🥗", name: ["每周饮食计划", "Weekly meal plan"],
     description: ["规划一周的餐食，并列出食材采购清单。", "Plan a week of meals and prepare a grocery list."],
     instructions: ["按天规划下一周的餐食，列出按食材类别整理的采购清单，并结合下列人数及饮食偏好调整份量。\n人数与饮食偏好：", "Plan next week’s meals by day and group the grocery list by ingredient category. Adjust quantities to the following household size and dietary preferences.\nHousehold size and dietary preferences:"],
     rule: { frequency: "weekly", time: "10:00", days: [0] },
   },
-  {
-    id: "spending", icon: "💰", name: ["每周财务状况更新", "Weekly spending update"],
+  spending: {
+    icon: "💰", name: ["每周财务状况更新", "Weekly spending update"],
     description: ["回顾我最近的支出，看看有什么需要注意。", "Review my recent spending and highlight anything worth a closer look."],
     instructions: ["根据我在工作目录中指定的账单或支出记录，汇总上周各类支出，列出异常变动和需要核对的项目。\n账单文件或数据来源：", "Use the spending records I specify in the working directory to summarize last week’s expenses by category. Highlight unusual changes and entries to review.\nSpending file or data source:"],
     rule: { frequency: "weekly", time: "09:00", days: [1] },
   },
-];
-export const scheduleCreatePages = ["schedule:new", ...templates.map(item => "schedule:new:" + item.id)];
+};
+const templates = schedulePresetIds.map(id => ({ id, ...presets[id] }));
 
 export function ScheduleNavigation({ state, page, select }: Pick<SettingsNavigationProps, "state" | "page" | "select">) {
   const t = useLanguage();

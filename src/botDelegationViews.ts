@@ -1,6 +1,7 @@
 import type { Chat, Labels, WorkspaceSnapshot } from "../shared/renderer-models.mts";
 import type { Translate } from "./preferenceChoices.ts";
-import { delegatedAnswer } from "../shared/turn-final-answer.mts";
+import type { DelegationFacts } from "../shared/contracts/workspace-views.mts";
+import { delegatedAnswer, deliveryError } from "../shared/turn-final-answer.mts";
 
 export interface DelegationView {
   scope: "direct" | "group";
@@ -46,7 +47,7 @@ function append(index: Map<string, DelegationView[]>, key: string, value: Delega
   index.get(key)!.push(value);
 }
 
-export function delegationViews({ bots = [], chats = [], tasks = [], messages = [], botDelegations = [], groupReviews = [] }: Partial<WorkspaceSnapshot>) {
+export function delegationViews({ bots = [], chats = [], tasks = [], messages = [], botDelegations = [], groupReviews = [] }: Partial<WorkspaceSnapshot>, facts?: DelegationFacts) {
   const outgoing = new Map<string, DelegationView[]>(), incoming = new Map<string, DelegationView>();
   const byBot = new Map<string, DelegationView[]>(), byTask = new Map<string, DelegationView>();
   const continuationInputs = new Set<string>();
@@ -54,9 +55,11 @@ export function delegationViews({ bots = [], chats = [], tasks = [], messages = 
   if (!botDelegations.length && !groupReviews.length) return views;
   const people = new Map(bots.map(bot => [bot.id, bot.name]));
   const threads = new Map(chats.map(chat => [chat.id, chat]));
-  const jobs = new Map(tasks.map(task => [task.id, task]));
-  const prompts = new Map(messages.map(message => [message.id, message]));
-  const replies = new Map(messages.filter(message => message.taskId).map(message => [message.taskId, message]));
+  const rowsForTasks = facts?.tasks ?? tasks;
+  const rowsForMessages = facts?.messages ?? messages;
+  const jobs = new Map(rowsForTasks.map(task => [task.id, task]));
+  const prompts = new Map(rowsForMessages.map(message => [message.id, message]));
+  const replies = new Map(rowsForMessages.filter(message => message.taskId).map(message => [message.taskId, message]));
   const rows = [
     ...botDelegations.map(row => ({ ...row, scope: "direct" as const, mode: row.mode || "task" })),
     ...groupReviews.map(row => ({ ...row, scope: "group" as const, sourceChatId: row.chatId, childChatId: row.chatId,
@@ -82,9 +85,9 @@ export function delegationViews({ bots = [], chats = [], tasks = [], messages = 
       targetName: people.get(row.childBotId) || reply?.name,
       instruction: prompt?.text || "",
       status,
-      result: status === "done" ? delegatedAnswer(reply, child?.events) : "",
+      result: status === "done" ? delegatedAnswer(reply, child && "events" in child ? child.events : undefined) : "",
       failureReason: ["failed", "interrupted"].includes(status) ? (child?.error || "") : "",
-      deliveryError: parent?.events?.findLast(event => /^无法(?:交付派工结果|续办委派)[：:]/.test(event?.text || ""))?.text || "",
+      deliveryError: parent && "deliveryError" in parent ? parent.deliveryError : deliveryError(parent?.events),
       resumeStatus: resume?.status,
       resumeError: resume?.error,
       createdAt: child?.createdAt || prompt?.createdAt,

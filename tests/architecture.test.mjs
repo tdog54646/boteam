@@ -35,13 +35,15 @@ test('type imports, re-exports, aliases and lazy imports all respect application
   }
 })
 
-test('whole type-only imports do not close a desktop runtime cycle', t => {
-  assert.equal(analyze(t, {
+test('whole type-only imports close a dependency cycle without a desktop runtime cycle', t => {
+  const errors = analyze(t, {
     'desktop/main.ts': "import { value } from './view'; export type A = typeof value",
     'desktop/view.ts': "import type { A } from './main'; export const value = 1",
     'desktop/bridge.mts': "import '../shared/data.mts'",
     'shared/data.mts': 'export const id = 1',
-  }), '')
+  })
+  assert.doesNotMatch(errors,/Runtime cycle/)
+  assert.match(errors,/Dependency cycle.*desktop\/main.ts/)
 })
 
 test('verbatim module syntax keeps named type-only specifiers as a side-effect import', t => {
@@ -86,4 +88,33 @@ test('a lazy runtime cycle is reported with its full path', t => {
     'src/c.ts': "import './a'",
   })
   assert.match(errors, /cycle.*src\/a.ts -> src\/b.ts -> src\/c.ts -> src\/a.ts/)
+})
+
+test('query modules, dispatch and snapshots cannot depend on a workspace or reintroduce a type cycle', t=>{
+  const errors=analyze(t,{
+    'desktop/workspace.mts': 'export class Workspace {}',
+    'desktop/workspace-snapshot.mts': "import type { Workspace } from './workspace.mts'",
+    'desktop/workspace-commands.mts': "export type Root=import('./workspace.mts').Workspace",
+    'desktop/queries/one.mts': "import type { Workspace } from '../workspace.mts'; export type X=import('./two.mts').Y",
+    'desktop/queries/two.mts': "import type { X } from './one.mts'; export type Y=X",
+    'desktop/bot-services.mts': "import './bot-card.mts'; export type X=string",
+    'desktop/bot-card.mts': "import type { X } from './bot-services.mts'",
+  })
+  for(const name of ['queries/one','workspace-commands','workspace-snapshot'])
+    assert.ok(errors.includes('desktop/'+name+'.mts -> desktop/workspace.mts'),errors)
+  assert.match(errors,/cycle.*queries\/one/)
+  assert.match(errors,/cycle.*bot-services/)
+})
+
+test('read projections take host capabilities by injection and do not perform desktop I/O', t => {
+  const errors = analyze(t, {
+    'desktop/database.mts': 'export class Database {}',
+    'desktop/queries/ok.mts': "import type { Database } from '../database.mts'; import { createHash } from 'node:crypto'",
+    'desktop/queries/bad.mts': "import { Database } from '../database.mts'; import 'node:fs'; import('electron')",
+    'desktop/queries/other.mts': "export * from './ok.mts'",
+  })
+  assert.match(errors,/bad.mts -> desktop\/database.mts/)
+  assert.match(errors,/bad.mts -> node:fs/)
+  assert.match(errors,/bad.mts -> electron/)
+  assert.doesNotMatch(errors,/ok.mts ->|other.mts ->/)
 })

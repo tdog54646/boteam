@@ -1446,7 +1446,12 @@ async function verify() {
     await verifyCommandCache(page, expect, commandFixture)
     await verifyGroupMessaging(page, expect)
     await verifyComposerAnnotations(page, expect)
+    // Count the group's own asynchronous catalog read separately from the
+    // next visit to the direct chat. Neither visit may read the catalog twice.
+    const beforeGroup = (await catalogFixture())['account-' + first]
     await page.getByTitle(project, { exact: true }).click()
+    await expect(page.locator('#message-question')).toBeVisible()
+    await expect.poll(async () => (await catalogFixture())['account-' + first]).toBe(beforeGroup + 1)
     await verifyDirectPicker(page, expect, pickerScreenshots, catalogFixture)
     await verifyActionMenus(page, expect, menuScreenshots, resize)
     await verifyNativeQuestions(page, expect)

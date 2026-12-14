@@ -105,6 +105,16 @@ try {
   })
   expect(rail).toEqual({ left: 8, center: 0, width: 36, markerWidth: 36, markerHeight: 10, pitch: 10, tickLeft: 8, tickHeight: 2 })
 
+  // A marker can arrive under a stationary cursor after a resize or an
+  // asynchronous index read. The browser may send pointerover without a move.
+  const reposition = (row, type) => row.evaluate((button, type) => {
+    button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse', isPrimary: true }))
+  }, type)
+  await reposition(marker(0), 'pointerover')
+  await expect(preview).toContainText(prompts[0])
+  await reposition(marker(0), 'pointerout')
+  await expect(preview).toBeHidden()
+
   await marker(1).evaluate((button, prompt) => {
     button.addEventListener('pointerenter', () => {
       const start = performance.now()
@@ -160,6 +170,16 @@ try {
   await marker(0).focus()
   await page.keyboard.press('ArrowDown')
   await expect(marker(1)).toBeFocused()
+  // The growing tick can reach a stationary pointer after keyboard focus
+  // moved to another marker. Recreate that ordering independent of frame rate.
+  await marker(0).evaluate(async button => {
+    const tick = button.querySelector('.message-nav-tick')
+    tick.dispatchEvent(new PointerEvent('pointerover', {
+      bubbles: true, pointerType: 'mouse', isPrimary: true, relatedTarget: button,
+    }))
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  await expect(marker(1)).toHaveAttribute('data-target', 'true')
   await expect(preview).toContainText(replies[1])
   await page.keyboard.press('End')
   await expect(marker(3)).toBeFocused()

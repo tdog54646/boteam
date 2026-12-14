@@ -1,5 +1,5 @@
 import type { LocalePair, RendererState, SelectPage } from "./model.ts";
-import React, { useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import {
   Archive, ArrowUpRight, Bell, Blocks, Bot, Cable, DatabaseBackup, FolderTree, GitBranch,
   HardDrive, MessagesSquare, Search, Settings, ShieldCheck, Sun, X,
@@ -60,16 +60,37 @@ export function SettingsNavigation({ page, select, searchRef, bots = [] }: {page
   })).filter(group => group.items.length);
   function clear() { setQuery(""); searchRef.current?.focus(); }
 
+  const [focus, setFocus] = useState<{ id: string; query: string; terms: string[] } | null>(null);
   function openResult(id: string) {
+    setFocus(terms.length ? { id, query, terms } : null);
     select(id);
-    if (!terms.length) return;
-    requestAnimationFrame(() => {
-      const fields = document.querySelectorAll<HTMLElement>("main [data-setting-terms]");
-      const field = Array.from(fields).find(el => terms.every(term => el.dataset.settingTerms?.toLocaleLowerCase().includes(term)));
+  }
+
+  // A lazy settings page may still be loading after the next animation frame.
+  // Wait for its commit, unless the user navigates, types or moves focus.
+  useLayoutEffect(() => {
+    if (!focus) return;
+    const main = document.querySelector("main");
+    if (!main || focus.id !== page || focus.query !== query) {
+      setFocus(null);
+      return;
+    }
+    const origin = document.activeElement;
+    const ready = () => {
+      if (main.querySelector(":scope > .startup")) return;
+      observer.disconnect();
+      setFocus(null);
+      if (document.activeElement !== origin) return;
+      const fields = main.querySelectorAll<HTMLElement>("[data-setting-terms]");
+      const field = Array.from(fields).find(el => focus.terms.every(term => el.dataset.settingTerms?.toLocaleLowerCase().includes(term)));
       field?.focus({ preventScroll: true });
       field?.scrollIntoView({ block: "nearest" });
-    });
-  }
+    };
+    const observer = new MutationObserver(ready);
+    observer.observe(main, { childList: true });
+    ready();
+    return () => observer.disconnect();
+  }, [focus, page, query]);
 
   function navigateResult(event: React.KeyboardEvent, fromSearch = false) {
     if (event.key === "Escape" && query) { event.preventDefault(); clear(); return; }

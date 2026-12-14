@@ -219,7 +219,7 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
       if (!chatId) break;
       const actor = bots.find(bot => bot.id === tab.botId);
       const thread = state?.sideChats?.find(item => item.parentId === chatId && item.botId === tab.botId && item.accountId === actor?.accountId);
-      view = <WorkspaceSideChat key={tab.botId} tab={tab} chatId={chatId} bots={bots} thread={thread} active={active} call={call} open={open}
+      view = <WorkspaceSideChat key={JSON.stringify([tab.botId,actor?.accountId])} invoke={invoke} revision={state?.view?.sideVersion} tab={tab} chatId={chatId} bots={bots} thread={thread} active={active} call={call} open={open}
         chooseBot={next => openTab({type:"sidechat",botId:next},tab.id)} />;
       break;
     }

@@ -10,51 +10,123 @@ export type ReplyDelta = { chatId: string; id: string } & (
   | { text: string; segments: string | null; taskId?: never; events?: never }
   | { taskId: string; events: string; text?: never; segments?: never }
 )
-export type WorkspaceChange = ReplyDelta | WorkspaceSection
+export type WorkspaceChange = ReplyDelta | WorkspaceSection | { chatIds: string[] }
 export type UpdateBatch = { since: number; revision: number; replies: ReplyDelta[]; sections?: SectionUpdate[] }
 type ChatData = Pick<WorkspaceSnapshot, 'messages' | 'tasks'>
 type WindowData = ChatData & Pick<WorkspaceSnapshot, 'sideChats' | 'revision'>
 
-// Body and tool history change independently. Keep the last committed version
-// of each even if a window misses notifications. Structural changes invalidate both.
-export function workspaceFeed<T extends object>(snapshot: () => T, readSection?: (section: WorkspaceSection) => SectionUpdate) {
-  const sections = new Map<WorkspaceSection, number>()
-  const pending = new Map<string, { revision: number; reply: ReplyDelta }>()
-  let revision = 0, floor = 0, started = performance.now()
+export interface ScopedChanges extends UpdateBatch {
+  chatIds: string[]
+  sections: SectionUpdate[]
+}
+
+// Both protocols share the same coalesced reply cache. The scope journal
+// keeps only IDs and watermarks. Never persist raw messages or tool payloads.
+export function workspaceFeed<T extends object>(
+  snapshot: () => T,
+  readSection?: (section: WorkspaceSection) => SectionUpdate,
+  now: () => number = () => performance.now()
+) {
+  const sections = new Map<WorkspaceSection, number>(),
+    chats = new Map<string, number>()
+  // History order outlives the short reply journal. Expiring an idle batch
+  // must not invalidate an unchanged page at the reader's scroll position.
+  const orders = new Map<string, number>()
+  let globalOrder = 0
+  const pending = new Map<string, { revision: number; reply: ReplyDelta; bytes: number }>()
+  let revision = 0,
+    floor = 0,
+    legacyFloor = 0,
+    bytes = 0
+  let start = now(),
+    legacyStart = start,
+    loss: 'gap' | 'unknown' = 'gap'
+  const lifetime = 120000
+
+  function invalidate(reason: typeof loss, at: number) {
+    if (reason === 'unknown' || orders.size > 512) {
+      orders.clear()
+      globalOrder = revision
+    }
+    sections.clear()
+    pending.clear()
+    chats.clear()
+    bytes = 0
+    start = at
+    loss = reason
+    floor = revision
+  }
+
+  function changed(change?: WorkspaceChange) {
+    const at = now()
+    if (at - start >= lifetime) invalidate('gap', at)
+    revision++
+    // Old snapshot clients refresh quota and clock fields on the first
+    // change after five seconds. View clients track their deadlines separately.
+    if (!change || (typeof change === 'object' && 'chatIds' in change) || at - legacyStart >= 5000) {
+      legacyFloor = revision
+      legacyStart = at
+    }
+    if (!change) return invalidate('unknown', at)
+    if (typeof change === 'string') sections.set(change, revision)
+    else if ('chatIds' in change) {
+      if (!change.chatIds.length) return invalidate('unknown', at)
+      for (const id of change.chatIds) {
+        if (!chats.has(id)) bytes += 2 * id.length
+        chats.set(id, revision)
+        orders.set(id, revision)
+      }
+    } else {
+      const key = change.taskId ? 'task:' + change.taskId : 'text:' + change.id
+      const size =
+        2 *
+        (key.length +
+          change.chatId.length +
+          change.id.length +
+          (change.events?.length ?? 0) +
+          (change.text?.length ?? 0) +
+          (change.segments?.length ?? 0))
+      bytes += size - (pending.get(key)?.bytes ?? 0)
+      pending.set(key, { revision, reply: change, bytes: size })
+    }
+    if (orders.size > 512 || pending.size + chats.size > 512 || bytes > 2 * 1024 * 1024) invalidate('gap', at)
+  }
+
+  function scoped(since: number): ScopedChanges | 'gap' | 'unknown' {
+    if (!isCount(since) || since > revision) return 'gap'
+    if (now() - start >= lifetime) invalidate('gap', now())
+    if (since < floor) return loss
+    const updates: SectionUpdate[] = [],
+      replies: ReplyDelta[] = [],
+      chatIds: string[] = []
+    for (const [section, at] of sections) {
+      if (at <= since) continue
+      if (!readSection) return 'unknown'
+      updates.push(readSection(section))
+    }
+    for (const [id, at] of chats) if (at > since) chatIds.push(id)
+    for (const entry of pending.values()) if (entry.revision > since) replies.push(entry.reply)
+    return { since, revision, replies, sections: updates, chatIds }
+  }
+
+  function read(since?: number, includeSections = false): (T & { revision: number }) | UpdateBatch {
+    if (since !== undefined && since >= legacyFloor) {
+      const batch = scoped(since)
+      if (typeof batch !== 'string' && (!batch.sections.length || includeSections === true)) {
+        const { replies, sections } = batch
+        return sections.length ? { since, revision, replies, sections } : { since, revision, replies }
+      }
+    }
+    return { ...snapshot(), revision }
+  }
   return {
-    changed(change?: WorkspaceChange) {
-      revision++
-      // Refresh time-dependent fields (quota windows, stale items) on long streams.
-      if (!change || performance.now() - started >= 5000) {
-        pending.clear()
-        sections.clear()
-        started = performance.now()
-        floor = revision
-      } else if (typeof change === 'string') {
-        sections.set(change, revision)
-      } else {
-        const reply = change
-        const key = reply.taskId ? 'task:' + reply.taskId : 'text:' + reply.id
-        pending.set(key, { revision, reply })
-      }
+    get revision() {
+      return revision
     },
-    read(since?: number, includeSections = false): (T & { revision: number }) | UpdateBatch {
-      // A manual refresh may have already consumed a coalesced notification.
-      if (since === revision) return { since, revision, replies: [] }
-      if (typeof since === 'number' && Number.isSafeInteger(since) && since >= floor && since < revision) {
-        const updates = []
-        for (const [section, at] of sections) {
-          if (at <= since) continue
-          // Old callers know only reply deltas. Never advance them past an unseen change.
-          if (includeSections !== true || !readSection) return { ...snapshot(), revision }
-          updates.push(readSection(section))
-        }
-        const replies = []
-        for (const entry of pending.values()) if (entry.revision > since) replies.push(entry.reply)
-        return updates.length ? { since, revision, replies, sections: updates } : { since, revision, replies }
-      }
-      return { ...snapshot(), revision }
-    },
+    changed,
+    read,
+    scoped,
+    orderRevision: (chatId: string) => orders.get(chatId) ?? globalOrder,
   }
 }
 
@@ -70,7 +142,10 @@ export function applyWorkspaceUpdates<T extends WindowData & SectionData>(previo
 
 // Copy only touched arrays and rows. A missing or replaced target means the
 // renderer must reload, never synthesize a message or resurrect a deleted one.
-export function applyReplyUpdates<T extends WindowData>(previous: T, { since, revision, replies, sections }: UpdateBatch): T | null {
+export function applyReplyUpdates<T extends WindowData>(
+  previous: T,
+  { since, revision, replies, sections }: UpdateBatch
+): T | null {
   if (sections !== undefined || !Array.isArray(replies)) return null
   if (previous.revision !== since || !isCount(revision) || revision < since) return null
   if (revision === since) return replies.length ? null : previous
@@ -79,12 +154,17 @@ export function applyReplyUpdates<T extends WindowData>(previous: T, { since, re
     if (!isRecord(reply)) return null
     const { chatId, id, text, segments, taskId, events } = reply
     if (typeof chatId !== 'string' || typeof id !== 'string') return null
-    if (taskId !== undefined && (typeof taskId !== 'string' || typeof events !== 'string' ||
-      text !== undefined || segments !== undefined)) return null
+    if (
+      taskId !== undefined &&
+      (typeof taskId !== 'string' || typeof events !== 'string' || text !== undefined || segments !== undefined)
+    )
+      return null
     const side = previous.sideChats.findIndex(chat => chat.chatId === chatId)
-    let target: ChatData = next, original: ChatData = previous
+    let target: ChatData = next,
+      original: ChatData = previous
     if (side >= 0) {
-      const before = previous.sideChats[side], current = next.sideChats[side]
+      const before = previous.sideChats[side],
+        current = next.sideChats[side]
       if (!before || !current) return null
       original = before
       if (next.sideChats === previous.sideChats) next.sideChats = previous.sideChats.slice()
@@ -120,11 +200,13 @@ export function applyReplyUpdates<T extends WindowData>(previous: T, { since, re
 // One read in flight and at most one trailing read. Never discard the only
 // response just because a newer notification has arrived while IPC was busy.
 export function queueRefresh<T>(update: (incremental: boolean) => T | Promise<T>) {
-  let active = false, queued: (PromiseWithResolvers<T> & { incremental: boolean }) | null = null
+  let active = false,
+    queued: (PromiseWithResolvers<T> & { incremental: boolean }) | null = null
   async function run(incremental: boolean): Promise<T> {
     active = true
-    try { return await update(incremental) }
-    finally {
+    try {
+      return await update(incremental)
+    } finally {
       active = false
       if (queued) {
         const next = queued

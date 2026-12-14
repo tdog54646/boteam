@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, List, Search, X } from "lucide-react";
-import type { Message } from "../model.ts";
+import { useSearch } from "../workspace/useQuery";
+import type { Invoke, Message } from "../model.ts";
 import { textRange } from "../textRange";
 import { IconButton } from "../ui";
 import { useLanguage } from "../preferences";
@@ -9,6 +10,9 @@ import { shortcutFromEvent } from "../shortcuts";
 import type { RevealMessage } from "./useMessageHistory";
 
 interface Props {
+  invoke: Invoke;
+  chatId?: string;
+  revision: number;
   messages: Message[];
   positions: number[];
   reveal: RevealMessage;
@@ -73,7 +77,7 @@ function highlight(row: HTMLElement, term: string) {
   }
 }
 
-function SearchBox({ input, close, messages, positions, reveal, stopFollowing, showAll }: Props & {
+function SearchBox({ input, close, messages, positions, reveal, stopFollowing, showAll, invoke, chatId, revision }: Props & {
   input: React.RefObject<HTMLInputElement | null>; close: () => void;
 }) {
   const tr = useLanguage();
@@ -81,14 +85,16 @@ function SearchBox({ input, close, messages, positions, reveal, stopFollowing, s
   const [selected, setSelected] = useState<{ id: string }>();
   const match = useMemo(messageMatches, []);
   const term = query.trim().toLocaleLowerCase();
+  const remote = useSearch(invoke,chatId ? {scope:"chat",chatId,query:term} : null,revision);
   const results = useMemo(() => {
+    if (chatId) return remote.data?.map(hit=>hit.messageId) ?? [];
     const ids: string[] = [];
     if (term) for (let i = positions.length - 1; i >= 0; i--) {
       const row = messages[positions[i]!];
       if (row && match(row, term)) ids.push(row.id);
     }
     return ids;
-  }, [term, positions, messages, match]);
+  }, [term, positions, messages, match, chatId, remote.data]);
   const index = selected ? Math.max(0, results.indexOf(selected.id)) : 0;
   const current = results[index];
   const show = useEffectEvent((id: string, ready: (row: HTMLElement) => void) => {
@@ -126,7 +132,7 @@ function SearchBox({ input, close, messages, positions, reveal, stopFollowing, s
     <Search size={15} />
     <input type="search" ref={input} autoFocus aria-label={label} placeholder={label} value={query}
       onChange={event => { setQuery(event.target.value); setSelected(undefined); }} />
-    <output>{term && (results.length ? (index + 1) + " / " + results.length : tr("未找到", "No results"))}</output>
+    <output aria-busy={remote.loading} title={remote.error}>{remote.error ? tr("查找失败","Search failed") : remote.loading ? "…" : term && (results.length ? (index + 1) + " / " + results.length : tr("未找到", "No results"))}</output>
     <IconButton label={tr("上一条匹配消息", "Previous matching message")} icon={ChevronUp} disabled={!current} onClick={() => step(1)} />
     <IconButton label={tr("下一条匹配消息", "Next matching message")} icon={ChevronDown} disabled={!current} onClick={() => step(-1)} />
     {showAll && <IconButton label={tr("显示全部消息", "Show all messages")} icon={List} onClick={showAll} />}

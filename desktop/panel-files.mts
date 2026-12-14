@@ -413,7 +413,7 @@ export async function panelRead(
   } finally { await handle.close() }
 }
 
-export async function attachmentPreview(store: AttachmentStore, { chatId, attachmentId, path = '' }: CommandArgs<'attachmentPreview'>, makeThumbnail?: Thumbnailer): Promise<AttachmentPreview> {
+export async function attachmentPreview(store: Pick<AttachmentStore,'visible'|'dir'|'db'>, { chatId, attachmentId, path = '' }: CommandArgs<'attachmentPreview'>, makeThumbnail?: Thumbnailer): Promise<AttachmentPreview> {
   const item = store.visible(chatId, attachmentId)
   if (!item) throw new Error('此附件不在当前聊天中。')
   const directory = join(store.dir, item.id)

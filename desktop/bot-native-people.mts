@@ -1,16 +1,21 @@
 import type { NamedEntity } from '../shared/renderer-models.mts'
 import type { Database } from './database.mts'
-import type { BotServices } from './bot-services.mts'
+import type { ServiceAccess } from './bot-service-access.mts'
+import type { BotNativeConnectors } from './bot-native-connectors.mts'
 import type { NativeProvider, NativePeopleAction } from './bot-service-types.mts'
 import { gitHubInstalls, type NativeGrant } from './bot-native-connectors.mts'
 import { limitedBytes, serviceFetch } from './bot-service-network.mts'
 import { linearUser } from './bot-linear-user.mts'
 
+interface PeopleHost extends Pick<ServiceAccess,'checkBot'|'controller'|'db'|'send'> {
+  nativeConnectors: Pick<BotNativeConnectors,'token'>
+}
+
 export class BotNativePeople {
-  readonly host: BotServices
+  readonly host: PeopleHost
   readonly db: Database
 
-  constructor(host: BotServices) {
+  constructor(host: PeopleHost) {
     this.host=host
     this.db=host.db
     this.db.db.exec(`CREATE TABLE IF NOT EXISTS bot_native_people(

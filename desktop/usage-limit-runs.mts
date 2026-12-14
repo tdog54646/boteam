@@ -1,3 +1,4 @@
+import { automaticResumeUntil } from '../shared/workspace-deadlines.mts'
 import type { TurnSelection } from './bot-memory-types.mts'
 import { turnContinuation, turnSettings } from './turn-data.mts'
 import { errorMessage } from './errors.mts'
@@ -39,13 +40,12 @@ interface UsageCut extends Pick<TaskRow, 'chatId' | 'botId' | 'accountId' | 'run
 }
 type ResetKnown = UsageCut & {resetsAt: number}
 
-const day = 86_400_000
 const resumeDelay = 15_000
 const grace = 10*60_000
 const automaticLimit = 5
 const labels: Record<string, string> = {codex:'Codex',claude:'Claude',antigravity:'Antigravity'}
-const cutRows = `SELECT s.*,t.chatId,t.botId,t.accountId,t.runSettings,t.messageId,t.groupCutoff,t.verifiedKey,
-  r.id AS replyId,a.provider FROM usage_limit_runs s JOIN tasks t ON t.id=s.taskId AND t.status='quota'
+const cutRows = (join: 'JOIN' | 'CROSS JOIN') => `SELECT s.*,t.chatId,t.botId,t.accountId,t.runSettings,t.messageId,t.groupCutoff,t.verifiedKey,
+  r.id AS replyId,a.provider FROM usage_limit_runs s ${join} tasks t ON t.id=s.taskId AND t.status='quota'
   JOIN messages r ON r.taskId=t.id JOIN accounts a ON a.id=t.accountId`
 
 export class UsageLimitRuns {
@@ -75,10 +75,18 @@ export class UsageLimitRuns {
     this.db.run(`UPDATE usage_limit_runs SET autoCanceled=1 WHERE autoCanceled=0 AND taskId IN
       (SELECT t.id FROM tasks t JOIN bots b ON b.id=t.botId WHERE t.status='quota' AND b.archived=1)`)
   }
-  cut(id: string) { return this.db.get<UsageCut>(cutRows+' WHERE s.taskId=?',id) }
+  cut(id: string) { return this.db.get<UsageCut>(cutRows('JOIN')+' WHERE s.taskId=?',id) }
+  #cuts(ordered = false) {
+    // Probe at most 513 keys. Start from small sets of stops to avoid a
+    // task scan after each turn. Resumed stops can outlive the wait, so
+    // leave large archives to the normal query planner.
+    const many = this.db.get('SELECT 1 FROM usage_limit_runs LIMIT 1 OFFSET 512')
+    const sql = cutRows(many ? 'JOIN' : 'CROSS JOIN')
+    return this.db.all<UsageCut>(ordered ? sql+' ORDER BY s.resetsAt,s.taskId' : sql)
+  }
   enabled(cut: ResumeWindow,now=Date.now()): cut is ResumeWindow & {resetsAt: number} {
     return cut.resetsAt !== null && cut.chain !== null && cut.endedAt !== null && !cut.autoCanceled && cut.chain<automaticLimit && cut.resetsAt>cut.endedAt &&
-      now-cut.resetsAt<=day && readAgentSettings(this.db).autoContinueUsageLimits!==false
+      now < automaticResumeUntil(cut.resetsAt) && readAgentSettings(this.db).autoContinueUsageLimits!==false
   }
   stop(task: QueuedTurn,scope: RunningTurn,error: {message: string; resetsAt?: unknown},memory?: TurnSelection) {
     if (!scope.verified || !scope.threadId || !scope.cwd || task.origin || task.slashCommand) return false
@@ -98,7 +106,8 @@ export class UsageLimitRuns {
     return true
   }
   snapshot(tasks: Task[]) {
-    const index = new Map(this.db.all<UsageCut>(cutRows).map(cut=>[cut.taskId,cut]))
+    if (!tasks.some(t=>t.status==='quota')) return
+    const index = new Map(this.#cuts().map(cut=>[cut.taskId,cut]))
     for (const task of tasks) {
       const cut = index.get(task.id)
       if (cut) task.usageLimit = {endedAt:cut.endedAt,queued:this.queued.has(task.id),resetsAt:cut.resetsAt,automatic:this.enabled(cut),provider:cut.provider}
@@ -113,7 +122,7 @@ export class UsageLimitRuns {
     if (this.ws.closed) return
     clearTimeout(this.timer)
     this.timer=undefined
-    const cuts = this.db.all<UsageCut>(cutRows)
+    const cuts = this.#cuts()
     const now = Date.now()
     const byId = new Map(cuts.map(cut=>[cut.taskId,cut]))
     // Revisit saved waits even when the app restarted with no remaining worker stop.
@@ -168,7 +177,7 @@ export class UsageLimitRuns {
     if (this.ws.closed) return
     const now = Date.now()
     try {
-      const due = this.db.all<UsageCut>(cutRows+' ORDER BY s.resetsAt,s.taskId').filter((c): c is ResetKnown => this.enabled(c,now) &&
+      const due = this.#cuts(true).filter((c): c is ResetKnown => this.enabled(c,now) &&
         !this.queued.has(c.taskId) && !this.pending.has(c.taskId) && Math.max(c.resetsAt+resumeDelay,this.retryAfter.get(c.taskId)||0)<=now).slice(0,2)
       for (const cut of due) if (!this.pending.has(cut.taskId) && this.cut(cut.taskId)) await this.check(cut)
     } finally { this.refresh(); if (!this.ws.closed) this.ws.notify() }

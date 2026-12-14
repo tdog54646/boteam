@@ -1,6 +1,6 @@
 import type { Database } from './database.mts'
 import type { ActorDirectory, WorkspaceResources } from './workspace-resources.mts'
-import type { BotComposioEvents } from './bot-composio-events.mts'
+import type { EventRule } from '../shared/contracts/composio.mts'
 import type { Schedules } from './schedules.mts'
 import { isRecord, storedJson } from '../shared/guards.mts'
 import { storedScheduleRule } from '../shared/schedule-rule.mts'
@@ -11,7 +11,7 @@ import { mkdirSync,writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export type AutomationContext = Pick<WorkspaceResources, 'db'> & Pick<ActorDirectory, 'bot'> & {
-  composioEvents: Pick<BotComposioEvents, 'rulesFor'>
+  composioEvents: {rulesFor(botId: string): EventRule[]}
 }
 type ScheduleSetup = Pick<WorkspaceResources, 'db'> & {schedules: Pick<Schedules, 'save' | 'changed'>}
 

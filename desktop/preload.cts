@@ -1,4 +1,4 @@
-import type { DesktopBridge, WindowRequests, WindowEvents } from '../shared/ipc.mts'
+import type { DesktopBridge, RevisionReply, WindowRequests, WindowEvents } from '../shared/ipc.mts'
 import type { IpcRendererEvent } from 'electron'
 
 const { contextBridge, ipcRenderer, webUtils }: typeof import('electron') = require('electron')
@@ -15,8 +15,37 @@ function deliverImport() {
     importListener(template)
   }
 }
+// Let the normal coalesced broadcast win. If the last notification was lost,
+// the successful command itself still tells this window which version to read.
+// A retry here is always a read, never a second invocation of the command.
+const observers = new Set<Parameters<DesktopBridge['subscribe']>[0]>()
+let observed = -1, committed = -1
+let verification: ReturnType<typeof setTimeout> | undefined
+function verifyCommit(revision: number) {
+  committed = Math.max(committed, revision)
+  if (committed <= observed || verification !== undefined) return
+  verification = setTimeout(() => {
+    verification = undefined
+    if (committed > observed) for (const callback of observers) callback(true)
+  }, 100)
+}
 function request<K extends keyof WindowRequests>(channel: K): WindowRequests[K] {
-  return (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)
+  return async (...args: unknown[]) => {
+    if (channel !== 'workspace:invoke') return ipcRenderer.invoke(channel, ...args)
+    const [method, payload] = args
+    const read = method === 'snapshot' || method === 'readViews'
+    if (read) {
+      const response = await ipcRenderer.invoke(channel, ...args)
+      const version = method === 'snapshot' ? response?.revision : response?.version?.revision
+      if (Number.isSafeInteger(version)) observed = Math.max(observed, version)
+      return response
+    }
+    const protocol: RevisionReply['kind'] = 'revision-v1'
+    const value = await ipcRenderer.invoke(channel, method, payload, protocol)
+    if (value?.kind !== protocol || !Number.isSafeInteger(value.revision)) return value
+    verifyCommit(value.revision)
+    return value.result
+  }
 }
 
 const dropPaths = request('workspace:dropAttachments')
@@ -48,7 +77,9 @@ const bridge: DesktopBridge = {
   },
   subscribe(callback) {
     // Unversioned notifications can come from outside the workspace feed.
-    return subscribe('workspace:changed', mode => callback(mode === 'incremental'))
+    observers.add(callback)
+    const stop = subscribe('workspace:changed', mode => callback(mode === 'incremental'))
+    return () => { observers.delete(callback); stop() }
   },
 }
 contextBridge.exposeInMainWorld('boteam', bridge)

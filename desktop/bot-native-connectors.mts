@@ -1,5 +1,5 @@
 import type { Database } from './database.mts'
-import type { BotServices } from './bot-services.mts'
+import type { ServiceAccess } from './bot-service-access.mts'
 import type { NativeAction, NativeProvider, NativeRelay, RelayRequest, LoginHost } from './bot-service-types.mts'
 import { errorStatus } from './errors.mts'
 import { randomUUID } from 'node:crypto'
@@ -11,8 +11,17 @@ import {
   type GitHubGrant, type GitHubInstallation,
 } from './bot-github-signin.mts'
 
-import type { NativeAccount, NativeView } from '../shared/contracts/native-connectors.mts'
+import type { NativeAccount, NativeView, NativeEventView } from '../shared/contracts/native-connectors.mts'
 export type { NativeView }
+
+interface ConnectorHost extends ServiceAccess {
+  webhooks: {providerEvents: {
+    action(params: NativeAction): Promise<NativeEventView>
+    endpoint(botId: string, provider: NativeProvider, account: string): Promise<{url:string; port:number}|null>
+    forget(botId: string, provider: NativeProvider, account: string): void
+    setGitHubSecret(botId: string, secret: string): void
+  }}
+}
 
 interface GrantSummary {
   account: string
@@ -46,13 +55,13 @@ const endpoints = {github:'https://api.githubcopilot.com/mcp/',linear:'https://m
 const visible = (row: GrantSummary) => ({id:row.account,label:row.label,state:row.state,installations:gitHubInstalls(row)})
 
 export class BotNativeConnectors {
-  readonly host: BotServices
+  readonly host: ConnectorHost
   readonly db: Database
   readonly pending: Map<string, PendingLogin>
   readonly failed: Set<string>
   readonly refreshing: Map<string, Promise<string>>
 
-  constructor(host: BotServices) {
+  constructor(host: ConnectorHost) {
     this.host=host
     this.db=host.db
     this.pending=new Map()

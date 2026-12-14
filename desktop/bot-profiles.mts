@@ -198,14 +198,15 @@ export class BotProfiles {
     const byId = new Map(this.db.all<BotProfileRow & AvatarColumns>('SELECT p.*,pic.avatar,pic.revision AS avatarRevision,pic.color AS avatarColor,pic.outfit AS avatarOutfit FROM bot_profiles p LEFT JOIN bot_pictures pic ON pic.botId=p.botId').map(row=>[row.botId,row]))
     const memoryVersions=new Map(this.db.all<{ botId: string, version: number, undone: number }>(`SELECT botId,max(rowid) AS version,sum(state='undone') AS undone
       FROM bot_memory_tidy_runs GROUP BY botId`).map(r=>[r.botId,r.version+'-'+r.undone]))
-    const liveTasks = new Set(this.db.all<{ id: string }>(`SELECT id FROM tasks WHERE status IN ${active}
+    const listed = this.items.list()
+    const liveTasks = new Set(listed.length ? this.db.all<{ id: string }>(`SELECT id FROM tasks WHERE status IN ${active}
       UNION SELECT d.parentTaskId FROM bot_delegations d JOIN bot_delegation_children c ON c.delegationId=d.id
         JOIN tasks t ON t.id=c.childTaskId WHERE d.stopped=0 AND t.status IN ${active}
       UNION SELECT d.parentTaskId FROM group_reviews d JOIN group_review_children c ON c.delegationId=d.id
-        JOIN tasks t ON t.id=c.taskId WHERE d.stopped=0 AND t.status IN ${active}`).map(task => task.id))
-    const liveItems = new Set(this.db.all<{ chatItemId: string }>(`SELECT chatItemId FROM tasks WHERE chatItemId IS NOT NULL AND status IN ${active}`).map(task => task.chatItemId))
+        JOIN tasks t ON t.id=c.taskId WHERE d.stopped=0 AND t.status IN ${active}`).map(task => task.id) : [])
+    const liveItems = new Set(listed.length ? this.db.all<{ chatItemId: string }>(`SELECT chatItemId FROM tasks WHERE chatItemId IS NOT NULL AND status IN ${active}`).map(task => task.chatItemId) : [])
     const items = new Map<string, BotItem[]>()
-    for (const item of this.items.list()) {
+    for (const item of listed) {
       if (!items.has(item.botId)) items.set(item.botId,[])
       items.get(item.botId)!.push(item)
     }

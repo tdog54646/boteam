@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { Database } from '../desktop/database.mts'
+import { turnMetadata } from '../desktop/turn-sql.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'boteam-query-'))
@@ -57,6 +58,25 @@ test('repeated reads reuse a prepared query, bind fresh arguments and read commi
   assert.equal(prepare.mock.calls.filter(c => c.arguments[0] === read).length, 1)
 })
 
+test('short named reads rebind every parameter without caching long, binary or computed values', t => {
+  const { db, prepare } = fixture(t)
+  const count = sql => prepare.mock.calls.filter(c => c.arguments[0] === sql).length
+  const sql = 'SELECT $bot AS bot, $chat AS chat'
+  assert.deepEqual({ ...db.get(sql, {bot:'a', chat:'x'}) }, { bot:'a', chat:'x' })
+  assert.deepEqual({ ...db.all(sql, {chat:'y', bot:'b'})[0] }, { bot:'b', chat:'y' })
+  assert.deepEqual({ ...db.get(sql, {bot:'c'}) }, { bot:'c', chat:null })
+  assert.equal(count(sql), 1)
+  let calls = 0
+  const short = 'SELECT length($value) AS n'
+  for (const args of [{value:'x'.repeat(513)}, {value:Buffer.from('abc')}, {get value() { calls++; return 'text' }}]) {
+    const prior = count(short)
+    db.get(short, args)
+    db.get(short, args)
+    assert.equal(count(short), prior + 2)
+  }
+  assert.equal(calls, 2)
+})
+
 test('schema changes and failed transactions never leave cached rows or invalid query plans', t => {
   const { db } = fixture(t)
   db.db.exec("CREATE TABLE sample(name TEXT); INSERT INTO sample VALUES('before')")
@@ -69,6 +89,27 @@ test('schema changes and failed transactions never leave cached rows or invalid 
   }), /rollback/)
   db.db.exec('ALTER TABLE sample ADD COLUMN n INTEGER DEFAULT 42')
   assert.deepEqual({ ...db.get(read) }, { name: 'before', n: 42 })
+})
+
+test('a cached metadata update respects rollbacks, failed constraints and fresh bindings', t => {
+  const { db, prepare } = fixture(t)
+  const update = turnMetadata.touchChat
+  const stamp = id => db.required('SELECT updatedAt FROM chats WHERE id=?', id).updatedAt
+  db.run("INSERT INTO chats VALUES('a','direct','Alice','old'),('b','direct','Bob','old')")
+  assert.throws(() => db.transaction(() => {
+    db.run(update, 'temporary', 'a')
+    db.run(update, null, 'b')
+  }), /NOT NULL/)
+  assert.equal(stamp('a'), 'old')
+  assert.equal(db.run(update, 'no id').changes, 0)
+  assert.equal(db.run(update, 'new', 'b').changes, 1)
+  assert.equal(stamp('a'), 'old')
+  assert.equal(stamp('b'), 'new')
+  const count = () => prepare.mock.calls.filter(c => c.arguments[0] === update).length
+  assert.equal(count(), 1)
+  db.run(update, 'x'.repeat(513), 'a')
+  db.run(update, Buffer.from('abc'), 'a')
+  assert.equal(count(), 3)
 })
 
 test('statement storage evicts old queries and excludes writes, large values and binary payloads', t => {

@@ -1,3 +1,5 @@
+import { sidebarLimitUntil } from "../shared/workspace-deadlines.mts";
+import type { ActiveTask } from "../shared/contracts/workspace-views.mts";
 import type { Message, RendererState, UsageLimit, WorkspaceSnapshot } from "./model.ts";
 import { hasKey } from "../shared/guards.mts";
 import { delegationWorkStatus } from "./botDelegationViews.ts";
@@ -13,7 +15,7 @@ function record(index: Map<string, LiveStatus>, id: string, status: LiveStatus) 
   if (!previous || priority[previous] < priority[status]) index.set(id, status);
 }
 
-export function sidebarBotActivity({ chats, tasks, messages }: Pick<WorkspaceSnapshot, "chats" | "tasks" | "messages">, delegation: RendererState["delegation"]) {
+export function sidebarBotActivity({ chats, tasks, messages }: Pick<WorkspaceSnapshot, "chats" | "messages"> & {tasks:ActiveTask[]}, delegation: RendererState["delegation"]) {
   const byBot = new Map<string, LiveStatus>(), byChat = new Map<string, LiveStatus>(), runningIds = new Set<string>();
   const latest = new Map<string, number>(), limits = new Map<string, BotLimit>();
   const visible = new Map(chats.filter(chat => !chat.archived).map(chat => [chat.id,chat]));
@@ -26,8 +28,8 @@ export function sidebarBotActivity({ chats, tasks, messages }: Pick<WorkspaceSna
     const work = delegation.byTask.get(task.id);
     const assigned = work?.childTaskId === task.id;
     const status = assigned ? delegationWorkStatus(work) : task.status;
-    if (status === "quota" && task.usageLimit?.resetsAt && task.usageLimit.resetsAt +
-      (task.usageLimit.automatic ? 600_000 : 0) > Date.now() && (assigned || chat.homeBotId===task.botId || chat.sideBotId===task.botId)) {
+    if (status === "quota" && task.usageLimit?.resetsAt &&
+      sidebarLimitUntil(task.usageLimit.resetsAt, task.usageLimit.automatic) > Date.now() && (assigned || chat.homeBotId===task.botId || chat.sideBotId===task.botId)) {
       const prior = limits.get(task.botId);
       if (!prior || task.usageLimit.resetsAt < prior.resetsAt)
         limits.set(task.botId,{...task.usageLimit,resetsAt:task.usageLimit.resetsAt,chatId:chat.id,taskId:task.id});

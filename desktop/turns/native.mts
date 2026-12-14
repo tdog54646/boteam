@@ -4,6 +4,7 @@ import type { BotDelegations } from '../bot-delegations.mts'
 import { legacyBotFolder } from '../bot-home-storage.mts'
 import type { TurnSelection } from '../bot-memory-types.mts'
 import type { Database } from '../database.mts'
+import { turnMetadata } from '../turn-sql.mts'
 import type { GroupReviews } from '../group-reviews.mts'
 import type { StoredAccount } from '../rows.mts'
 import type { TurnAttempt } from '../workspace-types.mts'
@@ -68,7 +69,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
   const {item, prompt, reviewDelegation} = delegation(ctx, attempt, session, history.prompt)
   state.nativeActive = true
   // Recovery can safely replay an interrupted preflight until this point.
-  db.run('UPDATE tasks SET startedAt=? WHERE id=?',new Date().toISOString(),id)
+  db.run(turnMetadata.start,new Date().toISOString(),id)
   const input = await prepareBot(bots, attempt, session, activity, {
     item, prompt, quotaMemory, recoverSession:history.recoverSession,
   })

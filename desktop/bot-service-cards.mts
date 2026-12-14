@@ -3,12 +3,24 @@ import type { AccountOperations, MessageQueue, WorkspaceResources } from './work
 import type { BotProfiles } from './bot-profiles.mts'
 import type { Database } from './database.mts'
 import type { HostTool } from './adapters/types.mts'
-import type { BotServices } from './bot-services.mts'
-import type { ServiceCardAnswer } from './bot-service-types.mts'
+import type { ServiceAccess } from './bot-service-access.mts'
+import type { ComposioAccount } from './bot-service-composio.mts'
+import type { ServiceCardAnswer, ServiceStatus, ConnectionResult } from './bot-service-types.mts'
 import { randomUUID } from 'node:crypto'
 
 export type CardContext = AccountOperations & Pick<WorkspaceResources, 'closed' | 'notify'> &
   Pick<MessageQueue, 'enqueueMessage'> & { botProfiles: Pick<BotProfiles, 'workspaceKind'> }
+
+interface CardHost extends Pick<ServiceAccess,'db'|'checkBot'> {
+  workspace: CardContext
+  attempts: ReadonlyMap<string,{controller:AbortController}>
+  tool(id:string,name:string): {url:string}
+  signIn(id:string,name:string): Promise<ServiceStatus>
+  connect(id:string,slug:string): Promise<ConnectionResult>
+  cancelConnection(id:string,accountId:string): Promise<void>
+  setKey(key:string): Promise<void>
+  accounts(id:string): Promise<ComposioAccount[]>
+}
 
 interface CardScope { id: string, botId: string, chatId: string, accountId: string, verify: () => void }
 interface CardSummary extends Omit<ServiceCard, 'needsKey'> { taskId: string }
@@ -25,13 +37,13 @@ const finalStates=new Set(['connected','declined','expired'])
 export const serviceCardInstructions='When the owner asks to connect an app, or a tool reports that sign-in is needed, call bot_connect_app to show the owner a secure setup card. Use a Composio toolkit slug or the exact name of a configured OAuth MCP server. Never ask for keys in the chat or send login links. Wait for the owner to answer the card before using the app.'
 
 export class BotServiceCards {
-  readonly services: BotServices
+  readonly services: CardHost
   readonly ws: CardContext
   readonly db: Database
   readonly active: Set<string>
   timer: NodeJS.Timeout | null
 
-  constructor(services: BotServices) {
+  constructor(services: CardHost) {
     this.services=services
     this.ws=services.workspace
     this.db=services.db
@@ -46,7 +58,6 @@ export class BotServiceCards {
       UNIQUE(taskId,kind,target))`)
     // An OAuth code verifier lives only in memory. On restart the same card offers a fresh sign-in.
     this.db.run("UPDATE bot_service_cards SET state='ready' WHERE state='opening'")
-    this.watch()
   }
   close() {if(this.timer) clearTimeout(this.timer);this.timer=null}
   watch() {

@@ -11,7 +11,7 @@ interface RequestContext {
   lifetime: AbortSignal
   event(id: string, text: string): void
   notifyApproval(id: string): void
-  notify(): void
+  notify(chatId: string): void
 }
 
 // Cancellation, shutdown and a broken reply stream all deny an outstanding
@@ -73,7 +73,7 @@ export class TurnRequests {
     if (!changes) return approval.resolve(false)
     state.approval = approval
     if (approval.kind !== 'questions') notifyApproval(id)
-    notify()
+    notify(state.chatId)
   }
 
   // The event and the response must commit together. Keep the promise and
@@ -96,7 +96,7 @@ export class TurnRequests {
       throw new Error('此权限请求已结束。')
     this.record(taskId, state, pending, (allow ? '已允许 · ' : '已拒绝 · ') + pending.title)
     pending.resolve(allow)
-    this.context.notify()
+    this.context.notify(state.chatId)
   }
 
   answerQuestions({taskId, requestId, answers}: CommandArgs<'answerQuestions'>) {
@@ -114,6 +114,6 @@ export class TurnRequests {
     }
     this.record(taskId, state, pending, '已回复原生工具的提问')
     pending.resolve(result)
-    this.context.notify()
+    this.context.notify(state.chatId)
   }
 }

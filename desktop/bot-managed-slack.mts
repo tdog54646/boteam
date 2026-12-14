@@ -1,6 +1,5 @@
 import type { Database } from './database.mts'
 import type { AccountOperations, ActorDirectory, WorkspaceResources } from './workspace-resources.mts'
-import type { Channels } from './channels.mts'
 import type { BotProfiles } from './bot-profiles.mts'
 import type { NamedEntity, SlackMirror } from '../shared/renderer-models.mts'
 import type { ChannelContext, SlackApp } from './channels/types.mts'
@@ -18,7 +17,11 @@ type SlackHostAccess = ServiceAccess & {workspace: ManagedSlackContext}
 export type ManagedSlackContext = AccountOperations & Pick<ActorDirectory, 'bot'> &
   Pick<WorkspaceResources, 'lanes' | 'notify'> & {
     botProfiles: Pick<BotProfiles, 'config' | 'row' | 'configure'>
-    channels: Pick<Channels, 'action' | 'grantConnector' | 'start'>
+    channels: {
+      action(method: 'channelRemove', input: {id:string}, owner: undefined, managed: true): void
+      grantConnector(botId: string, channel: string): void
+      start(id: string): void
+    }
   }
 
 interface SlackHost { origin: string, revision: string, secret: Uint8Array }
@@ -65,7 +68,7 @@ export class ManagedSlack {
   readonly credentials: Map<string, string>
   readonly reads: Map<string, Promise<ManagedSlackStatus>>
   readonly members: Map<string, Map<string, string>>
-  readonly timer: NodeJS.Timeout
+  timer?: NodeJS.Timeout
   closed: boolean
   nextReconcile: number
 
@@ -86,6 +89,8 @@ export class ManagedSlack {
     this.nextReconcile=0
     this.closed=false
     this.db.run("UPDATE bot_slack_mirror_posts SET state='unconfirmed' WHERE state='posting'")
+  }
+  start() {
     this.timer=setInterval(()=>this.checkPending(),5000)
     this.timer.unref()
   }

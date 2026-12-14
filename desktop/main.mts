@@ -88,6 +88,7 @@ else {
     })
     // Release native sessions owned by a closed, reloaded or crashed renderer.
     const resetRenderer = () => {
+      context.documentRevision = (context.documentRevision ?? 0) + 1
       context.viewedChatId = null
       context.storageRead?.abort()
       clearHtmlPreviews(context)
@@ -158,7 +159,7 @@ else {
         refresh = setTimeout(() => {
           refresh = undefined
           for (const contents of windows.keys()) publish(contents, 'workspace:changed', 'incremental')
-        }, typeof change === 'object' ? 0 : 35)
+        }, typeof change === 'object' && !('chatIds' in change) ? 0 : 35)
     }
     workspace = new Workspace({
       root: app.getPath('userData'),
@@ -186,9 +187,9 @@ else {
         })
         alert.show()
       } : null,
-      codexExecutable: (await locate('codex')).bin,
+      discoverCodex: async signal => (await locate('codex', undefined, { signal })).bin,
       adapters: { codex, claude, antigravity, ...localAgentAdapters },
-      notify, notifySection: notify,
+      notify, notifySection: notify, notifyChats: chatIds => notify({ chatIds }),
       closeWindowChatTerminals(id: string, options?: {retainedOnly?: boolean}) { for (const context of windows.values()) context.terminals.closeChat(id, options) },
       hasWindowChatTerminal: id => Array.from(windows.values()).some(context => context.terminals.hasLiveChat(id)),
       locate: (provider, source, options) => locate(provider, source, { ...options, userData: app.getPath('userData') }),
@@ -241,7 +242,7 @@ else {
       },
     } satisfies WorkspaceOptions)
     const onSuspend = () => workspace.botProfiles.maintenance.onSuspend()
-    const onResume = () => workspace.botProfiles.maintenance.onResume()
+    const onResume = () => { workspace.botProfiles.maintenance.onResume(); notify() }
     electron.powerMonitor.on('suspend', onSuspend)
     electron.powerMonitor.on('resume', onResume)
     const updates = new AgentUpdates({locate:provider => workspace.accounts.locateSystem(provider), notify: () => notify('installations')})
@@ -283,7 +284,11 @@ else {
     if (app.isPackaged && process.platform !== 'darwin') app.setAsDefaultProtocolClient('boteam')
     if (pendingLinks.length) for (const link of new Set(pendingLinks.splice(0))) incomingLink(link)
     else openWindow()
-    void workspace.accountOperation(workspace.warmModelCatalogs())
+    void workspace.accountOperation(workspace.warmModelCatalogs()).catch(error => {
+      if (workspace.closed) return
+      dialog.showErrorBox('BoTeam · 启动工作台', errorMessage(error))
+      app.quit()
+    })
     app.on('activate', () => {
       if (!windows.size) openWindow()
     })

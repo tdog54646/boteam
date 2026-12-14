@@ -1,8 +1,15 @@
-import type { BotServices } from './bot-services.mts'
+import type { ServiceAccess, ToolConfigAccess, ComposioAccess } from './bot-service-access.mts'
+import type { BotNativeConnectors } from './bot-native-connectors.mts'
 import type { Composio, ComposioAccount } from './bot-service-composio.mts'
-import type { NativeRelay, ProtectedTool, ServiceRequest } from './bot-service-types.mts'
+import type { NativeRelay, ProtectedTool, ServiceRequest, ToolBinding, RelayRequest, ServiceRelay } from './bot-service-types.mts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+
+interface PatrolHost extends Pick<ServiceAccess,'db'|'checkBot'|'controller'>, ToolConfigAccess, ComposioAccess {
+  connected(id:string): ToolBinding[]
+  nativeConnectors: Pick<BotNativeConnectors,'entries'>
+  forward(entry: ServiceRelay, init: RelayRequest): Promise<Response>
+}
 
 interface PatrolRow {
   title?: string
@@ -61,7 +68,7 @@ async function composioFacts(api: Composio, id: string, account: ComposioAccount
 }
 const nativeSources=new Map([['mcp.linear.app','Linear'],['mcp.slack.com','Slack'],['api.githubcopilot.com','GitHub']])
 
-async function nativeFacts(services: BotServices, entry: NativeRelay | ProtectedTool, source: string, signal: AbortSignal) {
+async function nativeFacts(services: PatrolHost, entry: NativeRelay | ProtectedTool, source: string, signal: AbortSignal) {
   const client=new Client({name:'BoTeam patrol',version:'1'},{capabilities:{}})
   const forward: ServiceRequest=async(input,init={})=>{
     if (new URL(input).href!==entry.url) throw new Error('巡视工具地址已更改。')
@@ -87,7 +94,7 @@ async function nativeFacts(services: BotServices, entry: NativeRelay | Protected
       .slice(0,8).map(row=>observation(source,row.title || row.text,row.identifier || row.channel?.name || '',row.url || row.html_url || row.permalink))
   } finally {await client.close().catch(()=>{})}
 }
-export async function readBotServicePatrol(services: BotServices, id: string, {signal=services.controller.signal}={}) {
+export async function readBotServicePatrol(services: PatrolHost, id: string, {signal=services.controller.signal}={}) {
   services.checkBot(id)
   const rows: PatrolObservation[]=[]
   const jobs: Promise<number | void>[]=[]

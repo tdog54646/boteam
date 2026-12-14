@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { TurnRequests, dismissRequest } from '../desktop/turns/requests.mts'
 import { Workspace } from '../desktop/workspace.mts'
+import { turnMetadata } from '../desktop/turn-sql.mts'
 
 async function fixture(t, run) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-turns-'))
@@ -19,6 +20,33 @@ async function fixture(t, run) {
   const send = () => ws.handle('send', {chatId, text:'start', recipients:['b']})
   return {ws, chatId, send}
 }
+
+test('repeated turns reuse status and placeholder statements without retaining message writes', async t => {
+  let n = 0
+  const {ws, chatId} = await fixture(t, async ({emit}) => {
+    emit({type:'identity',value:'local'})
+    emit({type:'text',value:'answer ' + ++n})
+  })
+  const prepare = t.mock.method(ws.db.db, 'prepare')
+  for (let i = 1; i <= 3; i++) {
+    await ws.handle('send', {chatId, text:'question ' + i, recipients:['b']})
+    await Promise.all(ws.lanes.values())
+  }
+  const {messages, tasks} = ws.snapshot()
+  assert.deepEqual(messages.map(row => row.text), ['question 1','answer 1','question 2','answer 2','question 3','answer 3'])
+  assert.deepEqual(tasks.map(task => task.status), ['done','done','done'])
+  assert.deepEqual(messages.filter(m => m.author === 'bot').map(m => m.taskId), tasks.map(t => t.id))
+  const prepared = prepare.mock.calls.map(call => call.arguments[0])
+  for (const sql of Object.values(turnMetadata)) {
+    assert.equal(prepared.filter(query => query === sql).length, 1, sql)
+  }
+  const count = pattern => prepared.filter(sql => pattern.test(sql)).length
+  // SQLite can retain the last bound text. User input, reply bodies and
+  // custom run settings should never enter the prepared statement cache.
+  assert.equal(count(/^INSERT INTO messages\(id,chatId,author,/), 3)
+  assert.equal(count(/^INSERT INTO tasks\(/), 3)
+  assert.equal(count(/^UPDATE messages SET text=\?,segments=\?,nativeThreadId=/), 3)
+})
 
 test('cancelling while the Bot service relay opens never launches the native adapter and still closes the relay', async t => {
   const opening = Promise.withResolvers(), release = Promise.withResolvers()
@@ -155,4 +183,21 @@ test('a stale waiter cannot replace the current attempt’s pending question', a
   dismissRequest(state)
   assert.equal(await answer, false)
   assert.equal(state.approval, null)
+})
+
+test('a pending native request and its answer invalidate only their own conversation',async()=>{
+  const state={chatId:'chat',nativeActive:true,verified:true,controller:new AbortController(),approval:null}
+  const changes=[]
+  const requests=new TurnRequests({
+    running:new Map([['t',state]]),lifetime:new AbortController().signal,
+    db:{run:()=>({changes:1}),transaction:work=>work()},event(){},
+    notify:chatId=>changes.push(chatId),notifyApproval(){},
+  })
+  const response=requests.requestApproval('t',state,{title:'Confirm',detail:'Apply'})
+  requests.decide({taskId:'t',approvalId:state.approval.id,allow:true})
+  assert.equal(await response,true)
+  const answer=requests.requestAnswers('t',state,[{id:'q',question:'What?'}])
+  requests.answerQuestions({taskId:'t',requestId:state.approval.id,answers:{q:'OK'}})
+  assert.deepEqual((await answer).q.answers,['OK'])
+  assert.deepEqual(changes,['chat','chat','chat','chat'])
 })

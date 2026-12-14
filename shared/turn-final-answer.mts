@@ -33,3 +33,7 @@ export function delegatedAnswer(message: { segments?: unknown; text?: unknown } 
   const tail = turnTailSegment(segments, lastToolBoundary)
   return tail && (!tail.phase || tail.phase === 'final_answer') ? tail.text : ''
 }
+
+export function deliveryError(events?: TaskEvent[]) {
+  return events?.findLast(event => /^无法(?:交付派工结果|续办委派)[：:]/.test(event?.text || ''))?.text || ''
+}

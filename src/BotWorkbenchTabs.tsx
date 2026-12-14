@@ -1,4 +1,6 @@
-import type { BotBinding, Chat, CommandCall, ItemAction, ItemControls, ItemNavigation, Labels, OpenBotHome, PickId, Refresh, RendererState, RunCommand, Task, Translate } from "./model.ts";
+import { usePanel, useSearch } from "./workspace/useQuery";
+import type { AgentTask } from "../shared/contracts/workspace-views.mts";
+import type { BotBinding, Chat, CommandCall, ItemAction, ItemControls, ItemNavigation, Labels, OpenBotHome, PickId, Refresh, RendererState, RunCommand, Translate } from "./model.ts";
 import { BotImportedAutomations } from './BotSharedAutomations';
 import { BotConnectors } from "./BotConnectors";
 import React, { useMemo, useRef, useState } from "react";
@@ -84,9 +86,10 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
   const [needsYouOnly, setNeedsYouOnly] = useState(false);
   const [taskLimit, setTaskLimit] = useState(5);
   const account = snapshot.accounts.find(account => account.id === bot.accountId);
-  const tasks = snapshot.tasks.filter(task => task.botId === bot.id).reverse();
+  const activity = usePanel(invoke,snapshot.view ? {kind:"runs",botId:bot.id} : null,snapshot.revision,Math.ceil((taskLimit+1)/50)*50);
+  const tasks = snapshot.view ? activity.data?.runs ?? [] : snapshot.tasks.filter(task => task.botId === bot.id).reverse();
   const continuationInputs = snapshot.delegation.continuationInputs;
-  const messages = new Map(snapshot.messages.map(message => [message.id,message]));
+  const messages = new Map(snapshot.view ? [] : snapshot.messages.map(message => [message.id,message]));
   const jobs = (snapshot.schedules || []).filter(job => job.botId === bot.id)
     .sort((a,b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
   return <div className="bwt-scroll" hidden={hidden}>
@@ -105,10 +108,11 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
       <Button icon={SquarePen} disabled={bot.paused} onClick={() => onNewChat(bot.id)}>{t("新建聊天","New chat")}</Button>
     </div>
     <Section title={t("活动","Activity")}>
-      {!tasks.length && <p className="bwt-empty">{t("暂无运行记录","No runs yet")}</p>}
+      {activity.error && <Notice>{activity.error}</Notice>}
+      {!activity.loading && !activity.error && !tasks.length && <p className="bwt-empty">{t("暂无运行记录","No runs yet")}</p>}
       {tasks.slice(0,taskLimit).map(task => <ActionRow key={task.id} icon={Activity}
         title={continuationInputs.has(task.messageId) ? t("汇总派工结果", "Summarize delegated work") :
-          messages.get(task.messageId)?.text || snapshot.chats.find(chat => chat.id === task.chatId)?.name || bot.name}
+          ("text" in task ? task.text : messages.get(task.messageId)?.text) || snapshot.chats.find(chat => chat.id === task.chatId)?.name || bot.name}
         detail={formatTime(task.createdAt,t)} value={t(...(taskStates[task.status] || [task.status, task.status]))}
         onClick={() => onOpenChat(task.chatId)}/>)}
       {tasks.length > taskLimit && <button className="bwt-more" onClick={() => setTaskLimit(n => n+10)}>{t("更多活动","More activity")}</button>}
@@ -131,7 +135,7 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
   </div>;
 }
 
-function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgent }: Pick<TabProps, "bot" | "snapshot" | "onOpenChat" | "onOpenHome" | "onNewChat" | "onOpenAgent">) {
+function ChatList({ bot, snapshot, invoke, onOpenChat, onOpenHome, onNewChat, onOpenAgent }: Pick<TabProps, "bot" | "invoke" | "snapshot" | "onOpenChat" | "onOpenHome" | "onNewChat" | "onOpenAgent">) {
   const t = useLanguage();
   const [query,setQuery] = useState("");
   const needle = query.trim().toLocaleLowerCase();
@@ -153,7 +157,10 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
     return { work, title, detail, status };
   }).filter(({ work, title, detail, status }) => !needle ||
     [title, detail, status, work.result].some(text => text?.toLocaleLowerCase().includes(needle)));
+  const list = usePanel(invoke,snapshot.view ? {kind:"bot",botId:bot.id} : null,snapshot.revision);
+  const search = useSearch(invoke,snapshot.view ? {scope:"bot",botId:bot.id,query:needle} : null,snapshot.revision);
   const {hits, previews} = useMemo(() => {
+    if (snapshot.view) return {hits:new Set(search.data?.map(hit=>hit.chatId)),previews:new Map(list.data?.previews)};
     const hits = new Set<string>(), previews = new Map<string, string>();
     const ids = new Set(owned.map(chat => chat.id));
     for (const {id,chatId,text} of snapshot.messages) {
@@ -162,17 +169,17 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
       if (needle && text.toLocaleLowerCase().includes(needle)) hits.add(chatId);
     }
     return {hits,previews};
-  }, [snapshot.messages,owned,needle,delegation]);
+  }, [snapshot.messages,owned,needle,delegation,!!snapshot.view,list.data,search.data]);
   const workers = useMemo(() => {
-    const byChat = new Map<string, Task[]>();
-    for (const task of snapshot.tasks) {
+    const byChat = new Map<string, AgentTask[]>();
+    for (const task of snapshot.view ? list.data?.agents ?? [] : snapshot.tasks) {
       if (task.botId !== bot.id || !task.events?.some(event => event.agent)) continue;
       if (!byChat.has(task.chatId)) byChat.set(task.chatId,[]);
       byChat.get(task.chatId)!.push(task);
     }
     return owned.flatMap(chat => listSubagents(chat.id,byChat.get(chat.id) || [],[bot],snapshot.accounts)
       .map(worker => ({...worker,chat}))).sort((a,b) => b.recencyAtMs-a.recencyAtMs);
-  }, [snapshot.tasks,snapshot.accounts,owned,bot]);
+  }, [snapshot.tasks,snapshot.accounts,owned,bot,!!snapshot.view,list.data]);
   const homeName = t("主聊天","Main chat");
   const sideName = t("Bot 聊天","Bot chat");
   const groupChats: [string, Chat[]][] = [
@@ -192,6 +199,7 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
       <IconButton icon={SquarePen} label={t("新建 Bot 聊天","New bot chat")} disabled={bot.paused} onClick={() => onNewChat(bot.id)}/></div>
     <label className="bwt-search"><Search size={16}/><input type="search" value={query} onChange={event => setQuery(event.target.value)}
       aria-label={t("搜索此 Bot 的聊天","Search this bot’s chats")} placeholder={t("搜索聊天、消息或子智能体","Search chats, messages or subagents")}/></label>
+    {(list.error || search.error) && <Notice>{list.error || search.error}</Notice>}
     {showHome && <ActionRow icon={House} title={homeName} onClick={() => onOpenHome(bot.id)}/>}
     {assignmentRows.length > 0 && <Section title={t("接到的任务", "Assigned work")}>
       {assignmentRows.map(({work,title,detail,status}) => <ActionRow key={work.childTaskId}
@@ -207,7 +215,7 @@ function ChatList({ bot, snapshot, onOpenChat, onOpenHome, onNewChat, onOpenAgen
         title={worker.name} detail={worker.chat.homeBotId === bot.id ? homeName : worker.chat.name}
         value={agentStatusLabel(worker.status,t)} onClick={() => onOpenAgent(worker.chat.id,bot.id,worker.key)}/>)}
     </Section>}
-    {!showHome && !groups.length && !workerHits.length && !assignmentRows.length && <p className="bwt-empty">{t("没有匹配的聊天","No matching chats")}</p>}
+    {!list.loading && !search.loading && !showHome && !groups.length && !workerHits.length && !assignmentRows.length && <p className="bwt-empty">{t("没有匹配的聊天","No matching chats")}</p>}
   </div>;
 }
 
@@ -294,7 +302,7 @@ export default function BotWorkbenchTabs({tab, section, onTab, bot, snapshot, in
     {tab === "home" && section && section !== "suggestions" && <BotItemDetail key={section} itemId={section} onBack={backFromItem}
       walkIds={itemWalk.current?.id === section && itemWalk.current.botId === bot.id ? itemWalk.current.ids : undefined}
       onOpenItem={openItem} {...{bot,snapshot,invoke,onOpenChat,onOpenItemResource,act,busy}}/>}
-    {tab === "chats" && <ChatList {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onOpenAgent}}/>}
+    {tab === "chats" && <ChatList {...{bot,snapshot,invoke,onOpenChat,onOpenHome,onNewChat,onOpenAgent}}/>}
     {tab === "connectors" && <BotConnectors key={bot.id} {...{bot,invoke,snapshot,onConfigureChannel,onOpenChat,act,busy}}/>}
     {tab === "files" && <BotFiles key={bot.id} {...{bot,invoke}} profileFile={section && ["SOUL.md","MEMORY.md"].includes(section) ? section : null}/>}
   </div>;

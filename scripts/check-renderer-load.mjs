@@ -30,7 +30,12 @@ const conversation = staticImports([...chunks.values()].filter(chunk => includes
 assert.ok(conversation.size && includes(chunks.values(), '/src/FilePreviewView.tsx'))
 assert.ok(!includes(startup, '/src/Conversation.tsx'), 'loading the home screen eagerly loads chat history components')
 assert.ok(!includes(conversation, '/src/FilePreviewView.tsx'), 'opening a conversation eagerly loads the document viewer')
-for (const part of ['node_modules/katex/', 'node_modules/pdfjs-dist/', 'node_modules/@xterm/xterm/', '/src/BotSettings.tsx', '/src/ChannelSetupDialog.tsx', '/src/Bots.tsx', '/src/BotManagedSlack.tsx']) {
+for (const part of [
+  'node_modules/katex/', 'node_modules/pdfjs-dist/', 'node_modules/@xterm/xterm/',
+  '/src/BotSettings.tsx', '/src/ChannelSetupDialog.tsx', '/src/Bots.tsx', '/src/BotManagedSlack.tsx',
+  '/src/AgentSettings.tsx', '/src/AppSettings.tsx', '/src/AgentInstallation.tsx', '/src/Schedules.tsx',
+  '/src/workspace/compare.ts',
+]) {
   assert.ok(includes(chunks.values(), part), 'missing feature: ' + part)
   assert.ok(!includes(startup, part), 'eagerly loaded on the home screen: ' + part)
 }

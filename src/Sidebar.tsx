@@ -1,3 +1,4 @@
+import { useSearch } from "./workspace/useQuery";
 import type { Chat, ChatAction, ChatDraft, CommandCall, ProjectAction, ContextTrigger, InstalledAgents, MenuAnchor, NavigationHistory, OpenBotHome, OpenChat, OpenDialog, PickId, Project, SelectPage, ShowChatMenu, Timer, WorkspaceProps } from "./model.ts";
 import { BotAvatar } from "./BotAvatar";
 import { SidebarBotHeading } from "./SidebarBotHeading";
@@ -131,10 +132,12 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
   const selectedAgent = agentsById[selectedProvider || ""];
   const chats = state.chats;
   const { delegation, timeline, taskTimeline, messages } = state;
-  const activity = useMemo(() => sidebarBotActivity({ chats, tasks: taskTimeline, messages: timeline }, delegation),
-    [chats, taskTimeline, timeline, delegation]);
+  const summary = state.view?.activity;
+  const activity = useMemo(() => sidebarBotActivity({ chats, tasks: summary?.tasks ?? taskTimeline, messages: summary ? [] : timeline }, delegation),
+    [chats, summary?.tasks, taskTimeline, timeline, delegation]);
   const { runningIds } = activity;
-  const previews = messages === timeline ? activity.previews : activity.readPreviews(messages);
+  const previews = useMemo(()=>summary ? new Map(summary.previews.map(p=>[p.botId,p.text])) :
+    messages===timeline ? activity.previews : activity.readPreviews(messages),[summary,messages,timeline,activity]);
   const project = popup?.projectId ? projects.find(p => p.id === popup.projectId) : undefined;
   const sections = state.chatSections || [];
   const filter = prefs.filter || "all";
@@ -386,7 +389,7 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
     </SidebarPopup>}
   </aside>;
 }
-export function ChatSearch({ state, select, prepareConversation }: Pick<SidebarProps, "state" | "prepareConversation"> & {
+export function ChatSearch({ state, invoke, select, prepareConversation }: Pick<SidebarProps, "state" | "prepareConversation" | "invoke"> & {
   select: (chatId: string, messageId?: string) => void;
 }) {
   const t = useLanguage();
@@ -396,10 +399,11 @@ export function ChatSearch({ state, select, prepareConversation }: Pick<SidebarP
   const { chats, projects = noProjects, messages } = state;
   const projectNames = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
   const search = useMemo(() => chatSearch(chats, projects, continuationInputs), [chats, projects, continuationInputs]);
+  const found = useSearch(invoke,state.view ? {scope:"workspace",query:term} : null,state.revision);
   const { results, hits } = useMemo(() => {
     const hits = new Map<string, string>();
-    return { results: search(term, messages, hits), hits };
-  }, [search, term, messages]);
+    return { results: search(term, messages, hits, state.view ? found.data ?? [] : undefined), hits };
+  }, [search, term, messages, !!state.view, found.data]);
   return (
     <div className="quick-search">
       <label className="quick-search-input">
@@ -413,7 +417,8 @@ export function ChatSearch({ state, select, prepareConversation }: Pick<SidebarP
           onChange={(e) => setQuery(e.target.value)}
         />
       </label>
-      <div className="search-results">
+      <div className="search-results" aria-busy={found.loading}>
+        {found.error && <Notice>{found.error}</Notice>}
         {results.map((chat) => {
           const Icon = chat.kind === "group" ? UsersRound : MessageSquare;
           return (
@@ -425,7 +430,7 @@ export function ChatSearch({ state, select, prepareConversation }: Pick<SidebarP
             </button>
           );
         })}
-        {results.length === 0 && (
+        {!found.loading && !found.error && results.length === 0 && (
           <p>{term ? t("没有找到匹配的对话", "No matching chats") : t("暂无对话", "No chats yet")}</p>
         )}
       </div>

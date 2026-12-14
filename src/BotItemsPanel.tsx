@@ -1,3 +1,4 @@
+import { usePanel } from "./workspace/useQuery";
 import type { AnswerChoice, Bot, BotItem, Chat, CommandArgs, Invoke, ItemControls, ItemNavigation, ItemPatch, Labels, MarkdownLinks, NamedEntity, QuestionHandle, RendererState, Translate } from "./model.ts";
 import { useFileMenu } from "./fileMenu";
 import { BotItemQuestions } from "./BotItemQuestions";
@@ -336,14 +337,16 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
   const chat = snapshot.chats.find(chat => chat.id === item?.chatId);
   const chatLabel = chat?.homeBotId === bot.id || item?.chatId === bot.homeChatId ? t("主聊天","Main chat")
     : chat?.name || t("聊天","Chat");
+  const evidence = usePanel(invoke,snapshot.view && item?.chatId ? {kind:"files",chatId:item.chatId} : null,snapshot.revision);
   const attachments = useMemo(() => {
+    if (snapshot.view) return new Map(evidence.data?.files.map(f=>[f.id,f]));
     const files = new Map<string, NamedEntity>();
     for (const message of snapshot.messages) {
       if (message.chatId !== item?.chatId) continue;
       for (const file of message.attachments || []) files.set(file.id,file);
     }
     return files;
-  },[snapshot.messages,item?.chatId]);
+  },[snapshot.messages,item?.chatId,!!snapshot.view,evidence.data]);
   const now = Date.now();
   const [siblings,setSiblings] = useState(walkIds);
   if (!siblings && item) {
@@ -393,6 +396,7 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
             {id:bot.id,itemId,snoozedUntil:null,version:item.version})}>{t("取消暂缓","Unsnooze")}</button></dd></>}
       </dl>
       <BotItemLinks links={item.links} onOpenChat={onOpenChat} onOpenUrl={markdownProps.onOpenUrl}/>
+      {evidence.error && <Notice>{evidence.error}</Notice>}
       <EventHistory {...{item,bot,attachments,markdownProps,busy,questionRef}} onOpenAttachment={setAttachment} onChooseAnswer={(...args) => composerRef.current?.choose(...args)}/>
     </div>
     <ItemCommentComposer ref={composerRef} key={item.id} busy={busy || !!item.questionsUnavailable}

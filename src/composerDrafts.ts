@@ -404,13 +404,13 @@ export function confirmDraftSettings(scope: string, confirmed: DraftSettings) {
 
 // A reload may replace the IPC acknowledgement. Keep any different text or
 // annotations for review in the saved chat, without sending them automatically.
-export function recoverComposerDraft(scope: string, first: Pick<Message, "chatId"> & Partial<Message>) {
+export function recoverComposerDraft(scope: string, first: Pick<Message, "chatId"> & Partial<Message> & {hasAttachments?: boolean}) {
   const current = latestDraft(scope);
   if (!current || !first) return;
   // Legacy plain messages had no digest. Display text cannot prove which
   // screenshot, attachment, skill, goal or permission was submitted.
   const legacy = !first.draftDigest && !current.draftDigest && !current.annotations && !current.hasAttachments &&
-    !first.attachments?.length && !current.botMentions && !current.slashMember && !isNonEmptyObject(current.extensions) &&
+    !first.hasAttachments && !first.attachments?.length && !current.botMentions && !current.slashMember && !isNonEmptyObject(current.extensions) &&
     !isNonEmptyObject(current.settingsByBot) && !isNonEmptyObject(current.pausedGoals) &&
     current.text.trim() === first.text && (!current.selected.length || same(current.selected, first.recipients));
   const sent = first.draftDigest

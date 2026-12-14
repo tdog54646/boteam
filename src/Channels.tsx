@@ -83,7 +83,7 @@ export function ChannelNavigation({ state, activeChatId, onOverview, onOpenChat,
   });
   const chatById = new Map(state.chats.map(chat => [chat.id, chat]));
   const taskStatus = new Map<string, string>();
-  for (const task of state.tasks) {
+  for (const task of state.view?.activity.tasks ?? state.tasks) {
     if (["approval", "running", "queued"].includes(task.status) && taskStatus.get(task.chatId) !== "approval")
       taskStatus.set(task.chatId, task.status);
   }

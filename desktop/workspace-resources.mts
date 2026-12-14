@@ -12,6 +12,7 @@ export interface WorkspaceResources {
   readonly db: Database
   readonly closed: boolean
   readonly lifetime: Pick<AbortController, 'signal'>
+  readonly startup?: Promise<void>
   readonly adapters: WorkspaceOptions['adapters']
   readonly lanes: ReadonlyMap<string, Promise<void>>
   readonly taskRuns: ReadonlyMap<string, Promise<void>>

@@ -1,5 +1,9 @@
+import { itemStaleAt } from '../shared/workspace-deadlines.mts'
 import type { Database } from './database.mts'
-import type { BotProfiles } from './bot-profiles.mts'
+import type { TidyOwner } from './bot-memory-tidy.mts'
+import type { BotSuggestions } from './bot-suggestions.mts'
+import type { AccountOperations, WorkspaceResources } from './workspace-resources.mts'
+import type { PatrolSource } from './bot-service-types.mts'
 import type { BotConfig, BotProfileRow } from './bot-types.mts'
 import type { BotItem } from './bot-item-types.mts'
 import { TidyQueue, type MaintenanceTrigger, type TidyRequest } from './bot-background.mts'
@@ -17,6 +21,11 @@ import {
 } from './bot-maintenance-results.mts'
 import { normalizeCandidate } from './bot-suggestions.mts'
 import { patrolHours } from './bot-config.mts'
+
+type MaintenanceOwner = TidyOwner & {
+  suggestions: Pick<BotSuggestions,'history'|'replace'>
+  workspace: AccountOperations & Pick<WorkspaceResources,'notify'> & {botServices:PatrolSource}
+}
 export { patrolHours }
 
 const day = 86_400_000
@@ -45,18 +54,18 @@ function latestSlot(now: number, hours: number[], weekdaysOnly: boolean, weekly:
 }
 
 export class BotMaintenance {
-  readonly profiles: BotProfiles
+  readonly profiles: MaintenanceOwner
   readonly db: Database
   readonly looking: Map<string, Promise<void>>
   readonly queue: TidyQueue
   readonly memory: BotMemoryTidy
-  readonly timer: NodeJS.Timeout
+  timer?: NodeJS.Timeout
   awake: AbortController
   settledAt: number
   checkWake: typeof fullWake
   ticking?: Promise<void>
 
-  constructor(profiles: BotProfiles) {
+  constructor(profiles: MaintenanceOwner) {
     this.profiles = profiles
     this.db = profiles.db
     this.looking = new Map()
@@ -65,8 +74,10 @@ export class BotMaintenance {
     this.awake = new AbortController()
     this.settledAt = 0
     this.checkWake = fullWake
+  }
+  start() {
     this.timer = setInterval(() => {
-      this.tick().catch(error => { if (!profiles.workspace.closed) console.error('Bot maintenance:',redact(error.message)) })
+      this.tick().catch(error => { if (!this.profiles.workspace.closed) console.error('Bot maintenance:',redact(error.message)) })
     }, 60_000)
     this.timer.unref()
   }
@@ -272,11 +283,9 @@ export class BotMaintenance {
     return {added,issues:sourceIssues(failures)}
   }
   itemView(item: BotItem, staleDays: BotConfig['itemsStale'], now: number, hasLiveWorker = false) {
-    if (staleDays === 'never' || (item.snoozedUntil ?? 0) > now || ['done','canceled'].includes(item.status)) return item
     if (hasLiveWorker && ['working','waiting'].includes(item.status)) return item
-    const ageLimit = staleDays * day * (item.status === 'planned' ? 3 : 1)
-    if (Math.max(item.updatedAt,item.snoozedUntil ?? 0) <= now-ageLimit) return {...item,stale:true}
-    return item
+    const staleAt = itemStaleAt(item, staleDays)
+    return staleAt !== null && staleAt <= now ? {...item, stale:true} : item
   }
   close() { clearInterval(this.timer); this.queue.close() }
 }

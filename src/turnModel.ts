@@ -191,10 +191,12 @@ export function buildSubagentTurns(entries: SubagentEntry[], agentRunning: boole
 
 // Stream patches replace message bodies in place in the logical order. Keep
 // positions instead of storing stale copies of the reply in the navigator.
-export function chatTimeline(messages: Message[], chat: Chat, jobs: Task[], hidden?: Set<string>) {
+export function chatTimeline(messages: Message[], chat: Chat, jobs: Task[], hidden?: Set<string>,
+  loaded?: {answered: ReadonlySet<string>; related: Message[]}) {
   const byTask = new Map(jobs.map(task => [task.id, task]));
   const group = chat.kind === "group";
-  const replied = new Set<string>(), parentIds = new Set<string>(), publicMessages = new Map<string, Message>();
+  const replied = new Set<string>(loaded?.answered), parentIds = new Set<string>(), publicMessages = new Map<string, Message>();
+  if (group) for (const m of loaded?.related ?? []) if (m.publishSeq && m.publishSeq>0) publicMessages.set(m.id,m);
   const positions: number[] = [], turns = new Map<string, PromptLocation>();
   const liveMessages = new Set<string>();
   const interactive = (task?: Task) => task?.status === "running" || task?.status === "approval";

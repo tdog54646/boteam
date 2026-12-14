@@ -1,4 +1,5 @@
 import type { Database } from './database.mts'
+import { turnMetadata } from './turn-sql.mts'
 import type { WorkspaceResources } from './workspace-resources.mts'
 import type { BotPeers } from './bot-peers.mts'
 import type { BotRow } from './rows.mts'
@@ -58,7 +59,6 @@ export class BotPeerGroups {
     // A crash after handing the request to HTTPS cannot tell us whether the peer accepted it.
     // The mailbox may still answer. A replay of the owner’s post must never send a second ask.
     this.db.run("UPDATE bot_peer_group_asks SET state='unknown' WHERE state='sending'")
-    queueMicrotask(()=>this.wake())
   }
   members(chatId: string) {
     return this.db.all<PeerMemberRow>('SELECT * FROM bot_peer_group_members WHERE chatId=? ORDER BY rowid',chatId)
@@ -212,7 +212,7 @@ export class BotPeerGroups {
         this.db.publishGroupMessage(source.chatId,id)
         this.db.run('INSERT INTO bot_peer_group_answers VALUES(?,?)',id,requestId)
         this.db.run("UPDATE bot_peer_group_asks SET state='done',context='',question='',error='' WHERE requestId=?",requestId)
-        this.db.run('UPDATE chats SET updatedAt=? WHERE id=?',now,source.chatId)
+        this.db.run(turnMetadata.touchChat,now,source.chatId)
       })
     } catch (error) {
       if (this.ws.closed) return

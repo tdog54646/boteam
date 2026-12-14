@@ -128,7 +128,7 @@ export function Composer({
     text, textarea, match: route.match, target: slashTarget, actions, onSubmit: send,
     enabled: !popup && !picker.open && !controls.dialog && !busy && !pendingSettings,
   });
-  const activeTasks = state.tasks.filter(task => task.chatId === chat?.id &&
+  const activeTasks = (state.view?.activity.tasks ?? state.tasks).filter(task => task.chatId === chat?.id &&
     ["queued", "running", "approval"].includes(task.status));
   const hasContent = Boolean(text.trim() || files.length || annotations.length || route.hasCommand);
   const stopping = activeTasks.length > 0 && !hasContent;

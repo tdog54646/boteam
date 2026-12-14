@@ -1,4 +1,5 @@
-import type { Account, Labels, Participant, SubagentInfo, Task, Translate } from "./model.ts";
+import type { AgentTask } from "../shared/contracts/workspace-views.mts";
+import type { Account, Labels, Participant, SubagentInfo, Translate } from "./model.ts";
 import { hasKey } from "../shared/guards.mts";
 
 interface ActiveSubagent extends SubagentInfo {
@@ -33,7 +34,7 @@ export function agentStatusLabel(status: string, tr: Translate) {
 export const finishedAgentStates = new Set(["completed", "interrupted", "errored", "shutdown", "notFound"]);
 const afterParent: Record<string, string> = { done: "unconfirmed", interrupted: "interrupted", failed: "errored" };
 
-export function listSubagents(chatId: string | undefined | null, tasks: Task[], bots: Participant[], accounts: Account[]) {
+export function listSubagents(chatId: string | undefined | null, tasks: AgentTask[], bots: Participant[], accounts: Account[]) {
   const agents = new Map<string, ActiveSubagent>();
   if (!chatId) return [];
   const botNames = new Map(bots.map((bot) => [bot.id, bot.name]));

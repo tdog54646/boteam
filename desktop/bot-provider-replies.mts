@@ -1,9 +1,7 @@
 import type { Database } from './database.mts'
-import type { BotServices } from './bot-services.mts'
 import type { NativeGrant } from './bot-native-connectors.mts'
 import type { NativeProvider, ServiceRequest } from './bot-service-types.mts'
-import type { ProviderEvents } from './bot-provider-events.mts'
-import type { ProviderHook, ProviderGrant, ProviderPayload, ReplyTarget, DeliveryContext } from './bot-provider-types.mts'
+import type { ProviderHost, EventReceipt, ProviderHook, ProviderGrant, ProviderPayload, ReplyTarget, DeliveryContext } from './bot-provider-types.mts'
 import { randomBytes } from 'node:crypto'
 import { limitedBytes, serviceFetch } from './bot-service-network.mts'
 import { postLinearComment } from './bot-linear-user.mts'
@@ -63,12 +61,19 @@ async function publish(send: ServiceRequest | undefined, provider: NativeProvide
   }
 }
 
-export class ProviderReplies {
-  readonly events: ProviderEvents
-  readonly db: Database
-  readonly host: BotServices
+interface ReplyEvents {
+  host: ProviderHost
+  db: Database
+  allows(row: Pick<ProviderHook,'botId'|'provider'>, account: string, actor: string, installation: string): boolean
+  receipt(taskId: string, botId: string): EventReceipt | undefined
+}
 
-  constructor(events: ProviderEvents) {
+export class ProviderReplies {
+  readonly events: ReplyEvents
+  readonly db: Database
+  readonly host: ProviderHost
+
+  constructor(events: ReplyEvents) {
     this.events=events
     this.db=events.db
     this.host=events.host

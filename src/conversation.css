@@ -82,6 +82,26 @@
   border-radius: 6px;
 }
 
+.history-attention {
+  position: absolute;
+  z-index: 10;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 18px;
+  border: 1px solid var(--line-strong);
+  background: var(--canvas);
+  color: var(--fg);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 10%);
+  font-size: 13px;
+}
+
+.history-attention:hover { color: var(--accent); }
+
 .message-log > .history-expand {
   align-self: center;
   font-size: 13px;

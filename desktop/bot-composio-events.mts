@@ -4,10 +4,11 @@ import type {
 } from '../shared/contracts/composio.mts'
 import type { AgentAccount, AgentBot } from './adapters/types.mts'
 import type { AccountOperations, ActorDirectory, MessageQueue, SecretStorage, WorkspaceResources } from './workspace-resources.mts'
-import type { BotServices } from './bot-services.mts'
+import type { ComposioAccess } from './bot-service-access.mts'
+import type { BotWebhooks } from './bot-webhooks.mts'
 import type { BotProfiles } from './bot-profiles.mts'
 import type { Database } from './database.mts'
-import type { EventReceipt } from './bot-webhooks.mts'
+import type { EventReceipt } from './bot-provider-types.mts'
 import { errorStatus } from './errors.mts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import {createHash,randomUUID} from 'node:crypto'
@@ -22,7 +23,7 @@ type ComposioContext = AccountOperations & Pick<ActorDirectory, 'bot' | 'chatBot
   Pick<WorkspaceResources, 'db' | 'lifetime' | 'adapters' | 'closed' | 'notify'> & {
     channels: Pick<SecretStorage, 'seal' | 'unseal'>
     botProfiles: Pick<BotProfiles, 'insertSideChat' | 'openHome'>
-    botServices: Pick<BotServices, 'api' | 'webhooks'>
+    botServices: ComposioAccess & {webhooks: Pick<BotWebhooks,'receipt'|'providerEvents'>}
   }
 
 export type { EventRule, SaveRuleAction, ComposioAction, ComposioState, SubscriptionView }
@@ -53,7 +54,7 @@ const refused=()=>Object.assign(new Error('此入口尚未启用。'),{status:40
 export class BotComposioEvents {
   readonly ws: ComposioContext
   readonly db: Database
-  readonly upkeep: NodeJS.Timeout
+  upkeep?: NodeJS.Timeout
   lane: Promise<unknown>
   listenError?: string
   server?: Server | null
@@ -69,6 +70,8 @@ export class BotComposioEvents {
       CREATE TABLE IF NOT EXISTS bot_event_owned_subscriptions(project TEXT PRIMARY KEY,id TEXT NOT NULL,url TEXT NOT NULL,used INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS bot_event_receipts(project TEXT NOT NULL,eventId TEXT NOT NULL,digest TEXT NOT NULL,at INTEGER NOT NULL,taskId TEXT UNIQUE,
         ruleId TEXT,prompt TEXT,payload TEXT,PRIMARY KEY(project,eventId));`)
+  }
+  start() {
     const p=this.projectRow()
     if (p?.enabled) this.exclusive(()=>this.listen(p.port)).catch(e=>{this.listenError=e.message})
     this.upkeep=setInterval(()=>this.cleanupSoon(),30*60_000)

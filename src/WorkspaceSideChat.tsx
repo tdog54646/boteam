@@ -1,5 +1,6 @@
-import type { Annotation, CommandCall, Participant, PickId, SideChat } from "./model.ts";
-import { useEffect, useRef, useState } from "react";
+import { usePanel } from "./workspace/useQuery";
+import type { Invoke, Annotation, CommandCall, Participant, PickId, SideChat } from "./model.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, MessageSquare, Square, X } from "lucide-react";
 import { NativeQuestions } from "./Conversation";
 import { AttachmentPreview } from "./AttachmentPreview";
@@ -16,6 +17,8 @@ interface SideChatProps {
   chatId: string;
   bots: Participant[];
   thread?: SideChat;
+  invoke: Invoke;
+  revision?: number;
   active: boolean;
   call: PanelCall;
   open: OpenPanel;
@@ -24,7 +27,12 @@ interface SideChatProps {
 
 export const sideChatDraftScope = (parentId: string,botId: string | undefined) => "panel-side/" + parentId + "/" + encodeURIComponent(String(botId));
 
-export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, open, chooseBot }: SideChatProps) {
+export function WorkspaceSideChat({ tab, chatId, bots, thread:header, active, call, open, chooseBot, invoke, revision }: SideChatProps) {
+  const [visibleCount,setVisibleCount] = useState(1);
+  const anchor = useRef<{height:number;top:number} | null>(null);
+  const side = usePanel(invoke,revision!==undefined && header ? {kind:"side",chatId:header.chatId,parentId:chatId,
+    botId:header.botId,accountId:header.accountId} : null,revision ?? 0,visibleCount);
+  const thread = revision!==undefined ? side.data?.thread : header;
   const tr = useLanguage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -32,6 +40,7 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, ope
   const follow = useRef(true);
   const input = useRef<HTMLTextAreaElement>(null);
   const locked = useRef(false);
+  const byTask = useMemo(()=>new Map(thread?.tasks.map(t=>[t.id,t])),[thread]);
   const task = thread?.tasks.findLast(item => ["queued", "running", "approval"].includes(item.status));
   const scope = sideChatDraftScope(chatId,tab.botId);
   const [draft,setDraft] = useState<ComposerDraft | null | undefined>(() => getComposerDraft(scope));
@@ -69,9 +78,21 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, ope
   useEffect(() => {
     if (active) input.current?.focus({ preventScroll:true });
   }, [active,tab.focusSeq]);
-  useEffect(() => {
-    if (active && follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [active,thread]);
+  useLayoutEffect(() => {
+    const log = scroll.current;
+    if (!active || !log) return;
+    if (anchor.current && thread && thread.messages.length>=visibleCount) {
+      log.scrollTop = anchor.current.top + log.scrollHeight-anchor.current.height;
+      anchor.current = null;
+    } else if (follow.current) log.scrollTop = log.scrollHeight;
+  }, [active,thread,visibleCount]);
+  function earlier() {
+    const log = scroll.current;
+    if (!thread || !log) return;
+    anchor.current = {height:log.scrollHeight,top:log.scrollTop};
+    follow.current = false;
+    setVisibleCount(thread.messages.length+1);
+  }
   async function act(...[method, payload]: CommandCall<SideAction>) {
     if (locked.current) return false;
     locked.current = true;
@@ -82,7 +103,7 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, ope
     finally { locked.current = false; setBusy(false); }
   }
   async function send() {
-    if (task || !bot || !question.trim() || locked.current) return;
+    if (side.loading || side.error || task || !bot || !question.trim() || locked.current) return;
     follow.current = true;
     if (await act("panelSideChatSend", {chatId, botId:bot.id, text:question, annotations:pending, requestId:requestId.current})) {
       const previous = getComposerDraft(scope);
@@ -100,9 +121,13 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, ope
     </header>
     <div ref={scroll} className="wp-side-log" role="log" aria-label={tr("侧边聊天消息", "Side chat messages")}
       onScroll={event => { const el=event.currentTarget; follow.current=el.scrollHeight-el.scrollTop-el.clientHeight<72; }}>
-      {!thread?.messages.length && <div className="wp-side-empty">{tr("在这里追问，主聊天可以继续。", "Ask a follow-up while the main chat continues.")}</div>}
+      {side.error && <p className="wp-side-error" role="alert">{side.error}</p>}
+      {side.loading ? <Spinner/> : !side.error && !thread?.messages.length && <div className="wp-side-empty">{tr("在这里追问，主聊天可以继续。", "Ask a follow-up while the main chat continues.")}</div>}
+      {side.data?.next && <button type="button" className="text-btn" onClick={earlier}>
+        {tr("查看更早的侧聊消息","Show earlier side messages")}
+      </button>}
       {thread?.messages.map(message => {
-        const job = message.taskId ? thread.tasks.find(item => item.id === message.taskId) : undefined;
+        const job = message.taskId ? byTask.get(message.taskId) : undefined;
         if (message.author === "user") return <div key={message.id} className="wp-side-user">{message.text}
           {message.attachments?.map(file => <AttachmentPreview key={file.id} file={file} scope={thread.chatId}/>)}</div>;
         return <div key={message.id} className="wp-side-answer">
@@ -135,7 +160,7 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread, active, call, ope
           }
         }} />
       <div className="wp-side-compose-actions">{task ? <IconButton icon={Square} disabled={busy} label={tr("停止侧边聊天回复", "Stop side chat reply")} onClick={() => act("cancel",{taskId:task.id})}/> :
-        <button type="submit" className="icon-btn" aria-label={tr("发送侧边聊天问题", "Send side chat question")} disabled={!bot || !question.trim() || busy}><ArrowUp size={16}/></button>}</div>
+        <button type="submit" className="icon-btn" aria-label={tr("发送侧边聊天问题", "Send side chat question")} disabled={!bot || !question.trim() || busy || side.loading || !!side.error}><ArrowUp size={16}/></button>}</div>
     </form>
   </div>;
 }

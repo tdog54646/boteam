@@ -1,3 +1,4 @@
+import { prepareAccounts } from './account-startup.mts'
 import { executeTurn, type LifecycleContext, type TurnServices } from './turns/execution.mts'
 import { sendDraft, validateDraft } from './turns/drafts.mts'
 import { TurnScheduler } from './turns/scheduler.mts'
@@ -28,7 +29,7 @@ import { randomUUID } from 'node:crypto'
 import { ClaudeTerminalSync } from './claude-terminal-sync.mts'
 import { mkdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { Database } from './database.mts'
+import { Database, type ListingScope } from './database.mts'
 import { ChatFollowupSuggestions } from './chat-followup-suggestions.mts'
 import { WorkspacePanel } from './workspace-panel.mts'
 import { workspaceSnapshot } from './workspace-snapshot.mts'
@@ -108,6 +109,7 @@ export class Workspace {
   readonly root: string
   readonly db: Database
   readonly notify: NonNullable<WorkspaceOptions['notify']>
+  readonly notifyChats: NonNullable<WorkspaceOptions['notifyChats']>
   readonly notifySection: NonNullable<WorkspaceOptions['notifySection']>
   readonly showNotification: WorkspaceOptions['showNotification']
   readonly isChatVisible: WorkspaceOptions['isChatVisible']
@@ -159,21 +161,18 @@ export class Workspace {
   readonly claudeTerminalSync: ClaudeTerminalSync
   closing?: Promise<void>
 
+  private starting?: Promise<void>
+  get startup() { return this.starting }
+
   constructor(options: WorkspaceInit) {
     this.root = options.root
     this.db = new Database(this.root)
-    // The executable is discovered at launch. Accounts and native thread IDs
-    // have independent lifetimes and survive an upgrade or a change of install.
-    if (options.codexExecutable) {
-      this.db.run(
-        `UPDATE accounts SET info=json_remove(json_set(info,'$.bin',?),'$.model')
-         WHERE provider='codex' AND CASE WHEN json_valid(info) THEN json_type(info)='object' AND json_extract(info,'$.bin') IS NOT ? END`,
-        options.codexExecutable, options.codexExecutable,
-      )
-    }
-    this.notify = options.notify || (() => {})
+    this.notify = (...args) => this.db.afterCommit(() => options.notify?.(...args))
     // Older hosts expect only reply objects, or no arguments for a full read.
-    this.notifySection = options.notifySection ?? (() => this.notify())
+    this.notifySection = section => this.db.afterCommit(() =>
+      options.notifySection ? options.notifySection(section) : this.notify())
+    this.notifyChats = ids => this.db.afterCommit(() =>
+      options.notifyChats ? options.notifyChats(ids) : this.notify())
     this.showNotification = options.showNotification
     this.isChatVisible = options.isChatVisible
     this.closeWindowChatTerminals = options.closeWindowChatTerminals
@@ -241,10 +240,30 @@ export class Workspace {
       db: this.db, running: this.running, lifetime: this.lifetime.signal,
       event: (id, text) => this.event(id, text),
       notifyApproval: id => notifyTask(this, id, 'approval'),
-      notify: () => this.notify(),
+      notify: chatId => this.notifyChats([chatId]),
     })
     this.runTurn = this.createTurnRunner()
     this.claudeTerminalSync = new ClaudeTerminalSync(this)
+    const discovery = prepareAccounts(this.db, options, this.lifetime.signal)
+    if (discovery) {
+      this.starting = discovery.then(() => {
+        if (this.closed) return
+        this.startServices()
+        this.starting = undefined
+        this.notify()
+      })
+    } else this.startServices()
+  }
+
+  // Constructors prepare local tables and read models. Anything that can
+  // enqueue work, launch tools or receive external traffic starts here.
+  private startServices() {
+    this.schedules.arm()
+    this.peers.startConfigured()
+    this.botProfiles.maintenance.start()
+    queueMicrotask(() => this.peerGroups.wake())
+    this.botServices.start()
+    this.composioEvents.start()
     this.claudeTerminalSync.recover()
     this.reviews.recover()
     this.botDelegations.recover()
@@ -254,7 +273,8 @@ export class Workspace {
   private createTurnRunner() {
     const {db, root, accounts, reviews, botDelegations, composer, attachments, botProfiles} = this
     const lifetime = this.lifetime.signal
-    const notify: typeof this.notify = (...args) => this.notify(...args)
+    const notify = (reply?: Parameters<typeof this.notify>[0], chatId?: string) =>
+      !reply && chatId ? this.notifyChats([chatId]) : this.notify(reply)
     const event = (id: string, text: string, extra?: TaskEvent) => this.event(id, text, extra)
     const lifecycle: LifecycleContext = {
       db, lifetime, accounts, reviews, botDelegations, notify,
@@ -296,8 +316,8 @@ export class Workspace {
   agentPermission(provider: string, settings = readAgentSettings(this.db)) {
     return chatPermission(provider, settings, this.adapters[provider])
   }
-  snapshot() {
-    return workspaceSnapshot(this)
+  snapshot(scope?: ListingScope) {
+    return workspaceSnapshot(this,scope)
   }
   invalidateCatalogs(accountId: string) {
     this.followupSuggestions.forgetAccount(accountId)
@@ -613,6 +633,8 @@ export class Workspace {
     if (!existing) this.db.run('INSERT INTO threads VALUES(?,?,?,?,?)', chatId, botId, accountId, id, cwd)
   }
   async warmModelCatalogs() {
+    if (this.starting) await this.starting
+    if (this.closed) return
     const accounts = this.db.all<{ id: string }>("SELECT id FROM account_details WHERE status='ready' ORDER BY rowid")
     // Warm one account at a time. The active chat can request its account immediately.
     for (const { id } of accounts) {
@@ -843,7 +865,7 @@ export class Workspace {
       forget: chatId => this.followupSuggestions.forget(chatId),
       chatBarrier: chatId => this.scheduler.chatBarrier(chatId),
       queueTask: (task, after, independent) => this.queueTask(task, after, independent),
-      notify: () => this.notify(),
+      notify: () => this.notifyChats([...new Set(entries.map(entry => entry.submission.chatId))]),
       wakePeers: () => this.peerGroups.wake(),
     }, entries)
   }

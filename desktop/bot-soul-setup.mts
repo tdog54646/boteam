@@ -1,5 +1,7 @@
 import type { Database } from './database.mts'
-import type { BotProfiles } from './bot-profiles.mts'
+import type { MemoryAccess, ProfileRuntime, ProfileStore } from './bot-profile-access.mts'
+import type { BotMemoryTidy } from './bot-memory-tidy.mts'
+import type { TaskControl, WorkspaceResources } from './workspace-resources.mts'
 import type { MemoryTurn } from './bot-memory-types.mts'
 import { bounded } from './bot-background.mts'
 import { originalText, safeMemoryText } from './bot-auto-memory.mts'
@@ -8,6 +10,12 @@ import { saveBotFiles } from './bot-files.mts'
 import { readAgentSettings } from './agent-settings.mts'
 import { isSystemAccount } from '../shared/auth-errors.mts'
 import { classifySoul, draftRequest, renderSoul, taskText, validSoulEdit } from './bot-soul-draft.mts'
+
+type SoulOwner = Omit<ProfileStore,'workspaceKind'|'trustedFiles'> & {
+  workspace: ProfileRuntime & Pick<WorkspaceResources,'notify'> & Pick<TaskControl,'event'>
+  turnMemory: Pick<MemoryAccess,'forRecall'|'trustedSoul'>
+  maintenance: {memory:Pick<BotMemoryTidy,'batch'>}
+}
 
 function usable(text: string) {
   return text.length>=3 && safeMemoryText(text.replace(/[\r\n\t]+/gu,' ')) && !/^(?:你好|您好|谢谢|好的|收到|在吗|hi|hello|ok|thanks)[!！.。?？\s]*$/iu.test(text) &&
@@ -26,10 +34,10 @@ function introductoryTask(query: string) {
 
 export class BotSoulSetup {
   readonly db: Database
-  readonly profiles: BotProfiles
+  readonly profiles: SoulOwner
   readonly running: Set<string>
 
-  constructor(profiles: BotProfiles) {
+  constructor(profiles: SoulOwner) {
     this.profiles = profiles
     this.db = profiles.db
     this.running = new Set()
