@@ -1,8 +1,17 @@
 {
   "name": "boteam",
   "productName": "BoTeam",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tdog54646/boteam.git"
+  },
+  "homepage": "https://github.com/tdog54646/boteam#readme",
+  "bugs": {
+    "url": "https://github.com/tdog54646/boteam/issues"
+  },
   "description": "使用本机 AI 订阅的私聊与群聊工作台",
   "main": "dist/desktop/main.mjs",
   "type": "module",
@@ -12,7 +21,7 @@
     "build:runtime": "tsc -p tsconfig.runtime.json && node scripts/runtime-files.mts",
     "postinstall": "node scripts/prepare-pty.mjs",
     "check:architecture": "node scripts/check-architecture.mts",
-    "build": "npm run typecheck && npm run check:architecture && vite build --base=./ && npm run build:runtime",
+    "build": "npm run typecheck && npm run check:architecture && vite build --base=./ && npm run build:runtime && node scripts/collect-licenses.mjs",
     "start": "npm run build && electron .",
     "test": "node --test --test-concurrency=4 tests/*.test.mjs",
     "check:renderer": "node scripts/check-renderer-load.mjs",
@@ -21,6 +30,7 @@
     "bench:views": "node scripts/benchmark-views.mjs",
     "bench:workspace": "node scripts/benchmark-workspace.mjs",
     "package": "npm run build && node scripts/package.mjs",
+    "dist:mac": "npm run build && node scripts/distribute-mac.mjs",
     "verify:desktop": "npm run build && node scripts/verify-desktop.mjs",
     "verify:ui": "npm run build && node scripts/verify-ui.mjs",
     "verify:streaming": "npm run build && node scripts/verify-streaming-ui.mjs"
@@ -62,5 +72,10 @@
     "undici": "7.30.2",
     "yaml": "2.9.1",
     "zod": "4.6.7"
+  },
+  "overrides": {
+    "micromark-extension-math": {
+      "katex": "$katex"
+    }
   }
 }

@@ -3,7 +3,7 @@
 // Use --channel-pairing to exercise desktop approvals with offline IM and agent transports.
 import { expect } from '@playwright/test'
 import { launchCredentialFixture } from './isolated-credential-storage.mjs'
-import { mkdtemp, rm, realpath } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -850,8 +850,34 @@ async function send(page, text, settings) {
   expect(outcome.settingsConfirmed, '原生任务应确认所选的模型和强度').toBe(true)
   return outcome.answer
 }
+async function verifyLicenseMenu() {
+  const { folder, packaged } = await app.evaluate(({ app, Menu, shell }) => {
+    const item = Menu.getApplicationMenu().items[0].submenu.items.find(entry => entry.label.includes('Licenses'))
+    if (!item) throw Error('Missing BoTeam licenses menu')
+    // Check the real menu callback without opening a Finder window.
+    const original = shell.openPath
+    let folder
+    try {
+      shell.openPath = async path => { folder = path; return '' }
+      item.click()
+    } finally {
+      shell.openPath = original
+    }
+    return { folder, packaged: app.isPackaged }
+  })
+  const files = await readdir(folder)
+  expect(files).toEqual(expect.arrayContaining([
+    'THIRD_PARTY_NOTICES.md', 'LGPL-3.0.txt', 'libvips.txt', 'lovecast-mascots.txt', 'lobehub-icons.txt',
+    ...(packaged ? ['Electron.txt', 'LICENSES.chromium.html'] : []),
+  ]))
+  const text = name => readFile(join(folder, name), 'utf8')
+  expect(await text('BoTeam.txt')).toBe(await readFile(new URL('../LICENSE', import.meta.url), 'utf8'))
+  expect(await text('desktop.txt')).toContain('## libsignal ')
+  expect(await text('renderer.txt')).toContain('## react -')
+}
 async function verifyDesktop() {
   let page = await launch()
+  if (process.platform === 'darwin') await verifyLicenseMenu()
   const button = name => page.getByRole('button', { name, exact: true })
   await button('设置').click()
   await page.getByRole('navigation', {name:'设置分类'}).getByRole('button', {name:'代理',exact:true}).click()

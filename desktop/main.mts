@@ -253,6 +253,11 @@ else {
     const commands = createWindowCommands({workspace, host: electron, feed, updates, openWindow, openLink, busyForRestore})
 
     registerWindowIpc({ipcMain, windows, page, workspace, commands})
+    const licenses = app.isPackaged ? join(process.resourcesPath, 'licenses') : join(dir, '../licenses')
+    app.setAboutPanelOptions({
+      copyright: '© 2026 BoTeam contributors',
+      credits: 'GPL-3.0-only · Free to redistribute under GPLv3 · No warranty',
+    })
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
         ...(process.platform === 'darwin'
@@ -261,6 +266,10 @@ else {
                 label: 'BoTeam',
                 submenu: [
                   { role: 'about', label: '关于 BoTeam' },
+                  { label: '开源许可 / Licenses…', click: async () => {
+                    const error = await shell.openPath(licenses)
+                    if (error) dialog.showErrorBox('BoTeam · Licenses', error)
+                  } },
                   { type: 'separator' },
                   { role: 'hide', label: '隐藏 BoTeam' },
                   { role: 'quit', label: '退出 BoTeam' },

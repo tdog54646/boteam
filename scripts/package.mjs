@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { packager } from '@electron/packager'
 import { runtimeFiles } from './runtime-files.mts'
 import { fileURLToPath } from 'node:url'
@@ -22,6 +22,7 @@ for (const path of [...packages, ...runtime]) {
   for (let parent = dirname(path); parent !== '/'; parent = dirname(parent)) parents.add(parent)
 }
 function ignore(file) {
+  if (file === '/dist/licenses') return true // copied outside the ASAR below
   if (/^\/dist\/(desktop|shared|services)(\/|$)/.test(file)) return !runtime.has(file) && !parents.has(file)
   if (!file || /^\/dist(\/|$)|^\/package\.json$/.test(file)) return false
   if ([pty + '/LICENSE', pty + '/package.json'].includes(file)) return false
@@ -29,21 +30,34 @@ function ignore(file) {
   if (/\.(?:pdb|map|test\.js|d\.[cm]?ts)$/.test(file)) return true
   if (parents.has(file)) return false
   const modulePath = file.match(/^.*\/node_modules\/(?:@[^/]+\/)?[^/]+/)?.[0]
-  if (packages.has(modulePath)) return false
+  // Omit upstream test fixtures, including nested archives in thread-stream.
+  if (packages.has(modulePath)) return /\/(?:\.github|__tests__|tests?|benchmarks?)(\/|$)/.test(file.slice(modulePath.length))
   return !runtimeDirs.some(dir => dir === file || dir.startsWith(file + '/') || file.startsWith(dir + '/'))
 }
 const out = resolve(process.argv[2] || join(root, 'release'))
 const signing = process.platform === 'darwin' ? await macSigning() : null
+const licenses = join(root, 'dist/licenses')
+for (const file of ['BoTeam.txt', 'desktop.txt', 'renderer.txt'])
+  if (!existsSync(join(licenses, file))) throw Error('Missing license file ' + file + '. Run npm run build first.')
 const options = {
   dir: root,
   name: 'BoTeam',
   appBundleId: bundleId,
+  appCopyright: '© 2026 BoTeam contributors',
+  // Electron can defer its development download until first launch. Use the
+  // exact runtime extracted by Packager, including on a fresh npm ci.
+  afterExtract: [({ buildPath }) => {
+    copyFileSync(join(buildPath, 'LICENSE'), join(licenses, 'Electron.txt'))
+    copyFileSync(join(buildPath, 'LICENSES.chromium.html'), join(licenses, 'LICENSES.chromium.html'))
+  }],
+  extraResource: [licenses],
   protocols: [{ name: 'BoTeam 聊天', schemes: ['boteam'] }],
   icon: join(root, 'assets/BoTeam.icns'),
   platform: process.platform,
   arch: process.arch,
   overwrite: true,
-  asar: { unpackDir: 'node_modules/node-pty', unpack: '**/*.node' },
+  // The sharp native addon loads its sibling libvips dylib through @rpath.
+  asar: { unpackDir: 'node_modules/node-pty', unpack: '**/*.{node,dylib}' },
   prune: false,
   ignore,
 }

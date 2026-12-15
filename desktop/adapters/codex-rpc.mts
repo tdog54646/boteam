@@ -1,6 +1,8 @@
 import type { Awaitable, QuotaWindow } from './types.mts'
 import type { CodexError, CodexEventParams, CodexMessage, CodexMethod, CodexParams, CodexReply } from './codex-types.mts'
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { findPackageJSON } from 'node:module'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { localAgentEnv, nativeEnv } from '../native.mts'
@@ -8,6 +10,8 @@ import { whenProcessClosed } from '../lifecycle.mts'
 import { codexFullInvocation } from '../codex-permissions.mts'
 import { codexUsageStop } from './usage-limit-stop.mts'
 import { inputWindowError } from './usage.mts'
+
+const clientVersion: string = JSON.parse(readFileSync(findPackageJSON('.', import.meta.url)!, 'utf8')).version
 
 export function nativeError(message: unknown, codexErrorInfo?: unknown, windows?: QuotaWindow[]): CodexError {
   const stopped = codexUsageStop(codexErrorInfo,message,windows)
@@ -263,7 +267,7 @@ export class CodexRpc {
 
   async initialize() {
     await this.request('initialize', {
-      clientInfo: { name: 'boteam', title: 'BoTeam', version: '0.1.0' },
+      clientInfo: { name: 'boteam', title: 'BoTeam', version: clientVersion },
       capabilities: { experimentalApi: true },
     })
     this.send({ method: 'initialized' })
