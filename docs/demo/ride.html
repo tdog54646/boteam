@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ride log · 骑行周报</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color: #123b3b; background: #ecf1ef; font: 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif }
+  body { margin: 0 auto; max-width: 640px; background: #fff; min-height: 100vh }
+  header { position: relative; overflow: hidden; background: #bfe7df }
+  svg { display: block; width: 100%; height: auto }
+  .total { position: absolute; inset: 7% 0 auto 6.5% }
+  h1 { margin: 0; font-size: clamp(14px, 3.8vw, 21px); letter-spacing: -.03em }
+  .distance { display: flex; align-items: baseline; gap: .45em; margin-top: -1%; font-weight: 650 }
+  output { font: italic 900 clamp(48px, 15vw, 96px)/1.12 "Avenir Next", "Trebuchet MS", sans-serif; letter-spacing: -.07em; padding-right: 3px }
+  .unit { font-size: clamp(16px, 5vw, 26px) }
+  main { padding: clamp(16px, 6vw, 34px) 6.5% }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap }
+  h2 { margin: 0; font-size: clamp(16px, 4.4vw, 22px); letter-spacing: -.04em }
+  [role=group] { display: flex; padding: 3px; background: #edf3f1; border-radius: 30px }
+  button { font-size: clamp(12px, 3vw, 14px); line-height: 1.2; font-family: inherit; font-weight: 600; color: #44645e; background: none; padding: 8px 12px; border: 0; border-radius: 24px; cursor: pointer }
+  button:hover { background: #d7e8e3 }
+  button[aria-pressed=true] { background: #123b3b; color: white }
+  button:focus-visible { outline: 3px solid #ef643b; outline-offset: 2px }
+  ul { list-style: none; margin: 26px 0 22px; padding: 0; display: flex; justify-content: space-between; background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), #e6eeeb calc(25% - 1px) 25%) 0 0/100% calc(100% - 25px) no-repeat }
+  li { display: flex; width: 12%; flex-direction: column; align-items: center; justify-content: end; height: clamp(136px, 36vw, 196px); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums }
+  .bar { width: 54%; max-width: 32px; height: 0; border-radius: 5px 5px 0 0; background: #62b6a1; margin-top: 6px; transition: height .38s cubic-bezier(.16,.65,.23,1) }
+  .best { background: #fa6438 }
+  li small { color: #57706e; font-size: 12px; font-weight: 500; padding-top: 8px; height: 25px }
+  p { margin: 0; border-top: 1px solid #dbe7e3; padding-top: 17px; line-height: 1.6; font-size: clamp(14px, 3.6vw, 17px) }
+  @media (prefers-reduced-motion: reduce) { .bar { transition: none } }
+  @media (max-width: 360px) { button { padding: 7px 9px; font-size: 12px } }
+</style>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 560 345" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#afdfdc"/><stop offset=".55" stop-color="#ffebbc"/></linearGradient>
+      <linearGradient id="hill" x2="0.22" y2="1"><stop stop-color="#449a87"/><stop offset="1" stop-color="#195758"/></linearGradient>
+      <path id="fir" d="M0 0l-5 13h3l-6 10h4l-6 10h8v7h4v-7h8L4 23h4L2 13h3Z"/>
+    </defs>
+    <path fill="url(#sky)" d="M0 0h560v345H0z"/>
+    <circle cx="405" cy="103" r="63" fill="#ff814e"/>
+    <path fill="#fff6d9" d="M235 84h138c-3-4-26-6-36-5-16-14-34-10-42-5-21-6-36 5-60 10m190-23h122c-10-5-16-3-25-5-17-11-29-10-42-3-13-1-34 5-55 8"/>
+    <path fill="none" stroke="#245a5a" stroke-width="2" stroke-linecap="round" d="M284 44q8-2 13 4 3-7 11-8m-42 19q5-1 9 3 3-6 8-6m37-25q4 0 8 3 2-5 7-5"/>
+    <path fill="#80b8af" d="M0 182l65-36 58 16 60-26 43 14 67-46 29 17 41-11 86 33 111-49v163H0Z"/>
+    <path fill="#fbebc6" d="M249 134l44-30 29 17 41-11 32 13-29-4-16 9 9-11-41 12-23-14-10 11 3-10Z"/>
+    <path fill="#4b9088" d="M0 178l74-12 69 19 68-26 41 7 60-20 29 8 82-22 37-32 33 18 67-46v145H0Z"/>
+    <path fill="#256a68" d="M0 185l94-4 123 26 103-18 100-39 51 6 89-39v134H0Z"/>
+    <path fill="#a2ddd0" d="M92 191h292l-43 10 54 8-85 9 56 8-228 9z"/>
+    <path fill="#fce8bb" d="M248 195h71l-12 2h-59zm23 10h96l-16 2h-80zm-52 7h77l-6 2h-71z"/>
+    <path fill="#8fc794" d="M0 181c61-7 146 8 232 33s168 9 328-11v142H0Z"/>
+    <path fill="url(#hill)" d="M560 160c-93 53-141 43-248 85C188 294 83 224 0 224v121h560Z"/>
+    <g fill="#2b7262"><use href="#fir" x="34" y="158"/><use href="#fir" x="48" y="169"/><use href="#fir" x="468" y="155"/><use href="#fir" x="485" y="167"/><use href="#fir" x="517" y="146"/><use href="#fir" x="530" y="160"/><use href="#fir" x="505" y="165"/></g>
+    <path fill="#163f42" d="M0 260c122 9 156 56 320 39 88-9 197-60 240-56v102H0Z"/>
+    <path fill="#ffdfab" d="M0 216c57 3 207-6 268 15 33 12-71 14-106 33-33 18 12 23 94 22 104-1 217-19 304-33v34c-88 22-202 43-314 40-134-3-188-51-84-77 41-10 111-12 94-18C207 217 70 223 0 221Z"/>
+    <path d="M0 218c100 0 219-7 260 13 20 10-102 11-124 39-38 49 165 50 424-1" fill="none" stroke="#fff7dc" stroke-width="3" stroke-dasharray="20 14"/>
+    <g fill="#103b40">
+      <use href="#fir" transform="translate(20 210) scale(2.4)"/><use href="#fir" transform="translate(72 244) scale(1.45)"/>
+      <use href="#fir" transform="translate(44 166) scale(3.4)"/><use href="#fir" transform="translate(512 170) scale(1.9)"/>
+      <use href="#fir" transform="translate(548 124) scale(3.2)"/><use href="#fir" transform="translate(486 198) scale(1.4)"/>
+    </g>
+    <g transform="translate(354 271) rotate(-6)" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="35" cy="28" rx="72" ry="4" fill="#ac795b" opacity=".46"/>
+      <g stroke="#102f37" fill="none" stroke-width="4">
+        <circle r="23"/><circle cx="75" r="23"/>
+        <path d="M0 0l25-34 11 34H0M75 0L54-43h13q10 3 4 10M25-34l34 2L36 0m-11-34-5-15m-7 0h14"/>
+        <path stroke="#fc6836" d="M0 0l25-34 11 34H0M25-34l34 2L36 0"/>
+        <path stroke-width="8" d="M27-47L5-26l11 21"/>
+        <path stroke="#f2ad72" stroke-width="7" d="M43-32l-6 36M48-65l9 17 15 5"/>
+        <path stroke-width="12" d="M24-50l19 15"/>
+        <path stroke-width="6" d="M36 5h8"/>
+      </g>
+      <path fill="#fe5a27" d="M14-54l21-21q7-6 18 0l6 12-12 6-15 15Z"/>
+      <path fill="#fff6dc" d="M19-59l3-3 17 12-3 3Z"/>
+      <circle fill="#efab76" cx="59" cy="-79" r="9"/>
+      <path fill="#12363d" d="M47-79c-1-14 21-18 24-4l-17 2 1 7Z"/>
+    </g>
+    <path fill="#10363a" d="M0 283c98-8 137 57 296 62H0Zm560 20c-87 9-101 35-193 42h193Z"/>
+  </svg>
+  <div class="total"><h1 id="title"></h1><div class="distance"><output>140</output><span class="unit">km</span></div></div>
+</header>
+<main>
+  <div class="row"><h2></h2><div role="group"><button type="button"></button><button type="button"></button></div></div>
+  <ul></ul>
+  <p aria-live="polite"></p>
+</main>
+<script>
+  const zh = (new URLSearchParams(location.search).get('lang') || navigator.language).startsWith('zh')
+  const pick = (cn,en) => zh ? cn : en
+  document.documentElement.lang = pick('zh-CN','en')
+  document.querySelector('h1').textContent = pick('骑行周报','Weekly rides')
+  document.querySelector('h2').textContent = pick('每日里程','Daily distance')
+  document.querySelector('[role=group]').setAttribute('aria-label',pick('选择周次','Select a week'))
+  const rides = [[12,18,0,20,10,32,20], [14,22,0,24,12,48,20]]
+  const total = values => values.reduce((sum,n) => sum + n, 0)
+  const labels = pick('一 二 三 四 五 六 日','Mon Tue Wed Thu Fri Sat Sun').split(' ')
+  const columns = labels.map(day => {
+    const item = document.createElement('li')
+    item.innerHTML = '<span></span><div class="bar"></div><small>' + day + '</small>'
+    document.querySelector('ul').append(item)
+    return item
+  })
+  const buttons = document.querySelectorAll('button')
+  function select(index) {
+    const values = rides[index], km = total(values), longest = Math.max(...values)
+    const diff = total(rides[1]) - total(rides[0]), percent = diff / total(rides[0]) * 100
+    document.querySelector('output').value = km
+    buttons.forEach((btn,n) => btn.setAttribute('aria-pressed', index === n))
+    columns.forEach((item,n) => {
+      item.firstChild.textContent = values[n]
+      const bar = item.querySelector('.bar')
+      bar.style.height = values[n] / Math.max(...rides.flat()) * 62 + '%'
+      bar.classList.toggle('best',values[n] === longest)
+    })
+    document.querySelector('p').textContent = index
+      ? pick('本周多骑了 ' + diff + ' 公里，增长 ' + percent + '%。周六骑得最远。', 'Up ' + diff + ' km (' + percent + '%) from last week. Saturday was the longest ride.')
+      : pick('上周共骑行 ' + km + ' 公里。周六骑了 ' + longest + ' 公里。','Last week totaled ' + km + ' km, including ' + longest + ' km on Saturday.')
+  }
+  buttons.forEach((btn,n) => {
+    btn.textContent = n ? pick('本周','This week') : pick('上周','Last week')
+    btn.addEventListener('click', () => select(n))
+  })
+  select(1)
+</script>
+</body>
+</html>
