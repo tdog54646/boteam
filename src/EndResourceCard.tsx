@@ -19,7 +19,7 @@ const badges = new Map(Object.entries<[import("lucide-react").LucideIcon, string
 
 export function EndResourceCard({ filePath, line, action, onOpen }: {filePath: string, line?: number | null, action?: string | null, onOpen: (event?: React.MouseEvent) => void}) {
   const tr = useLanguage();
-  const spec = classifyPreviewFile(filePath || "");
+  const spec = classifyPreviewFile(filePath || "", tr);
   const [Icon, tone] = badges.get(spec.category) || [FileText, "doc"];
   const name = fileBasename(filePath || "");
   const actionPrefix =

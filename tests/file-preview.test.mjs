@@ -69,6 +69,18 @@ function buildZipBuffer(fileEntries) {
   return Buffer.concat([...localParts, centralBuf, eocd])
 }
 
+test('file cards translate descriptions without changing the preview rules', () => {
+  const english = (_, en) => en
+  for (const [path, subtitle] of [
+    ['ride.html', 'Web preview'], ['rides.csv', 'CSV spreadsheet'], ['note.md', 'Markdown document'],
+    ['cover.png', 'PNG image'], ['notes.txt', 'Plain text'], ['draft.abc', 'ABC file'],
+  ]) {
+    const original = classifyPreviewFile(path)
+    assert.match(original.subtitle, /\p{Script=Han}/u)
+    assert.deepEqual(classifyPreviewFile(path, english), { ...original, subtitle })
+  }
+})
+
 test('Codex file classification & byte limits match official desktop format rules', () => {
   const md = classifyPreviewFile('docs/guide.md')
   assert.equal(md.previewKind, 'markdown')
