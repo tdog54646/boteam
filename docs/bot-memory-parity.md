@@ -40,7 +40,7 @@ BoTeam 保留了本地兼容行为。关闭自动提取或使用没有后台模�
 
 文件由回合结束后的磁盘快照判定，语义按主体、条件、强度、范围及附加义务盲审。73 句含义相同。双方均无改动的 29 句计入一致，至少一端有写入的 71 句中有 42 句两项都一致。可比文件全文相同的有 32 句。BoTeam 初始化生成、且整轮只有标题的月志不计入全文比较。另用预先选定的 10 句独立复测 Orca，自身两次的文件去向 10 句相同，严格含义 6 句相同，全文 2 句相同。
 
-例如，让 Bot 担任读书教练并一次只问一题，Orca 记入 `MEMORY.md`，BoTeam 改的是 `SOUL.md`。澄清 Vim 只代表主人的编辑器偏好时，两端都更新 `MEMORY.md`，并把带原日期的旧行移入 `memory/archive.md`。BoTeam 现在允许维护模型选取符合条件的旧行和主人逐字说明来限定范围，见[更正、归档与撤销回归](../tests/bot-memory-context.test.mjs)。29 条差异已逐项核查。六条私聊在同版 Orca 上独立复测，有三条改变了文件去向。本次接受这组实测差异。[逐项写入差异与独立复测](bot-memory-parity-cases.md)
+例如，让 Bot 担任读书教练并一次只问一题，Orca 记入 `MEMORY.md`，BoTeam 改的是 `SOUL.md`。澄清 Vim 只代表主人的编辑器偏好时，两端都更新 `MEMORY.md`，并把带原日期的旧行移入 `memory/archive.md`。BoTeam 现在允许维护模型选取符合条件的旧行和主人逐字说明来限定范围，见[更正、归档与撤销回归](../tests/bot-memory-context.test.mts)。29 条差异已逐项核查。六条私聊在同版 Orca 上独立复测，有三条改变了文件去向。本次接受这组实测差异。[逐项写入差异与独立复测](bot-memory-parity-cases.md)
 
 ## 最初的两条分工为什么会丢
 
@@ -82,16 +82,16 @@ BoTeam 保留了本地兼容行为。关闭自动提取或使用没有后台模�
 
 | 能力 | BoTeam 验收行为 | 可复验入口 |
 | --- | --- | --- |
-| 灵魂自动生成 | 主聊天首次有效任务完成后设置职责和工作方式。已有手写设定不被首轮覆盖。 | [初次设定](../tests/bot-soul-setup.test.mjs) |
-| 灵魂持续调整 | 接受主人要求的文件编辑或对话修改，保留禁止事项。支持预览私聊建议、还原、再保存。 | [灵魂调整](../tests/bot-soul-setup.test.mjs) |
-| 即时记忆 | 验证原始主人消息，按条合并。智能体可以选择记忆工具提交原话。若本轮既未编辑文件也未调用该工具，就不会因命中“记住”而生成回执。 | [聊天写入](../tests/bot-turn-memory.test.mjs) |
-| 主动记忆 | 智能体可直接追加有原文依据的事实。另提供受控的 `bot_memory` 工具。请求失败时不提交，主进程核实后才显示回执。 | [工具和回执](../tests/bot-turn-memory.test.mjs) |
-| 定时维护 | 分时段启动，忙碌时等候，休眠或限流至少等待 15 分钟。首次最多检查 100 条本人私聊，随后增量处理。 | [调度](../tests/bot-tidy-scheduling.test.mjs) |
-| 整理 | 去重、纠错、归档及分专题。手写规则受保护，最近归档的内容有 14 天回流保护。 | [操作检查](../tests/bot-tidy-operations.test.mjs) |
-| 跨聊天 | 私聊增量传递索引、近期摘要和相关主题、日志。已撤销或忘记的条目不从历史摘录重新带入。 | [召回](../tests/bot-turn-recall.test.mjs) |
-| 确认 | 用两个私聊的三条主人消息验证先显示依据，确认后写入，也能忽略或撤销。拒绝重复证据和其他 Bot 的消息。 | [建议和证据](../tests/bot-memory-context.test.mjs) |
-| 撤销与遗忘 | 快速添加、逐条更正、按原文忘记、增量撤销。保留 90 天内最多 1,000 条索引历史，保留无关的后续修改。 | [历史](../tests/bot-memory-ledger.test.mjs) · [快速添加](../tests/bot-memory-quick-add.test.mjs) |
-| 隐私隔离 | 群聊、频道、受邀任务不注入主人私聊记忆。未完成、失败和越权回合改动的专题版本不进入召回和夜间提取。重开后仍隔离，保留磁盘上的文件。 | [来源与并发](../tests/bot-turn-recall.test.mjs) |
+| 灵魂自动生成 | 主聊天首次有效任务完成后设置职责和工作方式。已有手写设定不被首轮覆盖。 | [初次设定](../tests/bot-soul-setup.test.mts) |
+| 灵魂持续调整 | 接受主人要求的文件编辑或对话修改，保留禁止事项。支持预览私聊建议、还原、再保存。 | [灵魂调整](../tests/bot-soul-setup.test.mts) |
+| 即时记忆 | 验证原始主人消息，按条合并。智能体可以选择记忆工具提交原话。若本轮既未编辑文件也未调用该工具，就不会因命中“记住”而生成回执。 | [聊天写入](../tests/bot-turn-memory.test.mts) |
+| 主动记忆 | 智能体可直接追加有原文依据的事实。另提供受控的 `bot_memory` 工具。请求失败时不提交，主进程核实后才显示回执。 | [工具和回执](../tests/bot-turn-memory.test.mts) |
+| 定时维护 | 分时段启动，忙碌时等候，休眠或限流至少等待 15 分钟。首次最多检查 100 条本人私聊，随后增量处理。 | [调度](../tests/bot-tidy-scheduling.test.mts) |
+| 整理 | 去重、纠错、归档及分专题。手写规则受保护，最近归档的内容有 14 天回流保护。 | [操作检查](../tests/bot-tidy-operations.test.mts) |
+| 跨聊天 | 私聊增量传递索引、近期摘要和相关主题、日志。已撤销或忘记的条目不从历史摘录重新带入。 | [召回](../tests/bot-turn-recall.test.mts) |
+| 确认 | 用两个私聊的三条主人消息验证先显示依据，确认后写入，也能忽略或撤销。拒绝重复证据和其他 Bot 的消息。 | [建议和证据](../tests/bot-memory-context.test.mts) |
+| 撤销与遗忘 | 快速添加、逐条更正、按原文忘记、增量撤销。保留 90 天内最多 1,000 条索引历史，保留无关的后续修改。 | [历史](../tests/bot-memory-ledger.test.mts) · [快速添加](../tests/bot-memory-quick-add.test.mts) |
+| 隐私隔离 | 群聊、频道、受邀任务不注入主人私聊记忆。未完成、失败和越权回合改动的专题版本不进入召回和夜间提取。重开后仍隔离，保留磁盘上的文件。 | [来源与并发](../tests/bot-turn-recall.test.mts) |
 
 另执行了 6 个 Orca 来源和隐私样例，检查多发送者、来源链接冲突、混合轮次、引用和粘贴内容。Orca 可聚合外部来源。BoTeam 私有记忆只接收主人的私聊，不把外部发言作为主人的记忆。若多个写入者同时改动专题且有一方失败，无法归属的变更一起隔离。
 
@@ -110,11 +110,11 @@ Bot 运行时直接用第三方编辑器修改同一份文件，可能无法识�
 
 “源函数对照”中的 249 项断言使用本地文件和内存文件系统。源码快照缺失的展示、引用包装和脱敏依赖使用固定测试替身，调度使用模拟时间和休眠事件。该组断言覆盖程序逻辑。本文的真实模型写入实验另行运行，用合成的主人原话和隔离的 Bot 核对回合结束后的实际文件。
 
-复验时使用 Node 24，先执行 `node --test --test-concurrency=4 tests/bot-*.test.mjs`。生产构建后将 `BOTEAM_TEST_EXECUTABLE` 指向独立打包的程序，再执行以下脚本。它们创建并清理各自的临时资料库。
+复验时使用 Node 24，先执行 `node --test --test-concurrency=4 tests/bot-*.test.mts`。生产构建后将 `BOTEAM_TEST_EXECUTABLE` 指向独立打包的程序，再执行以下脚本。它们创建并清理各自的临时资料库。
 
-- [记忆、灵魂、回执和草稿](../scripts/verify-bot-auto-memory.mjs)
-- [巡视与维护结果](../scripts/verify-bot-maintenance.mjs)
-- [工作台和文件操作](../scripts/verify-bot-workbench.mjs)
-- [会话导航和 Bot 面板](../scripts/verify-session-routes.mjs)
+- [记忆、灵魂、回执和草稿](../scripts/verify-bot-auto-memory.mts)
+- [巡视与维护结果](../scripts/verify-bot-maintenance.mts)
+- [工作台和文件操作](../scripts/verify-bot-workbench.mts)
+- [会话导航和 Bot 面板](../scripts/verify-session-routes.mts)
 
-用 `node scripts/verify-bot-memory-navigation.mjs` 复验延迟写入。可通过 `CHROME_EXECUTABLE` 指定已安装的 Chrome 路径。运行记忆桌面脚本时，设置 `BOTEAM_MEMORY_SCREENSHOTS` 可以将页面截图保存到指定目录。
+用 `node scripts/verify-bot-memory-navigation.mts` 复验延迟写入。可通过 `CHROME_EXECUTABLE` 指定已安装的 Chrome 路径。运行记忆桌面脚本时，设置 `BOTEAM_MEMORY_SCREENSHOTS` 可以将页面截图保存到指定目录。

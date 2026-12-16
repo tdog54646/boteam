@@ -53,19 +53,19 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:3428:127.0.0.1:3427 line
 Mac 需要 Node.js 24+ 和本仓库。以下验证命令在仓库根目录运行。在另一个终端设置测试用的 `BOTEAM_GATEWAY_KEY` 和 `BOTEAM_GATEWAY_MODEL`，再启动验证脚本。
 
 ```sh
-BOTEAM_GATEWAY_URL=http://127.0.0.1:3428 node scripts/verify-claude-gateway.mjs
+BOTEAM_GATEWAY_URL=http://127.0.0.1:3428 node scripts/verify-claude-gateway.mts
 ```
 
 脚本创建独立的本地测试项目和 Claude 配置，随机生成文件内容，要求本机 CLI 依次执行 `Read`、`Edit` 和 `Bash(node verify.mjs)`。它核对实际工具事件、调用 ID、写入结果，以及校验命令在项目目录产生的一次性随机收据。文件内容与收据均匹配才会报告成功，临时项目随后删除。可用 `BOTEAM_LOCAL_CLAUDE` 指定本机 CLI。
 
-没有订阅时，可以在装好本仓库依赖的 Mac 上执行 `node scripts/verify-claude-gateway.mjs --offline`。该模式使用真实本机 CLI 和确定性的上游测试进程，通过同一套网关及 MCP 传输验证三次工具往返。真实账号验收使用上一条有网关地址的命令。
+没有订阅时，可以在装好本仓库依赖的 Mac 上执行 `node scripts/verify-claude-gateway.mts --offline`。该模式使用真实本机 CLI 和确定性的上游测试进程，通过同一套网关及 MCP 传输验证三次工具往返。真实账号验收使用上一条有网关地址的命令。
 
 ### 两端都用官方 CLI，模型回复固定
 
-同机复验用 `node scripts/verify-claude-gateway.mjs --dual-native`。跨机复验时，在服务器保留源码目录 `services/claude-gateway/`（含 `.mts` 文件）和 `tests/fixtures/claude-gateway-model.mjs` 的仓库相对路径，设置与上面相同的网关密钥和模型，然后启动测试服务。
+同机复验用 `node scripts/verify-claude-gateway.mts --dual-native`。跨机复验时，在服务器保留源码目录 `services/claude-gateway/`（含 `.mts` 文件）和 `tests/fixtures/claude-gateway-model.mts` 的仓库相对路径，设置与上面相同的网关密钥和模型，然后启动测试服务。
 
 ```sh
-node tests/fixtures/claude-gateway-model.mjs --serve
+node tests/fixtures/claude-gateway-model.mts --serve
 ```
 
 Mac 仍通过 SSH 隧道运行同一份验证脚本。这个模式在服务器上真实启动官方 CLI，让它向回环地址上的固定模型请求回复；模型发出下一次调用前，会核对上一步的工具结果。该模式使用隔离的临时配置，无需登录或安装 npm 依赖。
@@ -80,7 +80,7 @@ Mac 仍通过 SSH 隧道运行同一份验证脚本。这个模式在服务器�
 BOTEAM_GATEWAY_URL=http://127.0.0.1:3428 \
 BOTEAM_GATEWAY_MODEL=claude-sonnet-4-6 \
 BOTEAM_GATEWAY_KEY_FILE=/path/to/private-test-key \
-node scripts/verify-claude-gateway-desktop.mjs
+node scripts/verify-claude-gateway-desktop.mts
 ```
 
 此脚本启动临时桌面配置，核对无效密钥被拒、选择模型、创建 Bot 和重启后保留绑定。随后在 Bot 专属目录创建随机文件，通过聊天执行读、改、跑命令，核对本地文件和一次性命令收据。测试模型还会检查服务端实际收到的模型 ID。如使用支持 low 档的模型，可额外设置 `BOTEAM_GATEWAY_TEST_EFFORT=low`，验证在桌面选择的强度到达模型。可用 `BOTEAM_TEST_EXECUTABLE` 指向打包后的 BoTeam 可执行文件。

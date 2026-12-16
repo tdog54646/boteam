@@ -32,7 +32,7 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 - `src` 和 `shared` 禁止直接引用主进程及服务端实现，包括类型导入。`shared` 也不能引用界面。窗口专属 API 留在预加载和主进程。
 - 只有 `main`、`window-ipc`、`window-commands` 和 `window-data` 可以直接引用完整的 `Workspace`。新增业务逻辑在相应领域内定义窄接口，由装配层传入。不要通过共享类型反向导入实现来推导公开回复。
 - [构建检查](../scripts/check-architecture.mts) 用 TypeScript 的模块解析器检查导入、转导出、延迟加载和类型引用。所有生产模块分别检查运行时循环和包含类型边的循环。`desktop/queries` 通过注入的能力读取数据，运行时只直接引用同层模块、共享层和用于版本与游标的 `node:crypto`。服务间协议的例外在检查脚本中逐文件声明。
-- [公开接口测试](../tests/public-contracts.test.mjs) 在独立编译环境中检查共享命令，另有[参数与回复类型用例](../tests/types/public-contracts.mts)和[窗口查询类型用例](../tests/types/workspace-views.mts)。[渲染依赖检查](../scripts/check-renderer-load.mjs) 会遍历生产构建里的所有功能块。
+- [公开接口测试](../tests/public-contracts.test.mts) 在独立编译环境中检查共享命令，另有[参数与回复类型用例](../tests/types/public-contracts.mts)和[窗口查询类型用例](../tests/types/workspace-views.mts)。[渲染依赖检查](../scripts/check-renderer-load.mts) 会遍历生产构建里的所有功能块。
 
 ## 窗口按需读取
 
@@ -73,7 +73,7 @@ SQLite 可能保留上一次绑定的值。写入时只复用[五条固定语句
 1. [窗口同步器](../src/workspace/sync.ts)每窗最多一个同步读取和一个合并后的后续读取。请求带 `requestId` 和选择代次 `generation`。主进程按窗口记住上次发出的版本、聊天和可更新目标。未建立基线、版本缺口、未分类写入、时钟到期或范围变化时重读当前范围。记录按 512 项、估算 2 MiB、120 秒限制，单独保留有限的排序修订号。
 2. [合并器](../src/workspace/viewState.ts)核对协议、请求、工作区实例、会话、代次、版本和数据结构。`reset` 替换整个窗口投影，`summary` 保留当前历史，`delta` 合并局部变化。迟到响应丢弃。合并失败先重读当前范围，再失败才尝试经过验证的 V1 全量读取。读取错误保留有效数据，禁止重放写操作。
 3. 主进程给支持版本确认的预加载桥返回提交版本。100 毫秒内若常规通知未让窗口读到该版本，桥再提示一次。窗口恢复焦点、变为可见或系统唤醒时校正版本。可见窗口每 30 秒检查一次，稳定的默认模式只返回无变更的版本。另按[最近到期时间](../desktop/queries/versions.mts)更新跨日用量、额度、配对、订阅、建议和事项。
-4. 新增分区需同时修改[分区协议与合并规则](../shared/workspace-sections.mts)、[数据读取](../desktop/workspace-snapshot.mts)、写入后的通知以及[快照等价测试](../tests/workspace-sections.test.mjs)。无法精确分类的写入使用无参数 `notify()`，保守重读当前投影。
+4. 新增分区需同时修改[分区协议与合并规则](../shared/workspace-sections.mts)、[数据读取](../desktop/workspace-snapshot.mts)、写入后的通知以及[快照等价测试](../tests/workspace-sections.test.mts)。无法精确分类的写入使用无参数 `notify()`，保守重读当前投影。
 5. 原来的 `snapshot()` 和 `snapshot({since, sections: true})` 保持可用。V1 在结构变化或距上次重置至少 5 秒后的首次变更允许完整读取。旧宿主仅传 `since` 时，若有分区变化会收到完整快照。
 
 ### 诊断与回退
@@ -109,10 +109,10 @@ SQLite 可能保留上一次绑定的值。写入时只复用[五条固定语句
 ```sh
 npm run check
 npm run verify:ui
-node scripts/verify-streaming-ui.mjs 5000 --history
-node scripts/verify-streaming-ui.mjs 600 --all
-node scripts/verify-streaming-ui.mjs 600 --rich
-node scripts/verify-streaming-ui.mjs 5000 --profile
+node scripts/verify-streaming-ui.mts 5000 --history
+node scripts/verify-streaming-ui.mts 600 --all
+node scripts/verify-streaming-ui.mts 600 --rich
+node scripts/verify-streaming-ui.mts 5000 --profile
 npm run bench:workspace
 npm run bench:views -- 30
 npm run bench:ipc -- 30
@@ -123,4 +123,4 @@ npm run bench:writes -- 100
 
 `--history` 覆盖未挂载消息、键盘导航、跨页复制、长正文定位、发送、原生问题和双窗口置顶。`--all` 从流式回复开始前展开完整历史，检查原有行为。`--rich` 为每轮添加一张本地 PNG，每 8 轮添加一条长回复。`--profile` 单独测量主进程快照、窗口调用和展开前后的 JavaScript 堆大小。计时范围和对照结果见[性能记录](performance.md)。
 
-`BOTEAM_STREAM_SAMPLES=30 node scripts/verify-streaming-ui.mjs 5000 --history` 会另外输出逐次计时，工具和文字各预热两次、正式采样 30 次。`bench:views` 直接运行 TypeScript。`bench:ipc` 使用最新生产构建，需要先运行 `npm run build`。`--windows` 重复切换同一个窗口，`--startup` 每个样本使用全新的进程和配置目录，并在输入后检查启动完成时的草稿。`bench:writes` 使用本地适配器，包含真实 SQLite 提交，不包含网络和模型耗时。
+`BOTEAM_STREAM_SAMPLES=30 node scripts/verify-streaming-ui.mts 5000 --history` 会另外输出逐次计时，工具和文字各预热两次、正式采样 30 次。`bench:views` 直接运行 TypeScript。`bench:ipc` 使用最新生产构建，需要先运行 `npm run build`。`--windows` 重复切换同一个窗口，`--startup` 每个样本使用全新的进程和配置目录，并在输入后检查启动完成时的草稿。`bench:writes` 使用本地适配器，包含真实 SQLite 提交，不包含网络和模型耗时。

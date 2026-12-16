@@ -24,7 +24,7 @@
 
 ## 任务
 
-- [x] 建立构建流程。在 `package.json`、`tsconfig.json`、`vite.config.ts` 和 `scripts/package.mjs` 定义检查与输出。先验证缺少产物及错误输入能被检测，再执行 `npm run build` 和 `npm run check:renderer`。
+- [x] 建立构建流程。在 `package.json`、`tsconfig.json`、`vite.config.ts` 和 `scripts/package.mts` 定义检查与输出。先验证缺少产物及错误输入能被检测，再执行 `npm run build` 和 `npm run check:renderer`。
 - [x] 在 `shared`、`desktop/main.mts`、`desktop/preload.cts`、`desktop/workspace-commands.mts` 实现共享命令与窗口类型。编写正例和负例，覆盖未知命令、非法版本号和跨窗口更新，再运行类型检查及命令、快照回归。
 - [x] 迁移 `desktop/adapters` 和 `services`，收敛提供方输入、事件及生命周期。先用编译器发现协议不一致，再运行 Codex、Claude、Antigravity 和服务测试。
 - [x] 迁移 `desktop` 的 Bot、渠道、工作区和本地持久层。统一数据库、账号及服务上下文。运行数据、终端、记忆、渠道和重启测试。

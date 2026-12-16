@@ -19,21 +19,21 @@
     "check": "npm run build && npm run check:renderer && npm test",
     "typecheck": "tsc --noEmit",
     "build:runtime": "tsc -p tsconfig.runtime.json && node scripts/runtime-files.mts",
-    "postinstall": "node scripts/prepare-pty.mjs",
+    "postinstall": "node scripts/prepare-pty.mts",
     "check:architecture": "node scripts/check-architecture.mts",
-    "build": "npm run typecheck && npm run check:architecture && vite build --base=./ && npm run build:runtime && node scripts/collect-licenses.mjs",
+    "build": "npm run typecheck && npm run check:architecture && vite build --base=./ && npm run build:runtime && node scripts/collect-licenses.mts",
     "start": "npm run build && electron .",
-    "test": "node --test --test-concurrency=4 tests/*.test.mjs",
-    "check:renderer": "node scripts/check-renderer-load.mjs",
-    "bench:ipc": "node scripts/benchmark-view-ipc.mjs",
-    "bench:writes": "node scripts/benchmark-writes.mjs",
-    "bench:views": "node scripts/benchmark-views.mjs",
-    "bench:workspace": "node scripts/benchmark-workspace.mjs",
-    "package": "npm run build && node scripts/package.mjs",
-    "dist:mac": "npm run build && node scripts/distribute-mac.mjs",
-    "verify:desktop": "npm run build && node scripts/verify-desktop.mjs",
-    "verify:ui": "npm run build && node scripts/verify-ui.mjs",
-    "verify:streaming": "npm run build && node scripts/verify-streaming-ui.mjs"
+    "test": "node --test --test-concurrency=4 tests/*.test.mts",
+    "check:renderer": "node scripts/check-renderer-load.mts",
+    "bench:ipc": "node scripts/benchmark-view-ipc.mts",
+    "bench:writes": "node scripts/benchmark-writes.mts",
+    "bench:views": "node scripts/benchmark-views.mts",
+    "bench:workspace": "node scripts/benchmark-workspace.mts",
+    "package": "npm run build && node scripts/package.mts",
+    "dist:mac": "npm run build && node scripts/distribute-mac.mts",
+    "verify:desktop": "npm run build && node scripts/verify-desktop.mts",
+    "verify:ui": "npm run build && node scripts/verify-ui.mts",
+    "verify:streaming": "npm run build && node scripts/verify-streaming-ui.mts"
   },
   "engines": {
     "node": ">=24.0.0"
@@ -45,6 +45,7 @@
     "@types/qrcode": "1.5.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "electron": "^45.2.1",
@@ -58,7 +59,8 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "typescript": "5.9.3",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "ws": "8.23.0"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "1.77.0",

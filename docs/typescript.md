@@ -18,10 +18,14 @@ npm run verify:ui
 | [shared](../shared) | 命令、数据结构和两端都能用的纯逻辑 | 前端静态打包，主进程引用 `dist/shared/` |
 | [desktop](../desktop) | 窗口、权限、SQLite、文件、终端和原生工具 | NodeNext 将 `.mts` 输出为 `.mjs`，将 `preload.cts` 输出为 `preload.cjs` |
 | [services](../services) | 独立的 Slack 托管服务和 Claude 网关 | `npm run build:runtime` 输出到 `dist/services/` |
+| [scripts](../scripts) | 构建、打包、基准测试与桌面验收 | Node.js 24 或 Electron 直接执行 `.mts`，读取 `dist/` 的验收脚本需要先构建 |
+| [tests](../tests) | 行为测试、测试夹具和编译期接口测试 | `npm test` 运行 `*.test.mts`，`npm run typecheck` 同时检查夹具与接口测试 |
+
+新增测试可用 `node --test tests/schedules.test.mts` 这样的命令单独运行。Node.js 脚本和测试使用 `.mts`，需要 CommonJS 的夹具使用 `.cts`。字体缩放的 PostCSS 规则与其他前端构建设置一起维护在 [vite.config.ts](../vite.config.ts)。
 
 [项目配置](../tsconfig.json) 开启 `strict`、`noUncheckedIndexedAccess`、未使用代码与返回路径检查。Node 测试直接载入可擦除类型的模块。运行时使用[独立配置](../tsconfig.runtime.json)编译并重写相对导入。构建产物保留在 `dist/`，源文件之间直接引用对应的 TypeScript 文件。
 
-[渲染层检查](../scripts/check-renderer-load.mjs) 遍历所有 Vite 功能块，检查首页按需加载和运行时依赖。若前端需要调用桌面端的纯函数，将函数提取到 `shared`。跨端类型放在 [shared/contracts](../shared/contracts) 中，使用 `import type`。界面和共享层的类型引用也受[依赖检查](../scripts/check-architecture.mts)约束。数据库访问与文件操作留在主进程。
+[渲染层检查](../scripts/check-renderer-load.mts) 遍历所有 Vite 功能块，检查首页按需加载和运行时依赖。若前端需要调用桌面端的纯函数，将函数提取到 `shared`。跨端类型放在 [shared/contracts](../shared/contracts) 中，使用 `import type`。界面和共享层的类型引用也受[依赖检查](../scripts/check-architecture.mts)约束。数据库访问与文件操作留在主进程。
 
 [打包依赖检查](../scripts/runtime-files.mts) 从入口递归追踪编译后的模块。沙箱预加载只加载 Electron。动态导入使用字面量路径，确保打包时能找到目标。独立服务的部署方法分别见 [Slack 托管](../services/README.md) 和 [Claude 网关](../services/claude-gateway/README.md)。
 
@@ -79,7 +83,7 @@ if (reply.replies) {
 
 ### 范围与兼容性
 
-- 四个生产目录的 356 个 JavaScript 文件迁移并拆分为 404 个 TypeScript 文件。主进程与预加载 202 个，共享层 34 个，服务端 9 个，渲染层 159 个。保留 47 个 CSS 文件。测试工具和构建脚本仍有 JavaScript 文件。
+- 四个生产目录的 356 个 JavaScript 文件迁移并拆分为 404 个 TypeScript 文件。主进程与预加载 202 个，共享层 34 个，服务端 9 个，渲染层 159 个。保留 47 个 CSS 文件。测试、构建和验收脚本在后续迁移中统一到 TypeScript。
 - 迁移前后的命令名集合相同，合计 202 个。窗口桥接包含两个请求和三个事件。编译器检查了 59 个应当失败的调用，包括错误命令名、账号和渠道私有字段、文件路径、缺失参数、快照与增量混用、单条与批量操作混用。四个生产目录未使用显式 `any` 或跳过检查的 TypeScript 指令。
 - 使用旧版创建一个临时工作区，写入 3 个账号、3 个 Bot、2 个会话、40 条消息、20 个任务和 3 条计划。新版读取前后，15 张数据表的逐行内容与公开快照一致。用新版编辑计划后，旧版也能读取相同的结果。旧版备份在新目录中成功恢复，计划保持暂停。
 - [定时任务规则](../shared/schedule-rule.mts)供保存、计划执行、备份和分享共用。旧库中无法读取的计划显示为停用，保留任务原文和运行历史。编辑保存后需手动启用。损坏的分享草稿保留在原库，窗口只读取通过校验的字段。

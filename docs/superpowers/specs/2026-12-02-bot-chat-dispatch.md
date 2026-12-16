@@ -36,4 +36,4 @@ BoTeam 为每个接单任务创建独立聊天，区分咨询和任务接管。
 | 上下文与权限 | 子任务以派工说明为准。接管、审查和咨询另外附派工时的文字快照：本轮用户请求和上一轮有限节选。接单人使用自己的身份与目录。来源附件、系统指令和工作树不自动转交，有关证据应写入说明。跨聊天审查与咨询只提供能使用只读或原生计划模式的接单人。需要检查项目中尚未提交的文件时，在项目群发起工作树审查，由支持只读审查的 Codex 在写入者目录核对。 |
 | 回传、停止与恢复 | 来源和子任务的对应关系持久化。重试同一个派工调用不会重复建聊天。重启可恢复已入队且尚未开始的工作。所有接单人都结束后，由发起者在其原生线程续办一次。中断、失败和材料缺失应据实回报；已停止的整批任务不再触发续办。 |
 
-主要入口为 `src/BotDispatchDialog.tsx`、`shared/bot-dispatch-intent.mts`、`desktop/workspace.mts` 和 `desktop/bot-delegations.mts`。运行 `node --test tests/bot-collaboration-modes.test.mjs tests/bot-delegations.test.mjs tests/group-delegation-tool.test.mjs` 可验证新模式、交付和原群兼容性。
+主要入口为 `src/BotDispatchDialog.tsx`、`shared/bot-dispatch-intent.mts`、`desktop/workspace.mts` 和 `desktop/bot-delegations.mts`。运行 `node --test tests/bot-collaboration-modes.test.mts tests/bot-delegations.test.mts tests/group-delegation-tool.test.mts` 可验证新模式、交付和原群兼容性。

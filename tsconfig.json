@@ -23,5 +23,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["desktop", "shared", "services", "src", "tests/types", "scripts/*.mts", "vite.config.ts"]
+  "include": ["desktop", "shared", "services", "src", "tests", "scripts", "vite.config.ts"]
 }

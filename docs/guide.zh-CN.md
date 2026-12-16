@@ -144,7 +144,7 @@ npm start
 
 macOS 本机打包首次会下载并校验固定版本的 `rcodesign`，在 `~/Library/Application Support/BoTeam Build/identity.pem` 创建该用户专属的签名证书和私钥。后续打包会复用它。本机签名使用固定的签名时间字段，使相同应用内容和签名配置重复构建时得到相同的代码哈希。从旧打包方式首次切换时，macOS 可能要求为新哈希授权一次。请妥善保管签名文件，迁移构建机器时通过安全方式恢复并设为权限 `600`。
 
-正式分发可将 `BOTEAM_MAC_SIGN_IDENTITY` 设为钥匙串中的 `Developer ID Application` 证书名称或 SHA-1 指纹后打包，后续版本使用同一开发团队。`node scripts/verify-mac-keychain.mjs 旧版.app 新版.app` 会在独立测试钥匙串检查签名应用对测试密钥的访问。验证既有用户的登录钥匙串授权时，还需用同一签名包冷启动，核对原绑定实际恢复，并检查 macOS 是否记录了新的授权请求。
+正式分发可将 `BOTEAM_MAC_SIGN_IDENTITY` 设为钥匙串中的 `Developer ID Application` 证书名称或 SHA-1 指纹后打包，后续版本使用同一开发团队。`node scripts/verify-mac-keychain.mts 旧版.app 新版.app` 会在独立测试钥匙串检查签名应用对测试密钥的访问。验证既有用户的登录钥匙串授权时，还需用同一签名包冷启动，核对原绑定实际恢复，并检查 macOS 是否记录了新的授权请求。
 
 已登录可用 Codex 订阅的开发者还可以运行以下验收。它会在界面为 Bot 选择原生模型和推理强度，使用订阅发送两条短消息，并在中间退出、重启应用。验收检查原生工具确认的设置、实际账号及上文回忆，最后清理临时数据。
 
@@ -152,7 +152,7 @@ macOS 本机打包首次会下载并校验固定版本的 `rcodesign`，在 `~/L
 npm run verify:desktop -- --live-codex
 ```
 
-Antigravity 的个人 Google 订阅在 BoTeam 中变为「可运行」后，运行 `node scripts/verify-antigravity.mjs --live` 可验收私聊、群里分别点名和重启续聊。脚本复用已授权的原生工具，在临时工作台发送真实短消息。若有多个可运行的 Google 账号，使用 `--account-id` 指定其中一个。
+Antigravity 的个人 Google 订阅在 BoTeam 中变为「可运行」后，运行 `node scripts/verify-antigravity.mts --live` 可验收私聊、群里分别点名和重启续聊。脚本复用已授权的原生工具，在临时工作台发送真实短消息。若有多个可运行的 Google 账号，使用 `--account-id` 指定其中一个。
 
 ## 数据与账号绑定
 
