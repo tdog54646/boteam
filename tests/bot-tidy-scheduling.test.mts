@@ -68,6 +68,8 @@ test('failed weekly upkeep can retry next night, pauses after ten real failures,
   assert.equal(profile(id)!.tidyUp.autoLearn,true)
   await maintenance.tick(now+11*day)
   assert.equal(calls,11)
+  // Re-enabling stamps tidySince with Date.now(). Stay on the tick timeline.
+  t.mock.timers.enable({apis:['Date'],now:now+11*day})
   await ws.handle('botConfigure',{id,tidyUp:{on:true}} as Payload<'botConfigure'>)
   await maintenance.tick(now+12*day)
   assert.equal(profile(id)!.tidyUp.on,true)
