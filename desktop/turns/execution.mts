@@ -1,4 +1,7 @@
 import { authExpiredError, isAuthExpiredError, isSystemAccount, nativeLoginMessage } from '../../shared/auth-errors.mts'
+import { isManagedProvider, isProfileProvider } from '../../shared/provider-accounts.mts'
+import { beforeSwitch, rejectDestination } from '../account-switch.mts'
+import { readProviderAccounts, selectedAccount } from '../provider-accounts.mts'
 import { isRecord } from '../../shared/guards.mts'
 import type { Accounts } from '../accounts.mts'
 import type { BotComposioEvents } from '../bot-composio-events.mts'
@@ -22,9 +25,9 @@ export interface LifecycleContext {
   db: Database
   lifetime: AbortSignal
   running: Map<string, RunningTurn>
-  accounts: Pick<Accounts, 'current'>
+  accounts: Pick<Accounts, 'current' | 'updating' | 'systemDefault'>
   composioEvents: Pick<BotComposioEvents, 'answer'>
-  usageLimits: Pick<UsageLimitRuns, 'claim' | 'supersede' | 'clearMemorySnapshot' | 'stop' | 'refresh'>
+  usageLimits: Pick<UsageLimitRuns, 'claim' | 'supersede' | 'clearMemorySnapshot' | 'stop' | 'refresh' | 'switchStopped'>
   reviews: Pick<GroupReviews, 'relation' | 'advance' | 'recover'>
   botDelegations: Pick<BotDelegations, 'relation' | 'advance' | 'recover'>
   answerPeer(incoming: PeerQuestion, task: QueuedTurn, signal: AbortSignal): Promise<void>
@@ -62,6 +65,23 @@ function claim(ctx: LifecycleContext, task: QueuedTurn) {
   return {attempt:{task, state, started, isActive}, quotaMemory}
 }
 
+// A follow-up can have been enqueued before its predecessor changed logins.
+// Resolve at the head of the lane, then keep the login stable for this attempt.
+async function bindQueuedLogin(ctx: LifecycleContext, attempt:TurnAttempt) {
+  const {task,state} = attempt
+  const {provider} = task.account
+  if (!task.bot.ordinary || task.origin || task.quotaResume || !isManagedProvider(provider) || isProfileProvider(provider) ||
+      ctx.botDelegations.relation(task.id) || ctx.reviews.relation(task.id)) return
+  const selected = selectedAccount(ctx.db,provider)
+  if (selected?.id===task.account.id || !selected && isSystemAccount(task.account)) return
+  const account = selected ?? ctx.db.account(await ctx.accounts.systemDefault(provider))
+  state.controller.signal.throwIfAborted()
+  if (ctx.accounts.updating.has(account.id)) throw new Error('账户正在更新，请稍后再试。')
+  ctx.db.run("UPDATE tasks SET accountId=?, tool=? WHERE id=? AND status='running'",account.id,account.bin || provider,task.id)
+  state.accountId = account.id
+  attempt.task = {...task,account,bot:{...task.bot,accountId:account.id}}
+}
+
 // Webhooks and peer messages have separate, restricted adapters. Never start
 // a local session or expose owner tools for one of these deliveries.
 async function handleRestrictedDelivery(ctx: LifecycleContext, attempt: TurnAttempt) {
@@ -97,13 +117,14 @@ function fail(ctx: LifecycleContext, {task, state}: TurnAttempt, e: unknown, mem
   const {db} = ctx
   const {id, account} = task
   if (isRecord(e) && e.code === 'USAGE_LIMIT_REACHED' && typeof e.message === 'string' &&
-      ctx.usageLimits.stop(task, state, {message:e.message, resetsAt:e.resetsAt}, memorySnapshot())) return
+      ctx.usageLimits.stop(task, state, {message:e.message, resetsAt:e.resetsAt}, memorySnapshot())) return true
   const authExpired = isAuthExpiredError(e) ? 1 : 0
   const message = authExpired && isSystemAccount(account) ? nativeLoginMessage(account.provider) :
     redact(isRecord(e) && typeof e.message === 'string' && e.message || '原生工具执行失败。').slice(0, 1200)
   const { changes } = db.run(`UPDATE tasks SET status='failed',approval=NULL,error=?,authExpired=?,completedAt=?
     WHERE id=? AND status IN ('queued','running','approval')`, message, authExpired, new Date().toISOString(), id)
   if (changes) ctx.notifyTask(id, 'failed')
+  return false
 }
 
 function advance(ctx: LifecycleContext, {id, quotaResume, chatId}: QueuedTurn) {
@@ -120,6 +141,13 @@ function advance(ctx: LifecycleContext, {id, quotaResume, chatId}: QueuedTurn) {
 }
 
 export async function executeTurn(ctx: LifecycleContext, services: TurnServices, task: QueuedTurn) {
+  // Continue inside this lane so that a queued follow-up cannot overtake a
+  // switch. Each attempt owns a new controller, stream and native lease.
+  let next: QueuedTurn | undefined = task
+  while (next) next = await executeAttempt(ctx,services,next)
+}
+
+async function executeAttempt(ctx: LifecycleContext, services: TurnServices, task: QueuedTurn): Promise<QueuedTurn | undefined> {
   const claimed = claim(ctx, task)
   if (!claimed) return
   const {attempt, quotaMemory} = claimed
@@ -130,18 +158,25 @@ export async function executeTurn(ctx: LifecycleContext, services: TurnServices,
   const lease: SessionLease = {}
   const activity: BotActivity = {}
   let reply: ReturnType<typeof turnReply> | undefined
-  let completed = false
+  let completed = false, stopped = false
+  let retry: QueuedTurn | undefined
+  const revision = task.bot.ordinary ? readProviderAccounts(db).revision : -1
+  const prior = beforeSwitch(db,task)
   try {
     // Superseding an older quota wait can notify a listener that cancels
     // this turn. Only its original queued state can authorize a start.
     const started = db.transaction(() => {
       const {changes} = db.run(turnMetadata.claim,
         id, task.quotaResume ? 'quota' : 'queued')
+      if (changes && task.quotaResume?.switched)
+        db.run("UPDATE tasks SET accountId=?,tool=?,verifiedKey='',identity='',authExpired=0 WHERE id=?",
+          task.account.id,task.account.bin || task.account.provider,id)
       if (changes && quotaMemory) ctx.usageLimits.clearMemorySnapshot(id)
       return changes
     })
     if (!started) return
     ctx.notify(undefined, task.chatId)
+    if (task.bot.ordinary && !task.quotaResume) await bindQueuedLogin(ctx,attempt)
     if (await handleRestrictedDelivery(ctx, attempt)) return
     const binding = await openSession(session, attempt.task, state, lease)
     reply = turnReply(replies, attempt, binding)
@@ -151,7 +186,13 @@ export async function executeTurn(ctx: LifecycleContext, services: TurnServices,
   } catch (error) {
     state.nativeActive = false
     if (!ctx.lifetime.aborted && (!state.controller.signal.aborted || reply?.writeFailure)) {
-      fail(ctx, attempt, reply?.writeFailure || error, () => bots.botProfiles.turnMemory.snapshot(activity.memoryTurn))
+      reply?.flush()
+      const restored = prior && !state.threadId && !state.verified && !reply?.writeFailure && isAuthExpiredError(error)
+        ? rejectDestination(db,attempt.task,prior,revision) : undefined
+      if (restored) {
+        attempt.task = restored
+        stopped = true
+      } else stopped = fail(ctx, attempt, reply?.writeFailure || error, () => bots.botProfiles.turnMemory.snapshot(activity.memoryTurn))
     }
   } finally {
     reply?.flush()
@@ -163,6 +204,9 @@ export async function executeTurn(ctx: LifecycleContext, services: TurnServices,
       try { activity.relay?.close?.() }
       finally { releaseSession(session, id, lease) }
     }
-    advance(ctx, task)
+    if (stopped && revision >= 0 && !state.controller.signal.aborted && !ctx.lifetime.aborted)
+      retry = ctx.usageLimits.switchStopped(attempt.task,revision)
+    if (!retry) advance(ctx, task)
   }
+  return retry
 }

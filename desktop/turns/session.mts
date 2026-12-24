@@ -1,3 +1,4 @@
+import { accountProvider, isManagedProvider } from '../../shared/provider-accounts.mts'
 import type { BotDelegations } from '../bot-delegations.mts'
 import { legacyBotFolder } from '../bot-home-storage.mts'
 import type { ComposerSettings } from '../composer.mts'
@@ -62,14 +63,20 @@ function readBinding(ctx: SessionContext, {id, chatId, bot, guest, account, quot
     db.run('DELETE FROM threads WHERE chatId=? AND botId=?',chatId,bot.id)
     boundThread = undefined
   }
-  const thread = separateSession && quotaResume ? {threadId:quotaResume.threadId,cwd:quotaResume.cwd,accountId:account.id} : separateSession ? undefined : boundThread
-  if (!isolatedReview && boundThread && boundThread.accountId !== account.id) throw new Error('原生会话与绑定账号不符。')
+  // Only an ordinary chat may follow its provider to a different login. A Bot,
+  // a dispatch or a native goal must keep the account that owns its thread.
+  const previous = boundThread && boundThread.accountId !== account.id ? boundThread : undefined
+  if (previous && !isolatedReview && (!bot.ordinary || !isManagedProvider(accountProvider(account.provider)) ||
+      accountProvider(account.provider) !== accountProvider(bot.provider) || relation || dispatch || guest || (quotaResume && !quotaResume.switched)))
+    throw new Error('原生会话与绑定账号不符。')
+  const thread = separateSession && quotaResume ? {threadId:quotaResume.threadId,cwd:quotaResume.cwd,accountId:account.id}
+    : separateSession || previous ? undefined : boundThread
   if (relation) {
     const recipient = ctx.composer.member(chatId,bot.id)
     if (recipient.accountId !== account.id) throw new Error('委派成员的账号已变更。')
   }
   return {side, relation, dispatch, botDelegation, botContinuation, delegatedTask, isolatedReview,
-    parallelWorker, separateSession, continuation, thread, boundThread, guestCwd}
+    parallelWorker, separateSession, continuation, thread, boundThread, guestCwd, previous}
 }
 
 async function reserveDirectory(ctx: SessionContext, task: QueuedTurn, binding: ReturnType<typeof readBinding>,
@@ -138,13 +145,15 @@ export async function openSession(ctx: SessionContext, task: QueuedTurn, state: 
   }
   origin?.checkAccess()
   origin?.checkPermission()
-  if (quotaResume && (thread?.threadId!==quotaResume.threadId || cwd!==quotaResume.cwd))
+  const resumeSource = quotaResume?.switched ? binding.previous : thread
+  if (quotaResume && (resumeSource?.threadId!==quotaResume.threadId || cwd!==quotaResume.cwd))
     throw new Error('原生会话或工作目录已变更，无法续跑原任务。')
   state.cwd=cwd
   state.threadId=thread?.threadId
   const leaseRoot = !baseCommit && lease.checkout?.release ? lease.checkout.leaseRoot : null
   const {side, dispatch, delegatedTask, separateSession} = binding
   return {...directory, leaseRoot, side, dispatch, delegatedTask, separateSession, thread,
+    ...(binding.previous && !separateSession && {previous:binding.previous}),
     botDelegation, botContinuation, isolatedReview, relation}
 }
 

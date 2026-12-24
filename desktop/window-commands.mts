@@ -8,6 +8,7 @@ import type { WindowContext, WindowHandlers } from './workspace-types.mts'
 import { writeFile } from 'node:fs/promises'
 import { webLinkUrl } from '../shared/web-link.mts'
 import { agentsById } from '../shared/agent-catalog.mts'
+import { profileLoginScope, startProfileLogin } from './provider-profile-login.mts'
 import { installationCommand } from './agent-terminal.mts'
 import { BotCloudSettings } from './bot-cloud-settings.mts'
 import { botShareLink, prepareBotShare, readBotTemplate, writeBotTemplate } from './bot-sharing.mts'
@@ -18,6 +19,7 @@ import { errorCode } from './errors.mts'
 import { showFileMenu } from './file-context-menu.mts'
 import { releaseHtmlPreview, stageHtmlPreview } from './preview-protocol.mts'
 import { secretClipboard } from './window-clipboard.mts'
+import { codexReset } from './codex-reset.mts'
 import { createDataCommands } from './window-data.mts'
 import type { WorkspaceCommand } from './workspace-commands.mts'
 
@@ -83,6 +85,14 @@ export function createWindowCommands({workspace, host, feed, updates, openLink, 
       if (p.action === 'update') return updates.start(p.provider)
       const program = installationCommand(p.provider, p.action)
       return terminals.start(installationScope(p.provider), program.cwd, p, program)
+    },
+    startProfileLogin({terminals}, p) {
+      return workspace.accountOperation(startProfileLogin(workspace,terminals,p))
+    },
+    profileLoginTerminal({terminals}, p) {
+      if (!['panelTerminalRead', 'panelTerminalInput', 'panelTerminalResize', 'panelTerminalClose', 'panelTerminalInterrupt'].includes(p.operation))
+        throw new Error('未知的终端操作。')
+      return terminals.handle(p.operation,profileLoginScope(p.provider),p)
     },
     agentInstallationTerminal({terminals}, p) {
       if (!['panelTerminalRead', 'panelTerminalInput', 'panelTerminalResize', 'panelTerminalClose', 'panelTerminalInterrupt'].includes(p.operation))
@@ -160,6 +170,21 @@ export function createWindowCommands({workspace, host, feed, updates, openLink, 
     botRunTidy: (context, p) => maintenance(workspace.handle('botRunTidy', p, context)),
     panelFileMenu: ({window}, p) => showFileMenu(workspace.panel, window, p, host),
     chatOpenTargets: () => chatOpenTargets(),
+    loginLink: ({window},p)=>workspace.accounts.loginLink(p,window,secrets.copy),
+    codexReset({window}, p) {
+      return workspace.accountOperation(codexReset(workspace,p,async(offer,organization)=>{
+        const tr = (zh:string,en:string) => p.language === 'en' ? en : zh
+        const account = [offer.email,organization,tr('工作区','Workspace')+' …'+offer.workspaceSuffix].filter(Boolean).join(' · ')
+        const answer = await dialog.showMessageBox(window,{
+          type:'warning', defaultId:0, cancelId:0,
+          buttons:[tr('取消','Cancel'),tr('使用 1 次','Use one reset')],
+          message:tr('使用 1 次 Codex 额度重置？','Use one Codex reset?'),
+          detail:account+'\n\n'+tr('该账户当前有 '+offer.count+' 次重置机会。确认后将消耗 1 次，无法撤销。仅恢复提供商允许重置的额度。',
+            'This account has '+offer.count+' reset(s) available. Using one cannot be undone and only restores eligible limits.'),
+        })
+        return answer.response===1 && !window.isDestroyed()
+      }))
+    },
     openExternalLink: (_, p) => shell.openExternal(requireLink(p.url)),
     copyWebLink: (_, p) => clipboard.writeText(requireLink(p.url)),
     openChatLink: (_, p) => openLink(p.url),

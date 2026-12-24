@@ -11,10 +11,12 @@ import type { BotServices } from './bot-services.mts'
 import type { BotProfiles } from './bot-profiles.mts'
 import type { BotPeerGroups } from './bot-peer-groups.mts'
 import type { BotDelegations } from './bot-delegations.mts'
+import type { Accounts } from './accounts.mts'
 import type { AccountSubscriptions } from './account-subscriptions.mts'
 import type { UsageLimitRuns } from './usage-limit-runs.mts'
 import type { Schedules } from './schedules.mts'
 import type { Channels } from './channels.mts'
+import { readProviderAccounts } from './provider-accounts.mts'
 import { readAgentSettings } from './agent-settings.mts'
 import { attachBotNotices } from './bot-turn-recall.mts'
 import { attachEditState } from './message-edit.mts'
@@ -31,6 +33,7 @@ type SnapshotContext = Pick<WorkspaceResources,'db'|'adapters'|'bindingRevisions
     peerGroups: Pick<BotPeerGroups,'snapshot'>
     schedules: Pick<Schedules,'snapshot'>
     subscriptions: Pick<AccountSubscriptions,'attach'>
+    accounts: Pick<Accounts,'terminals'>
     usageLimits: Pick<UsageLimitRuns,'snapshot'>
     agentPermission(provider: string, settings: ReturnType<typeof readAgentSettings>): string
   }
@@ -78,7 +81,9 @@ export function workspaceHistory(ws: SnapshotContext, scope: ListingScope) {
 // Every window and full refresh gets the same public data contract.
 export function workspaceSnapshot(ws: SnapshotContext, scope?: ListingScope): WorkspaceData {
   const {db, adapters} = ws
-  const state = db.snapshot(scope)
+  const providerAccounts = readProviderAccounts(db)
+  providerAccounts.terminals = Array.from(ws.accounts.terminals,({provider,accountId,chatId})=>({provider,accountId,chatId}))
+  const state = db.snapshot(scope,providerAccounts.selected)
   ws.botServices.slack.attach(state.chats)
   const bots = ws.botProfiles.snapshot(state)
   attachTurns(ws,state)
@@ -94,6 +99,7 @@ export function workspaceSnapshot(ws: SnapshotContext, scope?: ListingScope): Wo
     JOIN group_review_children c ON c.delegationId=r.id
     JOIN tasks p ON p.id=r.parentTaskId JOIN tasks t ON t.id=c.taskId ORDER BY r.rowid,c.position`)
   const agentSettings = readAgentSettings(db)
+  agentSettings.providerAccounts = providerAccounts
   const terminalChats = new Set(db.all<{chatId: string}>('SELECT chatId FROM agent_terminal_chats').map(row => row.chatId))
   for (const chat of state.chats) if (terminalChats.has(chat.id)) chat.openMode = 'terminal'
   const accounts = state.accounts.map(account => Object.assign(account, {

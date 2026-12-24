@@ -1,3 +1,4 @@
+import { Workspace } from '../desktop/workspace.mts'
 import { partial } from './fixtures/partial.mts'
 import type { CodexMethod, CodexParams } from '../desktop/adapters/codex-types.mts'
 import type { AgentEvent, Assignment, ToolActivity } from '../desktop/adapters/types.mts'
@@ -60,6 +61,7 @@ async function delegate(meta) {
 }
 const optFile = require('node:path').join(__dirname, 'scenario.json');
 const scenario = fs.existsSync(optFile) ? JSON.parse(fs.readFileSync(optFile, 'utf8')) : {};
+if(process.argv.includes('--help')){console.log('Usage of codex --no-daemon');process.exit(0)}
 if(process.argv.includes('generate-json-schema')) {
  const names=scenario.schemaMethods || ['model/list','mcpServerStatus/list','thread/compact/start','thread/start','account/rateLimits/read','skills/list','collaborationMode/list','thread/goal/set','review/start','thread/read','thread/fork'];
  const dir=process.argv[process.argv.indexOf('--out')+1];
@@ -89,7 +91,12 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
  if(method==='model/list') return reply(p.cursor
    ? {data:[{model:'second',displayName:'Second',supportedReasoningEfforts:[{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]}
    : {data:[{model:'fixture',isDefault:true,displayName:'Fixture',supportedReasoningEfforts:[{reasoningEffort:'low'}],defaultReasoningEffort:'low'}],nextCursor:'page2'});
- if(method==='account/rateLimits/read') return scenario.noQuota ? out({id,error:{code:-1,message:'rate endpoint unavailable'}}) : reply({accountId:scenario.workspace,rateLimits:{planType:scenario.quotaPlan,primary:{usedPercent:15,windowDurationMins:300,resetsAt:1893456000}}});
+ if(method==='account/rateLimits/read') return scenario.noQuota ? out({id,error:{code:-1,message:'rate endpoint unavailable'}}) : reply({accountId:scenario.workspace,rateLimitResetCredits:scenario.resetCredits,rateLimits:{planType:scenario.quotaPlan,primary:{usedPercent:scenario.usedPercent??15,windowDurationMins:300,resetsAt:1893456000}}});
+ if(method==='account/rateLimitResetCredit/consume') {
+   fs.appendFileSync(__dirname+'/redeemed',JSON.stringify(p)+'\\n');
+   if(scenario.resetError) return out({id,error:{code:-1,message:'do not expose backend internals'}});
+   return reply({outcome:scenario.outcome||'reset'});
+ }
  if(method==='account/read') return reply({account:account||scenario.nativeAccount,requiresOpenaiAuth:!scenario.system||!!scenario.signedOut});
  if(scenario.audit) fs.appendFileSync(__dirname+'/audit',JSON.stringify({method,p})+'\\n');
  const goalFile = require('node:path').join(process.env.CODEX_HOME,'fixture-goal.json');
@@ -165,7 +172,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
        delegationServer.default_tools_approval_mode || Object.keys(delegationServer.tools).length!==1))
       return out({id,error:{code:-32602,message:'delegation tool needs an exact scoped approval'}});
    if(scenario.composer && (p.approvalPolicy!=='never'||p.sandbox!=='read-only')) process.exit(4);
-   if(p.modelProvider!==(scenario.system?'custom':'openai')||!p.approvalPolicy||!['workspace-write','read-only'].includes(p.sandbox))process.exit(3);
+   if(p.modelProvider!==(scenario.system&&!scenario.firstParty?'custom':'openai')||!p.approvalPolicy||!['workspace-write','read-only'].includes(p.sandbox))process.exit(3);
    fs.appendFileSync(__dirname+'/requests',JSON.stringify({method,model:p.model,effort:p.config?.model_reasoning_effort})+'\\n');
    threadId=p.threadId||require('node:crypto').randomUUID();
    if(scenario.staleGoal && method==='thread/resume' && goal()) notify('thread/goal/updated',{threadId,goal:goal()});
@@ -190,13 +197,14 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
    if(p.includeTurns && !scenario.legacySubagents) return out({id,error:{code:-32602,message:'Use paginated history'}});
    return reply({thread:{id:childId,parentThreadId,source:{subAgent:{thread_spawn:{parent_thread_id:parentThreadId}}},agentNickname:'Inspector',turns:p.includeTurns?turns:[]}});
  }
+ if(method==='thread/turns/list' && scenario.terminalTurn) return reply({data:[scenario.terminalTurn]});
  if(method==='thread/read' || method==='thread/fork'){
    const path=require('node:path');
    const dir=path.join(process.env.CODEX_HOME,'sessions','2026','11','20');
    const rollout=(id)=>path.join(dir,'rollout-2026-11-20T00-00-00-'+id+'.jsonl');
    const read=(id)=>{
      const v=JSON.parse(fs.readFileSync(rollout(id),'utf8'));
-     return {id,modelProvider:'openai',cwd:v.cwd,ephemeral:false,forkedFromId:v.parent||null,path:scenario.wrongForkPath?__filename:rollout(id)};
+     return {id,source:v.parent?'vscode':'cli',modelProvider:'openai',cwd:v.cwd,ephemeral:false,forkedFromId:v.parent||null,path:scenario.wrongForkPath?__filename:rollout(id)};
    };
    try {
      if(method==='thread/read')return reply({thread:read(p.threadId)});
@@ -266,6 +274,11 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
    if(scenario.eventTitle){
      notify('thread/name/updated',{threadId:'other',threadName:'foreign'});
      notify('thread/name/updated',{threadId,threadName:scenario.eventTitle});
+   }
+   if(scenario.providerReply) {
+     fs.writeFileSync(__dirname+'/input',JSON.stringify({input:p.input,home:process.env.CODEX_HOME}));
+     notify('item/completed',{threadId,turnId,item:{type:'agentMessage',id:'a',text:scenario.providerReply}});
+     notify('turn/completed',{threadId,turn:{id:turnId,status:'completed',items:[]}});return;
    }
    if(scenario.turnError) {
      if(scenario.limitFrame) notify('account/rateLimits/updated',{rateLimits:scenario.limitFrame});
@@ -347,12 +360,12 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
  }
 });
 `
-function record({ workspace = 'ws1', sub = 'user1', offset = 3600, mode = 'chatgpt' } = {}) {
+function record({ workspace = 'ws1', sub = 'user1', offset = 3600, mode = 'chatgpt', plan = 'pro', workspaceName = '' } = {}) {
   const claim = {
     iss: 'https://auth.openai.com',
     sub,
     exp: Date.now() / 1000 + offset,
-    'https://api.openai.com/auth': { chatgpt_account_id: workspace, chatgpt_plan_type: 'pro' },
+    'https://api.openai.com/auth': { chatgpt_account_id: workspace, chatgpt_plan_type: plan, workspace_name:workspaceName },
     'https://api.openai.com/profile': { email: 'member@example.test' },
   }
   const token = [
@@ -1172,11 +1185,19 @@ test('a Codex rail subscription requires an authenticated paid workspace and its
   const subscription = await probe()
   assert.equal(subscription!.plan,'pro')
   assert.equal(subscription!.email,paid.nativeAccount.email)
+  assert.ok(!subscription!.unscoped)
+  assert.equal((await probe({workspace:undefined}))?.unscoped,true)
   assert.notEqual((await probe({workspace:'work-2'}))!.key,subscription!.key)
   assert.equal((await probe())!.key,subscription!.key)
   for (const scenario of [{quotaPlan:'free'},{quotaPlan:undefined},{firstParty:false},{external:true},
     {nativeAccount:{...paid.nativeAccount,planType:'free'}},{nativeAccount:{...paid.nativeAccount,type:'apiKey'}}])
     assert.equal(await probe(scenario),null)
+  const emails:string[]=[]
+  for (const type of ['chatgpt','apiKey']) {
+    await f.scenario({...paid,nativeAccount:{...paid.nativeAccount,planType:'free',type}})
+    assert.equal(await codex.subscription(partial({account,reportEmail:email=>{emails.push(email)}})),null)
+  }
+  assert.deepEqual(emails,[paid.nativeAccount.email])
 })
 
 test('Codex forks an externally held thread before submitting once, and never retries a submitted turn', async t => {
@@ -1294,4 +1315,201 @@ test('Codex attributes a final usage stop to its root turn and account rate-limi
   await f.scenario({retryQuota:true,turnError:{codexErrorInfo:'other',message:'try later'},
     limitFrame:{primary:{usedPercent:100,windowDurationMins:300,resetsAt:reset}}})
   await assert.rejects(run(partial(task)),error=>(error as NodeJS.ErrnoException & { code?: unknown }).code==='USAGE_LIMIT_REACHED' && (error as NodeJS.ErrnoException & { resetsAt?: unknown }).resetsAt===reset*1000)
+})
+
+test('verified Free ChatGPT accounts can be saved and launched without reporting a paid rail subscription',async t=>{
+  const f=await fixture(t)
+  await f.write(record({plan:'free'}))
+  const detected=await detect(f)
+  assert.equal(detected.status,'ready',detected.reason)
+  const account=await prepareAccount(f,detected)
+  assert.equal(account.plan,'free')
+  assert.equal(await codex.subscription(partial({account})),null)
+  const events:AgentEvent[]=[]
+  await run(partial({account,bot:{},prompt:'hello',cwd:f.base,threadId:'resumed',
+    emit:event=>{events.push(event)},approve:()=>false}))
+  assert.ok(events.some(e=>e.type==='identity' && e.key===account.identity))
+  await f.write(record({plan:'unknown'}))
+  assert.equal((await detect(f)).status,'blocked')
+})
+
+test('Codex system API keys and custom transports never opt in to subscription switching',async t=>{
+  const f=await fixture(t)
+  const old=process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY='fixture-only'
+  t.after(()=>{if (old==null) delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=old})
+  const account={provider:'codex',source:f.source,bin:f.bin,managed:false,status:'ready' as const,identity:'native:codex'}
+  const paid={type:'chatgpt',email:'member@example.test',planType:'pro'}
+  for (const settings of [{firstParty:true,nativeAccount:{type:'apiKey'}},{firstParty:false,nativeAccount:paid},
+    {firstParty:true,external:true,nativeAccount:paid},{firstParty:true,nativeAccount:paid}]) {
+    await f.scenario({system:true,...settings})
+    const events:AgentEvent[]=[]
+    await run(partial({account,cwd:f.base,bot:{},prompt:'hello',threadId:'resumed',emit:e=>{events.push(e)},approve:()=>false}))
+    assert.equal(events.find(e=>e.type==='identity')?.skipAccountSwitch===true,
+      !settings.firstParty || !!settings.external || settings.nativeAccount.type!=='chatgpt')
+  }
+})
+
+test('native provider failover validates each workspace and sends one continued prompt to the correct isolated Codex process',
+  {timeout:20000},async t=>{
+  const primary=await fixture(t),secondary=await fixture(t)
+  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'boteam-codex-switch-')))
+  await secondary.write(record({workspace:'ws2',workspaceName:'Data Science'}))
+  const reset=Math.floor(Date.now()/1000)+3600
+  await primary.scenario({workspace:'ws1',quotaPlan:'pro',retryQuota:true,turnError:{codexErrorInfo:'other',message:'try later'},
+    limitFrame:{primary:{usedPercent:100,windowDurationMins:300,resetsAt:reset}}})
+  await secondary.scenario({workspace:'ws2',quotaPlan:'pro',providerReply:'second verified workspace'})
+  const ws=new Workspace(partial({root,adapters:{codex},locate:async(_,source)=>{
+    const target=source===secondary.source?secondary:primary
+    return {bin:target.bin,source:source||target.source}
+  }}))
+  t.after(async()=>{await ws.close();await fs.rm(root,{recursive:true,force:true})})
+  const provider='codex'
+  async function add(source:string) {
+    const [item]=await ws.handle('detect',{provider,source})
+    assert.equal(item?.status,'ready',item?.reason)
+    const [id]=await ws.handle('import',{candidateIds:[item!.candidateId]})
+    return ws.db.account(id!)
+  }
+  await ws.handle('setAgentSettings',{permission:'ask'})
+  const a=await add(primary.source),b=await add(secondary.source)
+  assert.equal(a.email,b.email)
+  assert.equal(b.organization,'Data Science')
+  assert.notEqual(a.id,b.id)
+  assert.notEqual(a.source,b.source)
+  assert.equal((await add(primary.source)).id,a.id)
+  await ws.handle('configureProviderAccounts',{action:'select',provider,accountId:a.id})
+  await ws.handle('configureProviderAccounts',{action:'automatic',enabled:true})
+  const chatId=await ws.handle('createAgentChat',{provider})
+  await ws.handle('send',{chatId,text:'Inspect only this fixture'})
+  while (ws.lanes.size) await Promise.all(ws.lanes.values())
+  const result=ws.snapshot()
+  assert.equal(result.tasks.length,1)
+  const task=result.tasks[0]!
+  assert.equal(task.status,'done',task.error)
+  assert.equal(task.accountId,b.id)
+  assert.equal(result.agentSettings.providerAccounts?.selected.codex,b.id)
+  assert.equal(result.messages.at(-1)?.text,'second verified workspace')
+  const input=JSON.parse(await fs.readFile(path.join(secondary.base,'input'),'utf8'))
+  assert.match(JSON.stringify(input.input),/Inspect only this fixture/)
+  assert.ok(input.home.startsWith(b.source+path.sep))
+  assert.ok(!JSON.stringify(result).includes('never-send'))
+  assert.equal(JSON.parse(await fs.readFile(path.join(primary.source,'auth.json'),'utf8')).tokens.account_id,'ws1')
+  assert.equal(JSON.parse(await fs.readFile(path.join(secondary.source,'auth.json'),'utf8')).tokens.account_id,'ws2')
+})
+
+test('a managed Codex terminal forks only its own stopped turn and checks it again on restart',async t=>{
+  const {randomUUID}=await import('node:crypto')
+  const a=await fixture(t),b=await fixture(t)
+  await b.write(record({workspace:'ws2'}))
+  const account={...await prepareAccount(a),provider:'codex',id:'a',managed:true,bin:a.bin,source:a.profile}
+  const target={...await prepareAccount(b),provider:'codex',id:'b',managed:true,bin:b.bin,source:b.profile}
+  const cwd=await fs.realpath(a.base)
+  const signal=AbortSignal.timeout(20000)
+  const launch=await codex.terminal(partial({account,signal,cwd,args:['-a','on-request'],trackUsage:true}))
+  t.after(async()=>{await launch.close?.()})
+  const arg=launch.args.find(a=>a.startsWith('log_dir='))
+  assert.ok(arg && launch.handoff && launch.args.includes('--no-daemon'))
+  const trace=JSON.parse(arg.slice(8))
+  const [session,other,turn]=[randomUUID(),randomUUID(),randomUUID()]
+  const suffix=['sessions','2026','11','20']
+  const filename=(id:string)=>'rollout-2026-11-20T00-00-00-'+id+'.jsonl'
+  const folder=path.join(a.source,...suffix)
+  await fs.mkdir(folder,{recursive:true})
+  for (const id of [session,other]) await fs.writeFile(path.join(folder,filename(id)),JSON.stringify({cwd}))
+  const marker=new Date().toISOString()+'  INFO session_loop{thread_id='+session+'}:submission_dispatch{otel.name="op.dispatch.turn_input" submission.id="'+turn+'" codex.op="turn_input"}: codex_core::session::handlers: new'
+  const limit={id:turn,status:'failed',error:{codexErrorInfo:'usageLimitExceeded'}}
+  const move=()=>launch.handoff!(partial(target),()=>true)
+  await a.scenario({terminalTurn:limit})
+  await fs.writeFile(path.join(trace,'codex-tui.log'),'user wrote '+marker+'\n')
+  assert.equal(await move(),undefined)
+  await fs.appendFile(path.join(trace,'codex-tui.log'),marker+'\n')
+  await a.scenario({terminalTurn:{...limit,error:{codexErrorInfo:'httpConnectionFailed'}}})
+  assert.equal(await move(),undefined)
+  await a.scenario({terminalTurn:{...limit,id:randomUUID()}})
+  assert.equal(await move(),undefined)
+  await a.scenario({terminalTurn:limit})
+  await b.scenario({terminalTurn:limit})
+  await fs.writeFile(path.join(a.source,'fixture-goal.json'),JSON.stringify({status:'paused'}))
+  assert.equal(await move(),undefined,'a paused goal must stay in its own terminal')
+  await fs.unlink(path.join(a.source,'fixture-goal.json'))
+  assert.equal(await launch.handoff(partial(target),()=>false),undefined)
+  assert.equal(await launch.handoff(partial({...target,managed:false}),()=>true),undefined)
+  const resume=await move()
+  assert.ok(resume?.session && resume.session!==session)
+  const copied=await fs.readdir(path.join(b.source,...suffix))
+  assert.deepEqual(copied.sort(),[filename(session),filename(resume.session)].sort())
+  const next=await codex.terminal(partial({account:target,cwd,signal,args:['-a','on-request'],resumeLimit:resume,trackUsage:true}))
+  await next.close?.()
+  assert.deepEqual(next.args.slice(-3),['resume',resume.session,'Continue where you left off.'])
+  assert.ok(next.args.includes('on-request'))
+  await b.scenario({terminalTurn:{...limit,status:'completed'}})
+  await assert.rejects(codex.terminal(partial({account:target,cwd,signal,args:[],resumeLimit:resume})),/终端/)
+  await launch.close?.()
+  await assert.rejects(fs.stat(trace),{code:'ENOENT'})
+})
+
+test('Codex credit redemption requires confirmation on the same active login and never exposes an opaque credit ID', async t => {
+  const {codexReset} = await import('../desktop/codex-reset.mts')
+  const f = await fixture(t)
+  const expiresAt = Math.floor(Date.now()/1000)+4*86400
+  const grant = {status:'available', id:'opaque-grant', resetType:'codexRateLimits', expiresAt}
+  const preset = {workspace:'ws1',quotaPlan:'pro',usedPercent:97,resetCredits:{availableCount:1,credits:[grant]}}
+  await f.scenario(preset)
+  const ws = new Workspace(partial({root:path.join(f.base,'work'),adapters:{codex},locate:async()=>({bin:f.bin,source:f.source})}))
+  t.after(()=>ws.close())
+  const provider='codex'
+  const [item] = await ws.handle('detect',{provider,source:f.source})
+  const [id] = await ws.handle('import',{candidateIds:[item!.candidateId]})
+  const accountId=id!
+  const select=(id:string|null)=>ws.handle('configureProviderAccounts',{action:'select',provider,accountId:id})
+  await select(accountId)
+  const redeemed=()=>fs.readFile(path.join(f.base,'redeemed'),'utf8').catch(()=>'')
+  const preview=()=>codexReset(ws,{accountId},async()=>assert.fail('No confirmation on reads'))
+  const before=await preview()
+  assert.equal(before.state,'offer')
+  assert.equal(before.count,1)
+  assert.equal(before.expiresAt,expiresAt*1000)
+  assert.ok(before.proof)
+  assert.doesNotMatch(JSON.stringify(before),/opaque-grant|never-send/)
+  const request={accountId,proof:before.proof}
+  assert.equal((await codexReset(ws,request,async offer=>{
+    assert.equal(offer.email,'member@example.test')
+    return false
+  })).state,'cancelled')
+  assert.equal((await codexReset(ws,request,async()=>{
+    await select(null)
+    return true
+  })).state,'stale')
+  assert.equal((await codexReset(ws,request,async()=>assert.fail())).state,'stale')
+  await select(accountId)
+  assert.equal((await codexReset(ws,request,async()=>{
+    await f.scenario({...preset,resetCredits:{availableCount:1,credits:[{...grant,id:'replacement'}]}})
+    return true
+  })).state,'stale')
+  await f.scenario({...preset,workspace:'different-workspace'})
+  assert.equal((await preview()).state,'unavailable')
+  await f.scenario({...preset,usedPercent:15})
+  const low=await preview()
+  assert.equal(low.state,'offer')
+  assert.equal(low.proof,undefined)
+  await f.scenario({...preset,resetCredits:{availableCount:1,credits:[{...grant,expiresAt:1}]}})
+  assert.equal((await preview()).state,'unavailable')
+  assert.equal(await redeemed(),'')
+  await f.scenario(preset)
+  const {readProviderAccounts,writeProviderAccounts}=await import('../desktop/provider-accounts.mts')
+  const settings=readProviderAccounts(ws.db)
+  settings.cooldowns.push({accountId,recordedAt:Date.now(),until:Date.now()+180000,scope:'all',estimated:false})
+  writeProviderAccounts(ws.db,settings,false)
+  const confirmed=await codexReset(ws,request,async()=>{
+    assert.equal((await codexReset(ws,request,async()=>assert.fail())).state,'busy')
+    return true
+  })
+  assert.equal(confirmed.state,'reset')
+  assert.deepEqual(readProviderAccounts(ws.db).cooldowns,[])
+  const entry=JSON.parse(await redeemed())
+  assert.equal(entry.creditId,grant.id)
+  assert.match(entry.idempotencyKey,/^[0-9a-f-]{36}$/)
+  assert.equal((await codexReset(ws,request,async()=>assert.fail('must not present the same successful offer twice'))).state,'stale')
+  assert.equal((await redeemed()).trim().split('\n').length,1)
 })

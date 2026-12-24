@@ -311,9 +311,11 @@ export class WorkspacePanel {
     const root = await this.directory(p, guest)
     if (this.workspace.closed) throw new Error('工作台已关闭。')
     if (agent && !p.chatId) throw new Error('请选择可用的智能体终端会话。')
-    const program = agent && p.chatId
-      ? await agentTerminalCommand(this.workspace,p.chatId,p.botId,() => terminals.retained(scope,p.restart),root) : undefined
+    const attempt = agent && p.restart ? terminals.continuation(scope) : undefined
+    let program: Awaited<ReturnType<typeof agentTerminalCommand>> | undefined
     try {
+      if (agent && p.chatId) program = await agentTerminalCommand(this.workspace,p.chatId,p.botId,
+        () => terminals.retained(scope,p.restart),root,attempt)
       if (agent && (this.workspace.closed || p.botId && this.workspace.scopeActor(p,true).archived ||
         this.workspace.db.get('SELECT 1 FROM chat_organization WHERE chatId=? AND archived=1', p.chatId ?? null)))
         throw new Error('智能体终端已关闭。')
@@ -325,6 +327,7 @@ export class WorkspacePanel {
       if (program && 'session' in program) return program.session
       return terminals.start(scope, root, p, program && {...program,retain:true})
     } catch (error) {
+      if (attempt) terminals.rejectContinuation(scope,attempt)
       if (program && !('session' in program)) await releaseTerminalProgram(program)
       throw error
     }

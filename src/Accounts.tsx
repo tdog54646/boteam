@@ -1,22 +1,58 @@
 import type { Account, Invoke } from "./model.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, KeyRound, RefreshCw } from "lucide-react";
+import { cloudAccount } from "../shared/provider-accounts.mts";
+import { CloudLogin } from "./provider-accounts/CloudLogin";
+import { Copy, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
 import { useLanguage } from "./preferences";
 import { Button, errorText, Field, identityLabel, Modal, needsAntigravityBinding, Notice, providerName, Spinner } from "./ui";
 
-export function LoginDialog({ account, invoke, onClose, onDone }: {account: Account, invoke: Invoke, onClose: () => void, onDone: () => Promise<void>}) {
+type LoginProps = ({account: Account; provider?: never} | {account?: never; provider: string}) & {
+  candidateId?: string; invoke: Invoke; onClose: () => void; onDone: (id: string) => Promise<void>;
+};
+
+export function LoginDialog(props: LoginProps) {
+  if (props.account && cloudAccount(props.account)) return <CloudLogin {...props}/>;
+  return <NativeLoginDialog {...props}/>;
+}
+
+function NativeLoginDialog({ account, provider: requested, candidateId, invoke, onClose, onDone }: LoginProps) {
   const tr = useLanguage();
-  const provider = account.provider;
+  const provider = account ? account.provider : requested;
   const [phase, setPhase] = useState("idle");
   const busy = phase !== "idle";
   const [error, setError] = useState("");
   const [missingCli, setMissingCli] = useState(
-    () => needsAntigravityBinding(account) && !account.bin,
+    () => !!account && needsAntigravityBinding(account) && !account.bin,
   );
   const showInstallGuide = provider === "antigravity" && !busy && missingCli;
   const retainedLogin =
     provider === "antigravity" && error.includes("已保留本次 Google 授权");
   const activeLogin = useRef<{id: string, restarting: boolean} | null>(null);
+  const [linkReady,setLinkReady] = useState(false);
+  const [linkNote,setLinkNote] = useState("");
+  useEffect(()=>{
+    const attempt=activeLogin.current;
+    if (phase!=="waiting" || !attempt) return;
+    let closed=false, delay=180;
+    let timer: ReturnType<typeof setTimeout>;
+    const check=async()=>{
+      const ready=await invoke("loginLink",{requestId:attempt.id,action:"ready"}).catch(()=>false);
+      if (closed || activeLogin.current!==attempt) return;
+      if (ready) setLinkReady(true);
+      else timer=setTimeout(check,delay=Math.min(delay*2,2000));
+    };
+    timer=setTimeout(check,delay);
+    return ()=>{closed=true; clearTimeout(timer);};
+  },[phase,invoke]);
+  async function useLink(action:"copy"|"open") {
+    const attempt=activeLogin.current;
+    if (!attempt || attempt.restarting) return;
+    const ok=await invoke("loginLink",{requestId:attempt.id,action}).catch(()=>false);
+    if (activeLogin.current!==attempt) return;
+    setLinkNote(!ok ? tr("无法使用此链接，请重新开始授权。","Link unavailable. Restart authorization.")
+      : action==="copy" ? tr("已复制，仅供本人使用。1 分钟后自动清除。","Copied for your use only. Clears after one minute.")
+      : tr("已请求在默认浏览器中打开。","Requested opening in your default browser."));
+  }
   const cancelOnClose = useCallback(() => {
     const attempt = activeLogin.current;
     activeLogin.current = null;
@@ -33,6 +69,8 @@ export function LoginDialog({ account, invoke, onClose, onDone }: {account: Acco
     if (restart && (!previous || previous.restarting)) return;
     const attempt = { id: crypto.randomUUID(), restarting: !!previous };
     activeLogin.current = attempt;
+    setLinkReady(false);
+    setLinkNote("");
     setPhase(previous ? "restarting" : "waiting");
     setError("");
     setMissingCli(false);
@@ -43,8 +81,8 @@ export function LoginDialog({ account, invoke, onClose, onDone }: {account: Acco
         attempt.restarting = false;
         setPhase("waiting");
       }
-      await invoke("login", { provider, accountId: account?.id, requestId: attempt.id, fresh });
-      if (activeLogin.current === attempt) await onDone();
+      const id = await invoke("login", { provider, accountId: account?.id, candidateId, requestId: attempt.id, fresh });
+      if (activeLogin.current === attempt) await onDone(id);
     } catch (err) {
       if (activeLogin.current !== attempt) return;
       const message = errorText(err);
@@ -67,7 +105,7 @@ export function LoginDialog({ account, invoke, onClose, onDone }: {account: Acco
   }
   return (
     <Modal
-      title={tr("重新授权", "Reauthorize")}
+      title={account ? tr("重新授权", "Reauthorize") : tr("添加账户", "Add account")}
       subtitle={
         retainedLogin
           ? tr("点击「继续设置」，按 Antigravity 终端提示完成剩余步骤。", "Choose Continue setup and follow the remaining steps in the Antigravity terminal.")
@@ -81,7 +119,7 @@ export function LoginDialog({ account, invoke, onClose, onDone }: {account: Acco
         <Field label={tr("原生工具", "Native CLI")}>
           <span>{providerName(provider)}</span>
         </Field>
-        {needsAntigravityBinding(account) ? (
+        {account && needsAntigravityBinding(account) ? (
           <p className="account-auth-hint">
             {account.email && (
               <>{tr("请在 Google 授权页选择", "On the Google sign-in page, choose")} <strong>{account.email}</strong>。</>
@@ -102,6 +140,17 @@ export function LoginDialog({ account, invoke, onClose, onDone }: {account: Acco
               : tr("请完成原生登录，BoTeam 正在等待授权结果…", "Finish signing in. BoTeam is waiting for authorization…")}
           </p>
         )}
+        {phase==="waiting" && linkReady && <div className="pa-login-links">
+          <div>
+            <button type="button" className="text-btn" onClick={()=>void useLink("open")}>
+              <ExternalLink size={14}/>{tr("重新打开登录页","Reopen sign-in page")}
+            </button>
+            <button type="button" className="text-btn" onClick={()=>void useLink("copy")}>
+              <Copy size={14}/>{tr("复制登录链接","Copy sign-in link")}
+            </button>
+          </div>
+          <small role="status">{linkNote || tr("请在这台设备上完成登录，不要分享链接。","Sign in on this device. Do not share this link.")}</small>
+        </div>}
         <Notice>{error}</Notice>
         {retainedLogin && (
           <button

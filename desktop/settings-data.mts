@@ -175,6 +175,11 @@ function safeAccount(info: unknown, provider: unknown, identity: unknown) {
     return JSON.stringify({name:data.name,gatewayUrl:data.gatewayUrl,model:data.model,
       status:'login',reason:'请在远程 Claude 连接中重新填写此设备的网关密钥。'})
   }
+  if (provider==='antigravity' && identity.startsWith('agy-cloud:')) {
+    const sourceKind=data.sourceKind
+    if (typeof sourceKind!=='string' || !['oauth-business','agent-platform','gemini-api-key'].includes(sourceKind)) throw corrupt()
+    return JSON.stringify({sourceKind,organization:data.organization,status:'login',reason:'请在「AI 提供商账户」中重新授权该连接。'})
+  }
   const { email, plan, organization } = data
   const reason = identity === 'native:' + provider
     ? '请在本机安装并登录该智能体后重试。'
@@ -426,6 +431,8 @@ async function loadRecords(source: DatabaseSync, staged: DatabaseSync, archive: 
   // keeps its current key only for the very same connection and account ID.
   const localGateway = localTables.includes('claude_gateway_credentials') && prepare<{sealed:Uint8Array}>(source,
     'SELECT c.sealed FROM claude_gateway_credentials c JOIN accounts a ON a.id=c.accountId WHERE a.id=? AND a.provider=? AND a.identity=?')
+  const localCloud=localTables.includes('antigravity_connections') && prepare<{config:string;sealed:Uint8Array|null}>(source,
+    'SELECT c.config,c.sealed FROM antigravity_connections c JOIN accounts a ON a.id=c.accountId WHERE a.id=? AND a.provider=? AND a.identity=?')
   type Binding = Pick<AccountRow, 'provider' | 'identity'>
   const savedBinding = prepare<Binding>(staged, 'SELECT provider,identity FROM accounts WHERE id=?')
   const knownThread = prepare<Binding & Pick<ThreadRow, 'cwd'>>(source, `SELECT a.provider,a.identity,t.cwd FROM threads t JOIN accounts a ON a.id=t.accountId
@@ -461,12 +468,19 @@ async function loadRecords(source: DatabaseSync, staged: DatabaseSync, archive: 
       if (row.pending !== null || !Array.isArray(denied) || denied.some(entry => !Array.isArray(entry) ||
         entry.length !== 2 || typeof entry[0] !== 'string' || !/^[a-f0-9]{64}$/.test(entry[0]) || typeof entry[1] !== 'string')) throw corrupt()
     }
+    let cloud: {id:string;config:string;sealed:Uint8Array|null} | undefined
     let gateway: {id:string; sealed:Uint8Array} | undefined
     if (name === 'accounts') {
       const {id, provider, identity} = row
       if (typeof id !== 'string' || typeof provider !== 'string' || typeof identity !== 'string') throw corrupt()
       const binding = localBindings.get(provider, identity)
       row.info = binding?.info || safeAccount(row.info, provider, identity)
+      if (provider==='antigravity' && identity.startsWith('agy-cloud:')) {
+        if (identity!=='agy-cloud:'+id) throw corrupt()
+        const credential=localCloud && localCloud.get(id,provider,identity)
+        if (credential && binding) cloud={id,...credential}
+        else row.info=safeAccount(row.info,provider,identity)
+      }
       if (provider === 'claude' && identity === 'gateway:' + id && localGateway) {
         const credential = localGateway.get(id, provider, identity)
         if (credential) gateway = {id, sealed: credential.sealed}
@@ -519,7 +533,16 @@ async function loadRecords(source: DatabaseSync, staged: DatabaseSync, archive: 
       if (value === undefined || !Object.hasOwn(row,key)) throw corrupt()
       return value
     }))
+    if (cloud) staged.prepare('INSERT INTO antigravity_connections(accountId,config,sealed) VALUES(?,?,?)').run(cloud.id,cloud.config,cloud.sealed)
     if (gateway) staged.prepare('INSERT INTO claude_gateway_credentials(accountId,sealed) VALUES(?,?)').run(gateway.id, gateway.sealed)
+  }
+  // These connections are independent of any chat or archived account. Only
+  // the live device database can supply them, never records in the import.
+  if (localTables.includes('provider_usage_credentials')) {
+    const add=staged.prepare('INSERT INTO provider_usage_credentials(provider,auth,region,workspace,sealed) VALUES(?,?,?,?,?)')
+    type DeviceUsage = {provider:string;auth:string;region:string|null;workspace:string|null;sealed:Uint8Array}
+    for (const row of prepare<DeviceUsage>(source,'SELECT provider,auth,region,workspace,sealed FROM provider_usage_credentials').all())
+      add.run(row.provider,row.auth,row.region,row.workspace,row.sealed)
   }
   if (journalTrigger) {
     staged.exec(journalTrigger.sql)

@@ -9,7 +9,7 @@ const cases = [
   'message-navigator', 'composer-ui', 'composer-ui --draft-recovery', 'composer-ui --selection-chat',
   'codex-chat-ui', 'chat-actions', 'session-routes', 'project-sidebar', 'workspace-editor', 'workspace-views',
   'bot-sidebar', 'bot-workbench', 'bot-connectors', 'bot-memory-navigation',
-  'bot-auto-memory', 'bot-maintenance', 'antigravity-import', 'login-retry', 'agent-update-availability',
+  'bot-auto-memory', 'bot-maintenance', 'antigravity-import', 'login-retry', 'provider-accounts', 'agent-update-availability',
 ]
 const env = { ...process.env }
 delete env.BOTEAM_TEST_EXECUTABLE

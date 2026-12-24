@@ -23,10 +23,12 @@ export default function TerminalView({ call, active, startMethod = "panelTermina
   const [exit, setExit] = useState<{code?: number | null} | null>(null);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
+  const [accountNotice, setAccountNotice] = useState("");
 
   useEffect(() => {
     if (!host.current) return;
     const element = host.current;
+    setAccountNotice("");
     let current = true;
     let sessionId: string | undefined;
     let timer: Timer;
@@ -81,8 +83,13 @@ export default function TerminalView({ call, active, startMethod = "panelTermina
         if (!current) return;
         offset = result.offset;
         if (result.output) term.write(result.output);
+        if (result.accountNotice) setAccountNotice(result.accountNotice);
         if (result.exited) {
           ended = true;
+          if (retained && result.restart) {
+            setRun(value=>value+1);
+            return;
+          }
           setExit({ code: result.code });
           exitCallback.current?.(result.code);
         } else {
@@ -126,6 +133,7 @@ export default function TerminalView({ call, active, startMethod = "panelTermina
   }, [active, session]);
 
   return <>
+    {accountNotice && <div className="pa-terminal-notice" role="status">{accountNotice}</div>}
     <div className="wp-tools">
       <span className="wp-tool-title" title={session?.cwd}>{session?.cwd || tr("终端", "Terminal")}</span>
       {exit || (!session && error) ?

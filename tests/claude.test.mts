@@ -717,12 +717,17 @@ import {writeFileSync,existsSync} from 'node:fs'
 const p=process.env.CLAUDE_CONFIG_DIR+'/authorized'
 if(process.argv.includes('login')){
  if(!process.argv.includes('--claudeai')||process.env.ANTHROPIC_API_KEY)process.exit(2)
+ process.stderr.write('Visit https://claude.ai/oauth/autho')
+ process.stderr.write('rize?response_type=code&client_id=cli&redirect_uri=http%3A%2F%2Flocalhost%3A4100%2Fcallback&state=fixture&code_challenge=challenge&code_challenge_method=S256\\n')
  writeFileSync(p,'native login finished')
 } else console.log(JSON.stringify(existsSync(p)?${JSON.stringify(oauth)}:{loggedIn:false}))
 `,
     { mode: 0o700 },
   )
-  const result = await login(partial({ source, bin }))
+  const links:string[]=[]
+  const result = await login(partial({ source, bin, offerLink:link=>{links.push(link)} }))
+  assert.equal(links.length,1)
+  assert.match(links[0]!,/^https:\/\/claude\.ai\/oauth\/authorize\?response_type=code/)
   assert.equal(result.status, 'ready')
   assert.equal(result.email, email)
   assert.equal(await readFile(path.join(source, 'authorized'), 'utf8'), 'native login finished')

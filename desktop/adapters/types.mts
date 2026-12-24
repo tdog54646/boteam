@@ -17,6 +17,7 @@ export type {
 } from '../../shared/contracts/agents.mts'
 export type { OwnServer } from '../../shared/contracts/bot-resources.mts'
 export type { Awaitable, QuotaReport, QuotaWindow }
+export type QuotaBundle = QuotaReport & {related?:QuotaReport[]}
 
 // Native login inspection never returns a connection to a hosted gateway.
 export type LoginState = Exclude<AccountFields['loginState'], 'gateway' | undefined>
@@ -39,7 +40,12 @@ export interface DetectRequest {
   checkExternalSource?: (source: string) => Promise<unknown>
 }
 export interface NativeRequest extends DetectRequest { bin: string }
-export interface LoginRequest extends NativeRequest { openUrl: (url: string) => Awaitable<unknown> }
+export interface LoginRequest extends NativeRequest {
+  cloud?:import('../../shared/provider-accounts.mts').AntigravityAccess
+  previous?:{source:string;threads:string[]}
+  openUrl: (url: string) => Awaitable<unknown>
+  offerLink?: (url:string)=>void
+}
 export interface PrepareRequest {
   candidate: Detection & DetectRequest & { identity: string }
   existing?: AgentAccount | null
@@ -64,11 +70,19 @@ export interface AgentAccount extends Detection {
   source: string
   name?: string
   gateway?: GatewayConnection
+  cloud?:import('../../shared/provider-accounts.mts').AntigravityAccess
 }
 export interface AgentBot { id?: string; model?: string; effort?: string }
 export interface AccountRequest { account: AgentAccount; signal: AbortSignal }
+export interface SubscriptionRequest extends AccountRequest {
+  reportUsage?: (report:QuotaBundle) => void
+  reportEmail?: (email:string) => void
+}
+export interface ResetRequest extends AccountRequest {
+  confirmed?: {proof: string; isCurrent: () => boolean}
+}
 export interface QuotaRequest extends AccountRequest { model?: string; modelFamily?: string }
-export interface Subscription { key: string; email?: string; plan?: string | null }
+export interface Subscription { key: string; email?: string; plan?: string | null; unscoped?: boolean }
 
 export interface ToolActivity extends ActivityDetails {
   type: 'tool'
@@ -82,7 +96,7 @@ export interface ToolActivity extends ActivityDetails {
   output?: string
 }
 export type AgentEvent =
-  | {type: 'identity'; value: string; key?: string}
+  | {type: 'identity'; value: string; key?: string;skipAccountSwitch?:boolean}
   | {type: 'session' | 'title'; value: string}
   | {type: 'text'; value: string; itemId?: string; phase?: string}
   | {type: 'context'; value: ContextUsage}
@@ -165,8 +179,14 @@ export interface GoalRequest extends AgentScope {
   onSession?: (threadId: string) => Awaitable<void>
 }
 export interface ForkRequest { destinationChatId: string; destinationCwd?: string }
-export interface TerminalRequest extends AgentScope { args: string[] }
+export interface TerminalLimitSession { session:string; source:string; turn:string; automatic?:boolean }
+export interface TerminalRequest extends AgentScope {
+  args: string[]
+  trackUsage?: boolean
+  resumeLimit?: TerminalLimitSession
+}
 export interface TerminalProgram {
+  handoff?: (target:AgentAccount, current:()=>boolean, automatic?:boolean) => Promise<TerminalLimitSession | undefined>
   command: string
   args: string[]
   env: NodeJS.ProcessEnv
@@ -183,9 +203,10 @@ export interface AgentAdapter {
   login?(input: LoginRequest): Promise<void | Detection>
   inspectNative?(input: NativeRequest): Promise<LoginState>
   hasStagedLogin?(input: {source: string}): Promise<boolean>
-  subscription?(input: AccountRequest): Promise<Subscription | null>
+  subscription?(input: SubscriptionRequest): Promise<Subscription | null>
   options?(input: AccountRequest): Promise<AgentOptions>
-  quota?(input: QuotaRequest): Awaitable<QuotaReport | null | undefined>
+  resetCredits?(input: ResetRequest): Promise<import('../../shared/contracts/accounts.mts').CodexResetResult>
+  quota?(input: QuotaRequest): Awaitable<QuotaBundle | null | undefined>
   composerActions?(scope: AgentScope): Promise<ComposerActions>
   followupSuggestion?(input: FollowupRequest): Promise<string | null>
   answerPeerQuestion?(input: FollowupRequest): Promise<string | null>

@@ -233,3 +233,4 @@
 
 .agent-install-terminal { height: min(48vh, 420px); flex: none; }
 .agent-cli-session { overflow: hidden; }
+.pa-terminal-notice { color: var(--muted); background: var(--under); font-size: 12px; padding: 8px 12px; }

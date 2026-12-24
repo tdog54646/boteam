@@ -2005,3 +2005,12 @@
 .bot-tidy-note button { text-decoration: underline; text-underline-offset: 2px; }
 .bot-context-note button:is(:hover, :focus-visible),
 .bot-tidy-note button:is(:hover, :focus-visible) { color: var(--fg); }
+
+.usage-switch-copy { color: var(--muted); margin: 0 0 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.usage-switch-copy strong { color: var(--fg); }
+.usage-switch-check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.usage-switch-check input { width: 15px; height: 15px; accent-color: var(--solid); }
+
+.turn-account-change { display: flex; align-items: center; gap: 6px; padding: 5px 0; color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.turn-account-change svg { flex: none; }
+.turn-account-change bdi { color: var(--fg); font-weight: 500; }

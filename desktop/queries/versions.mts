@@ -35,7 +35,10 @@ export function nextDeadline({ directory, activity }: Pick<ViewSummary, 'directo
   }
   for (const quota of directory.quotas) for (const window of quota.windows) consider(window.resetsAt)
   for (const channel of directory.channels) for (const sender of channel.pending) consider(sender.expiresAt)
-  for (const account of directory.accounts) consider(account.subscription?.expiresAt)
+  for (const account of directory.accounts) {
+    consider(account.subscription?.expiresAt)
+    consider(account.nativeLogin?.expiresAt)
+  }
   for (const bot of directory.bots) for (const row of bot.suggestions) consider(row.createdAt + openSuggestionAge + 1)
   for (const bot of directory.bots)
     for (const item of bot.items ?? []) {

@@ -285,6 +285,8 @@ export interface TurnStats extends NativeStats, Partial<Pick<TurnMetrics, 'input
 
 export interface UsageLimit {
   provider: string
+  next?: {id: string; label: string; automatic: boolean}
+  reason?: 'only' | 'paused' | 'sign-in' | 'spent' | 'busy' | 'billing' | 'profile'
   resetsAt?: number | null
   automatic: boolean
   queued: boolean

@@ -34,15 +34,22 @@ interface DesktopCommands {
   detectAgents: undefined
   detect: {provider?: string; source?: string} | undefined
   import: {candidateIds: string[]}
-  login: LoginTarget & {requestId?: string; fresh?: boolean}
+  login: LoginTarget & {requestId?: string; fresh?: boolean; cloud?:import('./provider-accounts.mts').AntigravityAccess}
   cancelLogin: {requestId: string}
+  loginLink: {requestId:string; action:'ready'|'open'|'copy'}
   note: {id: string; note: string}
-  removeAccount: {id: string}
+  removeAccount: {id: string; onlyUnbound?: boolean}
   setAgentSettings: SettingsPatch
-  agentLaunchAccount: Provider
+  agentLaunchAccount: Provider & {systemDefault?:boolean}
+  codexReset: {accountId:string; proof?:string} & Language
+  providerUsage: import('./provider-usage.mts').UsageInput
+  providerUsageList: undefined
+  configureProviderAccounts: import('./provider-accounts.mts').ProviderAccountChange
   agentOpenGuide: Provider
   checkAgentVersions: {providers?: string[]; force?: boolean} | undefined
   agentUpdateLog: Provider
+  startProfileLogin: TerminalStart & {provider:import('./provider-accounts.mts').ProfileProvider;label:string}
+  profileLoginTerminal: InstallationCommand
   agentInstallationTerminal: InstallationCommand
   manageAgentInstallation: Provider & TerminalStart & {action: keyof InstallationReplies}
   openAntigravityInstall: undefined
@@ -76,10 +83,17 @@ interface DesktopReplies {
   import: string[]
   login: string
   cancelLogin: boolean
+  loginLink: boolean
   agentLaunchAccount: string
+  codexReset: import('./contracts/accounts.mts').CodexResetResult
+  providerUsage: import('./provider-usage.mts').UsageInfo
+  providerUsageList: import('./provider-usage.mts').UsageInfo[]
+  configureProviderAccounts: import('./provider-accounts.mts').ProviderAccountSettings
   agentUpdateLog: (FieldsOf<AgentUpdate> & {log: string}) | null
   checkAgentVersions: {[provider: string]: FieldsOf<AgentVersion>}
   manageAgentInstallation: InstallationReplies[keyof InstallationReplies]
+  startProfileLogin: TerminalSession & {profileId:string}
+  profileLoginTerminal: TerminalOutput | void
   agentInstallationTerminal: TerminalOutput | void
   setAgentSettings: WorkspaceSnapshot['agentSettings']
   installAntigravityCli: boolean
@@ -133,7 +147,7 @@ export interface Invoke {
   (method: 'snapshot'): Promise<WorkspaceSnapshot>
   <const C extends CommandCall<BotOperation>>(...call: C): Promise<BotOperationResult<C>>
   <P extends Inputs['manageAgentInstallation']>(method: 'manageAgentInstallation', payload: P): Promise<InstallationReplies[P['action']]>
-  <P extends InstallationCommand>(method: 'agentInstallationTerminal', payload: P): Promise<CommandResult<P['operation']>>
+  <P extends InstallationCommand>(method: 'agentInstallationTerminal' | 'profileLoginTerminal', payload: P): Promise<CommandResult<P['operation']>>
   <K extends CommandName>(method: K, ...args: ArgsFor<NoInfer<K>>): Promise<CommandResult<K>>
   (...call: CommandRequest): Promise<CommandResult<CommandName>>
 }

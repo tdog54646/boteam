@@ -60,6 +60,7 @@ export function turnReply(ctx: ReplyContext, attempt: TurnAttempt, session: Turn
       if (event.key && event.key !== account.identity)
         throw new Error('原生运行身份与绑定账号不符。')
       state.verified = true
+      if (event.skipAccountSwitch) state.skipAccountSwitch = true
       db.run(
         'UPDATE tasks SET identity=?,verifiedKey=? WHERE id=?',
         val.slice(0, 300),
@@ -70,9 +71,21 @@ export function turnReply(ctx: ReplyContext, attempt: TurnAttempt, session: Turn
       if (!state.verified) throw new Error('原生工具尚未核验运行身份，已停止执行。')
       switch (event.type) {
         case 'session':
-          if (quotaResume && quotaResume.threadId!==val) throw new Error('原生工具没有恢复原会话。')
+          if (quotaResume && !quotaResume.switched && quotaResume.threadId!==val) throw new Error('原生工具没有恢复原会话。')
           state.threadId=val
-          if (!separateSession) ctx.associateThread(chatId, bot.id, account.id, val, cwd)
+          if (session.previous) {
+            // Keep the previous association until the new login and session are confirmed.
+            const previous = session.previous
+            db.transaction(() => {
+              if (!db.run('DELETE FROM threads WHERE chatId=? AND botId=? AND threadId=? AND accountId=? AND cwd=?',
+                chatId,bot.id,previous.threadId,previous.accountId,previous.cwd).changes) throw new Error('原生会话关联已更改。')
+              ctx.associateThread(chatId,bot.id,account.id,val,cwd)
+              db.run('DELETE FROM context_usage WHERE chatId=? AND botId=?',chatId,bot.id)
+              ctx.event(id,quotaResume?.switched ? '额度已达上限，已切换账户继续。' : '已切换到所选账户。',
+                {kind:'meta',label:'account-switch',status:quotaResume?.switched ? 'limit' : 'manual'})
+            })
+            delete session.previous
+          } else if (!separateSession) ctx.associateThread(chatId, bot.id, account.id, val, cwd)
           break
         case 'title':
           applyNativeTitle(db, chatId, messageId, bot.id, event.value)

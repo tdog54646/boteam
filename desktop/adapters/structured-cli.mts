@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { agentsById } from '../../shared/agent-catalog.mts'
+import { checkProfile, privateProfile, profileEnvironment } from '../provider-profiles.mts'
 import { localAgentEnv } from '../native.mts'
 import { contextUsage, inlineImages, turnMetrics } from './usage.mts'
 import { withStructuredProcess } from './structured-process.mts'
@@ -12,6 +13,7 @@ import { withAcpTurn } from './acp-session-pool.mts'
 import { acpClientRequest, piUserInteraction } from './structured-requests.mts'
 import { commandActivity, fileActivity, toolCallActivity } from './chat-activity.mts'
 import { openReviewBridge, type ReviewBridge } from './group-review-tool.mts'
+import { profileUsageStop } from './usage-limit-stop.mts'
 import { sampleSuggestion } from './text-suggestion.mts'
 
 // Most ACP-capable CLIs use `acp`; entries below
@@ -76,7 +78,9 @@ export function structuredCliLaunch(id: string, permission: string,
   }
   if ((id === 'pi' || id === 'omp') && bot.model) args.push('--model', bot.model)
   if (id === 'pi' && bot.effort) args.push('--thinking', bot.effort)
-  const env: NodeJS.ProcessEnv = localAgentEnv(account?.bin, envByAgent[id])
+  const env: NodeJS.ProcessEnv = privateProfile(account)
+    ? {...profileEnvironment(account.provider,account.source,account.bin),...envByAgent[id]}
+    : localAgentEnv(account?.bin, envByAgent[id])
   // An inherited override could silently widen a new chat's selected policy.
   if (id === 'copilot' && permission !== 'native') delete env.COPILOT_ALLOW_ALL
   return { args, env }
@@ -240,7 +244,8 @@ async function runAcp(task: StructuredTask, launch: Launch, permission: string) 
   try {
     return await withAcpTurn(
       task,
-      { ...launch, bin: account.bin, cwd, signal, cancelFrame },
+      { ...launch, bin: account.bin, cwd, signal, cancelFrame,
+        promptStop: privateProfile(account) && !task.textOnly ? error=>profileUsageStop(id,error) : undefined },
       onEvent,
       async (request, lease) => {
         const clientCapabilities: {elicitation?: {form: object}; _meta?: object} = task.textOnly ? {} : { elicitation: { form: {} } }
@@ -438,14 +443,11 @@ export async function runStructuredCli(task: StructuredTask) {
   const { account, permission = 'default' } = task
   const id = account?.provider,
     modes = structuredCliPermissionModes(id)
-  if (
-    !modes.length ||
-    account.identity !== 'native:' + id ||
-    account.managed ||
-    account.source !== homedir() ||
-    !isAbsolute(account.bin || '')
-  )
+  const profile = privateProfile(account)
+  if (!modes.length || !isAbsolute(account.bin || '') || !profile &&
+      (account.identity !== 'native:' + id || account.managed || account.source !== homedir()))
     throw new Error('请重新检测并绑定此本机 CLI。')
+  if (profile) await checkProfile(account.provider,account.source)
   if (!modes.includes(permission)) throw new Error('此智能体不支持所选聊天权限。')
   const selected = permission === 'default' ? (modes.includes('ask') ? 'ask' : 'native') : permission
   const launch = structuredCliLaunch(id, selected, task)

@@ -1,3 +1,4 @@
+import { readTaskEvents } from '../../shared/timeline-data.mts'
 import { isSystemAccount } from '../../shared/auth-errors.mts'
 import type { AgentTask } from '../adapters/types.mts'
 import { forkContextTable } from '../agent-sessions.mts'
@@ -48,6 +49,14 @@ export function turnHistory(ctx: HistoryContext, attempt: TurnAttempt, session: 
     WHERE m.chatId=? AND t.status='done' AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
     ${seen ? 'AND m.rowid>(SELECT rowid FROM messages WHERE id=?) AND m.botId<>?' : ''}
     ORDER BY m.rowid DESC LIMIT 1`,chatId,messageId,...(seen ? [seen.messageId,seen.botId] : []))?.id
+  if (quotaResume?.switched) {
+    const prior = db.required<{text:string;events:string}>(`SELECT m.text,t.events FROM messages m JOIN tasks t
+      ON t.id=m.taskId WHERE m.id=? AND t.id=?`,task.replyId,id)
+    const actions = (readTaskEvents(prior.events) ?? []).filter(e=>e.kind!=='meta').map(e=>e.text).slice(-30)
+    prompt = [prompt, '上一次回复因订阅额度中断，请从中断处继续。先核实当前进度，避免重复执行已完成的操作。',
+      prior.text && '已发送的回复（不要重复）\n'+prior.text.slice(-24000),
+      actions.length && '之前记录的操作\n'+actions.join('\n').slice(-6000)].filter(Boolean).join('\n\n')
+  }
   const requestPrompt = prompt
   const withHistory = (through: string,seen?: PriorTurn) => directForkPrompt(db,attachmentDirectory,chatId,through,requestPrompt,'此前的聊天记录（从旧到新）',{seen,guest})
   const sharesDirectHistory = (bot.ordinary || guest || sharedDirect) && groupCutoff == null && !goalObjective && !slashCommand

@@ -50,7 +50,7 @@ async function snapshot(source: string, destination: string, signal: AbortSignal
   }
 }
 
-export async function stageFork(rpc: CodexRpc, scope: AgentScope, home: string, destination: string) {
+export async function stageFork(rpc: CodexRpc, scope: Pick<AgentScope,'threadId'|'cwd'|'signal'>, home: string, destination: string, files?:string[]) {
   // Paginated forks may still refer to their parent after restart. Keep
   // immutable point-in-time copies of this lineage under the new CODEX_HOME.
   let id = scope.threadId, stagedSource: string | undefined
@@ -66,6 +66,7 @@ export async function stageFork(rpc: CodexRpc, scope: AgentScope, home: string, 
     const { file, relative } = await rolloutLocation(thread, home)
     const staged = path.join(destination, relative)
     await snapshot(file, staged, scope.signal)
+    files?.push(relative)
     if (id === scope.threadId) stagedSource = staged
     id = thread.forkedFromId
   }
@@ -77,5 +78,5 @@ export async function verifyFork(rpc: CodexRpc, { threadId, parentId, home, cwd 
   if (thread.forkedFromId !== parentId) throw new Error('Codex 未确认新分支的来源。')
   if (!thread.cwd || await fs.realpath(thread.cwd) !== await fs.realpath(cwd))
     throw new Error('Codex 原生分支的工作目录与目标工作树不一致。')
-  await rolloutLocation(thread, home)
+  return (await rolloutLocation(thread, home)).relative
 }

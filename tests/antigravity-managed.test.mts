@@ -254,6 +254,9 @@ test('sidebar reads a real Gemini quota when the native default is another famil
   await state({ ...native, modelOptions: [
     claude, { value:'gemini-unreported', name:'Gemini Unreported' }, { value:'gemini-pro', name:'Gemini Pro' }, gemini,
   ] })
+  const directory = await adapter.quota(partial({account,modelFamily:'all'}))
+  assert.equal(directory?.model,'claude')
+  assert.deepEqual(directory?.related?.map(q=>q.model),['opaque-7'])
   const reading = await adapter.quota(partial({ account, modelFamily:'gemini' }))
   assert.deepEqual(reading, { model:'opaque-7', scope:'model', windows:[
     { minutes:300, remainingPercent:40, modelFamily:'gemini' },
@@ -1263,4 +1266,47 @@ test('Antigravity rail attestation distinguishes free quota from a paid plan on 
   await state({plan:'Google AI Ultra'})
   const result = await adapter.subscription(partial({account:system}))
   assert.deepEqual(result, {key:'google:member@example.com',email:'member@example.com',plan:'ultra'})
+})
+
+test('system usage reads the native groups directly, including a slow CLI with no ACP support or writable home', mac, async t => {
+  const {account} = await setup(t)
+  const previous = process.env.HOME
+  process.env.HOME = account.source
+  t.after(() => { if (previous == null) delete process.env.HOME; else process.env.HOME = previous })
+  const system = {...account, provider:'antigravity',managed:false,identity:'native:antigravity'}
+  const groups = [
+    {name:'Gemini Models',description:'Models within this group: Gemini Neon, Gemini Carbon',buckets:[
+      {window:'weekly',remaining_fraction:0.85}, {window:'5h',remaining_fraction:0.625},
+    ]},
+    {name:'Claude and GPT models',buckets:[{window:'weekly',remaining_fraction:0.12}]},
+    {name:'Expired pool',buckets:[{window:'5h',remaining_fraction:0.1,reset_time:'2020-01-01T00:00:00Z'}]},
+  ]
+  const report = {status:'SUCCESS',num_turns:0,command:{name:'usage',data:{groups}}}
+  await writeFile(account.bin,`#!/bin/sh
+set -eu
+case "$*" in *'-p /usage') ;; *) exit 1;; esac
+if /usr/bin/touch "$HOME/should-not-be-writable" 2>/dev/null; then exit 2; fi
+/bin/sleep 7
+echo '${JSON.stringify(report)}'
+`)
+  const controller = new AbortController()
+  const [all,gemini] = await Promise.all(['all','gemini'].map(modelFamily =>
+    adapter.quota(partial({account:system,modelFamily,signal:controller.signal}))))
+  assert.deepEqual(all?.windows.map(w=>[w.group,w.minutes,w.remainingPercent]),[
+    ['Gemini Models',300,62.5],['Gemini Models',10080,85],
+  ])
+  assert.deepEqual(all?.related?.map(r=>r.windows[0]?.group),['Claude and GPT models'])
+  assert.deepEqual(gemini?.windows,all?.windows)
+  await assert.rejects(realpath(join(account.source,'should-not-be-writable')),{code:'ENOENT'})
+})
+
+test('system usage never treats text, a chat turn, or another command as an allowance', mac, async t=>{
+  const {account}=await setup(t)
+  const system={...account, provider:'antigravity',managed:false,identity:'native:antigravity'}
+  const data={groups:[{name:'Gemini Models',buckets:[{window:'weekly',remaining_fraction:0.2}]}]}
+  for(const text of ['login required', JSON.stringify({status:'SUCCESS',num_turns:1,command:{name:'usage',data}}),
+    JSON.stringify({status:'SUCCESS',num_turns:0,command:{name:'help',data}})]) {
+    await writeFile(account.bin,`#!/bin/sh\necho '${text}'\n`)
+    assert.equal(await adapter.quota(partial({account:system,modelFamily:'all'})),undefined)
+  }
 })

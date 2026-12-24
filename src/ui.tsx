@@ -55,7 +55,9 @@ const sharedProviderIcons = new Map([
 export const providerName = (provider?: string) =>
   providers[provider || ""] || provider || "原生工具";
 export const identityLabel = (account?: AccountIdentity) =>
-  account?.email ||
+  (account?.email && [account.email,account.organization].filter(Boolean).join(" · ")) ||
+  (account?.identity?.startsWith("agy-cloud:") && (account.organization || "Gemini API")) ||
+  (account?.identity?.startsWith("profile:") && (account.organization || providerName(account.provider))) ||
   (account?.gatewayUrl && account.name) ||
   (account?.loginState === "native" && providerName(account.provider) + " CLI") ||
   (account?.identity?.startsWith("source:")

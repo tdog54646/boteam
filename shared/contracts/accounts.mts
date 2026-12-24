@@ -41,6 +41,8 @@ export interface Account extends AccountMetadata {
   note: string
   bindingRevision: number
   gatewayUrl?: string
+  // A display-only address from the current CLI. It is not a persistent binding or a paid plan.
+  nativeLogin?: {email: string, expiresAt: number}
   subscription?: {key: string, email: string, plan: string, expiresAt: number}
 }
 
@@ -72,6 +74,7 @@ export interface AgentSettings extends Required<Pick<AgentPreferences, "openMode
   agents: Record<string, AgentPreferences>
   autoFallback: "full" | "native"
   autoContinueUsageLimits?: boolean
+  providerAccounts?: import('../provider-accounts.mts').ProviderAccountSettings
   defaultAgent: string | null
 }
 
@@ -124,4 +127,19 @@ export type StorageUsage = {
   other: number
   total: number
   cache: number
+}
+
+// Only display values and an opaque snapshot key leave the main process.
+// A key identifies an offer, it does not authorize redemption.
+export interface CodexResetOffer {
+  state: 'offer'
+  count: number
+  email: string
+  workspaceSuffix: string
+  expiresAt?: number
+  proof?: string
+}
+export type CodexResetResult = CodexResetOffer | {
+  state: 'unavailable' | 'cancelled' | 'stale' | 'busy' | 'uncertain' |
+    'reset' | 'alreadyRedeemed' | 'noCredit' | 'nothingToReset'
 }

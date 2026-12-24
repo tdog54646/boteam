@@ -1,11 +1,12 @@
 import type {
   AccountRequest, AgentAccount, AgentApprove, AgentModel, AgentOptions, AgentScope, AgentTask, Awaitable,
   Detection, DetectRequest, FollowupRequest, ForkRequest, GoalRequest, LoginRequest, LoginState, NativeRequest,
-  PrepareRequest, QuotaReport, QuotaRequest, Subscription, TerminalProgram, TerminalRequest,
+  PrepareRequest, QuotaReport, QuotaRequest, Subscription, SubscriptionRequest, TerminalProgram, TerminalRequest,
 } from './types.mts'
 import type {
   CodexConfig, CodexExtensionInput, CodexHints, CodexLimits, CodexMessage, CodexPermissions, CodexSession, CollaborationMode,
 } from './codex-types.mts'
+import { codexCredits } from './codex-credits.mts'
 import { hasKey, isErrorCode, isRecord, isSafeInteger } from '../../shared/guards.mts'
 import { isDeepStrictEqual } from 'node:util'
 import { constants } from 'node:fs'
@@ -14,7 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { isSystemAccount, nativeLoginMessage, authExpiredError } from '../../shared/auth-errors.mts'
-import { nativeEnv, redact } from '../native.mts'
+import { redact } from '../native.mts'
 import { CodexRpc, nativeError } from './codex-rpc.mts'
 import { dispatchUnavailable, openReviewBridge, type ReviewBridge } from './group-review-tool.mts'
 
@@ -23,6 +24,7 @@ import {
   nativeFeatures, parkActiveGoal, readGoal, resolveExtensions, respondToQuestions, validateExtensionIds,
 } from './codex-composer.mts'
 import { sampleCodexFollowup } from './codex-followup.mts'
+import { launchCodexTerminal } from './codex-terminal.mts'
 import { stageFork, verifyFork } from './codex-fork.mts'
 import { codexCommands, compactThread, installedMethods, mcpInfo } from './codex-slash.mts'
 import { codexUsageStop } from './usage-limit-stop.mts'
@@ -50,6 +52,8 @@ const paidPlans = new Set([
   'enterprise_cbp_usage_based',
   'edu',
 ])
+// Free ChatGPT accounts can run Codex. Only paid plans get a subscription rail badge.
+const supportedPlans = new Set([...paidPlans,'free'])
 const invalidIdentity = '无法确认 Codex 订阅身份，请用 ChatGPT 重新授权。'
 const mismatch = 'Codex 当前身份与绑定的用户或工作区不一致，已停止派活。'
 const expired = 'Codex 访问令牌已过期，请在原客户端刷新登录，或在此重新授权。'
@@ -123,6 +127,7 @@ async function configHints(source: string): Promise<CodexHints> {
 interface Credential {
   token: string
   workspace: string
+  workspaceName?: string
   email: string
   identity: string
   expires: number
@@ -176,6 +181,11 @@ async function credential(source: string): Promise<Credential> {
     typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)
   )
     throw new ProfileError(invalidIdentity)
+  // Labels are display-only. The authenticated subject and workspace ID
+  // still determine ownership, including when two workspaces use one email.
+  const workspaceName = [auth.workspace_name,isRecord(profile) && profile.workspace_name]
+    .find((name):name is string=>typeof name==='string' && !!name.trim() && name.length<=160 &&
+      !/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(name))
   const identity =
     'codex:' +
     createHash('sha256')
@@ -184,6 +194,7 @@ async function credential(source: string): Promise<Credential> {
   return {
     token,
     workspace,
+    workspaceName:workspaceName?.trim(),
     email,
     identity,
     expires: claims.exp * 1000,
@@ -338,13 +349,14 @@ export async function detect({ source, bin, appInstalled, signal }: DetectReques
         const info = await attest(rpc, auth)
         const reason = hints.external
           ? '所选配置使用自定义模型服务，请使用官方 ChatGPT 授权。'
-          : !paidPlans.has(info.plan ?? '')
+          : !supportedPlans.has(info.plan ?? '')
             ? '未能核实该账号具有 ChatGPT 订阅套餐。'
             : undefined
         const { defaultModel } = await modelCatalog(rpc, hints)
         const quota = quotaSummary(await readQuota(rpc, defaultModel, 1500))
         return {
           ...info,
+          ...(auth.workspaceName && {organization:auth.workspaceName}),
           model: defaultModel,
           quota,
           status: reason ? 'blocked' : 'ready',
@@ -671,16 +683,17 @@ async function boundCredential(account: AgentAccount) {
   return { auth, hints, credentialSource }
 }
 
-export async function terminal({ account, args, signal }: TerminalRequest): Promise<TerminalProgram> {
-  await withBoundAccount(account, signal, async () => {})
-  return { command:account.bin, args, env:nativeEnv({CODEX_HOME:account.credentialSource}) }
+export async function terminal(request: TerminalRequest): Promise<TerminalProgram> {
+  const {account,signal}=request
+  await withBoundAccount(account,signal,async()=>{})
+  return launchCodexTerminal(request,async target=>{await boundCredential(target)})
 }
 
 async function boundSession(rpc: CodexRpc, cwd: string, auth: Credential) {
   await rpc.initialize()
   await verifyTransport(rpc, cwd)
   const info = await attest(rpc, auth)
-  if (!paidPlans.has(info.plan ?? '')) throw new Error('未能核实此账号具有 ChatGPT 订阅。')
+  if (!supportedPlans.has(info.plan ?? '')) throw new Error('未能核实此账号具有 ChatGPT 订阅。')
   return info
 }
 
@@ -702,7 +715,7 @@ async function withSystemAccount<T>(
       throw authExpiredError(nativeLoginMessage('codex'))
     const hints: CodexHints = {systemDefault:true,provider:config.model_provider || 'openai',
       model:config.model,effort:config.model_reasoning_effort,
-      subscriptionTransport:!config.model_providers?.openai &&
+      subscriptionTransport:authentication.account?.type==='chatgpt' && !config.model_providers?.openai &&
         (!config.openai_base_url || config.openai_base_url === 'https://chatgpt.com/backend-api/codex') &&
         (!config.chatgpt_base_url || config.chatgpt_base_url.replace(/\/$/,'') === 'https://chatgpt.com/backend-api')}
     applyNativePolicy(hints,config,permission)
@@ -735,14 +748,14 @@ function applyNativePolicy(hints: CodexHints,config: CodexConfig,permission: str
 }
 
 async function withBoundAccount<T>(account: AgentAccount, signal: AbortSignal,
-  work: (rpc: CodexRpc, hints: CodexHints) => Promise<T>): Promise<T> {
-  if (isSystemAccount(account)) return withSystemAccount(account,signal,os.tmpdir(),'native',work)
+  work: (rpc: CodexRpc, hints: CodexHints, workspace?: string) => Promise<T>): Promise<T> {
+  if (isSystemAccount(account)) return withSystemAccount(account,signal,os.tmpdir(),'native',(rpc,hints)=>work(rpc,hints))
   const { auth, hints } = await boundCredential(account)
   return temporary(async (scratch) => {
     const rpc = new CodexRpc({ source: scratch, bin: account.bin, signal })
     try {
       await boundSession(rpc, scratch, auth)
-      return await work(rpc, hints)
+      return await work(rpc, hints, auth.workspace)
     } finally {
       await rpc.close()
     }
@@ -764,15 +777,21 @@ async function singleTextReply(scope: FollowupRequest) {
   })
 }
 
+export function resetCredits(input: import('./types.mts').ResetRequest) {
+  return withBoundAccount(input.account,input.signal,(rpc,hints,workspace)=>codexCredits(rpc,hints,workspace,input))
+}
+
 export function quota({ account, model, signal }: QuotaRequest) {
   return withBoundAccount(account, signal, (rpc, hints) => readQuota(rpc, model || hints.model))
 }
 
-export function subscription({ account, signal }: AccountRequest): Promise<Subscription | null> {
+export function subscription({ account, signal, reportEmail }: SubscriptionRequest): Promise<Subscription | null> {
   return withBoundAccount(account, signal, async (rpc, hints) => {
     if (hints.systemDefault && (hints.provider !== 'openai' || !hints.subscriptionTransport)) return null
     const { account: login } = await rpc.request('account/read', { refreshToken: false })
-    if (login?.type !== 'chatgpt' || !paidPlans.has(login.planType ?? '') || typeof login.email !== 'string') return null
+    if (login?.type !== 'chatgpt' || typeof login.email !== 'string') return null
+    if (isSystemAccount(account)) reportEmail?.(login.email)
+    if (!paidPlans.has(login.planType ?? '')) return null
     const limits = await rpc.request('account/rateLimits/read', {}, 8000)
     const plan = limits?.rateLimits?.planType
     if (!plan || !paidPlans.has(plan)) return null
@@ -780,7 +799,8 @@ export function subscription({ account, signal }: AccountRequest): Promise<Subsc
     // authenticated quota response identifies the same workspace and user.
     const email = login.email.toLowerCase()
     const scope = limits.accountId || account.id
-    return { key: createHash('sha256').update(JSON.stringify([email, scope])).digest('hex'), email, plan }
+    return { key: createHash('sha256').update(JSON.stringify([email, scope])).digest('hex'), email, plan,
+      ...(!limits.accountId ? {unscoped:true} : {}) }
   })
 }
 
@@ -1106,7 +1126,8 @@ export async function run(scope: AgentTask) {
   let bridgeThread: string | undefined, bridgeTurn: string | null | undefined
   try {
     return await withTaskSession(scope, async (rpc, hints, verified, home) => {
-      await scope.emit({ type: 'identity', value: verified.email, key: verified.identity })
+      await scope.emit({ type: 'identity', value: verified.email, key: verified.identity,
+        ...(hints.systemDefault && (hints.provider!=='openai' || !hints.subscriptionTransport) && {skipAccountSwitch:true}) })
       const optional = !scope.reviewDelegation || scope.reviewDelegation.crossChat === true
       if ((scope.reviewDelegation || scope.itemTool) && !trackGoal && !scope.slashCommand) {
         bridge = await openReviewBridge({

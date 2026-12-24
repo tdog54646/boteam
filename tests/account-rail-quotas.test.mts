@@ -78,6 +78,26 @@ test('Antigravity keeps both periods tied to one Gemini model even when the boun
   assert.deepEqual(accountRailQuotaReadings([account], [claude, gpt, shared, expired], now), [])
 })
 
+test('ready provider logins stay visible without a paid plan, without merging by email or revealing expired proof', () => {
+  const native = {id:'local', provider:'antigravity', identity:'native:antigravity', status:'ready', loginState:'native'} as const
+  const expired = {key:'old', email:'stale@example.test', plan:'Pro', expiresAt:now}
+  const rows = subscribedRailAccounts(partial<Account[]>([
+    {...native, subscription:expired},
+    {id:'cc',provider:'claude',identity:'native:claude',status:'ready',loginState:'native'},
+    {id:'free',provider:'codex',identity:'native:codex',status:'ready',loginState:'native'},
+    {id:'a',provider:'codex',identity:'chatgpt:a',email:'same@example.test',status:'ready'},
+    {id:'b',provider:'codex',identity:'chatgpt:b',email:'same@example.test',status:'ready'},
+    {...native,id:'missing',status:'missing'},
+    {...native,id:'signed-out',loginState:'signed-out'},
+    {...native,id:'cloud',identity:'agy-cloud:account'},
+    {...native,id:'other',provider:'hermes',identity:'native:hermes'},
+    {id:'gateway',provider:'claude',identity:'gateway:team',loginState:'gateway',status:'ready'},
+  ]),now)
+  assert.deepEqual(rows.map(row=>row.id).sort(),['a','b','cc','free','local'])
+  assert.ok(rows.every(row=>row.bindingIds.length === 1 && row.nextExpiry > now))
+  assert.equal(rows.find(row=>row.id==='local')?.email,undefined)
+})
+
 test('mixed quota group labels are filtered per window only for Antigravity', () => {
   const accounts = partial<Account[]>([{ id: 'agy', provider: 'antigravity' }, { id: 'codex', provider: 'codex' }])
   const valid = window(300, 74, { group: 'Gemini Pro' })

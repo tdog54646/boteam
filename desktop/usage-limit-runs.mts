@@ -1,3 +1,4 @@
+import { accountProvider, isProfileProvider } from '../shared/provider-accounts.mts'
 import { automaticResumeUntil } from '../shared/workspace-deadlines.mts'
 import type { TurnSelection } from './bot-memory-types.mts'
 import { turnContinuation, turnSettings } from './turn-data.mts'
@@ -11,13 +12,21 @@ import type { BotItems } from './bot-items.mts'
 import type { GroupReviews } from './group-reviews.mts'
 import type { BotDelegations } from './bot-delegations.mts'
 import type { NativeThread, TaskRow } from './rows.mts'
+import { nextAccount, resolveNextAccount, switchAfterLimit } from './account-switch.mts'
+import { readProviderAccounts } from './provider-accounts.mts'
+import type { AttachmentStore } from './attachments.mts'
+import { currentPayer, type AccountSubscriptions } from './account-subscriptions.mts'
+import type { Accounts } from './accounts.mts'
 import { readAgentSettings } from './agent-settings.mts'
 
 type UsageContext = Omit<TaskControl, 'activeNativeTurn'> & Pick<ActorDirectory, 'scopeActor' | 'chatBot'> &
   Pick<WorkspaceResources, 'db' | 'adapters' | 'closed' | 'notify'> & {
     botProfiles: {isPaused(id: string): boolean; items: Pick<BotItems, 'usageLimitWait'>}
     composer: Pick<ComposerSettings, 'readQuota'>
-    botDelegations: Pick<BotDelegations, 'advance'>
+    accounts: Pick<Accounts,'updating'>
+    attachments: Pick<AttachmentStore,'claim'>
+    subscriptions: Pick<AccountSubscriptions,'entries'>
+    botDelegations: Pick<BotDelegations, 'advance' | 'relation'>
     reviews: Pick<GroupReviews, 'advance' | 'relation'>
     schedules: {canResume(id: string): boolean}
   }
@@ -37,13 +46,14 @@ interface UsageCut extends Pick<TaskRow, 'chatId' | 'botId' | 'accountId' | 'run
   chain: number
   endedAt: number
   autoCanceled: number
+  wake?: {id:string;revision:number;sourceReset:number|null}
 }
 type ResetKnown = UsageCut & {resetsAt: number}
 
 const resumeDelay = 15_000
 const grace = 10*60_000
 const automaticLimit = 5
-const labels: Record<string, string> = {codex:'Codex',claude:'Claude',antigravity:'Antigravity'}
+const labels: Record<string, string> = {codex:'Codex',claude:'Claude',antigravity:'Antigravity',opencode:'OpenCode',devin:'Devin'}
 const cutRows = (join: 'JOIN' | 'CROSS JOIN') => `SELECT s.*,t.chatId,t.botId,t.accountId,t.runSettings,t.messageId,t.groupCutoff,t.verifiedKey,
   r.id AS replyId,a.provider FROM usage_limit_runs s ${join} tasks t ON t.id=s.taskId AND t.status='quota'
   JOIN messages r ON r.taskId=t.id JOIN accounts a ON a.id=t.accountId`
@@ -75,14 +85,29 @@ export class UsageLimitRuns {
     this.db.run(`UPDATE usage_limit_runs SET autoCanceled=1 WHERE autoCanceled=0 AND taskId IN
       (SELECT t.id FROM tasks t JOIN bots b ON b.id=t.botId WHERE t.status='quota' AND b.archived=1)`)
   }
-  cut(id: string) { return this.db.get<UsageCut>(cutRows('JOIN')+' WHERE s.taskId=?',id) }
+  // Keep the original reset intact. A manual preference change, pause, or
+  // cancelled wait invalidates the earlier cross-account wake across restarts.
+  #scheduled(cut:UsageCut) {
+    if (cut.autoCanceled || !cut.context.includes('"switchWake"')) return cut
+    let plan
+    try { plan=turnContinuation(cut.context).switchWake } catch { return cut }
+    if (!plan || plan.at<=cut.endedAt || (cut.resetsAt!==null && plan.at>=cut.resetsAt) ||
+        !this.enabled({...cut,resetsAt:plan.at})) return cut
+    const settings=readProviderAccounts(this.db)
+    if (!settings.automatic || plan.revision!==settings.revision) return cut
+    return {...cut,resetsAt:plan.at,wake:{id:plan.id,revision:plan.revision,sourceReset:cut.resetsAt}}
+  }
+  cut(id: string) {
+    const cut=this.db.get<UsageCut>(cutRows('JOIN')+' WHERE s.taskId=?',id)
+    return cut && this.#scheduled(cut)
+  }
   #cuts(ordered = false) {
     // Probe at most 513 keys. Start from small sets of stops to avoid a
     // task scan after each turn. Resumed stops can outlive the wait, so
     // leave large archives to the normal query planner.
     const many = this.db.get('SELECT 1 FROM usage_limit_runs LIMIT 1 OFFSET 512')
     const sql = cutRows(many ? 'JOIN' : 'CROSS JOIN')
-    return this.db.all<UsageCut>(ordered ? sql+' ORDER BY s.resetsAt,s.taskId' : sql)
+    return this.db.all<UsageCut>(ordered ? sql+' ORDER BY s.resetsAt,s.taskId' : sql).map(cut=>this.#scheduled(cut))
   }
   enabled(cut: ResumeWindow,now=Date.now()): cut is ResumeWindow & {resetsAt: number} {
     return cut.resetsAt !== null && cut.chain !== null && cut.endedAt !== null && !cut.autoCanceled && cut.chain<automaticLimit && cut.resetsAt>cut.endedAt &&
@@ -99,18 +124,92 @@ export class UsageLimitRuns {
         ON CONFLICT(taskId) DO UPDATE SET threadId=excluded.threadId,cwd=excluded.cwd,resetsAt=excluded.resetsAt,
         autoCanceled=0,chain=excluded.chain,endedAt=excluded.endedAt,context=excluded.context`,
         task.id,threadId,cwd,reset,task.quotaResume?.chain || 0,now,
-        JSON.stringify({guest,sharedDirect,channelInvitation,publishReview,dispatchIntent,memory}))
+        JSON.stringify({guest,sharedDirect,channelInvitation,publishReview,dispatchIntent,memory,skipAccountSwitch:scope.skipAccountSwitch}))
       this.db.run("UPDATE tasks SET status='quota',approval=NULL,error=?,completedAt=? WHERE id=?",
         error.message,new Date(now).toISOString(),task.id)
     })
     return true
+  }
+  #source(cut: UsageCut) {
+    const {ws,db} = this
+    if (!cut.botId.startsWith('agent:') || accountProvider(cut.botId.slice(6))!==cut.provider || ws.botDelegations.relation(cut.taskId) || ws.reviews.relation(cut.taskId)) return
+    const account = db.account(cut.accountId)
+    let prefs
+    try {
+      prefs = turnSettings(cut.runSettings)
+      const context=turnContinuation(cut.context)
+      if (cut.verifiedKey!==account.identity || prefs.goalObjective || prefs.slashCommand ||
+          context.dispatchIntent || context.skipAccountSwitch) return
+    } catch { return }
+    return {account, model:prefs.model || account.model || '', unavailable:ws.accounts.updating,
+      identity:db.get<{identity:string}>('SELECT identity FROM tasks WHERE id=?',cut.taskId)?.identity,
+      subscription:(id:string) => currentPayer(ws.subscriptions,id),
+    }
+  }
+  // A native continuation only needs "continue". A fresh login needs the
+  // exact original request and the attachment IDs already bound to it.
+  #originalInput(cut:UsageCut) {
+    const {chatId,messageId} = cut
+    const original = this.db.required<{text:string}>("SELECT text FROM messages WHERE id=? AND chatId=? AND author='user'",messageId,chatId)
+    const files = this.db.all<{id:string;scope:string}>(`SELECT a.id,a.scope FROM attachments a
+      JOIN message_attachments m ON m.attachmentId=a.id WHERE m.messageId=? ORDER BY a.rowid`,messageId)
+    const attached = this.ws.attachments.claim({chatId,messageId,reuseMessageId:messageId,
+      ids:files.filter(a=>!a.scope.startsWith('crop:')).map(a=>a.id),imageIds:files.filter(a=>a.scope.startsWith('crop:')).map(a=>a.id)})
+    return {prompt:[original.text,attached.context].filter(Boolean).join('\n\n'),attachments:attached.attachments}
+  }
+  switchStopped(task: QueuedTurn, revision: number): QueuedTurn | undefined {
+    const {db,ws} = this
+    const {account,bot,id} = task
+    if (ws.closed || !bot.ordinary || task.origin || task.slashCommand || task.goalObjective ||
+        task.dispatchIntent || ws.botDelegations.relation(id) || ws.reviews.relation(id)) return
+    const cut = this.cut(id)
+    if (!cut || cut.autoCanceled || cut.verifiedKey !== account.identity || cut.accountId !== account.id ||
+        db.get('SELECT 1 FROM chat_organization WHERE chatId=? AND archived=1',task.chatId) ||
+        !db.get('SELECT 1 FROM threads WHERE chatId=? AND botId=? AND accountId=? AND threadId=? AND cwd=?',
+          task.chatId,bot.id,account.id,cut.threadId,cut.cwd)) return
+    const triedAccounts = [...task.triedAccounts ?? [],account.id]
+    const source = this.#source(cut)
+    if (!source) return
+    if (task.quotaResume && !task.quotaResume.switched && readProviderAccounts(db).automatic &&
+        !isProfileProvider(account.provider)) {
+      try { task={...task,...this.#originalInput(cut)} }
+      catch { return } // Keep the original wait intact if an attachment can no longer be claimed.
+    }
+    const next = switchAfterLimit(db,{...source,visited:triedAccounts},cut.resetsAt,revision)
+    // Profiles own their session databases. Rotate future launches only, with
+    // the original thread, reply, and any automatic reset wait left in place.
+    if (isProfileProvider(account.provider)) return
+    if (!next) {
+      const settings=readProviderAccounts(db)
+      if (settings.automatic && settings.revision===revision) {
+        const {retry}=resolveNextAccount(db,source,settings)
+        if (retry && (cut.resetsAt===null || retry.at<cut.resetsAt) && this.enabled({...cut,resetsAt:retry.at}))
+          db.run("UPDATE usage_limit_runs SET context=json_set(context,'$.switchWake',json(?)) WHERE taskId=? AND endedAt=?",
+            JSON.stringify({...retry,revision}),id,cut.endedAt)
+      }
+      return
+    }
+    return {...task,triedAccounts,account:next,bot:{...bot,accountId:next.id},
+      quotaResume:{auto:false,switched:true,endedAt:cut.endedAt,chain:cut.chain+1,threadId:cut.threadId,cwd:cut.cwd}}
   }
   snapshot(tasks: Task[]) {
     if (!tasks.some(t=>t.status==='quota')) return
     const index = new Map(this.#cuts().map(cut=>[cut.taskId,cut]))
     for (const task of tasks) {
       const cut = index.get(task.id)
-      if (cut) task.usageLimit = {endedAt:cut.endedAt,queued:this.queued.has(task.id),resetsAt:cut.resetsAt,automatic:this.enabled(cut),provider:cut.provider}
+      if (!cut) continue
+      task.usageLimit = {endedAt:cut.endedAt,queued:this.queued.has(task.id),resetsAt:cut.resetsAt,automatic:this.enabled(cut),provider:cut.provider}
+      if (task.usageLimit.queued || !cut.botId.startsWith('agent:') || (cut.resetsAt && cut.resetsAt<=Date.now())) continue
+      const source = this.#source(cut)
+      if (!source) continue
+      const settings = readProviderAccounts(this.db)
+      if (isProfileProvider(cut.provider)) {
+        if (settings.selected[cut.provider] && settings.selected[cut.provider]!==cut.accountId) task.usageLimit.reason='profile'
+        continue
+      }
+      const {account:next,reason}=resolveNextAccount(this.db,source,settings)
+      if (!next && settings.automatic) task.usageLimit.reason=reason
+      if (next) task.usageLimit.next = {id:next.id,label:[next.note || next.email || labels[cut.provider] || cut.provider,next.organization].filter(Boolean).join(' · '),automatic:settings.automatic}
     }
   }
   itemsChanged() {
@@ -190,6 +289,25 @@ export class UsageLimitRuns {
         this.retryLater(cut.taskId)
         return
       }
+      if (cut.wake) {
+        const source=this.#source(cut)
+        const settings=readProviderAccounts(db)
+        const target=source && nextAccount(db,source,settings)
+        if (target?.id===cut.wake.id && settings.revision===cut.wake.revision && settings.automatic) {
+          // The wait was based on an actual provider reset. Recheck before
+          // handing off, including any pause made while the CLI was reading.
+          await ws.composer.readQuota(target,model || target.model || '',true).catch(()=>null)
+          const current=!ws.closed && this.cut(cut.taskId)
+          if (!current || current.endedAt!==cut.endedAt || !this.enabled(current) ||
+              current.wake?.id!==target.id || current.wake.revision!==cut.wake.revision) return
+          const latest=this.#source(current)
+          if (latest && nextAccount(db,latest)?.id===target.id)
+            return this.resume(cut.taskId,true,cut.endedAt,target.id)
+        }
+        db.run("UPDATE usage_limit_runs SET context=json_remove(context,'$.switchWake') WHERE taskId=? AND endedAt=?",
+          cut.taskId,cut.endedAt)
+        return
+      }
       if (ws.adapters[cut.provider]?.quota) {
         const reading = await ws.composer.readQuota(account,model || account.model || '',true).catch(()=>null)
         const current = !ws.closed && this.cut(cut.taskId)
@@ -227,7 +345,7 @@ export class UsageLimitRuns {
   clearMemorySnapshot(id: string) {
     this.db.run("UPDATE usage_limit_runs SET context=json_remove(context,'$.memory') WHERE taskId=? AND json_type(context,'$.memory') IS NOT NULL",id)
   }
-  resume(id: string,auto=false,endedAt?: number) {
+  resume(id: string,auto=false,endedAt?: number,switchTo?:string,enableAuto?:boolean) {
     const cut = this.cut(id)
     if (!cut || this.queued.has(id) || (endedAt!==undefined && endedAt!==cut.endedAt) || (auto && !this.enabled(cut))) throw new Error('这次额度等待已经结束。')
     const {ws,db} = this
@@ -236,7 +354,11 @@ export class UsageLimitRuns {
     const bot = cut.botId.startsWith('agent:') ? ws.scopeActor({chatId:cut.chatId,botId:cut.botId}) : ws.chatBot(cut.botId)
     const account=db.account(cut.accountId)
     if (ws.botProfiles.isPaused(cut.botId)) throw new Error('请先恢复此 Bot。')
-    if (bot.accountId!==account.id || account.identity!==cut.verifiedKey) throw new Error('会话账号已变更，无法续跑原任务。')
+    const switching = switchTo!==undefined
+    if (switching && (isProfileProvider(cut.provider) || (auto && (cut.wake?.id!==switchTo || !cut.resetsAt || cut.resetsAt>Date.now())) || !bot.ordinary || !switchTo || typeof switchTo!=='string' || endedAt!==cut.endedAt ||
+        (enableAuto!==undefined && typeof enableAuto!=='boolean'))) throw new Error('请重新确认切换账户。')
+    if ((!switching && bot.accountId!==account.id) || account.identity!==cut.verifiedKey)
+      throw new Error('会话账号已变更，无法续跑原任务。')
     const prefs = turnSettings(cut.runSettings)
     const detached = ws.reviews.relation(id)
     const separate = detached?.childId===id && (detached.mode==='review' || detached.detachedSession)
@@ -249,13 +371,27 @@ export class UsageLimitRuns {
       if (auto) return this.retryLater(id)
       throw new Error('此定时任务已有其他轮次正在运行，请在结束后再继续。')
     }
-    const {memory: _, ...context} = turnContinuation(cut.context)
-    this.queued.add(id)
-    this.retryAfter.delete(id)
-    ws.queueTask({...context,id,chatId:cut.chatId,bot:{...bot,model:prefs.model,effort:prefs.effort},account,
+    const {memory: _,switchWake: _wake,skipAccountSwitch: _skip,...context} = turnContinuation(cut.context)
+    const task:QueuedTurn = {...context,id,chatId:cut.chatId,bot:{...bot,model:prefs.model,effort:prefs.effort},account,
       replyId:cut.replyId,messageId:cut.messageId,groupCutoff:cut.groupCutoff,prompt:'Continue where you left off.',
       permission:prefs.permission,planMode:prefs.planMode,extensionIds:prefs.extensionIds || [],
-      goalObjective:prefs.goalObjective,attachments:[],quotaResume:{auto,endedAt:cut.endedAt,threadId:cut.threadId,cwd:cut.cwd,chain:auto?cut.chain+1:0}},undefined,Boolean(separate))
+      goalObjective:prefs.goalObjective,attachments:[],quotaResume:{auto,endedAt:cut.endedAt,threadId:cut.threadId,cwd:cut.cwd,chain:auto?cut.chain+1:0}}
+    if (switching) {
+      const source = this.#source(cut)
+      if (!source) throw new Error('此任务不能切换账户。')
+      Object.assign(task,this.#originalInput(cut))
+      const settings=readProviderAccounts(db)
+      const next = switchAfterLimit(db,source,cut.wake ? cut.wake.sourceReset : cut.resetsAt,
+        auto ? cut.wake!.revision : settings.revision,auto ? undefined : {id:switchTo,enableAuto})
+      if (!next) throw new Error('可用账户已经变化，请刷新后重试。')
+      task.account = next
+      task.bot.accountId = next.id
+      task.triedAccounts = [account.id]
+      task.quotaResume!.switched = true
+    }
+    this.queued.add(id)
+    this.retryAfter.delete(id)
+    ws.queueTask(task,undefined,Boolean(separate))
     this.refresh()
     ws.notify()
   }

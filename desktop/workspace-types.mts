@@ -32,6 +32,7 @@ export interface WorkspaceOptions extends ServiceOptions {
   safeStorage?: SafeStorage
   channelConnectors?: ChannelOptions['connectors']
   gatewayFetch?: typeof fetch
+  usageFetch?: typeof fetch
   openUrl: (url: string) => Promise<void>
   notify?: (change?: ReplyDelta) => void
   notifyChats?: (chatIds: string[]) => void
@@ -81,6 +82,7 @@ export interface RunningTurn {
   accountId: string
   approval: PendingApproval | null
   verified: boolean
+  skipAccountSwitch?: boolean
   nativeActive?: boolean
   cwd?: string
   threadId?: string | null
@@ -105,7 +107,7 @@ export interface DelegationScope extends DispatchSettings {
   leaseRoot?: string | null
 }
 export type DelegationTools = ReviewDelegation & Required<Pick<ReviewDelegation, 'members' | 'request'>>
-export type ResumeClaim = { auto: boolean; endedAt: number; threadId: string; cwd: string; chain: number }
+export type ResumeClaim = { auto: boolean; endedAt: number; threadId: string; cwd: string; chain: number; switched?: boolean }
 export interface ExternalOrigin {
   senderName?: string
   permission?: string | null
@@ -142,6 +144,7 @@ export interface QueuedTurn {
   attachments: AgentAttachment[]
   origin?: ExternalOrigin
   quotaResume?: ResumeClaim
+  triedAccounts?: string[]
 }
 // The same stored task can have multiple quota attempts. Native callbacks
 // may only mutate the attempt that created them.

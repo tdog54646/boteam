@@ -81,7 +81,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     legacyBotCwd: account.provider === 'claude' && thread && !bot.ordinary &&
       thread.cwd === legacyBotFolder(ctx.root,bot.id) ? thread.cwd : undefined,
     threadId: thread?.threadId || null,
-    prompt:quotaResume ? 'Continue where you left off.' : input.prompt,
+    prompt:quotaResume && !quotaResume.switched ? 'Continue where you left off.' : input.prompt,
     slashCommand,
     publicReview: publishReview,
     permission,

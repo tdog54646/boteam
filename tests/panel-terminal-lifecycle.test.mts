@@ -70,3 +70,30 @@ test('terminal cleanup failures cannot prevent exit or leave an unhandled reject
   assert.ok(warning.mock.callCount())
   assert.doesNotMatch(JSON.stringify(warning.mock.calls.map(entry => entry.arguments)), /private/)
 })
+
+test('a requested account restart is visible to the terminal only after cleanup and does not stop twice',async t=>{
+  let restart: (()=>void)|undefined
+  const {child,action} = fixture(t,{retain:true,onReady:(stop:()=>void)=>{restart=stop}})
+  assert.ok(restart)
+  restart()
+  restart()
+  assert.equal(child.kill.mock.callCount(),1)
+  assert.ok(!action('Read').restart)
+  await child.exit({exitCode:0})
+  assert.equal(action('Read').restart,true)
+})
+
+test('an obsolete automatic resume can be dismissed without replaying it on the next manual restart',async t=>{
+  let restart: ((resume:import('../desktop/panel-terminals.mts').TerminalContinuation)=>void)|undefined
+  const {child,action,terminals}=fixture(t,{retain:true,onReady:(fn:NonNullable<typeof restart>)=>{restart=fn}})
+  const scope=JSON.stringify(['chat','bot'])
+  const resume={provider:'codex',session:'old',accountId:'b',cwd:'/tmp',source:'/fixture',automatic:true}
+  restart!(resume)
+  await child.exit({exitCode:0})
+  assert.equal(terminals.continuation(scope),resume)
+  terminals.rejectContinuation(scope,{...resume})
+  assert.equal(terminals.continuation(scope),resume)
+  terminals.rejectContinuation(scope,resume)
+  assert.equal(terminals.continuation(scope),undefined)
+  assert.ok(!action('Read').restart)
+})

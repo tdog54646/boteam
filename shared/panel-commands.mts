@@ -12,7 +12,7 @@ export interface PanelScope {
 export interface TerminalSize { rows?: number; cols?: number }
 export interface TerminalStart extends TerminalSize { restart?: boolean }
 export interface TerminalSession { id: string; cwd: string }
-export interface TerminalOutput { output: string; offset: number; exited: boolean; code: number | null }
+export interface TerminalOutput { output: string; offset: number; exited: boolean; code: number | null; restart?: boolean; accountNotice?: string }
 export interface TerminalCommands {
   panelTerminalRead: { id: string; offset?: number }
   panelTerminalInput: { id: string; input: string }

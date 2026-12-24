@@ -8,7 +8,7 @@ import type { QueuedTurn, TurnSettings } from './workspace-types.mts'
 // Only fields saved by the original turn can affect a resumed task. In
 // particular, a stored JSON object must not overwrite a new queue command.
 type Continuation = Pick<QueuedTurn, 'guest' | 'sharedDirect' | 'channelInvitation' | 'publishReview' | 'dispatchIntent'>
-  & {memory?: TurnSelection}
+  & {memory?: TurnSelection;skipAccountSwitch?: boolean;switchWake?: {id:string;at:number;revision:number}}
 
 const strings = z.array(z.string())
 const settings = z.object({
@@ -78,6 +78,8 @@ export function readApproval(text: string | null): Approval | null {
 }
 
 const continuation = z.object({
+  skipAccountSwitch:z.boolean().optional(),
+  switchWake:z.object({id:z.string(),at:z.number().int(),revision:z.number().int()}).optional(),
   guest: z.boolean().optional(),
   sharedDirect: z.boolean().optional(),
   channelInvitation: z.boolean().optional(),

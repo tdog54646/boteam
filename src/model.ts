@@ -44,6 +44,7 @@ export type Timer = ReturnType<typeof setTimeout>;
 export type PickId = (id: string) => void;
 
 export interface AccountRailProps {
+  providerAccounts?: WorkspaceSnapshot["agentSettings"]["providerAccounts"];
   accounts: WorkspaceSnapshot["accounts"];
   quotas: WorkspaceSnapshot["quotas"];
   accountTokenUsage: import("./accountTokenUsage.ts").TokenUsage;

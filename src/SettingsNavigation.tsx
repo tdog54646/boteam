@@ -2,7 +2,7 @@ import type { LocalePair, RendererState, SelectPage } from "./model.ts";
 import React, { useLayoutEffect, useRef, useState } from "react";
 import {
   Archive, ArrowUpRight, Bell, Blocks, Bot, Cable, DatabaseBackup, FolderTree, GitBranch,
-  HardDrive, MessagesSquare, Search, Settings, ShieldCheck, Sun, X,
+  HardDrive, MessagesSquare, Search, Settings, ShieldCheck, Sun, UserRoundCog, X,
 } from "lucide-react";
 import { ShortcutSymbol } from "./ui";
 import { usePreferences } from "./preferences";
@@ -15,6 +15,7 @@ interface SettingGroup { title: LocalePair; items: SettingEntry[] }
 const groups: SettingGroup[] = [
   { title: ["AI 能力", "AI capabilities"], items: [
     ["local-accounts", Bot, "代理", "Agents", "智能体 打开方式 聊天 终端 权限 请求批准 替我批准 完全访问 已安装 默认 本机配置 检测 更新 原生 CLI 登录 chat terminal agent permissions local configurations scan profiles"],
+    ["provider-accounts", UserRoundCog, "AI 提供商账户", "AI provider accounts", "多账户 账号 添加 登录 授权 切换 额度 用量 订阅 优先级 Codex Claude Antigravity Grok OpenCode MiniMax Cursor Copilot Mistral Vibe ZCode DeepSeek Kimi Muse Gemini Devin providers accounts add login authorization usage quota auto switch priority"],
     ["bots", Bot, "我的 Bot", "My bots", "我的 Bot 名称 本机智能体 创建 编辑 移除 默认模型 思考强度 推理强度 私聊 工作目录 name model reasoning effort bot directory"],
   ] },
   { title: ["应用", "App"], items: [

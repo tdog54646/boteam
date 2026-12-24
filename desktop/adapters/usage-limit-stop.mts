@@ -134,3 +134,35 @@ export function agyUsageStop(text: unknown,notice=false,now=Date.now()) {
   }
   return limitError('Antigravity',ms>0 ? Math.round(now+ms) : null,now)
 }
+
+// Interpret only the ACP error replying to session/prompt. Provider retries,
+// model output and terminal text cannot trigger this path.
+export function profileUsageStop(provider:string,failure:unknown,now=Date.now()) {
+  if (!isRecord(failure)) return null
+  const detail=isRecord(failure.data)?failure.data:{}
+  const message=[failure.message,detail.message].filter(v=>typeof v==='string').join(' ').slice(0,2048)
+  if (provider==='opencode') {
+    if ((detail.errorName!=='provider.quota' && detail.errorName!=='provider.rate-limit') ||
+        detail.status===402 || /\b(?:payment required|insufficient (?:funds|balance|credits?)|(?:billing|budget|spending) (?:limit|cap)|add funds)\b/i.test(message)) return null
+    const time=typeof detail.resetsAt==='number'?detail.resetsAt:
+      typeof detail.retryAfterMs==='number' && detail.retryAfterMs>0 ? Math.ceil(now+detail.retryAfterMs) : null
+    return limitError('OpenCode',time,now)
+  }
+  if (provider!=='devin' || !/\b(reached free model rate limit|usage quota has been exhausted)\b/i.test(message)) return null
+  const wait=/\b(?:resets? (?:in|after)|(?:retry|try again) in)\s+~?\s*([^\n]+)/i.exec(message)?.[1]
+  let duration=0
+  let rest=wait || ''
+  for (let i=0;i<6;i++) {
+    const part=/^(\d{1,9}(?:\.\d{1,9})?)\s*(milliseconds?|ms|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[\s,]*(?:and\s+)?/i.exec(rest)
+    if (!part) break
+    const unit=part[2]!.toLowerCase()
+    const scale=unit==='ms' || unit.startsWith('milli') ? 1 : unit.startsWith('s')?1000 : unit.startsWith('m')?60_000 : unit.startsWith('h')?3600_000:day
+    duration+=Number(part[1])*scale
+    rest=rest.slice(part[0].length)
+  }
+  if (duration) return limitError('Devin',Math.ceil(now+duration),now)
+  const clock=/\bat (\d\d?):(\d\d) UTC\b/i.exec(message)
+  if (!clock || Number(clock[1])>=24 || Number(clock[2])>=60) return limitError('Devin',null,now)
+  const at=new Date(now).setUTCHours(Number(clock[1]),Number(clock[2])+1,0,0)
+  return limitError('Devin',at>now?at:at+day,now)
+}

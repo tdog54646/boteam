@@ -45,6 +45,9 @@ interface RateLimits {
   planType?: string
 }
 export interface CodexLimits {
+  rateLimitResetCredits?: {availableCount?: number; credits?: {
+    id?: string; status?: string; resetType?: string; expiresAt?: number | null
+  }[] | null} | null
   accountId?: string
   rateLimits?: RateLimits
   rateLimitsByLimitId?: Record<string, RateLimits>
@@ -173,6 +176,10 @@ interface RpcMethods {
   ]
   'account/read': [{refreshToken: boolean}, {account?: Account | null; requiresOpenaiAuth?: boolean}]
   'account/rateLimits/read': [Empty, CodexLimits]
+  'account/rateLimitResetCredit/consume': [
+    {idempotencyKey: string; creditId?: string},
+    {outcome: 'reset' | 'alreadyRedeemed' | 'noCredit' | 'nothingToReset'},
+  ]
   'config/read': [{cwd: string; includeLayers: boolean}, {config: CodexConfig}]
   'configRequirements/read': [Empty, {requirements?: {allowedApprovalsReviewers?: string[]; allowedApprovalPolicies?: string[]}}]
   'experimentalFeature/list': [ThreadId & Pagination, Page<{name: string; enabled: boolean; stage: string}>]

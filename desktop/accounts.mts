@@ -1,4 +1,7 @@
+import { authorizationLink } from './adapters/login-link.mts'
+import { cloudAccount, type ActiveTerminal } from '../shared/provider-accounts.mts'
 import type { WorkspaceResources } from './workspace-resources.mts'
+import { forgetProviderAccount, rememberProviderAccount } from './provider-accounts.mts'
 import { accountStatus, detectedFields } from './account-fields.mts'
 import { hasKey, isRecord, storedJson } from '../shared/guards.mts'
 import type { Detection } from './adapters/types.mts'
@@ -17,6 +20,7 @@ import { agentsById } from '../shared/agent-catalog.mts'
 import { isClaudeGateway, isSystemAccount, nativeLoginMessage } from '../shared/auth-errors.mts'
 
 type AccountContext = Pick<WorkspaceResources, 'db' | 'lifetime' | 'closed' | 'notify'> & {
+  agyConnections?: Pick<import('./antigravity-connections.mts').AntigravityConnections,'prepare'|'save'>
   busyAccount(id: string): boolean
   invalidateCatalogs(id: string): void
 }
@@ -36,6 +40,7 @@ interface Login {
   requestId?: string
   owner?: BrowserWindow
   done: Promise<void>
+  link?: string
 }
 type Metadata = Omit<Detection, 'bin'> & {source: string; bin?: string | null; appInstalled?: boolean}
 
@@ -69,6 +74,11 @@ export class Accounts {
   readonly openUrl: WorkspaceOptions['openUrl']
   readonly candidates: Map<string, Candidate>
   readonly updating: Set<string>
+  // Terminal chats have no Bot membership. Hold their actual login until PTY exit
+  // even if another window changes the default for new launches.
+  readonly terminals = new Set<ActiveTerminal & {
+    restart?: (accountId:string|null,force:boolean)=>Promise<void>
+  }>()
   readonly logins: Map<string, Login>
   writes: Promise<unknown>
 
@@ -333,6 +343,7 @@ export class Accounts {
         if (prepared.source === existing.source && !info.credentialSource && existing.credentialSource)
           info.credentialSource = existing.credentialSource
       }
+      const identity = candidate.identity
       if (existing)
         this.db.run(
           'UPDATE accounts SET identity=?,info=? WHERE id=?',
@@ -340,14 +351,11 @@ export class Accounts {
           JSON.stringify(info),
           id,
         )
-      else
-        this.db.run(
-          'INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
-          id,
-          candidate.provider,
-          candidate.identity,
-          JSON.stringify(info),
-        )
+      else this.db.transaction(() => {
+        this.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
+          id, candidate.provider, identity, JSON.stringify(info))
+        rememberProviderAccount(this.db,candidate.provider,id)
+      })
       if (existing) {
         this.workspace.invalidateCatalogs(id)
         await this.release(existing.source)
@@ -403,7 +411,7 @@ export class Accounts {
       throw new Error((ids.length ? `已导入 ${ids.length} 个账号。` : '') + errors.join(' '))
     return [...new Set(ids)]
   }
-  async login({ provider, accountId, candidateId, requestId, fresh = false }: CommandArgs<'login'>, owner?: BrowserWindow) {
+  async login({ provider, accountId, candidateId, requestId, fresh = false, cloud }: CommandArgs<'login'>, owner?: BrowserWindow) {
     const candidate = candidateId ? this.candidates.get(candidateId) : null
     if (candidateId && (!candidate || candidate.provider !== 'antigravity'))
       throw new Error('检测记录已失效，请重新检测。')
@@ -417,6 +425,9 @@ export class Accounts {
     if (isClaudeGateway(current)) throw new Error('请在远程 Claude 连接中更新设备密钥。')
     const key = current?.provider || candidate?.provider || provider
     if (!key) throw new Error('无法识别此原生工具。')
+    const billing = cloud!==undefined || cloudAccount(current)
+    if (billing && (!cloud || candidate || key!=='antigravity' || provider && provider!==key ||
+        current && (!cloudAccount(current) || cloud.method!==current.sourceKind))) throw new Error('请使用原账户的登录方式进行授权。')
     const adapter = this.adapter(key)
     if (isSystemAccount(current)) throw new Error(nativeLoginMessage(key))
     if (typeof adapter.login !== 'function')
@@ -425,13 +436,28 @@ export class Accounts {
     if (previous && !previous.controller.signal.aborted) throw new Error('该工具已有正在进行的授权，请先取消该次授权。')
     const abort = new AbortController()
     const { promise: done, resolve: finish } = Promise.withResolvers<void>()
-    const login = { controller: abort, accountId: current?.id, requestId, owner, done }
+    const login:Login = { controller: abort, accountId: current?.id, requestId, owner, done }
+    const offerLink=(url:string)=>{
+      if (!billing && owner && requestId && this.logins.get(key)===login && !abort.signal.aborted) {
+        const verified=authorizationLink(key,url)
+        if (verified) login.link=verified
+      }
+    }
+    const openUrl=async(url:string)=>{
+      abort.signal.throwIfAborted()
+      offerLink(url)
+      try { await this.openUrl(url) }
+      catch (error) {
+        if (!login.link || login.link!==authorizationLink(key,url)) throw error
+        // The caller can still copy the verified link if no default browser opened.
+      }
+    }
     this.logins.set(key, login)
     let source, verified = false, timedOut = false
     const newScope = candidate
       ? 'source-' + createHash('sha256').update(JSON.stringify([candidate.source, candidate.email])).digest('hex')
       : 'new'
-    const stageKey = typeof adapter.hasStagedLogin === 'function'
+    const stageKey = !billing && typeof adapter.hasStagedLogin === 'function'
       ? 'pending-login/' + key + '/' + (current?.id || newScope)
       : null
     const timeout = setTimeout(() => {
@@ -456,7 +482,39 @@ export class Accounts {
       const paths = await this.locate(key, source)
       abort.signal.throwIfAborted()
       if (!paths.bin) throw new Error('请先安装 ' + (agentsById[key]?.label || key) + ' 的本机 CLI。')
-      await adapter.login({ ...paths, bin: paths.bin, openUrl: this.openUrl, signal: abort.signal })
+      if (billing) {
+        const connections=this.workspace.agyConnections
+        if (!connections) throw new Error('此设备暂不支持添加云连接。')
+        const id=current?.id || randomUUID()
+        const {access,row}=connections.prepare(id,cloud)
+        const bin=paths.bin
+        const folder=source
+        if (current && (this.workspace.busyAccount(id) || [...this.terminals].some(t=>t.accountId===id)))
+          throw new Error('请先停止使用此账户的任务和终端。')
+        if (current) this.updating.add(id)
+        try {
+          try {
+            await adapter.login({...paths,bin,cloud:access,openUrl:this.openUrl,signal:abort.signal,
+              ...(current?.source && {previous:{source:current.source,threads:this.db.all<{threadId:string}>(
+                'SELECT threadId FROM threads WHERE accountId=?',id).map(r=>r.threadId)}})})
+          } catch {
+            throw new Error('Antigravity 未能确认此登录。请检查 agy 版本、凭据和项目权限。')
+          }
+          return await this.serialize(async()=>{
+            abort.signal.throwIfAborted()
+            this.workspace.lifetime.signal.throwIfAborted()
+            if (current && (this.db.account(id).source!==current.source || this.workspace.busyAccount(id) ||
+                [...this.terminals].some(t=>t.accountId===id))) throw new Error('账户正在使用或已更改，请重新授权。')
+            connections.save(row,access,bin,folder,!!current)
+            this.workspace.invalidateCatalogs(id)
+            this.workspace.notify()
+            if (current) await this.release(current.source)
+            return id
+          })
+        } finally {this.updating.delete(id)}
+      }
+      await adapter.login({ ...paths, bin: paths.bin, openUrl, offerLink, signal: abort.signal })
+      delete login.link
       abort.signal.throwIfAborted()
       const record = await this.probe(key, source, true, abort.signal)
       abort.signal.throwIfAborted()
@@ -499,6 +557,17 @@ export class Accounts {
       }
     }
   }
+  async loginLink({requestId,action}: CommandArgs<'loginLink'>, owner:BrowserWindow, copy:(text:string)=>Promise<boolean>) {
+    if (!owner || owner.isDestroyed() || typeof requestId!=='string' || !requestId) return false
+    const entry=[...this.logins.values()].find(l=>l.requestId===requestId && l.owner===owner)
+    if (!entry?.link || entry.controller.signal.aborted) return false
+    try {
+      if (action==='copy') return await copy(entry.link)
+      if (action==='open') {await this.openUrl(entry.link); return true}
+      return action==='ready'
+    } catch { return false }
+  }
+
   cancelLogin({ requestId }: CommandArgs<'cancelLogin'>, owner?: BrowserWindow) {
     if (typeof requestId !== 'string' || !requestId) return false
     const login = [...this.logins.values()].find(entry => entry.requestId === requestId && entry.owner === owner)
@@ -509,17 +578,24 @@ export class Accounts {
   cancelAllLogins(owner?: BrowserWindow) {
     for (const login of this.logins.values()) if (!owner || login.owner === owner) login.controller.abort()
   }
-  async remove({ id }: CommandArgs<'removeAccount'>) {
+  async remove({ id, onlyUnbound }: CommandArgs<'removeAccount'>) {
     return this.serialize(async () => {
       const account = this.db.account(id)
+      if (onlyUnbound && this.db.get(`SELECT 1 FROM tasks t LEFT JOIN threads s ON s.chatId=t.chatId AND s.botId=t.botId
+          WHERE (t.status='quota' AND t.accountId=?) OR (s.accountId=? AND t.status IN ('running','approval')) LIMIT 1`,id,id))
+        throw new Error('请先结束使用此账户的任务或额度等待。')
+      if (onlyUnbound && this.db.get('SELECT 1 FROM bots WHERE accountId=? AND archived=0 LIMIT 1',id))
+        throw new Error('请先在「我的 Bot」中更换绑定的账户或归档 Bot。')
       if (isClaudeGateway(account) && this.db.get('SELECT 1 FROM bots WHERE accountId=? AND archived=0 LIMIT 1',id))
         throw new Error('有 Bot 正在使用此网关，请先更换其模型来源或归档该 Bot。')
       if (this.logins.get(account.provider)?.accountId === id) throw new Error('请先完成或关闭此账号的原生登录。')
+      if ([...this.terminals].some(t => t.accountId === id)) throw new Error('请先关闭正在使用此账户的终端。')
       if (this.workspace.busyAccount(id)) throw new Error('请先停止该账号正在执行或排队的任务。')
       const stageKey = 'pending-login/' + account.provider + '/' + id
       const staged = this.db.get<{ value: string | null }>('SELECT value FROM settings WHERE key=?', stageKey)?.value
       this.db.transaction(() => {
         this.db.run('UPDATE bots SET archived=1 WHERE accountId=?', id)
+        forgetProviderAccount(this.db,account.provider,id)
         this.db.run('DELETE FROM accounts WHERE id=?', id)
         this.db.run('DELETE FROM settings WHERE key=?', stageKey)
       })

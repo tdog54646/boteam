@@ -15,6 +15,7 @@ export interface ProcessOptions {
   pi?: boolean
   signal?: AbortSignal
   cancelFrame?: () => object | undefined
+  promptStop?: (failure:AcpError)=>Error|null
 }
 interface ProcessMethods<Handler, Request> {
   exited: Promise<void>
@@ -55,7 +56,7 @@ export function openStructuredProcess(options: ProcessOptions): PiProcess | AcpP
 }
 
 function openTransport<E extends AcpMessage | PiMessage>(
-  { bin, args, cwd, env, pi }: ProcessOptions, decode: (line: string) => Frame<E>,
+  { bin, args, cwd, env, pi, promptStop }: ProcessOptions, decode: (line: string) => Frame<E>,
 ) {
   let onEvent: FrameHandler<E> | null = null
   const grouped = process.platform !== 'win32'
@@ -144,6 +145,10 @@ function openTransport<E extends AcpMessage | PiMessage>(
         active.delete(id)
         clearTimeout(entry.timer)
         if (msg.failed || msg.error) {
+          if (entry.method==='session/prompt' && msg.error && typeof msg.error==='object') {
+            const limit=promptStop?.(msg.error)
+            if (limit) { entry.reject(limit); return }
+          }
           const detail: unknown =
             typeof msg.error === 'string' ? msg.error : msg.error?.data?.message || msg.error?.message
           const error: Error & {code?: number} = new Error(`原生智能体 ${entry.method} 失败。${redact(detail).slice(0, 600)}`)

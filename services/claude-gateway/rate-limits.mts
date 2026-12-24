@@ -23,6 +23,9 @@ export interface RateLimitResponse {
     seven_day?: RateLimitEntry
     seven_day_opus?: RateLimitEntry
     seven_day_sonnet?: RateLimitEntry
+    seven_day_fable?: RateLimitEntry
+    fable_weekly?: RateLimitEntry
+    fable_seven_day?: RateLimitEntry
     model_scoped?: RateLimitEntry[]
   }
 }
@@ -68,7 +71,9 @@ export function rateLimits(report: RateLimitResponse | null | undefined, model?:
         .split(/[^a-z0-9]+/)
         .every((name) => words.includes(name)),
   ) : undefined
-  const specific = window(entry, 10080) || window(family ? limits[`seven_day_${family}`] : undefined, 10080)
+  const fable = words.some(w => /^fable\d*$/.test(w)) &&
+    (window(limits.fable_weekly,10080) || window(limits.fable_seven_day,10080) || window(limits.seven_day_fable,10080))
+  const specific = window(entry, 10080) || fable || window(family ? limits[`seven_day_${family}`] : undefined, 10080)
   const short = window(limits.five_hour, 300)
   const windows = [
     short && specific ? { ...short, shared: true } : short,

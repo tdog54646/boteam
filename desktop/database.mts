@@ -1,3 +1,4 @@
+import { accountProvider, isProfileProvider } from '../shared/provider-accounts.mts'
 import { readRecipients, readSegments, readTaskEvents } from '../shared/timeline-data.mts'
 import { readAccount, readQuotaWindows } from './account-data.mts'
 import { readApproval, readTaskSettings, readTurnStats } from './turn-data.mts'
@@ -501,15 +502,22 @@ export class Database {
     }
   }
 
-  snapshot(scope?: ListingScope) {
+  snapshot(scope?: ListingScope, selected: Record<string,string> = {}) {
     const accounts = this.accounts().map(({ credentialSource, managed, ...account }) => account)
     const byChat = new Map<string, string[]>()
     for (const { chatId, botId } of this.all<ChatMember>('SELECT * FROM members ORDER BY rowid')) {
       if (!byChat.has(chatId)) byChat.set(chatId, [])
       byChat.get(chatId)!.push(botId)
     }
-    const sessions = new Map(this.all<SessionRow>(`SELECT s.chatId,s.provider,a.id AS accountId FROM agent_sessions s
-      LEFT JOIN accounts a ON a.provider=s.provider AND a.identity='native:' || s.provider`).map(row => [row.chatId,row]))
+    const sessions = new Map(this.all<SessionRow & {owner:string|null}>(`SELECT s.chatId,s.provider,a.id AS accountId,old.id AS owner FROM agent_sessions s
+      LEFT JOIN accounts a ON a.provider=s.provider AND a.identity='native:' || s.provider
+      LEFT JOIN threads t ON s.provider IN ('opencode','opencode2','devin') AND t.chatId=s.chatId AND t.botId='agent:' || s.provider
+      LEFT JOIN accounts old ON old.id=t.accountId AND (old.provider=s.provider OR (s.provider='opencode2' AND old.provider='opencode'))`).map(row => {
+      const provider = accountProvider(row.provider)
+      if (isProfileProvider(provider) && row.owner) row.accountId = row.owner
+      else if (Object.hasOwn(selected,provider)) row.accountId = selected[provider]!
+      return [row.chatId,row]
+    }))
     return {
       botPermissionDefaults: this.all<{botId: string; permission: string}>('SELECT * FROM bot_permission_defaults'),
       projectPermissionDefaults: this.all<{projectId: string; provider: string; permission: string}>('SELECT * FROM project_permission_defaults'),

@@ -86,7 +86,7 @@ export interface ChatCommands {
   answerQuestions: {taskId: string; requestId: string; answers: Record<string, string>}
   cancel: {taskId: string}
   cancelUsageLimitContinue: UsageLimitInput
-  continueUsageLimit: UsageLimitInput
+  continueUsageLimit: UsageLimitInput & {switchTo?: string; enableAuto?: boolean}
   chatFollowupSuggestion: ChatRef & {anchorMessageId: string}
   forkChat: Fork
   forkChatInWorktree: Fork

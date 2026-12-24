@@ -7,7 +7,7 @@ import { UserMenu } from "./UserMenu";
 import { useLanguage, usePreferences } from "./preferences";
 import "./workspace-navigation.css";
 
-export function WorkspaceNavigation({ section, select, disabled, settingsPage, accounts, quotas, accountTokenUsage, invoke }: AccountRailProps & {section: string, select: SelectPage, disabled: boolean, settingsPage: string}) {
+export function WorkspaceNavigation({ section, select, disabled, settingsPage, providerAccounts, accounts, quotas, accountTokenUsage, invoke }: AccountRailProps & {section: string, select: SelectPage, disabled: boolean, settingsPage: string}) {
   const t = useLanguage();
   const [hintAnchor, setHintAnchor] = useState<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -51,7 +51,8 @@ export function WorkspaceNavigation({ section, select, disabled, settingsPage, a
     {link("home", t("首页", "Home"), House)}
     {link("schedules", t("定时任务", "Schedules"), CalendarCheck)}
     {link("channels", t("频道", "Channels"), MessagesSquare)}
-    <UserMenu accounts={disabled ? [] : accounts} quotas={quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}
+    <UserMenu providerAccounts={providerAccounts} manageAccounts={disabled ? undefined : () => select("provider-accounts")}
+      accounts={disabled ? [] : accounts} quotas={quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}
       settingsButton={link("settings", t("设置", "Settings"), Settings, settingsPage)}/>
     {hintAnchor && !hintAnchor.disabled && createPortal(
       <span className="workspace-nav-tooltip" aria-hidden="true">{hintAnchor.getAttribute("aria-label")}</span>, hintAnchor)}

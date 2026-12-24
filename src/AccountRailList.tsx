@@ -1,9 +1,9 @@
 import React, { useCallback, useLayoutEffect, useRef } from "react";
-import { ProviderIcon } from "./ui";
+import { UsageIcon } from "./provider-accounts/UsageIcon";
 import { Ring } from "./UsageRing";
 
 interface AccountRailListProps {
-  rows: {id: string, label: string, provider: string, values: (number | null)[]}[];
+  rows: {id: string, current?: boolean, label: string, provider: string, values: (number | null)[]}[];
   language: string;
   inspected?: string;
   onInspect: (button: HTMLButtonElement | null, pointer?: boolean) => void;
@@ -49,13 +49,13 @@ export function AccountRailList({ rows, language, inspected, onInspect, onRange,
       const viewport = event.currentTarget.getBoundingClientRect();
       onInspect(bounds && bounds.bottom > viewport.top && bounds.top < viewport.bottom ? current : null);
     }}>
-    {rows.map(row => <button type="button" key={row.id} data-account-id={row.id}
+    {rows.map(row => <button type="button" key={row.id} data-account-id={row.id} data-current={row.current || undefined}
       className="account-fan-item quota-tool" aria-label={row.label}
       data-inspected={row.id === inspected || undefined} aria-describedby={row.id === inspected ? detailId : undefined}
       onFocus={e => onInspect(e.currentTarget)} onPointerEnter={e => onInspect(e.currentTarget, true)}
       onClick={e => onInspect(e.currentTarget)}>
       <Ring values={row.values} aroundMark/>
-      <ProviderIcon provider={row.provider}/>
+      <UsageIcon icon={row.provider}/>
     </button>)}
   </div>;
 }

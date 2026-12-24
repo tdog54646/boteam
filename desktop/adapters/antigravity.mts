@@ -1,8 +1,8 @@
 import type { AcpCapabilities, AcpConfig, AcpMessage, AcpRequest, AcpSession, AcpSessionParams, AcpTool, AcpUpdate } from './acp-types.mts'
 import type {
-  AccountRequest, AgentAccount, AgentEmit, AgentOptions, AgentScope, AgentTask, Awaitable, CatalogEntry,
+  AccountRequest, SubscriptionRequest, AgentAccount, AgentEmit, AgentOptions, AgentScope, AgentTask, Awaitable, CatalogEntry,
   ComposerActions, Detection, DetectRequest, FollowupRequest, InlineImage, LoginRequest, LoginState,
-  NativeRequest, PrepareRequest, QuotaReport, QuotaRequest, QuotaWindow, SubagentStatus, TerminalRequest, TranscriptEntry, TurnMetrics, TurnStats,
+  NativeRequest, PrepareRequest, QuotaBundle, QuotaReport, QuotaRequest, QuotaWindow, SubagentStatus, TerminalRequest, TranscriptEntry, TurnMetrics, TurnStats,
 } from './types.mts'
 import { hasKey, isErrorCode, isRecord } from '../../shared/guards.mts'
 import { execFile } from 'node:child_process'
@@ -18,11 +18,13 @@ import {
   paidTier, privateProfile, statusline, uuid, type AntigravityProfile, type AntigravitySettings,
   type VerifiedIdentity,
 } from './antigravity-profile.mts'
+import { cloudProfile, loginCloud } from './antigravity-cloud.mts'
 import { authenticatePersonal, withAcp } from './antigravity-acp.mts'
 import { geminiQuotaWindows, isGeminiModel } from '../../shared/antigravity-quota.mts'
 import { agyUsageStop,possibleAgyLimitNotice } from './usage-limit-stop.mts'
 import { antigravityLocationError, couldBeAntigravityLocationWarning, isAntigravityLocationWarning } from '../../shared/antigravity-errors.mts'
 import { cliPreferences, externalSource, hasCliLogin, installCliLogin, withCliLogin } from './antigravity-import.mts'
+import { launchAgyTerminal } from './antigravity-terminal.mts'
 import { commandUpdates, sessionSkills, sessionSlashCommands } from './antigravity-actions.mts'
 import { slashPrompt } from './native-slash.mts'
 import { dispatchUnavailable, openReviewBridge, type ReviewBridge } from './group-review-tool.mts'
@@ -40,7 +42,8 @@ import {
   usageUpdateMetrics,
 } from './antigravity-metrics.mts'
 
-import { contextUsage, inlineImages, quotaWindow } from './usage.mts'
+import { contextUsage, inlineImages } from './usage.mts'
+import { groupWindows, nativeUsage, reportedUsage, usageGroups, type QuotaGroup } from './antigravity-usage.mts'
 import { sampleSuggestion } from './text-suggestion.mts'
 
 export { hasStagedLogin }
@@ -252,7 +255,13 @@ export async function prepare({ candidate, profile, existing, threadIds = [] }: 
   return { ...found, source: candidate.source }
 }
 
-export async function login({ source, bin, signal, openUrl }: LoginRequest) {
+export async function login(input: LoginRequest) {
+  const {source,bin,signal,openUrl,cloud,previous}=input
+  if (cloud) {
+    await loginCloud(input,cloud)
+    if (previous) await keepThreads(previous.source,source,previous.threads)
+    return
+  }
   if (!bin) throw new Error('未找到 Antigravity CLI（agy）。')
   const profile = await privateProfile(bin, source)
   await initSettings(profile)
@@ -325,12 +334,15 @@ export async function inspectNative({bin,signal}: NativeRequest): Promise<LoginS
   }
 }
 
-export async function subscription({account,signal}: AccountRequest) {
+export async function subscription({account,signal,reportUsage,reportEmail}: SubscriptionRequest) {
   let found: Awaited<ReturnType<typeof verify>>['found']
   if (isSystemAccount(account)) {
     const profile = await checkSubscriptionSettings(systemProfile(account.bin))
-    if (await loginState(account.bin, cliSource, signal) !== 'signed-in') return null
-    found = await statusline(profile, signal)
+    const groups = await nativeUsage(account.bin, signal)
+    if (!groups) return null
+    const reading = reportedUsage(groups,'all')
+    if (reading) reportUsage?.(reading)
+    found = await statusline(profile, signal, false, reportEmail)
   } else {
     if (!account.managed) return null
     found = (await verify(account, signal)).found
@@ -342,6 +354,8 @@ async function verify(account: AgentAccount, signal: AbortSignal, { allowCache =
   if (isSystemAccount(account)) return {profile:systemProfile(account.bin),
     found:{identity:account.identity,email:'Antigravity · 本机 CLI',plan:null}}
   if (!account?.managed) throw authExpiredError('请先授权隔离的 Antigravity 账号身份。')
+  if (account.cloud) return {profile:await cloudProfile(account.bin,account.source,account.cloud),
+    found:{identity:account.identity,email:account.cloud.label,plan:null}}
   const profile = await subscriptionProfile(account.bin, account.source, requireApprovalConfig)
   const fingerprint = await profileVerificationFingerprint(profile)
   const cacheKey = JSON.stringify([
@@ -518,26 +532,13 @@ export async function options({ account, signal }: AccountRequest): Promise<Agen
   )
 }
 
-interface QuotaGroup {
-  name: string
-  description?: string
-  buckets?: {window: string; remaining_fraction: number; reset_time: string}[]
-}
-
-function usageGroups(stdout: string): QuotaGroup[] | undefined {
-  const result: {status?: string; num_turns?: number; command?: {name?: string; data?: {groups?: QuotaGroup[]}}} = JSON.parse(stdout)
-  if (result?.status !== 'SUCCESS' || result.num_turns !== 0 || result.command?.name !== 'usage') return
-  const groups = result.command.data?.groups
-  return Array.isArray(groups) ? groups : undefined
-}
-
 async function readQuota(profile: AntigravityProfile, picker: ReturnType<typeof select>, model: string | undefined,
-  signal: AbortSignal, modelFamily?: string) {
+  signal: AbortSignal, modelFamily?: string):Promise<QuotaBundle | undefined> {
   const selected = picker.items.find(item => item.id === model)
   // A single native /usage report covers every model. The sidebar prefers the
   // account and CLI defaults, then the first available Gemini entry in the picker.
   const nativeDefault = picker.items.find(item => item.id === picker.current)
-  const candidates = modelFamily === 'gemini'
+  const candidates = modelFamily === 'gemini' || modelFamily === 'all'
     ? [...new Set([selected, nativeDefault, ...picker.items])].filter(entry => entry !== undefined)
     : selected ? [selected] : []
   if (!candidates.length) return
@@ -554,7 +555,7 @@ async function readQuota(profile: AntigravityProfile, picker: ReturnType<typeof 
     const { stdout } = await execute(cmd, args, {
       env: profile.env,
       cwd: profile.home,
-      timeout: 6500,
+      timeout: modelFamily ? 40_000 : 6500,
       maxBuffer: 256 * 1024,
       signal,
     })
@@ -564,6 +565,13 @@ async function readQuota(profile: AntigravityProfile, picker: ReturnType<typeof 
     return
   }
   if (!groups) return
+  if (modelFamily==='all') {
+    const now=Date.now()
+    const readings=candidates.slice(0,100).map(item=>quotaForModel(item,groups))
+      .filter((q):q is QuotaReport=>!!q?.windows.some(w=>!w.resetsAt || w.resetsAt>now))
+    const [primary,...related]=readings
+    return primary && {...primary,related}
+  }
   for (const candidate of candidates) {
     const reading = quotaForModel(candidate, groups)
     if (reading && (!modelFamily || geminiQuotaWindows(reading).some((w: QuotaWindow) => w.resetsAt == null || w.resetsAt > Date.now()))) return reading
@@ -579,15 +587,8 @@ function quotaForModel({ id: model, label }: CatalogEntry, groups: QuotaGroup[])
     return list?.[1]?.split(',').some((member) => member.trim().toLowerCase() === normalized)
   })
   const group = direct || (matches.length === 1 ? matches[0] : undefined)
-  if (!Array.isArray(group?.buckets)) return
-  const windows = group.buckets
-    .flatMap((bucket) => {
-      const minutes = { '5h': 300, weekly: 10080 }[bucket?.window]
-      return Number.isFinite(bucket?.remaining_fraction)
-        ? quotaWindow(minutes, bucket.remaining_fraction * 100, Date.parse(bucket.reset_time)) || []
-        : []
-    })
-    .sort((a, b) => a.minutes - b.minutes)
+  if (!group) return
+  const windows = groupWindows(group)
   if (windows.length) {
     const shared = matches.includes(group) && /Models within this group:[^\n]+,/i.test(group.description ?? '')
     // Some ACP IDs are opaque. Retain family evidence from the native label /
@@ -602,6 +603,10 @@ function quotaForModel({ id: model, label }: CatalogEntry, groups: QuotaGroup[])
 }
 
 export async function quota({ account, model, modelFamily, signal }: QuotaRequest) {
+  if (isSystemAccount(account) && (modelFamily || !model) && process.platform === 'darwin') {
+    const groups = await nativeUsage(account.bin, signal)
+    return groups && reportedUsage(groups,modelFamily)
+  }
   const { profile, found } = await verify(account, signal, { allowCache: true })
   return withAcp(profile, signal, null, (request, capabilities) =>
     withFreshSession(request, capabilities, profile, found.plan, async (_id, configs) => {
@@ -611,10 +616,10 @@ export async function quota({ account, model, modelFamily, signal }: QuotaReques
   )
 }
 
-export async function terminal({account,args,signal}: TerminalRequest) {
-  const {profile} = await verify(account,signal)
-  const [command,...argv] = invocation(profile,args)
-  return {command,args:argv,env:profile.env}
+export async function terminal(request:TerminalRequest) {
+  const {account,signal}=request
+  const {profile}=await verify(account,signal)
+  return launchAgyTerminal(request,profile,async target=>{await verify(target,signal)})
 }
 
 function hasMetrics(stats: TurnStats): stats is TurnMetrics {
@@ -896,7 +901,10 @@ export async function run({
       if (!selected) throw new Error('所选 Antigravity 技能在当前原生会话中不可用，请重新选择。')
       prompt = [selected.label, prompt].filter(Boolean).join(' ')
     }
-    await emit({ type: 'identity', value: found.email, key: found.identity })
+    const custom = profile.systemDefault && (profile.env.AGY_ADC_AUTH ||
+      !await checkSubscriptionSettings(profile).catch(()=>null))
+    await emit({ type: 'identity', value: found.email, key: found.identity,
+      ...((account.cloud || custom) && {skipAccountSwitch:true}) })
     if (missingDispatch) prompt = await dispatchUnavailable(prompt, emit, Boolean(reviewDelegation), Boolean(itemTool))
     else if (itemTool?.instructions) prompt = itemTool.instructions + '\n\n' + prompt
     if (slashCommand) await emit({ type: 'tool', kind: 'meta', value: 'Antigravity 原生命令 · /' + slashCommand })
@@ -1064,7 +1072,7 @@ export async function run({
       }
     }
     await syncTurnMetrics()
-    const quota = await readQuota(profile, model, selectedModel, signal)
+    const quota = account.cloud ? null : await readQuota(profile, model, selectedModel, signal)
     if (quota) await emit({ type: 'quota', value: quota })
     if (titleRequest?.() && capabilities?.sessionCapabilities?.list) {
       const page = await request('session/list', { cwd }, 1200).catch(() => null)

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { LoginDialog } from "./Accounts";
 import "./settings.css";
+import { accountProvider } from "../shared/provider-accounts.mts";
 import { openAgentMode } from "../shared/agent-preferences.mts";
 import { ChatToolbar } from "./ChatToolbar";
 import { ChatActionMenu } from "./ChatActionMenu";
@@ -59,6 +60,7 @@ type AppPanel = {key: string} & (
   | {kind: "closed"}
 );
 
+const ProviderAccounts = lazyView(() => import("./ProviderAccounts"), "ProviderAccounts");
 const AgentSettings = lazyView(() => import("./AgentSettings"), "AgentSettings");
 const AppSettings = lazyView(() => import("./AppSettings"), "AppSettings");
 const AgentTerminal = lazyView(() => import("./AgentInstallation"), "AgentTerminal");
@@ -206,8 +208,10 @@ export default function App() {
         if (current()) { remember(); select(id); }
         return;
       }
+      const selected = latest.current.agentSettings.providerAccounts?.selected[accountProvider(provider)];
       let accountId = latest.current.accounts.find(account =>
-        account.provider === provider && account.identity === "native:" + provider && account.status === "ready")?.id;
+        (selected ? account.id === selected : account.provider === provider && account.identity === "native:" + provider) &&
+        account.status === "ready" && account.loginState !== "signed-out")?.id;
       if (!accountId) {
         accountId = await invoke("agentLaunchAccount", { provider });
         await refresh();
@@ -477,7 +481,7 @@ export default function App() {
       data-can-select-region={canAnnotate || undefined}>
       <FileMenuError.Provider value={setFileError}>
       <WorkspaceNavigation section={section} select={select} settingsPage={section === "settings" && !profilePage ? settingsPage : lastSettingsPage.current}
-        disabled={!ready} accounts={state.accounts} quotas={state.quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}/>
+        disabled={!ready} providerAccounts={state.agentSettings.providerAccounts} accounts={state.accounts} quotas={state.quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}/>
       {hasSecondary && (
         <>
           {section === "home" ? <Sidebar
@@ -608,6 +612,8 @@ export default function App() {
           <CodingSettings key={page} page={page} state={state} invoke={invoke} refresh={refresh} open={setDialog} select={select}/>
         ) : page === "archived" ? (
           <ArchivedChats state={state} select={select} action={actions.act}/>
+        ) : page === "provider-accounts" ? (
+          <ProviderAccounts state={state} invoke={invoke} refresh={refresh}/>
         ) : page === "local-accounts" ? (
           <AgentSettings state={state} invoke={invoke} refresh={refresh} onLaunch={launchProvider}/>
         ) : settingsBot ? (

@@ -23,7 +23,11 @@ On macOS, choose **BoTeam → 开源许可 / Licenses…** or open
 | `LGPL-3.0.txt` | Additional terms for the LGPL libraries used by the libvips build |
 | `libvips.txt` | Licenses and acknowledgements for the native image codecs, font libraries and other dependencies in the macOS arm64 build |
 | `lobehub-icons.txt` | LobeHub provider icons, MIT |
-| `lovecast-mascots.txt`, `lovecast.txt` and `lovecast-google.txt` | Lovecast Inc. mascots and adaptations, including the agent and connector catalogs, Bot sharing, webhook filters and Google file tools, MIT |
+| `lovecast-mascots.txt`, `lovecast.txt` and `lovecast-google.txt` | Lovecast Inc. mascots and adaptations, including the agent and connector catalogs, Bot sharing, webhook filters, Google file tools and AI provider accounts, MIT |
+
+AI provider account selection, cooldowns, profile isolation and usage reporting
+adapt behavior from [Orca](https://github.com/stablyai/orca/tree/61a98bbfc223c4a7ad9c51a2cde2ca181c1e734b/src/main/providers/accounts)
+(MIT, Copyright © 2026 Lovecast Inc.). See `lovecast.txt` for the license.
 
 This software is based in part on the work of the Independent JPEG Group.
 Portions of this software are copyright © 1996–2026 The FreeType Project

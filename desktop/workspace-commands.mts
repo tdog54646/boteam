@@ -24,6 +24,7 @@ import type { UsageLimitRuns } from './usage-limit-runs.mts'
 import type { WorkspacePanel } from './workspace-panel.mts'
 import type { WindowContext } from './workspace-types.mts'
 import { agentCatalog } from '../shared/agent-catalog.mts'
+import { configureProviderAccounts } from './provider-accounts.mts'
 import { saveAgentSettings } from './agent-settings.mts'
 import { createBotTerminal } from './agent-terminal.mts'
 import { sendItemComment } from './bot-item-turns.mts'
@@ -49,7 +50,7 @@ type CommandContext = AccountOperations & Pick<WorkspaceResources,'db'|'closed'|
   Parameters<typeof manageChat>[0] & Parameters<typeof manageProject>[0] & Parameters<typeof forkConversation>[0] &
   Parameters<typeof createBotTerminal>[0] & Parameters<typeof editMessage>[0] & Parameters<typeof sendItemComment>[0] &
   Parameters<typeof configureSharedSchedule>[0] & Parameters<typeof automationChoices>[0] & {
-    accounts: Pick<Accounts, 'detect'|'import'|'login'|'remove'|'locateSystem'|'cancelLogin'>
+    accounts: Pick<Accounts, 'detect'|'import'|'login'|'remove'|'locateSystem'|'cancelLogin'|'terminals'>
     attachments: Parameters<typeof attachmentPreview>[0] & Pick<AttachmentStore,'pick'|'add'|'stageAnnotationImage'|'discardAnnotationImage'|'remove'|'thumbnail'|'annotationThumbnail'|'list'>
     avatarGeneration: Pick<BotAvatarGeneration,'capability'|'generate'|'cancel'>
     botOwnTools: Pick<BotOwnTools,'read'|'save'>
@@ -59,8 +60,9 @@ type CommandContext = AccountOperations & Pick<WorkspaceResources,'db'|'closed'|
       slack: Pick<BotServices['slack'],'mirrorOwner'>
     }
     channels: Pick<Channels,'action'|'permissions'>
+    providerUsage: Pick<import('./provider-usage/service.mts').ProviderUsage,'handle'|'list'>
     claudeGateways: Pick<ClaudeGatewayConnections,'test'|'save'|'remove'>
-    composer: Pick<ComposerSettings,'setDefaultPermission'|'set'|'refresh'|'accountQuota'>
+    composer: Pick<ComposerSettings,'setDefaultPermission'|'set'|'refresh'|'accountQuota'|'stopClaudePolling'>
     composioEvents: Pick<BotComposioEvents,'handle'>
     followupSuggestions: Pick<ChatFollowupSuggestions,'request'>
     panel: Pick<WorkspacePanel,'handle'>
@@ -68,7 +70,7 @@ type CommandContext = AccountOperations & Pick<WorkspaceResources,'db'|'closed'|
     peers: Pick<BotPeers,'list'|'view'|'offer'|'stop'|'revoke'|'pair'|'remove'|'roster'|'create'>
     schedules: Pick<Schedules,'handle'>
     usageLimits: Pick<UsageLimitRuns,'cancelAuto'|'resume'|'refresh'>
-    agentLaunchAccount(provider: string): Promise<string>
+    agentLaunchAccount(provider: string, systemDefault?: boolean): Promise<string>
     botOptions(id:string,refresh:boolean): Awaitable<CommandResult<'botOptions'>>
     cancel(id:string): void
     createChat(p:ChatCreation): string
@@ -124,6 +126,8 @@ const isChat = group(chatActions)
 
 // Operations in this table are awaited by Workspace.close() before it closes the database.
 const tracked = {
+  providerUsage: (ws, p) => ws.providerUsage.handle(p),
+  providerUsageList: ws => ws.providerUsage.list(),
   botAvatarCapability: ws => ws.avatarGeneration.capability(),
   botAvatarGenerate: (ws, p, context) => ws.avatarGeneration.generate(p, context.window),
   botServices: (ws, p) => ws.botServices.action(p),
@@ -131,7 +135,7 @@ const tracked = {
   chatFollowupSuggestion: (ws, p) => ws.followupSuggestions.request(p),
   channelPermissionOptions: (ws, p) => ws.channels.permissions.options(p),
   channelSetPermission: (ws, p) => ws.channels.permissions.save(p),
-  agentLaunchAccount: (ws, p) => ws.agentLaunchAccount(p.provider),
+  agentLaunchAccount: (ws, p) => ws.agentLaunchAccount(p.provider,p.systemDefault === true),
   createAgentChat: (ws, p) => ws.createAgentChat(p),
   pickAttachments: (ws, p, context) => ws.attachments.pick(p.scope, () => ws.pickFiles(context.window)),
   addAttachments: (ws, p) => ws.attachments.add(p.scope, p.files),
@@ -206,7 +210,7 @@ const commands = {
   approve: (ws, p) => ws.decide(p),
   answerQuestions: (ws, p) => ws.answerQuestions(p),
   cancelUsageLimitContinue: (ws, p) => ws.usageLimits.cancelAuto(p.taskId, p.endedAt),
-  continueUsageLimit: (ws, p) => ws.usageLimits.resume(p.taskId, false, p.endedAt),
+  continueUsageLimit: (ws, p) => ws.usageLimits.resume(p.taskId, false, p.endedAt, p.switchTo, p.enableAuto),
   cancel: (ws, p) => ws.cancel(p.taskId),
   botSetOwnTool(ws, p) {
     const saved = ws.botOwnTools.save(p.id, ws.botProfiles.home(p.id), p)
@@ -223,6 +227,18 @@ const commands = {
     context.viewedChatId = typeof p.chatId === 'string' && p.chatId.length <= 120 ? p.chatId : null
     if (context.viewedChatId && context.window.isFocused() && ws.db.run(
       'UPDATE chat_organization SET unread=0 WHERE chatId=? AND unread=1', context.viewedChatId).changes) ws.notifySection('chatFlags')
+  },
+  async configureProviderAccounts(ws, p) {
+    const settings = configureProviderAccounts(ws.db,p)
+    ws.usageLimits.refresh()
+    if (p.action === 'claudeUsage' && !settings.claudeUsage) ws.composer.stopClaudePolling()
+    if (p.action === 'select' && (p.provider==='claude' || p.provider==='antigravity') &&
+        (p.terminals ?? settings.running[p.provider])==='restart') {
+      const active = [...ws.accounts.terminals].filter(t=>t.provider===p.provider && t.accountId!==p.accountId)
+      await Promise.all(active.map(t=>t.restart?.(p.accountId,p.terminals==='restart')))
+    }
+    ws.notify()
+    return settings
   },
   setAgentSettings(ws, p) {
     const settings = saveAgentSettings(ws.db, p)

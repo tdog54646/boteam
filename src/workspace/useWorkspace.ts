@@ -1,3 +1,4 @@
+import { accountProvider } from "../../shared/provider-accounts.mts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppDialog, ChatDraft } from "../model";
 import { composerScope, pruneComposerDrafts, recoverComposerDraft, savedDraftScopes } from "../composerDrafts";
@@ -94,6 +95,15 @@ export function useWorkspace() {
       if (initialChat && opened?.unread) {
         invoke("setChatUnread", { chatId: opened.id, unread: false }).catch((e: unknown) => setError(errorText(e)));
       }
+    }
+    // Unsent drafts follow this device's account, including selections made in
+    // a different window. Preserve the draft UUID, text, files and project.
+    for (const [key, candidate] of Object.entries(draftPages.current)) {
+      if (candidate.kind !== "agent" || !candidate.provider || savedIds.has(candidate.id)) continue;
+      const provider = candidate.provider;
+      const accountId = snapshot.agentSettings.providerAccounts?.selected[accountProvider(provider)] ??
+        snapshot.accounts.find(a => a.provider === provider && a.identity === "native:" + provider)?.id;
+      if (candidate.accountId !== accountId) updateDraft(key, { ...candidate, accountId });
     }
     const draftKeys = new Set(Object.keys(draftPages.current));
     pruneComposerDrafts(savedIds, new Set([...draftKeys, ...Object.values(draftPages.current).map(d => "draft:" + d.id)]));

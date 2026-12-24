@@ -584,7 +584,10 @@ async function verifySettings(page: Page) {
   for (const name of botNames) await expect(botGroup.getByRole('button', {name,exact:true})).toBeVisible()
   await expect(nav.getByRole('group')).toHaveCount(6 + Number(botNames.length > 0))
   await expect(nav.locator('.settings-category > p').first()).toHaveCSS('font-weight', '400')
-  await expect(nav.locator('.rail-row')).toHaveCount(16 + botNames.length)
+  const categoryCount = 17 + botNames.length
+  await expect(nav.locator('.rail-row')).toHaveCount(categoryCount)
+  const ai = nav.getByRole('group',{name:'AI 能力',exact:true})
+  await expect(ai.locator('.rail-row')).toHaveText(['代理','AI 提供商账户','我的 Bot'])
   await search.fill('Telegram 验收会话')
   await expect(botGroup.getByRole('button')).toHaveCount(1)
   await search.press('Enter')
@@ -615,7 +618,7 @@ async function verifySettings(page: Page) {
   await search.fill('unmatched fixture')
   await expect(nav.getByRole('status')).toHaveText('没有匹配的设置')
   await search.press('Escape')
-  await expect(nav.locator('.rail-row')).toHaveCount(16 + botNames.length)
+  await expect(nav.locator('.rail-row')).toHaveCount(categoryCount)
   await verifyKeyboardShortcuts(page, nav, main)
   for (const name of ['代理','常规','设备存储','备份与恢复','频道配置',
     '插件与技能','MCP 服务器','工具审批与文件访问','Git 工作树','通知']) {

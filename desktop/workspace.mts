@@ -1,3 +1,5 @@
+import { AntigravityConnections } from './antigravity-connections.mts'
+import { ProviderUsage } from './provider-usage/service.mts'
 import { prepareAccounts } from './account-startup.mts'
 import { executeTurn, type LifecycleContext, type TurnServices } from './turns/execution.mts'
 import { sendDraft, validateDraft } from './turns/drafts.mts'
@@ -52,6 +54,7 @@ import { NativeCatalogs, actionCatalogKey, catalogKey } from './native-catalogs.
 import { Accounts } from './accounts.mts'
 import { ClaudeGatewayConnections } from './claude-gateway-connections.mts'
 import { AccountSubscriptions } from './account-subscriptions.mts'
+import { selectedAccount } from './provider-accounts.mts'
 import { isSystemAccount } from '../shared/auth-errors.mts'
 import { redact } from './native.mts'
 import { ComposerSettings, validateSelection } from './composer.mts'
@@ -123,6 +126,7 @@ export class Workspace {
   readonly openAntigravityInstall: WorkspaceOptions['openAntigravityInstall']
   readonly installAntigravityCli: WorkspaceOptions['installAntigravityCli']
   readonly claudeGateways: ClaudeGatewayConnections
+  readonly agyConnections: AntigravityConnections
   readonly adapters: WorkspaceOptions['adapters']
   readonly panel: WorkspacePanel
   readonly accounts: Accounts
@@ -130,6 +134,7 @@ export class Workspace {
   readonly followupSuggestions: ChatFollowupSuggestions
   readonly attachments: AttachmentStore
   readonly lifetime: AbortController
+  readonly providerUsage: ProviderUsage
   readonly subscriptions: AccountSubscriptions
   readonly pendingAccounts: Set<Promise<unknown>>
   private readonly catalogs: NativeCatalogs
@@ -185,8 +190,11 @@ export class Workspace {
     this.openAntigravityInstall = options.openAntigravityInstall ?? desktopOnly
     this.installAntigravityCli = options.installAntigravityCli ?? desktopOnly
     this.claudeGateways = new ClaudeGatewayConnections(this, options)
-    this.adapters = options.adapters.claude
-      ? {...options.adapters, claude:this.claudeGateways.adapt(options.adapters.claude)} : options.adapters
+    this.agyConnections = new AntigravityConnections(this.db,options.safeStorage)
+    this.adapters = {...options.adapters,
+      ...(options.adapters.claude && {claude:this.claudeGateways.adapt(options.adapters.claude)}),
+      ...(options.adapters.antigravity && {antigravity:this.agyConnections.adapt(options.adapters.antigravity)}),
+    }
     this.panel = new WorkspacePanel(this)
     this.accounts = new Accounts(this, {
       root: this.root, adapters: this.adapters, discoverySources: options.discoverySources,
@@ -196,6 +204,7 @@ export class Workspace {
     this.followupSuggestions = new ChatFollowupSuggestions(this)
     this.attachments = new AttachmentStore(this.root, this.db)
     this.lifetime = new AbortController()
+    this.providerUsage = new ProviderUsage(this,options)
     this.subscriptions = new AccountSubscriptions(this)
     this.pendingAccounts = new Set()
     this.catalogs = new NativeCatalogs({
@@ -334,6 +343,7 @@ export class Workspace {
   busyAccount(id: string) {
     return (
       this.hasBotTerminal(id) ||
+      [...this.accounts.terminals].some(terminal => terminal.accountId === id) ||
       [...this.threadEdits.values()].some(edit => edit.accountId === id) ||
       [...this.running.values()].some((state) => state.accountId === id) ||
       Boolean(this.db.get(`SELECT 1 FROM tasks WHERE accountId=? AND status IN ${active}`, id))
@@ -365,12 +375,12 @@ export class Workspace {
     const provider = chatId ? this.db.get<{ provider: string }>('SELECT provider FROM agent_sessions WHERE chatId=?',chatId)?.provider
       : draft?.kind === 'agent' ? draft.provider
       : !draft && typeof botId === 'string' && botId.startsWith('agent:') ? botId.slice(6) : null
-    if (provider != null) return agentActor(this.db, provider, botId, draft?.accountId)
+    if (provider != null) return agentActor(this.db, provider, botId, draft?.accountId,chatId)
     return this.bot(botId, allowArchived)
   }
   conversationActors(chatId: string) {
     const ordinary = this.db.get<{ provider: string }>('SELECT provider FROM agent_sessions WHERE chatId=?', chatId)
-    return ordinary ? [agentActor(this.db, ordinary.provider)] : this.db.all<BotRow>(
+    return ordinary ? [agentActor(this.db,ordinary.provider,null,null,chatId)] : this.db.all<BotRow>(
       'SELECT b.* FROM members m JOIN bots b ON b.id=m.botId WHERE m.chatId=? ORDER BY m.rowid', chatId)
   }
   async accountOperation<T>(result: T | Promise<T>) {
@@ -439,9 +449,12 @@ export class Workspace {
     const account = this.db.account(bot.accountId)
     if (this.accounts.updating.has(account.id) || account.status !== 'ready')
       throw new Error(account.reason || '请先完成绑定账号的原生登录。')
-    const thread = !chatId ? undefined : this.db.get<NativeThread>(
+    let thread = !chatId ? undefined : this.db.get<NativeThread>(
       'SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?', chatId, botId)
-    if (thread && thread.accountId !== account.id) throw new Error('原生会话与绑定账号不符。')
+    if (thread && thread.accountId !== account.id) {
+      if (!bot.ordinary) throw new Error('原生会话与绑定账号不符。')
+      thread = undefined
+    }
     if (catalogProject && (chatId || draft || !catalogProject.projectId))
       throw new Error('项目目录只能用于未绑定会话的设置查询。')
     if (catalogBotHome && (chatId || draft || catalogProject || bot.ordinary)) throw new Error('请选择独立 Bot 的工作区。')
@@ -783,9 +796,16 @@ export class Workspace {
       this.db.run('INSERT OR IGNORE INTO chat_agent_permissions VALUES(?,?,?)', chatId, bot.id, permission)
     }
   }
-  async agentLaunchAccount(provider: string) {
+  async agentLaunchAccount(provider: string, systemDefault = false) {
     if (!Object.hasOwn(agentsById, provider)) throw new Error('请选择已注册的智能体。')
     if (readAgentSettings(this.db).agents[provider]?.enabled === false) throw new Error('请先在设置中启用该智能体。')
+    const selected = !systemDefault && selectedAccount(this.db,provider)
+    if (selected) {
+      if (selected.status !== 'ready' || selected.loginState === 'signed-out')
+        throw new Error(selected.reason || '请先重新授权所选账户。')
+      if (this.accounts.updating.has(selected.id)) throw new Error('此账户正在更新，请稍后重试。')
+      return selected.id
+    }
     return this.accounts.systemDefault(provider)
   }
   async createAgentChat(p: CommandArgs<'createAgentChat'>) {

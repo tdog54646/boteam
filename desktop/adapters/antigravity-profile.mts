@@ -7,7 +7,8 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { nativeEnv } from '../native.mts'
 
-export type AntigravityProfile = {bin: string; home: string; env: NodeJS.ProcessEnv} & (
+export type AntigravityProfile = {bin: string; home: string; env: NodeJS.ProcessEnv;
+  method?:import('../../shared/provider-accounts.mts').AntigravityAccess['method']} & (
   | {systemDefault: true}
   | {systemDefault?: false; shield: string; credentialDenies: string}
 )
@@ -127,7 +128,8 @@ export async function hasStagedLogin({ source }: {source: string}) {
   }
 }
 
-export async function statusline(profile: AntigravityProfile, signal?: AbortSignal, interactive = false): Promise<VerifiedIdentity> {
+export async function statusline(profile: AntigravityProfile, signal?: AbortSignal, interactive = false,
+  reportEmail?: (email:string) => void): Promise<VerifiedIdentity> {
   signal?.throwIfAborted()
   const dir = await mkdtemp(path.join(tmpdir(), 'boteam-agy-'))
   const launcher = path.join(dir, 'Antigravity.command')
@@ -149,6 +151,13 @@ export async function statusline(profile: AntigravityProfile, signal?: AbortSign
       toolPermission: 'strict',
     }
     const argv = invocation(profile, ['--log-file', '/dev/null', '--settings', JSON.stringify(settings)])
+    // A public status check may write only inside its disposable scratch directory.
+    // Do not launch a browser or change the user's native workspace or login.
+    const readOnly = profile.systemDefault && !interactive
+    const scratch = settings.trustedWorkspaces[0]!
+    if (readOnly) argv.unshift('/usr/bin/sandbox-exec', '-p',
+      '(version 1)(allow default)(deny file-write*)(allow file-write* (subpath ' + JSON.stringify(scratch) +
+      ') (subpath "/dev"))(deny process-exec (literal "/usr/bin/open"))')
     const envArgs = Object.entries(profile.env).map(([k, v]) => `${k}=${v}`)
     // Terminal owns the PTY. The watchdog also closes the native login on cancel,
     // application exit, or timeout, even after the launching `open` process exits.
@@ -178,7 +187,8 @@ export async function statusline(profile: AntigravityProfile, signal?: AbortSign
       : spawn(
           '/bin/sh',
           ['-c', '/bin/cat | /usr/bin/script -q /dev/null "$1"', 'boteam', launcher],
-          { cwd: dir, env: profile.env, stdio: ['pipe', 'ignore', 'ignore'] },
+          { cwd: dir, env: readOnly ? nativeEnv({TMPDIR:scratch,TMP:scratch,TEMP:scratch,AGY_CLI_DISABLE_AUTO_UPDATE:'true'})
+            : profile.env, stdio: ['pipe', 'ignore', 'ignore'] },
         )
     child.on('error', () => {
       failed = true
@@ -188,7 +198,7 @@ export async function statusline(profile: AntigravityProfile, signal?: AbortSign
       ended = true
       failed = !!code
     })
-    const deadline = Date.now() + (interactive ? 30 * 60_000 : 15_000)
+    const deadline = Date.now() + (interactive ? 30 * 60_000 : readOnly ? 30_000 : 15_000)
     while (Date.now() < deadline) {
       signal?.throwIfAborted()
       try {
@@ -198,6 +208,7 @@ export async function statusline(profile: AntigravityProfile, signal?: AbortSign
           email.length <= 254 &&
           /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)
         ) {
+          if (readOnly) reportEmail?.(email)
           const plan = paidTier(plan_tier)
           if (!plan) throw new Error('当前 Google 账号未返回可识别的付费 AI 订阅。')
           const address = email.toLowerCase()

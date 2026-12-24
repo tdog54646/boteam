@@ -1,7 +1,7 @@
 import type {
   AccountRequest, AgentBot, AgentExtension, AgentModel, AgentOptions, AgentScope, AgentTask,
   ComposerActions, Detection, DetectRequest, FollowupRequest, LoginRequest, LoginState, NativeRequest,
-  PrepareRequest, QuotaReport, QuotaRequest, Subscription, TerminalProgram, TerminalRequest, ToolActivity,
+  PrepareRequest, QuotaReport, QuotaRequest, Subscription, SubscriptionRequest, TerminalProgram, TerminalRequest, ToolActivity,
 } from './types.mts'
 import type {
   ClaudeAccount, ClaudeApproval, ClaudeControl, ClaudeFrame, ClaudeInit, ClaudeModel,
@@ -33,6 +33,7 @@ import { createInterface } from 'node:readline'
 import { isClaudeGateway, isSystemAccount } from '../../shared/auth-errors.mts'
 import { claudeCustomizations } from './claude-customizations.mts'
 import { openClaudeGatewayRelay } from './claude-gateway-relay.mts'
+import { observeClaudeLink } from './login-link.mts'
 import { localAgentEnv, nativeEnv, redact } from '../native.mts'
 
 import {
@@ -146,7 +147,7 @@ export async function inspectNative({ bin, source = defaultSource, signal }: Nat
   return 'signed-out'
 }
 
-export async function subscription({ account, signal }: AccountRequest): Promise<Subscription | null> {
+export async function subscription({ account, signal, reportEmail }: SubscriptionRequest): Promise<Subscription | null> {
   if (isClaudeGateway(account)) return null
   if (!isSystemAccount(account)) {
     if (!account.managed) return null
@@ -158,7 +159,9 @@ export async function subscription({ account, signal }: AccountRequest): Promise
   if (settings.apiKeyHelper || Object.keys(settings.env || {}).some(key => authOverride.test(key))) return null
   const info = await getStatus(account.bin, account.source, signal, false, true)
   const email = emailOf(info?.email), plan = paidPlan(info?.subscriptionType)
-  if (info?.loggedIn !== true || info.authMethod !== 'claude.ai' || info.apiProvider !== 'firstParty' || !email || !plan) return null
+  if (info?.loggedIn !== true || info.authMethod !== 'claude.ai' || info.apiProvider !== 'firstParty' || !email) return null
+  reportEmail?.(email)
+  if (!plan) return null
   const orgId = typeof info.orgId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(info.orgId) ? info.orgId : ''
   return { key: JSON.stringify([email, orgId]), email, plan }
 }
@@ -287,7 +290,7 @@ export async function prepare({ candidate, existing, threadIds = [], isLogin = f
   return { ...found, source: candidate.source, managed: isLogin || candidate.managed === true }
 }
 
-export async function login({ source, bin, signal }: LoginRequest) {
+export async function login({ source, bin, signal, offerLink }: LoginRequest) {
   if (!bin) throw new Error('请先安装 Claude Code 命令行工具。')
   if (!source || !path.isAbsolute(source) || path.resolve(source) === defaultSource)
     throw new Error('需要独立的 Claude 登录目录。')
@@ -305,9 +308,13 @@ export async function login({ source, bin, signal }: LoginRequest) {
     const child = spawn(bin, [...defaults, 'auth', 'login', '--claudeai'], {
       env: environment(source),
       cwd: dir,
-      stdio: 'ignore',
+      stdio: offerLink ? ['ignore','pipe','pipe'] : 'ignore',
       detached: process.platform !== 'win32',
     })
+    if (offerLink) {
+      if (child.stdout) observeClaudeLink(child.stdout,offerLink)
+      if (child.stderr) observeClaudeLink(child.stderr,offerLink)
+    }
     let reap: NodeJS.Timeout | undefined
     const cancel = () => {
       stopChild(child, 'SIGTERM')
@@ -910,7 +917,10 @@ async function nativeProcess(
     }
     const identity = relay ? account.name + ' · 远程 Claude 网关' : systemDefault ? (emailOf(info?.email) || 'Claude · 本机 CLI') : verified.email
     if (!identity) throw new Error('运行中的 Claude 进程无法核验绑定的订阅账号身份。')
-    await emit({ type: 'identity', value: identity, key: verified.identity })
+    const subscription = info?.apiProvider==='firstParty' && (!info.tokenSource || info.tokenSource==='claude.ai') &&
+      (!info.apiKeySource || info.apiKeySource==='none') && paidPlan(info.subscriptionType)
+    await emit({ type: 'identity', value: identity, key: verified.identity,
+      ...((relay || (systemDefault && !subscription)) && {skipAccountSwitch:true}) })
     if (slashCommand) await emit({ type: 'tool', kind: 'meta', value: 'Claude 原生命令 · /' + slashCommand })
     if (command) {
       await emit({ type: 'tool', kind: 'loadedTool', status: 'completed', label: '加载了工具', detail: command.label, value: 'Claude 原生技能 · ' + command.label })

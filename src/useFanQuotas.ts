@@ -1,7 +1,23 @@
 import type { Account, Invoke, Quota } from "./model.ts";
+import type { UsageInfo } from "../shared/provider-usage.mts";
 import { useEffect, useEffectEvent, useState } from "react";
 
 const none = new Set<string>();
+
+export function useFanServices(open: boolean, invoke: Invoke) {
+  const [reports, setReports] = useState<UsageInfo[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let closed = false;
+    // This reads already collected reports. Hover must not initiate a
+    // credential lookup, new connection or CLI login for usage-only services.
+    void invoke("providerUsageList").then(items => {
+      if (!closed) setReports(items.filter(item => item.status === "ready"));
+    }).catch(() => {});
+    return () => { closed = true; setReports([]); };
+  }, [open, invoke]);
+  return reports;
+}
 
 export function useFanQuotas(open: boolean, accounts: Account[], quotas: Quota[], invoke: Invoke, lastReset: number) {
   const [pending, setPending] = useState(none);
@@ -34,7 +50,7 @@ export function useFanQuotas(open: boolean, accounts: Account[], quotas: Quota[]
         const { id: accountId, provider } = queue.shift()!;
         try {
           await invoke("settingsAccountQuota", { accountId, force: false,
-            ...(provider === "antigravity" && { modelFamily: "gemini" }) });
+            ...(provider === "antigravity" && { modelFamily: "all" }) });
         } catch {
           // Offline accounts keep their last reported windows until reset.
         }

@@ -205,9 +205,11 @@ export async function withAcp<T>(
     if (
       init?.protocolVersion !== 1 ||
       init.agentInfo?.name !== 'Antigravity ACP Server' ||
-      (!profile.systemDefault && !init.authMethods?.some((m) => m.id === 'oauth-personal'))
+      (!profile.systemDefault && !init.authMethods?.some(m=>m.id===(profile.method || 'oauth-personal')))
     )
       throw new Error('当前 Antigravity CLI 缺少官方 ACP 订阅支持。')
+    if (profile.method==='gemini-api-key' || profile.method==='agent-platform')
+      await request('authenticate',{methodId:profile.method})
     const value = await work(request, init.agentCapabilities, drainEvents)
     await drainEvents()
     return value
@@ -290,7 +292,7 @@ export async function authenticatePersonal(profile: AntigravityProfile, signal: 
     })
     const env = { ...profile.env, PATH: dir + ':' + profile.env.PATH, BOTEAM_LOGIN_SOCKET: address }
     await withAcp({ ...profile, env }, loginSignal, null, (request) =>
-      request('authenticate', { methodId: 'oauth-personal' }),
+      request('authenticate', { methodId: profile.method || 'oauth-personal' }),
     )
   } catch (error) {
     throw launchError || error

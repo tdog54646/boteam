@@ -4,7 +4,7 @@ import type { ElectronApplication } from '@playwright/test'
 import { loadDesktop } from './desktop-runtime.mts'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +26,7 @@ async function launchFixture() {
   const adapter = {
     async detect({ source, managed }: import('../desktop/adapters/types.mts').DetectRequest) { return managed ? verified.get(source) || missing : missing },
     async prepare({ candidate }: import('../desktop/adapters/types.mts').PrepareRequest) { return { ...candidate } },
-    async login({ signal, source }: import('../desktop/adapters/types.mts').LoginRequest) {
+    async login({ signal, source, openUrl }: import('../desktop/adapters/types.mts').LoginRequest) {
       assert.ok(signal)
       signal.throwIfAborted()
       const browser = new BrowserWindow({ show: false })
@@ -41,6 +41,9 @@ async function launchFixture() {
         callbackPort = (listener.address() as import('node:net').AddressInfo).port
         signal.throwIfAborted()
         attempts.push(attempt)
+        await openUrl('https://auth.openai.com/oauth/authorize?response_type=code&client_id=cli&redirect_uri='+
+          encodeURIComponent('http://127.0.0.1:'+callbackPort+'/auth/callback')+
+          '&state=fixture-'+attempts.length+'&code_challenge=safe-test&code_challenge_method=S256')
         await new Promise<void>((resolve, reject) => {
           const abort = () => {
             attempt.state = 'cancelled'
@@ -74,6 +77,10 @@ async function launchFixture() {
     if (this.adapters.codex !== adapter) {
       for (const key of Object.keys(this.adapters)) Object.assign(this.adapters, {[key]: adapter})
       Object.assign(this.accounts, {
+        openUrl: async (url:string)=>{
+          assert.equal(new URL(url).origin,'https://auth.openai.com')
+          await appendFile(join(root,'opened-login'),new URL(url).searchParams.get('state')!+'\n')
+        },
         discoverySources: async (provider: string) => [join(root, '..', 'external-' + provider)],
         locate: async (provider: string, source?: string) => ({ source, bin: '/fixture/' + provider }),
       })
@@ -130,6 +137,13 @@ async function verify() {
     await reauthorize()
     await start()
     await waitForAttempt(0)
+    const openAgain=dialog.getByRole('button',{name:'重新打开登录页'})
+    const copy=dialog.getByRole('button',{name:'复制登录链接'})
+    await expect(copy).toBeVisible()
+    await expect(dialog).not.toContainText('code_challenge')
+    assert.ok(!JSON.stringify(await snapshot()).includes('fixture-1'))
+    await openAgain.click()
+    await expect.poll(async()=>await readFile(join(root,'opened-login'),'utf8')).toBe('fixture-1\nfixture-1\n')
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
     await reauthorize()
     await start()

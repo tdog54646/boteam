@@ -1,7 +1,8 @@
 import { partial } from './fixtures/partial.mts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { AccountSubscriptions } from '../desktop/account-subscriptions.mts'
+import { AccountSubscriptions, currentPayer } from '../desktop/account-subscriptions.mts'
+import type { Account } from '../shared/contracts/accounts.mts'
 
 test('only fresh native evidence reaches account snapshots; removed/rebound accounts discard in-flight results', async t => {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:100})
@@ -51,4 +52,47 @@ test('only fresh native evidence reaches account snapshots; removed/rebound acco
   await Promise.all([...proofs.pending])
   assert.deepEqual(snap(),none)
   assert.equal(readers.length,3)
+})
+
+test('native usage and a display address do not establish a payer or survive a binding change',async t=>{
+  const lifetime=new AbortController()
+  t.after(()=>lifetime.abort())
+  const account: Account={id:'native',provider:'antigravity',identity:'native:antigravity',source:'/home',bin:'/agy',
+    bindingRevision:0,status:'ready',loginState:'native',note:''}
+  const recorded:string[]=[]
+  const release=Promise.withResolvers<void>()
+  const started=Promise.withResolvers<void>()
+  const proofs = new AccountSubscriptions(partial({
+    lifetime,notify:()=>{},
+    accounts:{locateSystem:async()=>({bin:account.bin,source:account.source}),updating:new Set<string>()},
+    composer:{recordQuota:(id,value)=>{recorded.push(id+':'+value?.model);return null}},
+    db:{account:()=>account},
+    adapters:{antigravity:{subscription:async({reportUsage,reportEmail})=>{
+      const report={scope:'model' as const,model:'Gemini Models',windows:[{minutes:300,remainingPercent:37}]}
+      reportUsage?.(report)
+      started.resolve()
+      await release.promise
+      reportEmail?.('native@example.test')
+      return null
+    }}},
+  }))
+  const snap = () => {
+    const rows=[{...account}]
+    proofs.attach(rows)
+    return rows[0]!
+  }
+  assert.equal(snap().nativeLogin,undefined)
+  await started.promise
+  assert.deepEqual(recorded,['native:Gemini Models'])
+  release.resolve()
+  await Promise.all([...proofs.pending])
+  assert.equal(snap().nativeLogin?.email,'native@example.test')
+  assert.equal(snap().subscription,undefined)
+  assert.equal(currentPayer(proofs,account.id),undefined)
+  account.bindingRevision++
+  assert.equal(snap().nativeLogin,undefined)
+  proofs.attach([])
+  await Promise.all([...proofs.pending])
+  assert.equal(proofs.entries.size,0)
+  assert.equal(recorded.length,1)
 })

@@ -10,7 +10,8 @@ import type { Actor, TurnSettings } from './workspace-types.mts'
 import type { Accounts } from './accounts.mts'
 import type { NativeCatalogs } from './native-catalogs.mts'
 import { composerTable } from './agent-sessions.mts'
-import { isSystemAccount } from '../shared/auth-errors.mts'
+import { readProviderAccounts } from './provider-accounts.mts'
+import { isSystemAccount, isClaudeGateway } from '../shared/auth-errors.mts'
 import { redact } from './native.mts'
 import { permissionCapability } from '../shared/permission-modes.mts'
 
@@ -41,6 +42,8 @@ export function validateSelection(catalog: ModelCatalog, model: string | null | 
 export class ComposerSettings {
   readonly workspace: ComposerContext
   readonly db: Database
+  claudePoll = new AbortController()
+  claudePollRevision = 0
   readonly pendingQuota: Map<string, Promise<Quota | null>>
   readonly recentQuota: Map<string, {value: Quota | null; until: number}>
 
@@ -343,7 +346,7 @@ export class ComposerSettings {
     for (const w of value.windows) {
       if (
         !w ||
-        ![300, 10080].includes(w.minutes) ||
+        ![300, 10080, 43200].includes(w.minutes) ||
         !Number.isFinite(w.remainingPercent) ||
         w.remainingPercent < 0 ||
         w.remainingPercent > 100 ||
@@ -392,26 +395,40 @@ export class ComposerSettings {
     if (isSystemAccount(account)) account = await this.workspace.accounts.current(account)
     if (account.status !== 'ready') throw new Error(account.reason || '请先重新授权订阅账号。')
     if (!this.workspace.adapters[account.provider]?.quota) return null
-    if (modelFamily !== undefined && (modelFamily !== 'gemini' || account.provider !== 'antigravity' || model))
-      throw new Error('仅支持为 Antigravity 账号查询默认 Gemini 额度。')
+    if (modelFamily !== undefined && (!['gemini','all'].includes(modelFamily) || account.provider !== 'antigravity' || model))
+      throw new Error('仅支持为 Antigravity 账号查询模型分组额度。')
     if (typeof model !== 'string' || model.length > 500 || (model && !this.db.get(
       'SELECT 1 FROM bots WHERE accountId=? AND archived=0 AND model=? UNION ALL SELECT 1 FROM quota_usage WHERE accountId=? AND model=? LIMIT 1',
       accountId, model, accountId, model,
     ))) throw new Error('请选择该订阅账号关联的模型。')
     return this.readQuota(account, model || account.model || '', force, modelFamily)
   }
+  stopClaudePolling() {
+    this.claudePoll.abort()
+    this.claudePoll = new AbortController()
+    this.claudePollRevision++
+  }
   async readQuota(account: StoredAccount, model: string, force = false, modelFamily?: string) {
     if (this.workspace.accounts.updating.has(account.id)) throw new Error('账号绑定正在更新，请稍后读取额度。')
     const adapter = this.workspace.adapters[account.provider]
     const revision = this.workspace.bindingRevisions.get(account.id) || 0
-    const key = JSON.stringify([account.id, revision, account.identity, account.source, model, modelFamily])
+    const claude = account.provider === 'claude' && !isClaudeGateway(account)
+    if (claude && !readProviderAccounts(this.db).claudeUsage) return null
+    const poll = claude ? this.claudePoll.signal : undefined
+    const key = JSON.stringify([account.id, revision, account.identity, account.source, model, modelFamily,
+      claude ? this.claudePollRevision : 0])
     const inFlight = this.pendingQuota.get(key)
     if (inFlight) return inFlight
     const cached = this.recentQuota.get(key)
     if (!force && cached && cached.until > Date.now()) return cached.value
     const check = (async () => {
       if (!adapter?.quota) return null
-      const quota = await adapter.quota({ account, model, modelFamily, signal: this.workspace.lifetime.signal })
+      const lifetime = this.workspace.lifetime.signal
+      const signal = poll ? AbortSignal.any([lifetime,poll]) : lifetime
+      let quota
+      try { quota = await adapter.quota({ account, model, modelFamily, signal }) }
+      catch (error) { if (poll?.aborted) return null; throw error }
+      if (poll?.aborted) return null
       if (this.workspace.closed) throw new Error('工作台已关闭。')
       const current = this.db.account(account.id)
       if ((this.workspace.bindingRevisions.get(account.id) || 0) !== revision || this.workspace.accounts.updating.has(account.id) ||
@@ -420,6 +437,9 @@ export class ComposerSettings {
         )
       )
         throw new Error('账号配置已变化，请重新读取额度。')
+      if (modelFamily==='all' && account.provider==='antigravity' && Array.isArray(quota?.related)) {
+        for (const q of quota.related.slice(0,100)) this.recordQuota(account.id,q)
+      }
       const value = this.recordQuota(account.id, quota)
       const until = Math.min(
         Date.now() + 60_000,

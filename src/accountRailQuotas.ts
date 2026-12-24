@@ -1,5 +1,7 @@
 import type { Account, Quota, QuotaWindow } from "./model.ts";
 import { geminiQuotaWindows } from "../shared/antigravity-quota.mts";
+import { isSystemAccount } from "../shared/auth-errors.mts";
+import { cloudAccount, savedProviderAccount, subscriptionProviders } from "../shared/provider-accounts.mts";
 
 export function onQuotaReset(deadline: number, refresh: (deadline: number) => void) {
   if (!Number.isFinite(deadline)) return;
@@ -17,12 +19,18 @@ export function onQuotaReset(deadline: number, refresh: (deadline: number) => vo
 }
 
 export function subscribedRailAccounts(accounts: Account[], now: number) {
-  type Binding = {account: Account, proof: NonNullable<Account["subscription"]>};
+  type Binding = {account: Account, proof: Account["subscription"]};
   const groups = new Map<string, [Binding, ...Binding[]]>();
   for (const account of accounts) {
-    const proof = account.subscription;
-    if (!proof?.key || !Number.isFinite(proof.expiresAt) || proof.expiresAt <= now) continue;
-    const key = JSON.stringify([account.provider, proof.key]);
+    const evidence = account.subscription;
+    const proof = evidence?.key && Number.isFinite(evidence.expiresAt) && evidence.expiresAt > now ? evidence : undefined;
+    if (!subscriptionProviders.some(provider => provider === account.provider) || account.loginState === "signed-out" ||
+      account.loginState === "gateway" || (account.identity && cloudAccount(account))) continue;
+    // A native login or a saved binding can have usage without a paid tier.
+    // Only fresh provider evidence can group two bindings as one quota pool.
+    if (!proof && !(account.status === "ready" && account.identity &&
+      (isSystemAccount(account) || savedProviderAccount(account, account.provider)))) continue;
+    const key = JSON.stringify([account.provider, proof ? "payer" : "binding", proof?.key || account.id]);
     const bindings = groups.get(key);
     if (bindings) bindings.push({account, proof});
     else groups.set(key, [{account, proof}]);
@@ -31,9 +39,10 @@ export function subscribedRailAccounts(accounts: Account[], now: number) {
     const ready = bindings.filter(({account}) => account.status === "ready");
     const candidates = ready.length ? ready : bindings;
     const {account, proof} = candidates.find(binding => binding.account.note) ?? candidates[0] ?? bindings[0];
-    return { ...account, email: proof.email, plan: proof.plan,
+    const nativeLogin = account.nativeLogin && account.nativeLogin.expiresAt > now ? account.nativeLogin : undefined;
+    return { ...account, subscription: proof, nativeLogin, email: proof?.email || nativeLogin?.email || account.email, plan: proof?.plan || account.plan,
       bindingIds: bindings.map(binding => binding.account.id),
-      nextExpiry: Math.min(...bindings.map(binding => binding.proof.expiresAt)) };
+      nextExpiry: Math.min(nativeLogin?.expiresAt ?? Infinity, ...bindings.map(binding => binding.proof?.expiresAt ?? Infinity)) };
   });
 }
 

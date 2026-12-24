@@ -1,9 +1,11 @@
-import type { Account, AccountRailProps, Quota, QuotaWindow, Timer } from "./model.ts";
+import type { AccountRailProps, Quota, QuotaWindow, Timer, Translate } from "./model.ts";
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isSystemAccount } from "../shared/auth-errors.mts";
+import { usageDirectory } from "../shared/provider-usage.mts";
 import { AccountRailList, railPadding, rowPitch } from "./AccountRailList";
 import { accountRailQuotaReadings, onQuotaReset, subscribedRailAccounts } from "./accountRailQuotas";
 import { ProfileAvatar } from "./ProfileAvatar";
-import { useFanQuotas } from "./useFanQuotas";
+import { useFanQuotas, useFanServices } from "./useFanQuotas";
 import { usePreferences } from "./preferences";
 import { accountLabel, providerName } from "./ui";
 import "./account-usage-fan.css";
@@ -44,8 +46,31 @@ function liveWindows(quotas: Quota[], now: number) {
   return { accounts, nextReset };
 }
 
-function AccountDetail({ id, account, windows, tokens, loading, x, y }: {id: string, account: Account, windows: AccountWindow[], tokens: number, loading: boolean, x: number, y: number}) {
+interface FanRow {
+  id: string;
+  provider: string;
+  label: string;
+  name: string;
+  subtitle: string;
+  current?: boolean;
+  values: (number|null)[];
+  windows: (QuotaWindow & {model?:string})[];
+  tokens?: number;
+  balances?: string[];
+}
+
+function remainingLabel(minutes:number,t:Translate) {
+  if (minutes === 43200) return t("每月剩余","Monthly remaining");
+  if (minutes === 10080) return t("每周剩余","Weekly remaining");
+  if (minutes === 1440) return t("每日剩余","Daily remaining");
+  if (!minutes) return t("剩余额度","Remaining quota");
+  return minutes%60 === 0 ? t(minutes/60+" 小时剩余",minutes/60+"-hour remaining") :
+    t(minutes+" 分钟剩余",minutes+"-minute remaining");
+}
+
+function AccountDetail({ id, account, loading, x, y }: {id: string, account: FanRow, loading: boolean, x: number, y: number}) {
   const { t, language } = usePreferences();
+  const {tokens,windows,balances} = account;
   const number = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
   const gemini = account.provider === "antigravity";
   const tip = useRef<HTMLDivElement>(null);
@@ -60,24 +85,25 @@ function AccountDetail({ id, account, windows, tokens, loading, x, y }: {id: str
     return () => observer.disconnect();
   }, [y]);
   return <div ref={tip} role="tooltip" id={id} className="account-fan-detail" style={{ left: x }}>
-    <strong className="account-fan-name">{accountLabel(account)}</strong>
-    <small className="account-fan-provider">{[providerName(account.provider), account.plan, account.note && account.email].filter(Boolean).join(" · ")}</small>
+    <strong className="account-fan-name">{account.name}</strong>
+    <small className="account-fan-provider">{account.subtitle}</small>
     <dl>
-      {windows.length ? windows.map(w => <div key={w.minutes} className="account-fan-metric">
-        <dt>{w.minutes === 10080 ? t("每周剩余", "Weekly remaining") : t("5 小时剩余", "5-hour remaining")}
-          {(gemini || w.group || w.model) && <small>{w.group || (gemini ? "Gemini" : w.model)}</small>}
+      {windows.length ? windows.map((w,i) => <div key={w.minutes+"/"+i} className="account-fan-metric">
+        <dt>{remainingLabel(w.minutes,t)}
+          {(gemini || w.group || w.model || w.label) && <small>{w.group || w.label || (gemini ? "Gemini" : w.model)}</small>}
         </dt>
         <dd>{number.format(w.remainingPercent)}%</dd>
-      </div>) : <div className="account-fan-metric"><dt>{gemini ? t("Gemini 剩余额度", "Gemini quota") : t("剩余额度", "Remaining quota")}</dt>
+      </div>) : !balances?.length && <div className="account-fan-metric"><dt>{gemini ? t("Gemini 剩余额度", "Gemini quota") : t("剩余额度", "Remaining quota")}</dt>
         <dd>{loading ? t("读取中…", "Loading…") : t("未知", "Unknown")}</dd></div>}
-      <div className="account-fan-metric account-fan-tokens"><dt>{t("今日 Token", "Today's tokens")}</dt>
-        <dd>{number.format(tokens)}</dd></div>
+      {balances?.map((value,i)=><div key={i} className="account-fan-metric"><dt>{t("余额","Balance")}</dt><dd>{value}</dd></div>)}
+      {tokens !== undefined && <div className="account-fan-metric account-fan-tokens"><dt>{t("今日 Token", "Today's tokens")}</dt>
+        <dd>{number.format(tokens)}</dd></div>}
     </dl>
   </div>;
 }
 
-export function AccountUsageFan({ accounts: bindings = [], quotas = [], accountTokenUsage, invoke, user, menuOpen, onProfileClick, settingsButton }: UsageFanProps) {
-  const { language } = usePreferences();
+export function AccountUsageFan({ providerAccounts, accounts: bindings = [], quotas = [], accountTokenUsage, invoke, user, menuOpen, onProfileClick, settingsButton }: UsageFanProps) {
+  const { t, language } = usePreferences();
   const bottom = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const slot = useRef<HTMLDivElement>(null);
@@ -91,7 +117,10 @@ export function AccountUsageFan({ accounts: bindings = [], quotas = [], accountT
   const [lastReset, setLastReset] = useState(0);
   const [layout, setLayout] = useState({ right: 0, available: 0 });
   const accounts = useMemo(() => subscribedRailAccounts(bindings, now), [bindings, now]);
-  const visible = open && !menuOpen && accounts.length > 0;
+  const reports = useFanServices(open && !menuOpen && !!providerAccounts, invoke);
+  const services = useMemo(() => reports.filter(r => r.updatedAt && r.updatedAt+300_000>now &&
+    (r.balances?.length || r.windows.some(w=>!w.resetsAt || w.resetsAt>now))),[reports,now]);
+  const visible = open && !menuOpen && accounts.length + services.length > 0;
 
   function clearInspection() {
     clearTimeout(detailTimer.current);
@@ -189,7 +218,8 @@ export function AccountUsageFan({ accounts: bindings = [], quotas = [], accountT
     const selected = accountRailQuotaReadings(accounts, quotas, now);
     return { ...liveWindows(selected, now), selected };
   }, [accounts, quotas, now]);
-  const nextChange = Math.min(nextReset, ...accounts.map(account => account.nextExpiry));
+  const nextChange = Math.min(nextReset, ...accounts.map(account => account.nextExpiry),
+    ...services.flatMap(r => [r.updatedAt! + 300_000,...r.windows.map(w => w.resetsAt && w.resetsAt>now ? w.resetsAt : Infinity)]));
   useEffect(() => {
     if (!visible) return;
     return onQuotaReset(nextChange, deadline => {
@@ -197,19 +227,40 @@ export function AccountUsageFan({ accounts: bindings = [], quotas = [], accountT
       setLastReset(deadline);
     });
   }, [nextChange, visible]);
-  const pending = useFanQuotas(visible, accounts.slice(range[0], range[1] + 1), selected, invoke, lastReset);
+  const selectedAccounts = providerAccounts?.selected;
+  const queue = accounts.slice(range[0], range[1] + 1)
+    .filter(a => a.provider !== "claude" || providerAccounts?.claudeUsage !== false);
+  const pending = useFanQuotas(visible, queue, selected, invoke, lastReset);
+  const active = useMemo(() => new Set(bindings.filter(account => {
+    const id = selectedAccounts?.[account.provider];
+    return id ? account.id === id : isSystemAccount(account);
+  }).map(account=>account.id)),[bindings,selectedAccounts]);
   const rows = useMemo(() => {
-    return accounts.map(account => {
+    const rows:FanRow[] = accounts.map(account => {
       const periods = readings.get(account.id);
-      const values = [10080, 300].map(minutes => periods?.get(minutes)?.remainingPercent).filter((value): value is number => Number.isFinite(value));
-      return { id: account.id, label: [accountLabel(account), account.note && account.email, providerName(account.provider), account.plan].filter(Boolean).join(" · "),
+      const values = [43200, 10080, 300].map(minutes => periods?.get(minutes)?.remainingPercent).filter((value): value is number => Number.isFinite(value));
+      const current = account.bindingIds.some(id=>active.has(id));
+      return { id: account.id, current, label: [accountLabel(account), account.note && account.email, providerName(account.provider), account.plan, current && t("当前使用","Current")].filter(Boolean).join(" · "),
+        name:accountLabel(account), subtitle:[providerName(account.provider), account.plan, account.note && account.email].filter(Boolean).join(" · "),
+        windows:[...(periods?.values() || [])].sort((a,b)=>b.minutes-a.minutes),
+        tokens:account.bindingIds.reduce((total,id)=>total+(accountTokenUsage?.get(id)?.today ?? 0),0),
         provider: account.provider, values: values.length ? values : [null] };
     });
-  }, [accounts, readings]);
+    for (const info of services) {
+      const item = usageDirectory.find(entry => entry.id === info.provider);
+      if (!item) continue;
+      const windows = info.windows.filter(w => !w.resetsAt || w.resetsAt > now)
+        .map(w => ({...w,remainingPercent:100-w.used})).sort((a,b)=>b.minutes-a.minutes);
+      const name = info.login || item.name;
+      const subtitle = [info.login && item.name, info.workspace, info.plan, t("仅用量","Usage only")].filter(Boolean).join(" · ");
+      rows.push({id:"usage:"+info.provider, provider:item.icon, name, subtitle, label:name+" · "+subtitle,
+        windows, balances:info.balances, values:windows.length ? windows.slice(0,3).map(w=>w.remainingPercent) : [null]});
+    }
+    return rows;
+  }, [accounts, readings, active, t, services, accountTokenUsage, now]);
 
-  const account = visible && inspection ? accounts.find(a => a.id === inspection.id) : undefined;
-  const windows = [...(readings.get(account?.id || "")?.values() || [])].sort((a, b) => b.minutes - a.minutes);
-  const height = accounts.length ? Math.min(railPadding + accounts.length * rowPitch, layout.available) : 0;
+  const account = visible && inspection ? rows.find(a => a.id === inspection.id) : undefined;
+  const height = rows.length ? Math.min(railPadding + rows.length * rowPitch, layout.available) : 0;
   return <div className="workspace-navigation-bottom" ref={bottom} data-accounts-open={visible || undefined}
     style={{ "--account-height": height + "px", "--account-duration": Math.round(Math.min(330, 175 + height * .32)) + "ms" }}
     onPointerEnter={() => clearTimeout(hoverTimer.current)} onPointerLeave={leave}
@@ -222,7 +273,7 @@ export function AccountUsageFan({ accounts: bindings = [], quotas = [], accountT
         onPointerLeave={() => { if (!open) clearTimeout(hoverTimer.current); }}
         onFocus={e => { clearInspection(); if (e.currentTarget.matches(":focus-visible")) show(); }}
         onKeyDown={e => {
-          if (!accounts.length || menuOpen || !["ArrowUp", "ArrowRight"].includes(e.key)) return;
+          if (!rows.length || menuOpen || !["ArrowUp", "ArrowRight"].includes(e.key)) return;
           e.preventDefault();
           show();
           requestAnimationFrame(() => slot.current?.querySelector("button")?.focus({ preventScroll: true }));
@@ -236,8 +287,7 @@ export function AccountUsageFan({ accounts: bindings = [], quotas = [], accountT
       </div>
       {account && inspection && <>
         <span aria-hidden="true" className="account-detail-crossing" style={{ left: layout.right, width: 4, top: inspection.y - 20, height: 40 }}/>
-        <AccountDetail id={detailId} account={account} windows={windows}
-          tokens={account.bindingIds.reduce((total, id) => total + (accountTokenUsage?.get(id)?.today ?? 0), 0)}
+        <AccountDetail id={detailId} account={account}
           loading={pending.has(account.id)} x={layout.right + 4} y={inspection.y}/>
       </>}
     </div>

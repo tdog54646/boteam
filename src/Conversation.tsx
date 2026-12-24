@@ -1,11 +1,12 @@
 import type { Account, Chat, CommandArgs, CommandCall, FileReference, Message, OpenChat, OpenDialog, Participant, PickId, QuestionRequest, Refresh, ShowError, Task, TaskEvent, Translate } from "./model.ts";
 import { useFileMenu } from "./fileMenu";
 import { buildTurnModel, chatTimeline } from "./turnModel";
-import { usageLimitWords } from "./usageLimitWords";
+import { switchReasonWords, usageLimitWords } from "./usageLimitWords";
 import { useLanguage } from "./preferences";
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
+  ArrowRightLeft,
   Brain,
   ChevronDown,
   ChevronRight,
@@ -18,7 +19,7 @@ import {
   ShieldCheck,
   Square,
 } from "lucide-react";
-import { shouldOfferAccountReauth } from "../shared/auth-errors.mts";
+import { isSystemAccount, shouldOfferAccountReauth } from "../shared/auth-errors.mts";
 import { antigravityLocationMessage, isAntigravityLocationWarning } from "../shared/antigravity-errors.mts";
 import { isBotImportLink, isWorkspaceLink, workspaceLinkPattern } from "../shared/chat-links.mts";
 import { AttachmentPreview } from "./AttachmentPreview";
@@ -40,7 +41,7 @@ import { MessageQuote } from "./MessageQuote";
 import { MessageCopyButton, SentMessageEditor } from "./SentMessage";
 import { activeAgentStates } from "./subagentStatus";
 import { TurnActions } from "./TurnActions";
-import { Button, errorText, Notice, ProviderIcon } from "./ui";
+import { Button, errorText, Modal, Notice, ProviderIcon } from "./ui";
 import "./conversation.css";
 
 import type { DelegationView } from "./botDelegationViews.ts";
@@ -53,6 +54,32 @@ type QuestionDrafts = Map<string,{answers: Answers; custom: Record<string,boolea
 type Editing = Omit<CommandArgs<"editMessage">, "text">;
 type TaskUpdates = Map<string, Task> | null;
 type RenderGroup = (messages: Message[], updates?: TaskUpdates) => React.ReactNode;
+function UsageSwitch({next,busy,choose}: {
+  next: NonNullable<NonNullable<Task["usageLimit"]>["next"]>; busy:boolean; choose:(enableAuto:boolean)=>void;
+}) {
+  const t = useLanguage();
+  const [open,setOpen] = useState(false);
+  const [enable,setEnable] = useState(false);
+  return <>
+    <button type="button" className="text-btn" disabled={busy} onClick={()=>setOpen(true)}>
+      {t("切换账户并继续","Switch account and continue")}
+    </button>
+    {open && <Modal title={t("使用其他账户继续？","Continue with a different account?")} onClose={()=>setOpen(false)}>
+      <p className="usage-switch-copy">{t("将切换到 ","Switch to ")}<strong>{next.label}</strong>
+        {t("，使用当前聊天记录和附件继续这条回复。此账户也将用于后续普通聊天和新终端。",
+          " and continue this reply with the chat history and attachments. Future chats and new terminals will also use this login.")}</p>
+      {!next.automatic && <label className="usage-switch-check">
+        <input type="checkbox" checked={enable} onChange={e=>setEnable(e.target.checked)}/>
+        {t("以后达到用量上限时自动切换可用账户","Automatically switch to an available account at future limits")}
+      </label>}
+      <div className="form-actions">
+        <Button onClick={()=>setOpen(false)}>{t("取消","Cancel")}</Button>
+        <Button variant="primary" onClick={()=>{setOpen(false);choose(enable);}}>{t("切换并继续","Switch and continue")}</Button>
+      </div>
+    </Modal>}
+  </>;
+}
+
 type TurnAction = "cancel" | "continueUsageLimit" | "cancelUsageLimitContinue" | "answerQuestions" | "approve";
 interface ConversationProps extends ComposerBindings {
   refresh: Refresh;
@@ -361,6 +388,11 @@ function AssistantTurnBody({ message, task, annotationSource, view }: AssistantP
   const author = message?.botId ?? task?.botId ?? "";
   const bot = byBot.get(author);
   const account = byAccount.get(task?.accountId || bot?.accountId || "");
+  const switched = task?.botId?.startsWith("agent:") && task.events?.findLast(e=>e.kind==="meta" && e.label==="account-switch");
+  // Display the local label or a masked login, never a raw CLI identifier.
+  const login = switched && task?.identity?.match(/^([^@\s])[^@\s]*(@[^@\s]+)$/);
+  const destination = account && (isSystemAccount(account) ? tr("系统默认","System default")
+    : account.note || (login && login[1]+"•••"+login[2]));
   const review = task && byReview.get(task.id);
   const fileBotId = review?.mode === "review" ? review.writerId : undefined;
   const fileTaskId = review?.detachedSession ? task?.id : undefined;
@@ -525,6 +557,11 @@ function AssistantTurnBody({ message, task, annotationSource, view }: AssistantP
         }}>{stopBatchLabel}</button>
       </div>}
 
+      {switched && <div className="turn-account-change" role="status">
+        <ArrowRightLeft size={13} aria-hidden="true"/>
+        <span>{switched.status==="limit" ? tr("已达用量上限，已切换账户继续","Usage limit reached. Switched accounts to continue.")
+          : tr("已切换账户","Account switched")}{destination && <> · <bdi>{destination}</bdi></>}</span>
+      </div>}
       {task?.events?.filter(event => event.kind === "botContext").map((event, index) =>
         <BotContextNote key={index} event={event} onOpen={section => botId && openWorkspace?.({ type: "botProfile", botId, section })}/>)}
 
@@ -546,8 +583,13 @@ function AssistantTurnBody({ message, task, annotationSource, view }: AssistantP
       {/* Errors, re-auth, & interactive approval / NativeQuestions */}
       {task?.status === "quota" && usageLimit && <div className="usage-limit-notice" role="status">
         <span>{usageLimitWords(usageLimit,tr)}</span>
+        {usageLimit.reason && <span>{switchReasonWords(usageLimit.reason,tr)}</span>}
         <button className="text-btn" type="button" disabled={busy || usageLimit.queued} onClick={() => act("continueUsageLimit",{taskId:task.id,endedAt:usageLimit.endedAt})}>
           {tr("现在继续","Continue now")}</button>
+        {usageLimit.next && <UsageSwitch key={usageLimit.next.id+usageLimit.endedAt} next={usageLimit.next}
+          busy={busy || usageLimit.queued} choose={enableAuto=>act("continueUsageLimit",{
+            taskId:task.id,endedAt:usageLimit.endedAt,switchTo:usageLimit.next!.id,enableAuto,
+          })}/>}
         {usageLimit.automatic && <button className="text-btn" type="button" disabled={busy}
           onClick={() => act("cancelUsageLimitContinue",{taskId:task.id,endedAt:usageLimit.endedAt})}>{tr("取消自动继续","Cancel auto-continue")}</button>}
       </div>}

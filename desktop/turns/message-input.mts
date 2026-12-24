@@ -68,7 +68,7 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
   const privateChat = !channel && chat.kind === 'direct'
   if (privateChat && (!owner || members.size !== 1)) throw new Error('此聊天的 Bot 已不可用。')
   const privateOwner = privateChat ? owner : null
-  const actor = session && agentActor(db,session.provider)
+  const actor = session && agentActor(db,session.provider,null,null,chatId)
   const dispatchIntent = privateDispatch(db, input, options, actor, privateOwner)
   const turnOwner = privateOwner || (dispatchIntent && actor?.id)
   if (turnOwner) recipients ??= [turnOwner]

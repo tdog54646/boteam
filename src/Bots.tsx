@@ -139,7 +139,7 @@ export function BotForm({
     if (!provider) return;
     setPreview({ provider, loading: true });
     try {
-      const id = await invoke("agentLaunchAccount", { provider });
+      const id = await invoke("agentLaunchAccount", { provider, systemDefault: true });
       setPreview({ provider, account: { id, provider, identity: "native:" + provider, status: "ready" } });
     } catch (err) { setPreview({ provider, error: errorText(err) }); }
   }
@@ -248,7 +248,7 @@ export function BotForm({
         {roster?.error && <><Notice>{roster.error}</Notice><Button onClick={()=>reloadRoster(n=>n+1)}>{tr("重试","Retry")}</Button></>}
       </Field> : <Field label={tr("智能体", "Agent")} hint={gateway
         ? tr("Claude Code 在本机执行工具，使用此连接提供的模型。","Claude Code runs tools on this computer and uses this connection for its model.")
-        : initial ? undefined : tr("本机智能体使用该工具当前的登录和配置。", "Local agents use the CLI’s current sign-in and configuration.")}>
+        : tr("选择已保存的账户可固定此 Bot 的登录。普通聊天切换账户时，Bot 保持原绑定。","Choose a saved account to pin this bot to that login. Switching accounts in regular chats keeps this binding.")}>
         <Select aria-label={tr("智能体", "Agent")} value={selection} onChange={event => changeAccount(event.target.value)} disabled={busy} required>
           <option value="" disabled>{scanning ? tr("正在检测…", "Detecting…") : tr("选择智能体", "Choose an agent")}</option>
             {agents.filter(agent => !history.some(a => a.identity === "native:" + agent.id)).map(agent => <option key={agent.id} value={"system:" + agent.id}>

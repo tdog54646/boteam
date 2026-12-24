@@ -7,8 +7,22 @@ import { createRequire } from 'node:module'
 import { nativeEnv } from './native.mts'
 
 export interface PanelProgram extends TerminalProgram {
-  onExit?: () => unknown
+  onExit?: (code?:number) => unknown
+  onReady?: (restart: (resume?:TerminalContinuation) => void, notice:(message:string)=>void) => void
+  onInput?: () => void
+  onOutput?: (data:string) => void
   retain?: boolean
+}
+// A continuation stays in the main process. A renderer can request a restart,
+// but it cannot supply a session path, account or command-line arguments.
+export interface TerminalContinuation {
+  provider:string
+  accountId:string|null
+  cwd:string
+  source:string
+  session:string
+  turn?:string
+  automatic:boolean
 }
 interface TerminalSession {
   child: IPty | null
@@ -21,6 +35,10 @@ interface TerminalSession {
   exited: boolean
   code: number | null
   stopping?: boolean
+  restart?: boolean
+  resume?: TerminalContinuation
+  accountNotice?: string
+  onInput?: () => void
   stopTimer?: NodeJS.Timeout
   disconnected?: Promise<void>
 }
@@ -84,6 +102,20 @@ export class PanelTerminals {
     return undefined
   }
 
+  continuation(scope:string) {
+    for (const session of this.sessions.values())
+      if (session.scope===scope && session.retained && session.exited && session.restart) return session.resume
+    return undefined
+  }
+
+  rejectContinuation(scope:string,attempt:TerminalContinuation) {
+    for (const session of this.sessions.values()) {
+      if (session.scope!==scope || !session.exited || session.resume!==attempt) continue
+      session.resume=undefined
+      session.restart=false
+    }
+  }
+
   start(scope: string, cwd: string, options: TerminalStart, program?: PanelProgram) {
     let replaceId
     if (program?.retain) {
@@ -114,7 +146,15 @@ export class PanelTerminals {
     const session: TerminalSession = { child, scope, cwd, close:program?.close, retained:Boolean(program?.retain), history: '', offset: 0, exited: false, code: null }
     if (replaceId) this.sessions.delete(replaceId)
     this.sessions.set(id, session)
+    session.onInput = program?.onInput
+    program?.onReady?.(resume=>{
+      if (!session.child || session.stopping || this.sessions.get(id)!==session) return
+      session.resume = resume
+      session.restart = true
+      stopSession(session)
+    }, message=>{ session.accountNotice = message })
     child.onData(data => {
+      if (!session.stopping) program?.onOutput?.(data)
       session.offset += data.length
       session.history = (session.history + data).slice(-historyLimit)
     })
@@ -122,8 +162,9 @@ export class PanelTerminals {
       if (!session.child) return
       session.child = null
       clearTimeout(session.stopTimer)
-      await Promise.all([disconnect(session), cleanup(program?.onExit)])
+      await Promise.all([disconnect(session), cleanup(()=>program?.onExit?.(session.stopping ? undefined : exitCode))])
       session.close = null
+      session.onInput = undefined
       session.exited = true
       session.code = exitCode
     })
@@ -137,7 +178,9 @@ export class PanelTerminals {
     if (method === 'panelTerminalRead') {
       const from = Math.max(0, Number(p.offset) || 0) - (session.offset - session.history.length)
       return { output: session.history.slice(Math.max(0, from)), offset: session.offset,
-        exited: session.exited, code: session.code }
+        exited: session.exited, code: session.code,
+        ...(session.exited && session.restart && {restart:true}),
+        ...(session.accountNotice && {accountNotice:session.accountNotice}) }
     }
     if (method === 'panelTerminalClose') {
       this.sessions.delete(p.id)
@@ -156,6 +199,7 @@ export class PanelTerminals {
     }
     if (method === 'panelTerminalInterrupt') return session.child.write('\x03')
     if (typeof p.input !== 'string' || p.input.length > 1024 * 1024) throw new Error('终端输入过长。')
+    session.onInput?.()
     session.child.write(p.input)
   }
 
