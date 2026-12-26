@@ -45,6 +45,7 @@ import {
 import { commandName, nativeSlashCatalog, slashPrompt } from './native-slash.mts'
 
 const permissions = { default:'default', plan:'plan', edits:'acceptEdits', auto:'auto', full:'bypassPermissions', native:null }
+export const pluginTools = true
 export const permissionModes = Object.keys(permissions)
 
 const defaults = ['--safe-mode', '--setting-sources', '']
@@ -678,6 +679,8 @@ function nativeSession(task: SessionProbe, operation: 'actions'): Promise<Compos
 function nativeSession(task: SessionProbe, operation: 'options'): Promise<AgentOptions>
 function nativeSession(task: SessionProbe, operation: 'quota'): Promise<QuotaReport | null | undefined>
 async function nativeSession(task: SessionProbe, operation: NativeOperation): Promise<SessionResult> {
+  if (task.pluginTool && (task.planMode || task.permission==='plan' || task.slashCommand || task.extensionIds?.length ||
+    task.goalObjective || task.resumeGoal || isClaudeGateway(task.account))) throw new Error('仅支持本机 Claude 普通私聊中的插件工具。')
   if (!isClaudeGateway(task.account)) return nativeProcess(task,operation)
   if (operation === 'options') {
     const models = task.account.gateway?.models
@@ -699,7 +702,7 @@ async function nativeProcess(
     prompt = '',
     attachments,
     titleRequest,
-    reviewDelegation, itemTool, ownServers = [],
+    reviewDelegation, itemTool, pluginTool, ownServers = [],
     extensionIds = [],
     slashCommand,
     cwd,
@@ -940,10 +943,13 @@ async function nativeProcess(
       await emit({ type: 'tool', kind: 'meta', value: detail.join(' · ') })
     }
     const custom: Record<string, object> = Object.create(null)
-    if (ownServers.length) {
+    if (ownServers.length || pluginTool) {
       // Read the effective catalog before adding per-process servers. A Bot override
       // must not replace the owner's existing project or account configuration.
       const existing = await control({subtype:'mcp_status'},'当前 Claude CLI 无法读取已有 MCP 服务器。',true)
+      if (pluginTool && (!Array.isArray(existing?.mcpServers) ||
+        existing.mcpServers.some(server=>!server?.name || server.name==='boteam') || ownServers.some(server=>server.name==='boteam')))
+        throw new Error('无法核对 Claude MCP 服务器或发现同名配置，未挂载插件工具。')
       if (!Array.isArray(existing?.mcpServers)) {
         await emit({type:'tool',kind:'meta',value:'未能核对原生 MCP 配置，此 Bot 的额外工具未加载。'})
       } else {
@@ -955,14 +961,14 @@ async function nativeProcess(
         }
       }
     }
-    if (reviewDelegation || itemTool)
-      reviewBridge = await openReviewBridge({...reviewDelegation,itemTool}, signal)
+    if (reviewDelegation || itemTool || pluginTool)
+      reviewBridge = await openReviewBridge({...reviewDelegation,itemTool,pluginTool}, signal)
     if (reviewBridge || Object.keys(custom).length) {
-      const failure = reviewDelegation ? '当前 Claude CLI 未能连接群任务派发工具，请检查 CLI 版本。' : '当前 Claude CLI 未能连接 Bot 事项工具。'
-      const optional = !reviewDelegation || reviewDelegation.crossChat === true
+      const failure = pluginTool ? 'Claude 未确认插件工具连接，已停止发送。' : reviewDelegation ? '当前 Claude CLI 未能连接群任务派发工具，请检查 CLI 版本。' : '当前 Claude CLI 未能连接 Bot 事项工具。'
+      const optional = !pluginTool && (!reviewDelegation || reviewDelegation.crossChat === true)
       const servers = {...custom,...(reviewBridge && {boteam:reviewBridge.config})}
       const registration = await control({ subtype: 'mcp_set_servers', servers }, failure, optional)
-      if (optional && registration?.errors?.boteam) throw new Error(failure)
+      if ((optional || pluginTool) && registration?.errors?.boteam) throw new Error(failure)
       const status = optional && registration === null ? null : await control({ subtype:'mcp_status' }, failure, optional)
       for (const name of Object.keys(custom)) {
         if (registration?.errors?.[name] || !status?.mcpServers?.some(server=>server.name===name && server.status==='connected'))

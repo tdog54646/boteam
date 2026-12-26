@@ -53,7 +53,7 @@ const out = (o) => process.stdout.write(JSON.stringify(o)+'\\n');
 const notify = (method,params) => out({method,params});
 let account, threadId, delegationServer, turnId = 'turn-1';
 async function delegate(meta) {
- const params = scenario.items ? {name:'bot_item',arguments:{action:'list'}}
+ const params = scenario.plugin ? {name:'plugin_search',arguments:{query:'orchard'}} : scenario.items ? {name:'bot_item',arguments:{action:'list'}}
    : {name:'delegate_to_member',arguments:{botId:'worker',task:'inspect fixtures',mode:'task'}};
  const response=await fetch(delegationServer.url,{method:'POST',headers:{'Content-Type':'application/json',...delegationServer.http_headers},
    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{...params,_meta:meta}})});
@@ -1512,4 +1512,21 @@ test('Codex credit redemption requires confirmation on the same active login and
   assert.match(entry.idempotencyKey,/^[0-9a-f-]{36}$/)
   assert.equal((await codexReset(ws,request,async()=>assert.fail('must not present the same successful offer twice'))).state,'stale')
   assert.equal((await redeemed()).trim().split('\n').length,1)
+})
+
+test('Codex only sends a required plugin turn after confirming the selected MCP tool',async t=>{
+  const {f,task,audit}=await composerFixture(t)
+  const calls:Record<string,unknown>[]=[]
+  const pluginTool={definition:{name:'plugin_search',description:'Search',inputSchema:{type:'object'}},
+    call(args:Record<string,unknown>){calls.push(args);return 'listed'}}
+  const invoke=(permission='default')=>run(partial({...task,permission,pluginTool,signal:AbortSignal.timeout(8000)}))
+  await assert.rejects(invoke(),/插件/)
+  await f.scenario({audit:true,items:true,plugin:true,nativePolicy:{mcp_servers:{boteam:{command:'existing'}}}})
+  await assert.rejects(invoke(),/同名/)
+  await f.scenario({audit:true,items:true,plugin:true})
+  await assert.rejects(invoke('read-only'),/插件|只读/)
+  assert.equal((await audit()).filter(r=>r.method==='turn/start').length,0)
+  await invoke()
+  assert.deepEqual(calls,[{query:'orchard'}])
+  assert.equal((await audit()).filter(r=>r.method==='turn/start').length,1)
 })

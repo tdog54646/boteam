@@ -32,6 +32,7 @@ import { contextUsage, imageSnapshots, inclusiveTurnMetrics, quotaWindow, type T
 import { codexActivity, commandActivity, fileActivity, toolCallActivity } from './chat-activity.mts'
 import { codexSubagents } from './codex-subagents.mts'
 
+export const pluginTools = true
 export const permissionModes = [
   'default',
   'ask',
@@ -908,11 +909,16 @@ async function openThread(rpc: CodexRpc, hints: CodexHints, scope: ThreadScope,
   const readOnly = permission === 'read-only' || permission === 'ask' || hints.nativePolicy?.sandbox === 'read-only'
   const automatic = permission === 'auto-review'
   const config = { ...hints.workspaceSandbox }
-  if (scope.ownServers?.length && !readOnly) {
+  const needsPlugin = delegation?.toolNames.some(name=>name.startsWith('plugin_'))
+  if (needsPlugin && readOnly) throw new Error('只读模式无法挂载本轮插件工具。')
+  if ((scope.ownServers?.length || needsPlugin) && !readOnly) {
     const {config:inherited} = await rpc.request('config/read',{cwd,includeLayers:false})
-    for (const {name,...entry} of scope.ownServers) {
+    if (needsPlugin && (!inherited || (inherited.mcp_servers!==undefined && !isRecord(inherited.mcp_servers)) ||
+      Object.hasOwn(inherited.mcp_servers || {},'boteam') || scope.ownServers?.some(server=>server.name==='boteam')))
+      throw new Error('无法确认插件服务可用，或原生 MCP 已有同名服务器 boteam。')
+    for (const {name,...entry} of scope.ownServers??[]) {
       if (Object.hasOwn(inherited.mcp_servers || {},name)) {
-        await scope.emit({type:'tool',kind:'meta',value:'已有同名原生 MCP 服务器，跳过 Bot 工具 ' + name})
+        if ('emit' in scope) await scope.emit({type:'tool',kind:'meta',value:'已有同名原生 MCP 服务器，跳过 Bot 工具 ' + name})
       } else config['mcp_servers.' + name] = entry
     }
   }
@@ -1128,10 +1134,12 @@ export async function run(scope: AgentTask) {
     return await withTaskSession(scope, async (rpc, hints, verified, home) => {
       await scope.emit({ type: 'identity', value: verified.email, key: verified.identity,
         ...(hints.systemDefault && (hints.provider!=='openai' || !hints.subscriptionTransport) && {skipAccountSwitch:true}) })
-      const optional = !scope.reviewDelegation || scope.reviewDelegation.crossChat === true
-      if ((scope.reviewDelegation || scope.itemTool) && !trackGoal && !scope.slashCommand) {
+      if (scope.pluginTool && (trackGoal || scope.planMode || scope.slashCommand || scope.extensionIds?.length))
+        throw new Error('本轮插件工具只支持普通私聊。')
+      const optional = !scope.pluginTool && (!scope.reviewDelegation || scope.reviewDelegation.crossChat === true)
+      if ((scope.reviewDelegation || scope.itemTool || scope.pluginTool) && !trackGoal && !scope.slashCommand) {
         bridge = await openReviewBridge({
-          ...scope.reviewDelegation, itemTool:scope.itemTool,
+          ...scope.reviewDelegation, itemTool:scope.itemTool, pluginTool:scope.pluginTool,
           // Codex supplies the native thread ID on MCP calls, including calls made
           // by its own subagents. Only the originating Bot's active turn can send.
           verifyCaller: meta => Boolean(bridgeTurn && meta && meta.threadId === bridgeThread &&
@@ -1277,12 +1285,16 @@ async function confirmBotTools(rpc: CodexRpc, threadId: string, optional: boolea
     const server = page?.data?.find(server => server.name==='boteam')
     if (optional && (server?.toolsError || ['failed','authenticationRequired','cancelled'].includes(server?.runtimeStatus ?? '')))
       throw new Error(names.includes('delegate_to_member') ? 'Codex 原生会话未连接 Bot 派工工具。' : 'Codex 原生会话未连接 Bot 事项工具。')
+    if (names.some(name=>name.startsWith('plugin_')) && server && (server.toolsError ||
+      (server.runtimeStatus && !['connected','ready'].includes(server.runtimeStatus))))
+      throw new Error('Codex 未确认插件工具连接。')
     if (!server?.toolsError && names.every(name => Object.hasOwn(server?.tools || {},name))) return true
     cursor = page?.nextCursor
     if (!cursor || cursors.has(cursor)) break
     cursors.add(cursor)
   } while (cursor)
   if (optional) return false
+  if (names.some(name=>name.startsWith('plugin_'))) throw new Error('Codex 未确认插件工具连接，已停止发送。')
   throw new Error('Codex 原生会话未连接群成员委派工具。')
 }
 

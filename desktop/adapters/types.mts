@@ -158,6 +158,7 @@ export interface AgentTask extends AgentScope {
   sessionLifetime?: AbortSignal
   reviewDelegation?: ReviewDelegation
   itemTool?: ItemTool
+  pluginTool?: HostTool
   ownServers?: OwnServer[]
   legacyBotCwd?: string
   slashCommand?: string
@@ -196,6 +197,8 @@ export interface TerminalProgram {
 // A non-managed CLI may only support terminal launches. The host checks each
 // optional capability before exposing an action or starting background work.
 export interface AgentAdapter {
+  /** Confirms a task-scoped host tool before the native user turn starts. */
+  pluginTools?: boolean
   permissionModes: readonly string[]
   detect(input: DetectRequest): Awaitable<Detection>
   prepare(input: PrepareRequest): Promise<Detection>

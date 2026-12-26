@@ -82,7 +82,7 @@ for await (const line of createInterface({input:process.stdin})) {
         continue
       }
       if (!reviewServer) {
-        const mcpServers=['occupied',...Object.keys(ownServers)].map(name=>({name,status:'connected',tools:[]}))
+        const mcpServers=[existsSync(process.env.CLAUDE_CONFIG_DIR + '/conflicting-mcp')?'boteam':'occupied',...Object.keys(ownServers)].map(name=>({name,status:'connected',tools:[]}))
         write({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{mcpServers}}})
         continue
       }
@@ -107,9 +107,9 @@ for await (const line of createInterface({input:process.stdin})) {
   } else if (m.type === 'user') {
     appendFileSync(process.env.CLAUDE_CONFIG_DIR + '/submitted', JSON.stringify({args,model,appliedPermission,text:m.message.content,override:!!process.env.ANTHROPIC_API_KEY})+'\\n')
     write({type:'system',subtype:'init',session_id:session})
-    if (m.message.content === 'exercise item bridge') {
+    if (m.message.content === 'exercise item bridge' || m.message.content === 'exercise plugin') {
       const response = await fetch(reviewServer.url,{method:'POST',headers:{...reviewServer.headers,'Content-Type':'application/json'},
-        body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'bot_item',arguments:{action:'list'}}})})
+        body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:m.message.content === 'exercise plugin' ? {name:'plugin_search',arguments:{query:'orchard'}} : {name:'bot_item',arguments:{action:'list'}}})})
       write({type:'result',subtype:'success',is_error:false,result:(await response.json()).result.content[0].text,session_id:session})
       continue
     }
@@ -1040,4 +1040,22 @@ test('Claude subscription rejection travels through its native stream with the l
     {type:'assistant',error:'rate_limit',api_error:'usage_limit_reached',message:{content:[]}},
     {type:'result',is_error:true,subtype:'error_during_execution',api_error_status:429,result:'request failed'},
   ]),error=>(error as NodeJS.ErrnoException & { code?: unknown }).code==='USAGE_LIMIT_REACHED' && (error as NodeJS.ErrnoException & { resetsAt?: unknown }).resetsAt===reset*1000)
+})
+
+test('Claude refuses unconfirmed and occupied plugin servers before submitting, then calls the local proxy',async t=>{
+  const f=await fixture(t)
+  const account=await accountFor(f)
+  const calls:Record<string,unknown>[]=[]
+  const invoke=()=>run(partial({account,cwd:f.source,prompt:'exercise plugin',emit:()=>{},
+    pluginTool:{definition:{name:'plugin_search',description:'Search',inputSchema:{type:'object'}},
+      call(args){calls.push(args);return 'item receipt'}}}))
+  for(const marker of ['old-mcp-status','conflicting-mcp','old-mcp-set']){
+    const file=path.join(f.source,marker)
+    await writeFile(file,'yes')
+    await assert.rejects(invoke())
+    await rm(file)
+    await assert.rejects(stat(path.join(f.source,'submitted')),{code:'ENOENT'})
+  }
+  await invoke()
+  assert.deepEqual(calls,[{query:'orchard'}])
 })

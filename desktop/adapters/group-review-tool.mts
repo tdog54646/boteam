@@ -1,6 +1,6 @@
 import { dispatchModes, isDispatchMode } from '../../shared/bot-dispatch-intent.mts'
 import type { McpRequest } from '../../services/claude-gateway/protocol.mts'
-import type { AgentEmit, Assignment, ItemTool, ReviewDelegation } from './types.mts'
+import type { AgentEmit, Assignment, HostTool, ItemTool, ReviewDelegation } from './types.mts'
 import { isRecord } from '../../shared/guards.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -28,11 +28,12 @@ function validTask(task: unknown): task is string {
 // bearer travels over its native control pipe, outside the model prompt.
 interface BridgeOptions extends ReviewDelegation {
   itemTool?: ItemTool
+  pluginTool?: HostTool
   verifyCaller?: (meta: {threadId?: string; turnId?: string; 'x-codex-turn-metadata'?: {turn_id?: string}} | undefined) => boolean
 }
 type BridgeRequest = McpRequest<Parameters<NonNullable<BridgeOptions['verifyCaller']>>[0]>
 export type ReviewBridge = Awaited<ReturnType<typeof openReviewBridge>>
-export async function openReviewBridge({ members = [], request, requestBatch, verifyCaller, crossChat = false, itemTool }: BridgeOptions, signal?: AbortSignal) {
+export async function openReviewBridge({ members = [], request, requestBatch, verifyCaller, crossChat = false, itemTool, pluginTool }: BridgeOptions, signal?: AbortSignal) {
   // A v1 catalog without modes offered read-only reviews to its Codex members.
   const catalog = members.map(({ id, name, provider, modes = ['review'] }) => ({
     id, name, provider, modes,
@@ -73,6 +74,11 @@ export async function openReviewBridge({ members = [], request, requestBatch, ve
     },
   }
   const hostTools = itemTool ? [itemTool,...(itemTool.companions || [])] : []
+  if (pluginTool) {
+    if (hostTools.some(entry=>entry.definition.name===pluginTool.definition.name) || pluginTool.definition.name===reviewToolName)
+      throw new Error('本轮插件与其他工具同名。')
+    hostTools.push(pluginTool)
+  }
   const tools = [...(catalog.length && request ? [tool] : []), ...hostTools.map(entry=>entry.definition)]
   let pending: {key: string; result: Promise<ReturnType<typeof toolReply>>} | null
   function queue<T>(input: T, identity: object, submit: (input: T, key: string) => unknown) {
