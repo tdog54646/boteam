@@ -1,5 +1,6 @@
 import type { WorkspacePanel, ResolvedFile } from './workspace-panel.mts'
-import type { CommandArgs } from '../shared/ipc.mts'
+import type { PluginFileOpen } from '../shared/contracts/plugins.mts'
+import type { CommandArgs, CommandResult } from '../shared/ipc.mts'
 import type { BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
@@ -73,7 +74,8 @@ async function copyContents(path: string, {clipboard, nativeImage, ClipboardItem
   })
 }
 
-export async function showFileMenu(panel: WorkspacePanel, window: BrowserWindow, payload: CommandArgs<'panelFileMenu'>, services: MenuHost) {
+export async function showFileMenu(panel: WorkspacePanel, window: BrowserWindow, payload: CommandArgs<'panelFileMenu'>,
+  services: MenuHost, pluginTargets?: (file:ResolvedFile)=>{label:string;document?:boolean;open:()=>PluginFileOpen}[]) {
   const {Menu, dialog, clipboard, shell, app} = services
   const tr = (zh: string, en: string) => payload.language === 'en' ? en : zh
   const file = await panel.resolveFileTarget(payload)
@@ -93,9 +95,10 @@ export async function showFileMenu(panel: WorkspacePanel, window: BrowserWindow,
     await saveCopy(absolute, result.filePath)
   }
   if (window.isDestroyed?.()) return null
-  return new Promise<'preview' | null | void>((resolve, reject) => {
+  const plugins = pluginTargets?.(file) ?? []
+  return new Promise<CommandResult<'panelFileMenu'>>((resolve, reject) => {
     let selected = false
-    const click = (action: () => void | 'preview' | Promise<void>) => () => {
+    const click = (action: () => void | 'preview' | PluginFileOpen | Promise<void>) => () => {
       selected = true
       validate().then(action).then(resolve, reject)
     }
@@ -110,6 +113,13 @@ export async function showFileMenu(panel: WorkspacePanel, window: BrowserWindow,
         {...first, label:tr('在 ' + first.label + ' 中打开', 'Open in ' + first.label)},
         {label:tr('打开方式','Open With'), submenu},
       ] : []),
+      ...[true,false].flatMap(document=>{
+        const targets=plugins.filter(target=>!!target.document===document)
+        return targets.length?[{
+          label:document?tr('用插件打开','Open with Plugin'):tr('用插件打开副本','Open a Copy in Plugin'),
+          submenu:targets.map(({label,open})=>({label,click:click(open)})),
+        }]:[]
+      }),
       {type:'separator'},
       {label:tr('另存为…','Save As…'), enabled:!isDirectory, click:click(saveAs)},
       {label:tr('复制路径','Copy Path'), click:click(() => clipboard.writeText(absolute))},

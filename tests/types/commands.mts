@@ -255,3 +255,12 @@ invoke('pluginEditorAction',{key:pluginFrame.key,action:'open',path:'/tmp/file.d
 invoke('pluginEditorAction',{key:pluginFrame.key,action:'save',bytes:[]})
 // @ts-expect-error Only a native selection can authorize reading a file.
 invoke('pluginOpenPanel',{...pluginFrame,path:'/tmp/untrusted.json'})
+invoke('panelOpenEditor',{path:'draft.excalidraw',chatId:'active'})
+// @ts-expect-error The file list cannot grant arbitrary paths to an editor.
+invoke('panelOpenEditor',{path:'/secret.docx',allowWorkspaceAbsolute:true})
+const fileAction=await invoke('panelFileMenu',{path:'notes.md'})
+if(fileAction && fileAction!=='preview'){
+  invoke('pluginOpenPanel',{...pluginFrame,...fileAction.launch,fileRef:fileAction.fileRef})
+  // @ts-expect-error The window receives an opaque file reference, never its contents.
+  fileAction.data
+}

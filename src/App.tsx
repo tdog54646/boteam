@@ -3,7 +3,7 @@ import { bindDraft } from "./workspace/drafts";
 import { botSettingsPrefix, channelChatPrefix, chatIdForPage, homeKey, schedulePrefix } from "./workspace/navigation";
 import { invoke, navigationStorage, useWorkspace } from "./workspace/useWorkspace";
 import { usePluginNavigation } from "./plugins/usePluginNavigation.ts";
-import { FileMenuError } from "./fileMenu";
+import { FileMenuError, OpenPluginFile } from "./fileMenu";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CircleAlert,
@@ -107,6 +107,7 @@ export default function App() {
   const accountTokenUsage = useAccountTokenUsage(state.taskTimeline,state.view?.activity.usage);
   const [fileError, setFileError] = useState("");
   const plugins = usePluginNavigation(invoke, ready ? state.pluginRevision : undefined, setFileError);
+  const filePlugins = useMemo(() => ({ items: plugins.items, open: plugins.open }), [plugins.items, plugins.open]);
   const currentPlugin = plugins.current;
   const currentSection = plugins.active?.pinned ? "plugin:" + plugins.active.launch.id : "plugins";
   const [collapsed, setCollapsed] = useState(false);
@@ -490,6 +491,7 @@ export default function App() {
   return (
     <div ref={shellRef} className={shellClasses} style={shellStyle}
       data-can-select-region={canAnnotate || undefined}>
+      <OpenPluginFile.Provider value={filePlugins}>
       <FileMenuError.Provider value={setFileError}>
       <WorkspaceNavigation section={currentPlugin ? currentSection : section} select={target=>void plugins.afterClose(()=>select(target))}
         plugins={plugins.items.filter(item=>item.pinned)} openPlugin={plugins.open}
@@ -841,6 +843,7 @@ export default function App() {
         stage={currentPlugin.stage} invoke={invoke} navigation={plugins.active} pin={plugins.pin}
         onClose={()=>plugins.dismiss(currentPlugin.key)}/>}
       </FileMenuError.Provider>
+      </OpenPluginFile.Provider>
     </div>
   );
 }

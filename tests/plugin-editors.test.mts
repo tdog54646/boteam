@@ -6,8 +6,9 @@ import { mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'no
 import { editorIds } from '../shared/plugin-file-types.mts'
 import { editors } from '../shared/plugin-editors.mts'
 import { editorBundle } from '../desktop/plugins/editor-bundle.mts'
-import { editorDocument, editorSuffix, persistDocument, exportFile, persistExport, documentInput } from '../desktop/plugins/editor-files.mts'
+import { editorDocument, editorSuffix, persistDocument, exportFile, persistExport, documentInput, maxDocument } from '../desktop/plugins/editor-files.mts'
 import { editorResources } from '../desktop/plugins/editor-assets.mts'
+import { Workspace } from '../desktop/workspace.mts'
 
 test('exact editor assets are authentic, match every upstream association and have no file or network access',async()=>{
   for(const dir of ['vendor/orca-editors','public/licenses/orca-editors','public/plugin-covers']){
@@ -146,4 +147,29 @@ test('editor save rechecks the file, permission, type and scope, and never follo
   }
   assert.throws(()=>exportFile('image-markup',{mimeType:'image/png',suggestedName:'a.png',data:new ArrayBuffer(0)}))
   assert.throws(()=>exportFile('image-markup',{mimeType:'text/csv',suggestedName:'a.csv',data:'city\n上海'}))
+})
+
+test('file menu passes one document snapshot only to the selected enabled editor and respects compound suffixes',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'boteam-edit-tickets-'))
+  const ws=new Workspace({root,adapters:{}})
+  t.after(async()=>{await ws.close();await rm(root,{recursive:true,force:true})})
+  const page={documentRevision:1}
+  const runtime=ws.plugins.runtime
+  for(const id of ['image-markup','excalidraw']){
+    const {digest,previewId,manifest}=await ws.plugins.pick(page,{builtin:id})
+    const item=ws.plugins.install(page,{digest,previewId,operationId:crypto.randomUUID()})
+    ws.plugins.prepareReview({id:item.id,revision:item.revision,digest,operationId:crypto.randomUUID(),
+      capabilities:manifest.capabilities.map(cap=>cap.id)}).commit()
+  }
+  const file={absolute:join(root,'flow.excalidraw.png'),isDirectory:false,size:5}
+  await writeFile(file.absolute,'hello')
+  const list=runtime.fileTargets(page,file)
+  assert.match(list[0]!.label,/Excalidraw/)
+  assert.equal(list[0]!.open().editor,'excalidraw')
+  assert.equal(runtime.fileTargets(page,{...file,absolute:'picture.jpg',size:maxDocument}).length,1)
+  for(const ext of ['docx','xlsx','xlsm','xlsb','xls','ods','db','sqlite','sqlite3','db3']) {
+    assert.deepEqual(runtime.fileTargets(page,{...file,absolute:'original.'+ext}),[])
+  }
+  assert.equal(runtime.fileTargets(page,{...file,size:maxDocument+1}).length,0)
+  assert.equal(runtime.fileTargets(page,{...file,absolute:'notes.md'}).length,0)
 })

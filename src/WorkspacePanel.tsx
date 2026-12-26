@@ -1,10 +1,10 @@
 import type { FileReference, Invoke, LocalePair, Participant, RendererState, Translate } from "./model.ts";
-import { useFileMenu } from "./fileMenu";
+import { useFileMenu, useNewDrawing, useOpenInEditor } from "./fileMenu";
 import { useLanguage } from "./preferences";
 import React, { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   Bot, Check, ChevronDown, Ellipsis, File, FileDiff, FileText, Folder, Folders, Globe2, LayoutGrid,
-  List, Maximize2, MessageSquare, Minimize2, PanelRight, Plus, Search, SquareTerminal, X,
+  List, Maximize2, MessageSquare, Minimize2, PanelRight, PenTool, Plus, Search, SquareTerminal, X,
   type LucideIcon,
 } from "lucide-react";
 import { SourceAttachmentView } from "./SourceAttachmentView";
@@ -75,6 +75,8 @@ function newTab(details: PanelTarget): PanelTab {
 
 function Launcher({ call, open, sideChatAvailable }: {call: PanelCall, open: OpenPanel, sideChatAvailable: boolean}) {
   const tr = useLanguage();
+  const newDrawing=useNewDrawing();
+  const inEditor=useOpenInEditor(call);
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<SearchResult | null>(null);
   const [menu, setMenu] = useState(false);
@@ -108,7 +110,8 @@ function Launcher({ call, open, sideChatAvailable }: {call: PanelCall, open: Ope
   }, [menu]);
   const entries = result?.value === value ? result.entries || [] : [];
   function choose(entry: FileEntry) {
-    open({ type: entry.kind === "directory" ? "files" : "file", path: entry.path });
+    if (entry.kind === "directory") open({ type:"files", path:entry.path });
+    else inEditor(entry.path,()=>open({ type:"file", path:entry.path }));
   }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -175,6 +178,9 @@ function Launcher({ call, open, sideChatAvailable }: {call: PanelCall, open: Ope
         </div>
       </div>
       <div className={`wp-tiles ${list ? "wp-list-mode" : ""}`}>
+        {newDrawing && <button onClick={newDrawing}>
+          <PenTool size={16} strokeWidth={1.7}/><span>{tr("新建 Excalidraw 画布","New Excalidraw drawing")}</span>
+        </button>}
         {tools.filter(tool => tool.type !== "sidechat" || sideChatAvailable).map(({ type, name, icon: Icon }) =>
           <button key={type} onClick={() => open({ type })}>
             <Icon size={16} strokeWidth={1.7} /><span>{tr(...name)}</span>

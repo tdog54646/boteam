@@ -1,4 +1,5 @@
 import type { Annotation, ChatDraft } from './renderer-models.mts'
+import type { PluginFileOpen } from './contracts/plugins.mts'
 import type { SentMessage } from './contracts/common.mts'
 
 export interface PanelScope {
@@ -52,6 +53,7 @@ export interface PanelOperations extends TerminalCommands {
   panelChanges: object
   panelDiff: PathRef
   panelSideChatSend: {chatId: string; botId: string; text: string; annotations?: Annotation[]; requestId: string}
+  panelOpenEditor: PathRef
   panelFileMenu: FileMenuInput
 }
 export type PanelCommands = { [K in keyof PanelOperations]: PanelScope & PanelOperations[K] }
@@ -145,5 +147,6 @@ export interface PanelReplies {
   panelChanges: ChangeList
   panelDiff: {diff: string; truncated: boolean}
   panelSideChatSend: SentMessage
-  panelFileMenu: 'preview' | null | void
+  panelOpenEditor: PluginFileOpen | null
+  panelFileMenu: 'preview' | PluginFileOpen | null | void
 }

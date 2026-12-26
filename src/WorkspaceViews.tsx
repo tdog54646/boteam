@@ -1,5 +1,5 @@
 import type { PickId } from "./model.ts";
-import { useFileMenu } from "./fileMenu";
+import { useFileMenu, useOpenInEditor } from "./fileMenu";
 import { useLanguage } from "./preferences";
 import { webLinkUrl } from "../shared/web-link.mts";
 import React, { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -57,6 +57,7 @@ function Loading({ load }: {load: LoadValue<unknown>}) {
 export function FilesView({ initialPath = "", rootLabel, call, open }: PanelViewProps & {initialPath?: string, rootLabel?: string}) {
   const tr = useLanguage();
   const fileMenu = useFileMenu(call);
+  const inEditor=useOpenInEditor(call);
   const [path, setPath] = useState(initialPath);
   const load = usePanelLoad(useCallback(() => call("panelFiles", { path }), [call, path]));
   const parent = path.split("/").slice(0, -1).join("/");
@@ -76,7 +77,7 @@ export function FilesView({ initialPath = "", rootLabel, call, open }: PanelView
         const Icon = directory ? Folder : File;
         const preview = () => directory ? setPath(entry.path) : open({ type: "file", path: entry.path });
         return <button className="wp-list-row" key={entry.path}
-          onClick={preview} onContextMenu={event => fileMenu(event, { path: entry.path }, preview)}>
+          onClick={directory?preview:()=>inEditor(entry.path,preview)} onContextMenu={event => fileMenu(event, { path: entry.path }, preview)}>
           <Icon size={16} /><span>{entry.name}</span>{directory && <ChevronRight size={13} />}
         </button>;
       })}

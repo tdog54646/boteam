@@ -170,7 +170,31 @@ export function createWindowCommands({workspace, host, feed, updates, openLink, 
     },
     botRunPatrol: (context, p) => maintenance(workspace.handle('botRunPatrol', p, context)),
     botRunTidy: (context, p) => maintenance(workspace.handle('botRunTidy', p, context)),
-    panelFileMenu: ({window}, p) => showFileMenu(workspace.panel, window, p, host),
+    async panelOpenEditor(page, p) {
+      const revision = page.documentRevision
+      const chat = page.viewedChatId
+      if (typeof p.path !== 'string' || !p.path || p.path.length>4096 || p.path.includes('\0')) return null
+      // Resolve a workspace-relative file exactly as for the file list. Only
+      // an enabled, verified system editor may be the default on a normal click.
+      const file = await workspace.panel.resolveFileTarget({...p, allowWorkspaceAbsolute:false})
+      if (workspace.closed || data.restoring || page.window.isDestroyed() ||
+          revision!==page.documentRevision || chat!==page.viewedChatId) throw new Error('窗口已切换，请重新选择文件。')
+      const target = workspace.plugins.runtime.fileTargets(page,file).find(item=>item.preferred)
+      return target?.open() ?? null
+    },
+    panelFileMenu: (page, p) => {
+      const revision=page.documentRevision
+      const chat=page.viewedChatId
+      const live=()=> !workspace.closed && !data.restoring && !page.window.isDestroyed() &&
+        revision===page.documentRevision && chat===page.viewedChatId
+      return showFileMenu(workspace.panel,page.window,p,host,file=>{
+        if (!live()) return []
+        return workspace.plugins.runtime.fileTargets(page,file,p.language).map(target=>({label:target.label,document:target.document,open:()=>{
+          if (!live()) throw new Error('窗口已切换，请重新选择文件。')
+          return target.open()
+        }}))
+      })
+    },
     chatOpenTargets: () => chatOpenTargets(),
     loginLink: ({window},p)=>workspace.accounts.loginLink(p,window,secrets.copy),
     codexReset({window}, p) {
