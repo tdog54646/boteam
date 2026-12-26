@@ -35,9 +35,60 @@ unzip -tq "$out/$base.zip"
 
 The Finder layout is a checked-in asset in `assets/dmg/`. To change icon positions, edit `layout.py` and regenerate `layout.dsstore` with Python and `ds_store==1.3.4`. Regular builds use the existing layout.
 
-**签名和公证。** 默认构建使用本机自签名。首次运行会下载并校验固定版本的 `rcodesign`。签名文件保存在 `~/Library/Application Support/BoTeam Build/identity.pem`，请勿提交或上传。可用 `BOTEAM_MAC_SIGN_IDENTITY` 指定钥匙串中的 Developer ID Application 身份。打包命令不会自动向 Apple 申请公证。请在发布页如实标明当前签名和公证状态。
+默认的 `npm run dist:mac` 使用本机自签名。首次运行会下载并校验固定版本的 `rcodesign`。签名文件保存在 `~/Library/Application Support/BoTeam Build/identity.pem`，请勿提交或上传。设置 `BOTEAM_MAC_SIGN_IDENTITY` 可改用钥匙串中的 Developer ID Application 身份。该命令不向 Apple 提交公证。请在发布页如实标明当前签名和公证状态。
 
-**Signing and notarization.** The default build uses a local self-signed identity. The first build downloads and verifies a pinned version of `rcodesign`. Keep the identity file above private. To sign with an existing Developer ID Application identity, set `BOTEAM_MAC_SIGN_IDENTITY` to its Keychain name or SHA-1 fingerprint before packaging. Apple notarization is a separate step. If the final files change, regenerate their checksums before publishing.
+The default `npm run dist:mac` uses a local self-signed identity. The first build downloads and verifies a pinned version of `rcodesign`. Keep the identity file above private. To sign with an existing Developer ID Application identity, set `BOTEAM_MAC_SIGN_IDENTITY` to its Keychain name or SHA-1 fingerprint before packaging. This command skips Apple notarization. State the signing and notarization status in the release notes.
+
+## Apple 签名与公证 · Developer ID and notarization
+
+仅在需要向 Apple 提交公证时使用以下流程，替代上面的默认构建。发布者需有 Apple Developer Program 会员资格、安装了 `notarytool` 和 `stapler` 的 Xcode，以及钥匙串内配对的 [Developer ID Application 证书](https://developer.apple.com/cn/help/account/certificates/create-developer-id-certificates/)和私钥。可在 Xcode 的 Apple 账户设置中选择团队，在「管理证书」中创建该证书。BoTeam 发布 DMG 和 ZIP，无需 Developer ID Installer 证书。
+
+Use this workflow in place of the default build for [Apple notarization](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow). The publisher needs Apple Developer Program membership, Xcode with `notarytool` and `stapler`, and a Developer ID Application certificate with its matching private key in Keychain. Create the certificate in Xcode under Apple Accounts → Manage Certificates for the publishing team.
+
+**首次配置 · One-time setup**
+
+使用签名证书所属团队的 Team ID。将下方示例替换为自己的 Apple 账户和 Team ID，按终端提示输入 [App 专用密码](https://support.apple.com/zh-cn/102654)。密码只在本机输入，勿写进仓库、聊天或命令行参数。
+
+Replace the placeholders with the Apple Account and Team ID of the signing team. Enter the [app-specific password](https://support.apple.com/en-us/102654) at the secure prompt. Keep credentials and private keys out of chat, shell arguments and the repository.
+
+```sh
+security find-identity -v -p codesigning
+xcrun notarytool store-credentials "BoTeam-Notary" --apple-id "name@example.com" --team-id "YOURTEAMID"
+```
+
+存在多个证书时，设置 `BOTEAM_MAC_SIGN_IDENTITY` 为目标证书的 40 位 SHA-1 指纹。已有钥匙串公证配置时，可设置 `BOTEAM_MAC_NOTARY_PROFILE` 为该配置的名称。
+
+If multiple certificates match, set `BOTEAM_MAC_SIGN_IDENTITY` to the exact 40-character SHA-1 fingerprint. To reuse another Keychain profile, set `BOTEAM_MAC_NOTARY_PROFILE` to its name.
+
+**只检查配置 · Check credentials only**
+
+```sh
+npm run check:mac:apple
+```
+
+检查签名身份，并只读查询 Apple 公证历史以验证凭据。此命令不会构建或上传文件。
+
+This checks the local identity and requests the team's notarization history to validate credentials. It skips building and uploading.
+
+**构建并提交 Apple 公证 · Build and submit to Apple**
+
+```sh
+npm run dist:mac:apple
+version=$(node -p 'require("./package.json").version')
+out="$PWD/release/v$version-notarized"
+base="BoTeam-$version-macOS-arm64"
+(cd "$out" && shasum -a 256 -c SHA256SUMS)
+```
+
+命令会检查凭据，构建并签名应用，向 Apple 提交临时 ZIP，再给通过公证的应用附加票据。随后将该应用打进 DMG，对 DMG 单独签名、提交并附加票据。通过票据和 Gatekeeper 检查后，才会输出 DMG、包含已附票据应用的 ZIP 和校验值。失败时不会回退至自签名，也不会覆盖已有版本或发布到 GitHub。
+
+The script checks credentials, builds and signs the app, submits a temporary ZIP to Apple and staples the accepted ticket to the app. It signs, submits and staples the DMG separately. The final DMG, ZIP of the stapled app and checksums appear only after ticket and Gatekeeper checks pass. The command never falls back to local signing, overwrites an existing release or publishes to GitHub.
+
+公证被拒时，用终端输出的提交 ID 查询 Apple 日志。If Apple rejects a submission, replace `SUBMISSION_ID` with the ID printed before the wait.
+
+```sh
+xcrun notarytool log SUBMISSION_ID --keychain-profile "${BOTEAM_MAC_NOTARY_PROFILE:-BoTeam-Notary}"
+```
 
 ## 验收与发布 · Test and publish
 

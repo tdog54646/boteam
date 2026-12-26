@@ -31,6 +31,8 @@
     "bench:workspace": "node scripts/benchmark-workspace.mts",
     "package": "npm run build && node scripts/package.mts",
     "dist:mac": "npm run build && node scripts/distribute-mac.mts",
+    "check:mac:apple": "node scripts/distribute-mac.mts --check-apple",
+    "dist:mac:apple": "node scripts/distribute-mac.mts --notarize",
     "verify:desktop": "npm run build && node scripts/verify-desktop.mts",
     "verify:ui": "npm run build && node scripts/verify-ui.mts",
     "verify:streaming": "npm run build && node scripts/verify-streaming-ui.mts"

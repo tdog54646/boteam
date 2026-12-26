@@ -140,7 +140,7 @@ npm start
 
 用 `npm run bench:workspace` 测量本地数据库、长会话和文件引用匹配的开销。运行 `npm run check:renderer` 可检查首页依赖，`npm run verify:streaming -- 600 --history` 会在临时工作区中验证历史查找、导航、选区、审批和双窗口同步。将 `--history` 换为 `--rich` 可验证长回复和密集图片，换为 `--profile` 可测量主进程快照、窗口读取和渲染内存。`npm run verify:ui` 会依次运行离线桌面验收。详见[性能记录与复测方法](performance.md)。
 
-需要 DMG 和 ZIP 时运行 `npm run dist:mac`。校验、签名与发布步骤见[发布指南](releasing.md)。
+需要本地自签名的 DMG 和 ZIP 时运行 `npm run dist:mac`。如需 Apple 正式签名和公证，先按[发布指南](releasing.md)配置证书和钥匙串，运行 `npm run check:mac:apple` 检查配置，再用 `npm run dist:mac:apple` 构建并提交公证。
 
 macOS 本机打包首次会下载并校验固定版本的 `rcodesign`，在 `~/Library/Application Support/BoTeam Build/identity.pem` 创建该用户专属的签名证书和私钥。后续打包会复用它。本机签名使用固定的签名时间字段，使相同应用内容和签名配置重复构建时得到相同的代码哈希。从旧打包方式首次切换时，macOS 可能要求为新哈希授权一次。请妥善保管签名文件，迁移构建机器时通过安全方式恢复并设为权限 `600`。
 
