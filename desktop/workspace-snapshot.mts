@@ -1,3 +1,4 @@
+import { pluginRevision } from './plugins/schema.mts'
 import { hideContinuations } from './queries/delegations.mts'
 import { storedAutomation } from './bot-shared-automations.mts'
 import type { Chat, GroupReview } from '../shared/renderer-models.mts'
@@ -42,6 +43,7 @@ type SnapshotContext = Pick<WorkspaceResources,'db'|'adapters'|'bindingRevisions
 export function readWorkspaceSection(db: Database, updates: Pick<AgentUpdates, 'snapshot' | 'versionSnapshot'>,
   section: WorkspaceSection): SectionUpdate {
   switch (section) {
+    case 'plugins': return { section, pluginRevision: pluginRevision(db) }
     case 'notifications': return { section, notifications: notificationSettings(db) }
     case 'composerSettings': return { section, composerSettings: db.composerSettings() }
     case 'installations': return { section, agentUpdates: updates.snapshot(), agentVersions: updates.versionSnapshot() }
@@ -108,7 +110,7 @@ export function workspaceSnapshot(ws: SnapshotContext, scope?: ListingScope): Wo
   ws.subscriptions.attach(accounts)
   const sideChats = splitSideChatState(db,state)
   return {
-    ...state, accounts, bots, groupReviews, sideChats, agentSettings,
+    ...state, accounts, bots, groupReviews, sideChats, agentSettings, pluginRevision: pluginRevision(db),
     botDelegations: ws.botDelegations.snapshot(),
     agentPermissionDefaults: Object.fromEntries(Object.keys(adapters).map(id => [id, ws.agentPermission(id, agentSettings)])),
     chatAgentPermissions: db.all('SELECT * FROM chat_agent_permissions'),

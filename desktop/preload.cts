@@ -66,6 +66,8 @@ const bridge: DesktopBridge = {
     } else { deliverImport() }
     return () => { if (importListener === callback) importListener = null }
   },
+  onEditorStatus: callback => subscribe('workspace:editorStatus', callback),
+  onPluginClosed: callback => subscribe('workspace:pluginClosed', callback),
   onOpenChat: callback => subscribe('workspace:openChat', callback),
   onPreviewLinkMenu: callback => subscribe('workspace:previewLinkMenu', callback),
   invoke: request('workspace:invoke'),

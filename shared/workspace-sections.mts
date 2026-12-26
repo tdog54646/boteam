@@ -3,8 +3,9 @@ import type { Chat, WorkspaceSnapshot } from './renderer-models.mts'
 
 type ChatFlags = Pick<Chat, 'id' | 'pinned' | 'unread'>
 export type SectionData = Pick<WorkspaceSnapshot, 'chats' | 'groupReviews' | 'notifications' |
-  'composerSettings' | 'agentUpdates' | 'agentVersions'>
+  'composerSettings' | 'agentUpdates' | 'agentVersions' | 'pluginRevision'>
 export type SectionUpdate =
+  | { section: 'plugins'; pluginRevision: number }
   | { section: 'chatFlags'; chats: ChatFlags[]; unreadReviews: string[] }
   | { section: 'notifications'; notifications: SectionData['notifications'] }
   | { section: 'composerSettings'; composerSettings: SectionData['composerSettings'] }
@@ -51,6 +52,10 @@ export function applySections(next: SectionData, sections: SectionUpdate[]) {
     if (!patch || seen.has(patch.section)) return false
     seen.add(patch.section)
     switch (patch.section) {
+      case 'plugins':
+        if (!Number.isSafeInteger(patch.pluginRevision) || patch.pluginRevision < (next.pluginRevision ?? 0)) return false
+        next.pluginRevision = patch.pluginRevision
+        break
       case 'chatFlags':
         if (!applyFlags(next, patch)) return false
         break

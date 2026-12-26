@@ -1,5 +1,7 @@
 // Type-only contract. The sandboxed preload must not load the Node implementation.
 import type { DetectedAgent, WorkspaceSnapshot } from './renderer-models.mts'
+import type { EditorStatus } from './contracts/plugins.mts'
+import type { PluginCommands, PluginReplies } from './plugin-commands.mts'
 import type { PanelReply, ViewInputs, ViewReplies } from './contracts/workspace-views.mts'
 import type { UpdateBatch } from './workspace-updates.mts'
 import type { ChatCommands, ChatReplies } from './chat-commands.mts'
@@ -111,8 +113,8 @@ interface DesktopReplies {
   'data:clear-cache': boolean
 }
 
-interface Inputs extends ChatCommands, BotCommands, PanelCommands, DesktopCommands, ViewInputs {}
-interface Replies extends ChatReplies, BotReplies, PanelReplies, DesktopReplies, ViewReplies {}
+interface Inputs extends ChatCommands, BotCommands, PanelCommands, DesktopCommands, PluginCommands, ViewInputs {}
+interface Replies extends ChatReplies, BotReplies, PanelReplies, DesktopReplies, PluginReplies, ViewReplies {}
 
 export type CommandName = keyof Inputs
 export type CommandArgs<K extends CommandName> = Inputs[K]
@@ -155,6 +157,8 @@ export interface Invoke {
 export type PreviewLink = Link & {x: number; y: number}
 export interface WindowEvents {
   'workspace:openChat': string
+  'workspace:editorStatus': EditorStatus
+  'workspace:pluginClosed': {key:string; crashed:boolean}
   'workspace:previewLinkMenu': PreviewLink
   'workspace:changed': 'incremental' | undefined
 }
@@ -178,6 +182,8 @@ export interface DesktopBridge {
   initialChatId: string | null
   invoke: WindowRequests['workspace:invoke']
   onImportBot: Subscribe<NonNullable<BotTemplate>>
+  onEditorStatus: Subscribe<WindowEvents['workspace:editorStatus']>
+  onPluginClosed: Subscribe<WindowEvents['workspace:pluginClosed']>
   onOpenChat: Subscribe<WindowEvents['workspace:openChat']>
   onPreviewLinkMenu: Subscribe<WindowEvents['workspace:previewLinkMenu']>
   subscribe: Subscribe<boolean>

@@ -28,6 +28,7 @@ function validDirectory(data: WorkspaceDirectory) {
       key => key in data
     ) &&
     typeof data.onboarded === "boolean" &&
+    (data.pluginRevision === undefined || (Number.isSafeInteger(data.pluginRevision) && data.pluginRevision >= 0)) &&
     typeof data.desktopNotificationsSupported === "boolean" &&
     [data.chats, data.accounts, data.bots, data.projects].every(uniqueRows) &&
     data.chats.every(chat => Array.isArray(chat.members) && chat.members.every(validId)) &&

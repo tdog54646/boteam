@@ -6,6 +6,7 @@ import type { BotPeerGroups } from '../bot-peer-groups.mts'
 import type { BotItems } from '../bot-items.mts'
 import { beginChatTitle } from '../chat-titles.mts'
 import type { ComposerSettings } from '../composer.mts'
+import type { PluginTurns } from '../plugins/turns.mts'
 import type { Database } from '../database.mts'
 import { turnMetadata } from '../turn-sql.mts'
 import { redact } from '../native.mts'
@@ -21,6 +22,7 @@ interface SubmissionContext extends RecipientContext {
   attachments: Pick<AttachmentStore, 'claim'>
   composer: Pick<ComposerSettings, 'read'>
   adapters: AgentAdapters
+  pluginTurns: Pick<PluginTurns,'record'>
   insertChat(id: string, draft: ChatCreation): void
 }
 
@@ -112,6 +114,7 @@ function storeMessage(ctx: SubmissionContext, input: Submission, options: Enqueu
   const sharedDirect = !channel && chat.kind === 'direct' && (Boolean(sideChat) || bots.some(b => !members.has(b.id)) ||
     Boolean(db.get("SELECT 1 FROM tasks WHERE chatId=? AND json_extract(runSettings,'$.guestMention')=1 LIMIT 1", chatId)))
   return {messageId, chatId, now, message, attachmentIds, nativeActions, bots, chat, members,
+    requiresPlugin:input.pluginSelections!==undefined,
     sharedDirect, channelInvitation, groupCutoff, prompt, titleDescription, attached, extensionIdsByBot,
     dispatchIntent, orderedChatId:(session || sharedDirect || channelInvitation) && chatId}
 }
@@ -136,6 +139,7 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
      redact(labels[index]).trim().slice(0, 160)) || '原生扩展')
   const guest = !bot.ordinary && !members.has(bot.id)
   const settings = { ...(delivery?.settings || ctx.composer.read(guest ? null : chatId, bot)),
+    ...(stored.requiresPlugin && {requiresPlugin:true}),
     ...(guest && {guestMention:true}),
     ...(delivery?.permission && {permission:delivery.permission, planMode:false}),
     ...(origin?.permission != null && { permission: origin.permission,
@@ -168,6 +172,7 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
     id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort }, sharedDirect, channelInvitation,
     account, prompt, replyId, messageId, groupCutoff, guest, dispatchIntent,
     publishReview: chat.kind === 'group' && account.provider === 'codex' && slash?.action === 'review',
+    ...(stored.requiresPlugin && {requiresPlugin:true}),
     permission: settings.permission, planMode: settings.planMode,
     extensionIds, goalObjective, slashCommand: slash?.action === 'extension' ? undefined : slash?.name,
     attachments: attached?.attachments || [], origin,
@@ -179,5 +184,6 @@ export function prepareMessage(ctx: SubmissionContext, input: Submission, option
   const {db, composer, adapters, botProfiles: {items}} = ctx
   const tasks = stored.bots.map((bot, position) =>
     storeTurn({db, composer, adapters, items}, stored, options, bot, position))
+  if (stored.requiresPlugin) ctx.pluginTurns.record(input,options,tasks)
   return {messageId:stored.messageId, tasks, delivery:options.delivery, orderedChatId:stored.orderedChatId}
 }

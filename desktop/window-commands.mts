@@ -20,6 +20,7 @@ import { showFileMenu } from './file-context-menu.mts'
 import { releaseHtmlPreview, stageHtmlPreview } from './preview-protocol.mts'
 import { secretClipboard } from './window-clipboard.mts'
 import { codexReset } from './codex-reset.mts'
+import { pluginWindowCommands } from './plugins/window.mts'
 import { createDataCommands } from './window-data.mts'
 import type { WorkspaceCommand } from './workspace-commands.mts'
 
@@ -69,6 +70,7 @@ export function createWindowCommands({workspace, host, feed, updates, openLink, 
 
   const handlers: Partial<WindowHandlers<CommandName>> = {
     ...data.commands,
+    ...pluginWindowCommands(workspace,dialog,()=>data.restoring),
     snapshot: (_, p) => feed.read(p.since, p.sections === true),
     readViews: (context, p) => views.readViews(context,p),
     readHistory: (_, p) => views.readHistory(p),

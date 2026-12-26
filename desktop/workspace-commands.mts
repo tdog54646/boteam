@@ -10,6 +10,7 @@ import type { Accounts } from './accounts.mts'
 import type { AttachmentStore } from './attachments.mts'
 import type { BotAvatarGeneration } from './bot-avatar-generation.mts'
 import type { BotComposioEvents } from './bot-composio-events.mts'
+import type { PluginHost } from './plugins/host.mts'
 import type { BotOwnTools } from './bot-own-tools.mts'
 import type { BotPeerGroups } from './bot-peer-groups.mts'
 import type { BotPeers } from './bot-peers.mts'
@@ -53,6 +54,7 @@ type CommandContext = AccountOperations & Pick<WorkspaceResources,'db'|'closed'|
     accounts: Pick<Accounts, 'detect'|'import'|'login'|'remove'|'locateSystem'|'cancelLogin'|'terminals'>
     attachments: Parameters<typeof attachmentPreview>[0] & Pick<AttachmentStore,'pick'|'add'|'stageAnnotationImage'|'discardAnnotationImage'|'remove'|'thumbnail'|'annotationThumbnail'|'list'>
     avatarGeneration: Pick<BotAvatarGeneration,'capability'|'generate'|'cancel'>
+    plugins: Pick<PluginHost,'store'|'actions'|'services'|'runtime'>
     botOwnTools: Pick<BotOwnTools,'read'|'save'>
     botProfiles: Pick<BotProfiles,'home'|'group'|'handle'>
     botServices: Pick<BotServices,'action'|'reconcile'> & {
@@ -77,6 +79,7 @@ type CommandContext = AccountOperations & Pick<WorkspaceResources,'db'|'closed'|
     refreshSubagents(id:string): Awaitable<CommandResult<'refreshSubagents'>>
     saveBot(p:Payload<'createBot'|'editBot'>,editing:boolean): Promise<string>
     send(p:Payload<'send'>): string
+    enqueueMessage(p:Payload<'send'>,options:{pluginPage:Context}):string
     snapshot(): WorkspaceData
     decide: Operation<'approve'>
     sendSlash: Operation<'send'>
@@ -126,6 +129,9 @@ const isChat = group(chatActions)
 
 // Operations in this table are awaited by Workspace.close() before it closes the database.
 const tracked = {
+  pluginNavigation: (ws,p) => ws.plugins.runtime.navigation(p),
+  pluginPin: (ws,p) => ws.plugins.runtime.pin(p),
+  pluginList: (ws,p) => ws.plugins.store.list(p),
   providerUsage: (ws, p) => ws.providerUsage.handle(p),
   providerUsageList: ws => ws.providerUsage.list(),
   botAvatarCapability: ws => ws.avatarGeneration.capability(),
@@ -173,6 +179,15 @@ const tracked = {
 } satisfies Handlers
 
 const commands = {
+  pluginDetail: (ws,p) => ws.plugins.store.detail(p),
+  pluginActivity: (ws,p) => ws.plugins.store.activity(p),
+  pluginReceipt: (ws,p) => ws.plugins.store.receipt(p),
+  pluginRecover: (ws,p) => ws.plugins.store.recover(p),
+  pluginDisable: (ws,p) => ws.plugins.store.disable(p),
+  pluginConfigure: (ws,p) => ws.plugins.store.configure(p),
+  pluginServices: (ws,p) => ws.plugins.services(p),
+  pluginContributions: (ws,p,context) => ws.plugins.actions.menu(context,p),
+  pluginAction: (ws,p,context) => ws.plugins.actions.run(context,p),
   botAvatarCancel: (ws, p, context) => ws.avatarGeneration.cancel(p, context.window),
   botItemComment: (ws, p) => sendItemComment(ws, p),
   botConfigureSharedSchedule: (ws, p) => configureSharedSchedule(ws, p),
@@ -224,6 +239,10 @@ const commands = {
   },
   setViewedChat(ws, p, context) {
     if (!context.window) return
+    if (context.viewedChatId !== p.chatId) {
+      ws.plugins.actions.forget(context)
+      ws.plugins.runtime.leaveChat(context)
+    }
     context.viewedChatId = typeof p.chatId === 'string' && p.chatId.length <= 120 ? p.chatId : null
     if (context.viewedChatId && context.window.isFocused() && ws.db.run(
       'UPDATE chat_organization SET unread=0 WHERE chatId=? AND unread=1', context.viewedChatId).changes) ws.notifySection('chatFlags')
@@ -274,7 +293,7 @@ const commands = {
 type Group<G> = G extends (call: CommandCall) => call is (infer T extends CommandCall) ? T[0] : never
 export type WorkspaceCommand = keyof typeof tracked | keyof typeof commands
   | Group<typeof isProfile | typeof isChannel | typeof isProject | typeof isChat | typeof isSchedule>
-  | Exclude<PanelMethod, 'panelFileMenu'> | 'send' | 'sendDraft'
+  | Exclude<PanelMethod, 'panelFileMenu' | 'panelOpenEditor'> | 'send' | 'sendDraft'
 
 // Preserve the relationship between method and payload at the dynamic lookup.
 function handler<K extends CommandName>(table: Handlers, ws: CommandContext, [method, payload]: CommandCall<K>, context: Context) {
@@ -312,9 +331,11 @@ export async function dispatchWorkspaceCommand(ws: CommandContext, call: Command
   if (isSchedule(call)) return ws.accountOperation(ws.schedules.handle(...call))
   if (method === 'send' || method === 'sendDraft') {
     if (p.replyToMessageId != null) throw new Error('群聊已移除消息引用。')
+    if ('pluginSelections' in p && p.pluginSelections!==undefined && (method==='sendDraft' || p.slash!=null))
+      throw new Error('插件工具仅支持已有私聊中的普通消息。')
     if (method === 'sendDraft') return ws.accountOperation(ws.sendDraft(p))
     if (p.slash != null) return ws.accountOperation(ws.sendSlash(p))
-    const messageId = ws.send(p)
+    const messageId = p.pluginSelections===undefined ? ws.send(p) : ws.enqueueMessage(p,{pluginPage:context})
     ws.botServices.slack.mirrorOwner(p.chatId, messageId)
     return messageId
   }

@@ -69,8 +69,8 @@ export function createDataCommands(workspace: Workspace, {app, dialog}: Host, bu
         const answer = await dialog.showMessageBox(context.window, {
           type: 'warning', title: tr('恢复工作台', 'Restore workspace'),
           message: tr('用此备份替换当前工作台并重新启动？', 'Replace this workspace with the backup and restart?'),
-          detail: tr('当前聊天、Bot、项目、附件和内置工作目录将被替换。如需保留当前数据，请先导出备份。恢复后请重新连接频道并检查定时任务。',
-            'Current chats, bots, projects, attachments and managed working folders will be replaced. Export a backup first to retain the current data. Reconnect channels and review paused schedules after restoring.'),
+          detail: tr('当前聊天、Bot、项目、附件和内置工作目录将被替换。如需保留当前数据，请先导出备份。恢复后需重新安装并授权工作台插件。请先单独导出插件包和需要保留的插件数据。恢复后请重新连接频道并检查定时任务。',
+            'Current chats, bots, projects, attachments and managed working folders will be replaced. Export a backup first to retain the current data. Export plugin packages and their data separately. Reinstall and approve workbench plugins, reconnect channels and review paused schedules after restoring.'),
           buttons: [tr('取消', 'Cancel'), tr('恢复并重启', 'Restore and restart')], defaultId: 0, cancelId: 0,
         })
         if (answer.response !== 1) return null
@@ -79,6 +79,7 @@ export function createDataCommands(workspace: Workspace, {app, dialog}: Host, bu
         restoring = true
         try {
           signal.throwIfAborted()
+          workspace.plugins.clear()
           await stageWorkspaceRestore(workspace.root, result.filePaths[0], available, signal)
           app.relaunch()
           setImmediate(() => app.quit())

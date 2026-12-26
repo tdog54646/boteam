@@ -22,6 +22,7 @@ const settings = z.object({
   extensionLabels: strings.optional(),
   guestMention: z.boolean().optional(),
   reviewItemWrites: z.boolean().optional(),
+  requiresPlugin: z.boolean().optional(),
 }) satisfies z.ZodType<TurnSettings>
 
 // A historical turn may have fewer settings than a resumable turn. Never

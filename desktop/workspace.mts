@@ -43,6 +43,8 @@ import { answerPeerQuestion } from './bot-peer-inbox.mts'
 import { finishBotRecall, installBotRecall } from './bot-turn-recall.mts'
 import { BotProfiles } from './bot-profiles.mts'
 import { botOwnSkills } from './bot-own-skills.mts'
+import { allowsTurnTool } from './plugins/turns.mts'
+import { PluginHost } from './plugins/host.mts'
 import { BotOwnTools } from './bot-own-tools.mts'
 import { BotServices } from './bot-services.mts'
 import { stageSharedServices } from './bot-shared-services.mts'
@@ -55,7 +57,7 @@ import { Accounts } from './accounts.mts'
 import { ClaudeGatewayConnections } from './claude-gateway-connections.mts'
 import { AccountSubscriptions } from './account-subscriptions.mts'
 import { selectedAccount } from './provider-accounts.mts'
-import { isSystemAccount } from '../shared/auth-errors.mts'
+import { isClaudeGateway, isSystemAccount } from '../shared/auth-errors.mts'
 import { redact } from './native.mts'
 import { ComposerSettings, validateSelection } from './composer.mts'
 import { AttachmentStore } from './attachments.mts'
@@ -158,6 +160,7 @@ export class Workspace {
   readonly peers: BotPeers
   readonly botProfiles: BotProfiles
   readonly peerGroups: BotPeerGroups
+  readonly plugins: PluginHost
   readonly botOwnTools: BotOwnTools
   readonly botServices: BotServices
   readonly composioEvents: BotComposioEvents
@@ -172,12 +175,21 @@ export class Workspace {
   constructor(options: WorkspaceInit) {
     this.root = options.root
     this.db = new Database(this.root)
-    this.notify = (...args) => this.db.afterCommit(() => options.notify?.(...args))
+    this.notify = (...args) => this.db.afterCommit(() => {
+      if (!args[0]) this.plugins?.runtime.sync()
+      options.notify?.(...args)
+    })
     // Older hosts expect only reply objects, or no arguments for a full read.
-    this.notifySection = section => this.db.afterCommit(() =>
-      options.notifySection ? options.notifySection(section) : this.notify())
-    this.notifyChats = ids => this.db.afterCommit(() =>
-      options.notifyChats ? options.notifyChats(ids) : this.notify())
+    this.notifySection = section => this.db.afterCommit(() => {
+      this.plugins?.runtime.sync()
+      if (options.notifySection) options.notifySection(section)
+      else options.notify?.()
+    })
+    this.notifyChats = ids => this.db.afterCommit(() => {
+      this.plugins?.runtime.sync()
+      if (options.notifyChats) options.notifyChats(ids)
+      else options.notify?.()
+    })
     this.showNotification = options.showNotification
     this.isChatVisible = options.isChatVisible
     this.closeWindowChatTerminals = options.closeWindowChatTerminals
@@ -236,6 +248,17 @@ export class Workspace {
     this.peerGroups = new BotPeerGroups(this)
     this.botOwnTools = new BotOwnTools(this.db)
     this.botServices = new BotServices(this,options)
+    this.plugins = new PluginHost({
+      db: this.db, profiles: this.botProfiles, tools: this.botOwnTools, lifetime: this.lifetime.signal,
+      bindingRevision: id => this.bindingRevisions.get(id) ?? 0,
+      safeStorage:options.safeStorage,serviceRequest:options.serviceRequest,
+      supportsTurnTool: (provider,scope) => {
+        const bot=this.bot(scope.botId)
+        return this.adapters[provider]?.pluginTools===true && !isClaudeGateway(this.db.account(bot.accountId)) &&
+          allowsTurnTool(this.composer.read(scope.chatId,bot))
+      },
+      notify: () => this.notifySection('plugins'), safeMode: !!options.pluginSafeMode,
+    })
     this.composioEvents = new BotComposioEvents(this)
     this.reviews = new GroupReviews(this)
     this.usageLimits = new UsageLimitRuns(this)
@@ -289,7 +312,10 @@ export class Workspace {
       db, lifetime, accounts, reviews, botDelegations, notify,
       running: this.running, usageLimits: this.usageLimits, composioEvents: this.composioEvents,
       answerPeer: (incoming, task, signal) => answerPeerQuestion(this, incoming, task, signal),
-      notifyTask: (id, status) => notifyTask(this, id, status),
+      notifyTask: (id, status) => {
+        db.afterCommit(()=>this.plugins.runtime.finished(id,status))
+        notifyTask(this, id, status)
+      },
     }
     const services: TurnServices = {
       session: {
@@ -303,6 +329,7 @@ export class Workspace {
       },
       native: {
         db, root, lifetime, accounts, reviews, botDelegations, event, requests: this.requests,
+        pluginTurns:this.plugins.turns,
         attachmentDirectory: attachments.dir,
         protections: (account, permission) => this.protections(account, permission),
       },
@@ -329,6 +356,7 @@ export class Workspace {
     return workspaceSnapshot(this,scope)
   }
   invalidateCatalogs(accountId: string) {
+    this.plugins.invalidateAccount(accountId)
     this.followupSuggestions.forgetAccount(accountId)
     this.catalogs.invalidate(accountId)
     this.db.run('DELETE FROM quota_usage WHERE accountId=?', accountId)
@@ -891,6 +919,7 @@ export class Workspace {
   }
   prepareMessage(submission: Submission, options?: EnqueueOptions) {
     return prepareMessage({
+      pluginTurns:this.plugins.turns,
       db: this.db, accounts: this.accounts, adapters: this.adapters, composer: this.composer,
       attachments: this.attachments, botProfiles: this.botProfiles, peerGroups: this.peerGroups,
       threadEdits: this.threadEdits,
@@ -1015,6 +1044,7 @@ export class Workspace {
     this.schedules.close()
     this.botProfiles.maintenance.close()
     this.channels.close()
+    this.plugins.clear()
     this.botServices.close()
     this.panel.terminals.close()
     const idleSessions = closeWorkspaceAcpSessions(this.lifetime.signal)
@@ -1023,6 +1053,7 @@ export class Workspace {
     this.accounts.cancelAllLogins()
     const pending = [this.claudeTerminalSync.close(), ...this.peerGroups.close(), this.peers.close(), this.composioEvents.close(), ...this.usageLimits.close(), ...this.pendingAccounts, ...this.subscriptions.pending, ...pendingTurns]
     if (idleSessions) pending.push(idleSessions)
+    if (this.plugins.runtime.shutdown) pending.push(this.plugins.runtime.shutdown())
     if (pending.length) this.closing = Promise.allSettled(pending).then(() => this.db.db.close())
     else {
       this.db.db.close()

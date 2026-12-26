@@ -114,7 +114,7 @@ export class UsageLimitRuns {
       now < automaticResumeUntil(cut.resetsAt) && readAgentSettings(this.db).autoContinueUsageLimits!==false
   }
   stop(task: QueuedTurn,scope: RunningTurn,error: {message: string; resetsAt?: unknown},memory?: TurnSelection) {
-    if (!scope.verified || !scope.threadId || !scope.cwd || task.origin || task.slashCommand) return false
+    if (!scope.verified || !scope.threadId || !scope.cwd || task.origin || task.slashCommand || task.requiresPlugin) return false
     const {guest,sharedDirect,channelInvitation,publishReview,dispatchIntent} = task
     const now = Date.now()
     const {threadId, cwd} = scope
@@ -360,6 +360,7 @@ export class UsageLimitRuns {
     if ((!switching && bot.accountId!==account.id) || account.identity!==cut.verifiedKey)
       throw new Error('会话账号已变更，无法续跑原任务。')
     const prefs = turnSettings(cut.runSettings)
+    if (prefs.requiresPlugin) throw new Error('本轮插件授权已过期，请重新选择工具并发送。')
     const detached = ws.reviews.relation(id)
     const separate = detached?.childId===id && (detached.mode==='review' || detached.detachedSession)
     const bound = db.get<NativeThread>('SELECT threadId,cwd,accountId FROM threads WHERE chatId=? AND botId=?',cut.chatId,cut.botId)

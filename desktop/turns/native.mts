@@ -3,6 +3,7 @@ import type { AgentEmit } from '../adapters/types.mts'
 import type { BotDelegations } from '../bot-delegations.mts'
 import { legacyBotFolder } from '../bot-home-storage.mts'
 import type { TurnSelection } from '../bot-memory-types.mts'
+import type { PluginTurns } from '../plugins/turns.mts'
 import type { Database } from '../database.mts'
 import { turnMetadata } from '../turn-sql.mts'
 import type { GroupReviews } from '../group-reviews.mts'
@@ -21,6 +22,7 @@ export interface NativeContext {
   accounts: Pick<Accounts, 'adapter'>
   reviews: Pick<GroupReviews, 'tool'>
   botDelegations: Pick<BotDelegations, 'tool' | 'verifyActor' | 'workerPrompt'>
+  pluginTurns: Pick<PluginTurns,'open'>
   requests: Pick<TurnRequests, 'requestApproval' | 'requestAnswers'>
   protections(account: StoredAccount, permission: string): {protectedPaths?: string[]}
   event(id: string, text: string): void
@@ -67,38 +69,49 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
   signal.throwIfAborted()
   const history = turnHistory(ctx, attempt, session)
   const {item, prompt, reviewDelegation} = delegation(ctx, attempt, session, history.prompt)
+  const approve: Parameters<PluginTurns['open']>[1] = request=>ctx.requests.requestApproval(id,state,request)
   state.nativeActive = true
-  // Recovery can safely replay an interrupted preflight until this point.
-  db.run(turnMetadata.start,new Date().toISOString(),id)
-  const input = await prepareBot(bots, attempt, session, activity, {
-    item, prompt, quotaMemory, recoverSession:history.recoverSession,
-  })
-  // Opening a Bot's service relay may have yielded to cancel or shutdown.
-  signal.throwIfAborted()
-  await ctx.accounts.adapter(account.provider).run({
-    ...input, reviewDelegation, account, bot, chatId, cwd,
-    // Old Claude transcripts retain the project key derived from this Bot's original launch path.
-    legacyBotCwd: account.provider === 'claude' && thread && !bot.ordinary &&
-      thread.cwd === legacyBotFolder(ctx.root,bot.id) ? thread.cwd : undefined,
-    threadId: thread?.threadId || null,
-    prompt:quotaResume && !quotaResume.switched ? 'Continue where you left off.' : input.prompt,
-    slashCommand,
-    publicReview: publishReview,
-    permission,
-    planMode,
-    extensionIds,
-    goalObjective:quotaResume ? undefined : goalObjective,
-    attachments,
-    titleRequest: titleDescription ? () => isActive() &&
-      db.get('SELECT 1 FROM chat_title_requests WHERE chatId=? AND messageId=? AND botId=?',
-        chatId, messageId, bot.id) && titleDescription : undefined,
-    ...ctx.protections(account, permission),
-    adoptFork: history.adoptFork,
-    sessionLifetime: separateSession ? undefined : ctx.lifetime,
-    signal,
-    emit,
-    approve: request => ctx.requests.requestApproval(id, state, request),
-    ask: questions => ctx.requests.requestAnswers(id, state, questions),
-  })
-  return history.seeded
+  const tool=ctx.pluginTurns.open(attempt,approve)
+  try {
+    // Recovery can safely replay an interrupted preflight until this point.
+    db.run(turnMetadata.start,new Date().toISOString(),id)
+    const input = await prepareBot(bots, attempt, session, activity, {
+      item, prompt, quotaMemory, recoverSession:history.recoverSession,
+    })
+    // Opening a Bot's service relay may have yielded to cancel or shutdown.
+    signal.throwIfAborted()
+    const adapter=ctx.accounts.adapter(account.provider)
+    if (tool && !adapter.pluginTools) throw new Error('当前原生工具无法确认插件已连接。')
+    tool?.live()
+    await adapter.run({
+      ...input, reviewDelegation:tool ? undefined : reviewDelegation, account, bot, chatId, cwd,
+      pluginTool:tool?.host,
+      // Old Claude transcripts retain the project key derived from this Bot's original launch path.
+      legacyBotCwd: account.provider === 'claude' && thread && !bot.ordinary &&
+        thread.cwd === legacyBotFolder(ctx.root,bot.id) ? thread.cwd : undefined,
+      threadId: thread?.threadId || null,
+      prompt:quotaResume && !quotaResume.switched ? 'Continue where you left off.' : input.prompt,
+      slashCommand,
+      publicReview: publishReview,
+      permission,
+      planMode,
+      extensionIds,
+      goalObjective:quotaResume ? undefined : goalObjective,
+      attachments,
+      titleRequest: titleDescription ? () => isActive() &&
+        db.get('SELECT 1 FROM chat_title_requests WHERE chatId=? AND messageId=? AND botId=?',
+          chatId, messageId, bot.id) && titleDescription : undefined,
+      ...ctx.protections(account, permission),
+      adoptFork: history.adoptFork,
+      sessionLifetime: separateSession ? undefined : ctx.lifetime,
+      signal:tool?.signal ?? signal,
+      emit,
+      approve,
+      ask: questions => ctx.requests.requestAnswers(id, state, questions),
+    })
+    tool?.live()
+    return history.seeded
+  } finally {
+    tool?.close()
+  }
 }

@@ -21,6 +21,7 @@ export function recoverDelegatedTurn(ws: RecoveryContext, id: string, resolve: (
   let actor, account, settings
   try {
     settings = turnSettings(task.runSettings)
+    if (settings.requiresPlugin) throw new Error('本轮插件授权已过期，请重新选择工具并发送。')
     actor = resolve(task)
     account = db.account(task.accountId)
   } catch (error) {
