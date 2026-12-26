@@ -9,13 +9,16 @@ function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'boteam-runtime-'))
   t.after(() => rmSync(root, {recursive:true, force:true}))
   const put = (name: string, value: string) => writeFileSync(join(root, name), value)
-  for (const dir of ['dist/desktop', 'dist/shared', 'dist/services/claude-gateway']) mkdirSync(join(root, dir), {recursive:true})
+  for (const dir of ['dist/desktop/plugins', 'dist/shared', 'dist/services/claude-gateway']) mkdirSync(join(root, dir), {recursive:true})
   put('package.json', JSON.stringify({main:'dist/desktop/main.mjs', dependencies: {sdk:'1'}}))
   put('dist/desktop/main.mjs', "import 'electron'; import 'sdk/client'; import('./lazy.mjs')")
   put('dist/desktop/lazy.mjs', "import '../shared/state.mjs'")
   put('dist/shared/state.mjs', "export * from '../services/claude-gateway/rate-limits.mjs'")
   put('dist/shared/unused.mjs', "export {}")
   put('dist/desktop/preload.cjs', "require('electron')")
+  put('dist/desktop/plugins/guest.cjs', "require('electron')")
+  put('dist/desktop/plugins/editor-guest.cjs', "require('electron')")
+  put('dist/desktop/plugins/worker-entry.cjs', "require('node:vm')")
   put('dist/services/slack-host.mjs', "import './slack-platform.mjs'")
   put('dist/services/slack-platform.mjs', '')
   put('dist/services/claude-gateway/launch.mjs', "await import('./server.mjs')")
@@ -28,7 +31,8 @@ function fixture(t: TestContext) {
 test('the desktop artifact follows compiled imports, dynamic modules and shared service code only', t => {
   const {root} = fixture(t)
   assert.deepEqual([...runtimeFiles(root).desktop].sort(), [
-    'dist/desktop/lazy.mjs', 'dist/desktop/main.mjs', 'dist/desktop/preload.cjs',
+    'dist/desktop/lazy.mjs', 'dist/desktop/main.mjs', 'dist/desktop/plugins/editor-guest.cjs', 'dist/desktop/plugins/guest.cjs',
+    'dist/desktop/plugins/worker-entry.cjs', 'dist/desktop/preload.cjs',
     'dist/services/claude-gateway/rate-limits.mjs', 'dist/shared/state.mjs',
   ])
 })
@@ -68,4 +72,10 @@ test('each standalone service works without the desktop, other services or insta
   put('dist/services/claude-gateway/server.mjs', '')
   put('dist/services/slack-host.mjs', "import './claude-gateway/server.mjs'")
   assert.throws(() => runtimeFiles(root), /server/)
+})
+
+test('the plugin guest is a sandbox preload and cannot inherit Node imports',t=>{
+  const {root,put}=fixture(t)
+  put('dist/desktop/plugins/guest.cjs',"require('node:fs')")
+  assert.throws(()=>runtimeFiles(root),/preload/)
 })

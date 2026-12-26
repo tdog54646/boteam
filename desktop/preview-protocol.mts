@@ -8,6 +8,8 @@ const previews = new Map<string, {html: string; owner: object}>()
 
 export function registerPreviewScheme(protocol: Electron.Protocol) {
   protocol.registerSchemesAsPrivileged([
+    { scheme: 'boteam-editor', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+    { scheme: 'boteam-plugin', privileges: { standard: true, secure: true } },
     { scheme: 'boteam-video', privileges: { standard: true, secure: true, stream: true } },
     {
       scheme: 'boteam-preview',

@@ -30,13 +30,16 @@ export function runtimeFiles(root: string) {
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   const packages = ['electron', ...Object.keys(manifest.dependencies)]
   const preload = 'dist/desktop/preload.cjs'
+  const guest = 'dist/desktop/plugins/guest.cjs'
+  const editor = 'dist/desktop/plugins/editor-guest.cjs'
+  const worker = 'dist/desktop/plugins/worker-entry.cjs'
   function collect(entries: string[], allowed: (file: string) => boolean, desktop = false) {
     const files = new Set(entries)
     for (const file of files) {
       if (!allowed(file) || !/\.[cm]js$/.test(file)) throw Error(`Invalid runtime file ${file}`)
       const code = readFileSync(join(root, file), 'utf8')
       for (const specifier of imports(file, code)) {
-        if (file === preload && specifier !== 'electron') throw Error(`Sandboxed preload cannot import ${specifier}`)
+        if ((file === preload || file === guest || file === editor) && specifier !== 'electron') throw Error(`Sandboxed preload cannot import ${specifier}`)
         if (specifier.startsWith('./') || specifier.startsWith('../')) {
           files.add(posix.join(posix.dirname(file), specifier))
         } else if (!isBuiltin(specifier) && !(desktop && packages.some(name => specifier === name || specifier.startsWith(name + '/')))) {
@@ -49,7 +52,7 @@ export function runtimeFiles(root: string) {
   const gateway = 'dist/services/claude-gateway/'
   const slack = ['dist/services/slack-host.mjs', 'dist/services/slack-platform.mjs']
   return {
-    desktop: collect([manifest.main, preload], file => /^dist\/(desktop|services|shared)\//.test(file), true),
+    desktop: collect([manifest.main, preload, guest, editor, worker], file => /^dist\/(desktop|services|shared)\//.test(file), true),
     gateway: collect([gateway + 'launch.mjs', gateway + 'helper.mjs'], file => file.startsWith(gateway)),
     slack: collect(slack, file => slack.includes(file)),
   }
