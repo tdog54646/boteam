@@ -39,6 +39,10 @@
 - **供应商协议留在适配器内**。原生工具遵循 [AgentAdapter](desktop/adapters/types.mts)，渠道遵循 [ChannelContext 和 ChannelEvent](desktop/channels/types.mts)。保留账号、会话、频道和工作区授权边界。禁止将[主人私聊记忆](docs/bot-workbench.md)带入群聊、频道或受邀任务。
 - **界面保持[按需加载](scripts/check-renderer-load.mts)**，首页不预载会话、设置或终端，普通会话不预载文档预览和 KaTeX。新增文案沿用 [useLanguage](src/preferences.tsx) 的中英文写法，检查深浅主题和字体缩放。
 - **左侧主导航要区分悬停和选中**。悬停或聚焦时保留线框，仅当前页（`aria-current="page"`）用 `currentColor` 填充图标，随深浅主题切换。只改按钮前景和底色会让选中态看起来像悬停。Lucide 的 `Blocks` 有三个方块共用一条路径，整体填色会丢失分隔线，见[插件图标的独立实心方块](src/WorkspaceNavigation.tsx)。改动后用[插件桌面验收](scripts/verify-plugins.mts)核对悬停、选中、切走和深色模式。固定插件排在频道下方，图标要在 [NavigationIcon.tsx](src/plugins/NavigationIcon.tsx) 同时定义线框和独立的实心轮廓。打开固定插件时只高亮该入口，改动后用[编辑器桌面验收](scripts/verify-editors.mts)检查固定、切换、重启和撤销。
+- **左侧导航气泡不能被插件画布遮挡**。在 macOS 上，插件的 `WebContentsView` 位于宿主网页上方。只提高 CSS 的 `z-index` 或把气泡移到 `document.body`，仍会在画布边界截断「首页」等提示。
+  - 新增插件面板时沿用[主导航](src/WorkspaceNavigation.tsx)的 `panelKey` 和 [NavigationHint](src/NavigationHint.tsx)。普通页面使用 DOM 气泡，原生面板通过 `pluginNavigationHint` 交给[所属窗口的提示层](desktop/plugins/navigation-hint.mts)绘制。只在当前窗口内置顶，保持鼠标穿透、不抢焦点，不要给应用设置全局 `alwaysOnTop`。
+  - 未激活的窗口等到激活后再显示。移出、按 Esc、窗口失焦或面板关闭时，清理气泡和待显示的监听器。焦点在编辑器时，Esc 由[插件视图](desktop/plugins/views.mts)处理。
+  - 构建后运行 [`node scripts/verify-editors.mts`](scripts/verify-editors.mts)，在新插件中也悬停「首页」和固定入口，检查深浅主题及双窗口切换。用包含原生画布的整窗截图确认气泡下沿完整，单看 DOM 位置或网页截图会漏掉遮挡。
 
 ## 验证与交付
 
