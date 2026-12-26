@@ -1,0 +1,50 @@
+.plugin-stage {
+  position: fixed;
+  inset: 0 0 0 52px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-width: 1px 0 0 1px;
+  border-radius: 14px 0 0 14px;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  font-size: calc(14px * var(--font-scale, 1));
+}
+.plugin-stage header {
+  padding: 12px 18px 10px 38px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 70px;
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
+}
+.plugin-stage header :is(button, label) { -webkit-app-region: no-drag; flex: none; }
+.plugin-stage header .btn { font-size: .93em; height: 2.42em; border-radius: 8px; padding-inline: .76em; }
+.plugin-stage-identity { display: flex; gap: 10px; align-items: center; margin-right: auto; min-width: 0; }
+.plugin-stage-identity > svg { flex: none; color: var(--muted); }
+.plugin-stage-identity > div { min-width: 0; }
+.plugin-stage-identity :is(b,small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-stage-identity b { font-weight: 560; }
+.plugin-stage-identity small { color: var(--muted); font-size: .88em; margin-top: 3px; }
+.plugin-stage-identity i { display: inline-block; width: .55em; height: .55em; background: var(--fg); border-radius: 50%; margin: 0 .45em .1em 0; }
+.plugin-stage-error, .editor-conflict {
+  padding: 9px 16px;
+  margin: 0;
+  font-size: .9em;
+  text-wrap: pretty;
+  border-bottom: 1px solid var(--line);
+  background: var(--sidebar);
+}
+.plugin-stage-error { color: var(--danger, #c23b32); }
+.editor-conflict { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.editor-conflict span { flex: 1 1 220px; }
+.editor-conflict .btn { font-size: inherit; }
+.editor-autosave { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: .88em; cursor: pointer; }
+.editor-autosave input { accent-color: var(--fg); }
+.plugin-stage > div { flex: 1; min-height: 0; display: grid; place-items: center; }
+@media (max-width: 900px) {
+  .plugin-stage { left: 46px; }
+  .plugin-stage header { padding-inline: 40px 8px; gap: 4px; flex-wrap: wrap; }
+  .plugin-stage-identity { max-width: 26vw; }
+}
