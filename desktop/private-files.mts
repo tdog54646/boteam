@@ -12,12 +12,12 @@ function matches(path: string, saved: Stats) {
 // Register ownership immediately after exclusive creation. Even a partial write
 // needs cleanup. Only unpublished files still owned by this call can be removed.
 type FileContent = string | Uint8Array
-type Stage = (path: string, content: FileContent, flush?: boolean) => () => () => boolean
+type Stage = (path: string, content: FileContent, flush?: boolean, mode?: number) => () => () => boolean
 export function withPrivateWrites<T>(action: (stage: Stage) => T) {
   const pending = new Map<string, Stats>()
-  function stage(path: string, content: FileContent, flush = false) {
+  function stage(path: string, content: FileContent, flush = false, mode=0o600) {
     const tmp = path + '.' + randomUUID()
-    const fd = openSync(tmp, 'wx', 0o600)
+    const fd = openSync(tmp, 'wx', mode & 0o777)
     try {
       const file = fstatSync(fd)
       pending.set(tmp, file)
@@ -41,9 +41,9 @@ export function withPrivateWrites<T>(action: (stage: Stage) => T) {
   }
 }
 
-export function replacePrivateFile(path: string, content: FileContent, { flush, verify }: {flush?: boolean; verify?: () => void} = {}) {
+export function replacePrivateFile(path: string, content: FileContent, { flush, verify, mode }: {flush?: boolean; verify?: () => void; mode?: number} = {}) {
   withPrivateWrites(stage => {
-    const publish = stage(path, content, flush)
+    const publish = stage(path, content, flush, mode)
     verify?.()
     publish()
   })
