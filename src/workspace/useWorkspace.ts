@@ -11,7 +11,7 @@ import { createWorkspaceSync, emptyWorkspace, type ReadMode } from "./sync";
 export const invoke = bindDraft();
 const initialChat = window.boteam?.initialChatId;
 export const navigationStorage = initialChat ? sessionStorage : localStorage;
-const builtInPages = new Set(["home", "schedules", "channels", "profile", ...settingsPages, ...scheduleCreatePages]);
+const builtInPages = new Set(["home", "plugins", "schedules", "channels", "profile", ...settingsPages, ...scheduleCreatePages]);
 
 function readMode(): ReadMode {
   const mode = sessionStorage.getItem("boteam:workspace-mode") ?? localStorage.getItem("boteam:workspace-mode");

@@ -10,6 +10,7 @@ type ShortcutTarget = ShortcutId | "search";
 const commands: [ShortcutId, string, string, string, string][] = [
   ["newChat", "新建对话", "New chat", "开始与默认 Bot 的新对话", "Start a new chat with the default bot"],
   ["searchChats", "搜索聊天", "Search chats", "按名称或消息内容查找对话", "Find chats by name or message content"],
+  ["openPlugins", "打开插件", "Open plugins", "在文本框外打开插件目录", "Open the plugin catalog outside text fields"],
   ["toggleSidebar", "展开或收起侧栏", "Toggle sidebar", "显示或隐藏当前页面的侧栏", "Show or hide the sidebar for the current page"],
 ];
 

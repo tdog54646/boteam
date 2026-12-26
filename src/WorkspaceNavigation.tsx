@@ -1,13 +1,29 @@
 import type { AccountRailProps, ChatAction, NavigationHistory, RendererState, SelectPage } from "./model.ts";
+import type { PluginNavigation } from "../shared/contracts/plugins.mts";
+import { PluginIcon } from "./plugins/NavigationIcon.tsx";
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { CalendarCheck, ChevronLeft, ChevronRight, House, MessageSquare, MessagesSquare, PanelLeftClose, Search, Settings, UsersRound } from "lucide-react";
+import { Blocks, CalendarCheck, ChevronLeft, ChevronRight, House, MessageSquare, MessagesSquare, PanelLeftClose, Search, Settings, UsersRound } from "lucide-react";
 import { Button, IconButton } from "./ui";
 import { UserMenu } from "./UserMenu";
 import { useLanguage, usePreferences } from "./preferences";
 import "./workspace-navigation.css";
 
-export function WorkspaceNavigation({ section, select, disabled, settingsPage, providerAccounts, accounts, quotas, accountTokenUsage, invoke }: AccountRailProps & {section: string, select: SelectPage, disabled: boolean, settingsPage: string}) {
+const selectedShapes: Record<string, React.ReactElement> = {
+  home: <path d="M2.5 10.4c0-.9.4-1.7 1.1-2.3l6.5-5.4a3 3 0 0 1 3.8 0l6.5 5.4c.7.6 1.1 1.4 1.1 2.3v8.5a2.6 2.6 0 0 1-2.6 2.6h-3.5a.9.9 0 0 1-.9-.9v-3.5a2.5 2.5 0 0 0-5 0v3.5a.9.9 0 0 1-.9.9H5.1a2.6 2.6 0 0 1-2.6-2.6z"/>,
+  // Lucide's Blocks joins three tiles in one path. Keep the gaps when filled.
+  plugins: <>
+    <rect x="1.2" y="4.8" width="8.4" height="8.4" rx="1.8"/>
+    <rect x="14.4" y="1.2" width="8.4" height="8.4" rx="1.8"/>
+    <rect x="1.2" y="14.4" width="8.4" height="8.4" rx="1.8"/>
+    <rect x="10.8" y="14.4" width="8.4" height="8.4" rx="1.8"/>
+  </>,
+};
+
+export function WorkspaceNavigation({ section, select, disabled, settingsPage, providerAccounts, accounts, quotas, accountTokenUsage, invoke, plugins, openPlugin }: AccountRailProps & {
+  section:string; select:SelectPage; disabled:boolean; settingsPage:string;
+  plugins:PluginNavigation[]; openPlugin:(item:PluginNavigation)=>void;
+}) {
   const t = useLanguage();
   const [hintAnchor, setHintAnchor] = useState<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -38,10 +54,11 @@ export function WorkspaceNavigation({ section, select, disabled, settingsPage, p
   }
   function link(id: string, label: string, Icon: typeof House, destination = id) {
     const active = section === id;
+    const shape = active && selectedShapes[id];
     return <button type="button" className="workspace-destination" aria-label={label}
       disabled={disabled} aria-current={active ? "page" : undefined} onClick={() => select(destination)}>
-      {active && id === "home" ? <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <path d="M2.5 10.4c0-.9.4-1.7 1.1-2.3l6.5-5.4a3 3 0 0 1 3.8 0l6.5 5.4c.7.6 1.1 1.4 1.1 2.3v8.5a2.6 2.6 0 0 1-2.6 2.6h-3.5a.9.9 0 0 1-.9-.9v-3.5a2.5 2.5 0 0 0-5 0v3.5a.9.9 0 0 1-.9.9H5.1a2.6 2.6 0 0 1-2.6-2.6z"/>
+      {shape ? <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        {shape}
       </svg> : <Icon size={20} strokeWidth={1.8} aria-hidden="true" />}
     </button>;
   }
@@ -49,13 +66,27 @@ export function WorkspaceNavigation({ section, select, disabled, settingsPage, p
     onPointerOver={showHint} onPointerOut={leaveHint} onFocus={showHint} onBlur={leaveHint}
     onClickCapture={() => setHintAnchor(null)}>
     {link("home", t("首页", "Home"), House)}
+    {link("plugins", t("插件", "Plugins"), Blocks)}
     {link("schedules", t("定时任务", "Schedules"), CalendarCheck)}
     {link("channels", t("频道", "Channels"), MessagesSquare)}
+    {!!plugins.length && <div className="workspace-pinned" onScroll={()=>setHintAnchor(null)}>
+      {plugins.map(item=>{
+        const name=typeof item.name==="string"?item.name:t(item.name.zh,item.name.en);
+        const active=section==="plugin:"+item.launch.id;
+        return <button type="button" key={item.launch.id} className="workspace-destination"
+          data-plugin-id={item.launch.id} aria-label={name} disabled={disabled}
+          aria-current={active?"page":undefined} onClick={()=>openPlugin(item)}>
+          <PluginIcon icon={item.icon} active={active}/>
+        </button>;
+      })}
+    </div>}
     <UserMenu providerAccounts={providerAccounts} manageAccounts={disabled ? undefined : () => select("provider-accounts")}
       accounts={disabled ? [] : accounts} quotas={quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}
       settingsButton={link("settings", t("设置", "Settings"), Settings, settingsPage)}/>
     {hintAnchor && !hintAnchor.disabled && createPortal(
-      <span className="workspace-nav-tooltip" aria-hidden="true">{hintAnchor.getAttribute("aria-label")}</span>, hintAnchor)}
+      <span className="workspace-nav-tooltip" aria-hidden="true" style={hintAnchor.dataset.pluginId?{
+        position:"fixed",left:hintAnchor.getBoundingClientRect().right+2,top:hintAnchor.getBoundingClientRect().top+18,
+      }:undefined}>{hintAnchor.getAttribute("aria-label")}</span>, hintAnchor)}
   </nav>;
 }
 

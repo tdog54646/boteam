@@ -5,6 +5,7 @@ export const defaultShortcuts = {
   newChat: "Mod+N",
   searchChats: "Mod+K",
   toggleSidebar: "Mod+B",
+  openPlugins: "Mod+Alt+X",
 };
 
 // Native menu commands, editor save, and the per-chat action shortcuts.
@@ -32,6 +33,9 @@ export function readShortcuts(value: Record<string, unknown> | null = {}) {
     const binding = value?.[id];
     if (binding === null || supportedShortcut(binding)) result[id] = binding;
   }
+  // Keep an existing custom binding when upgrading from a version without the plugin browser.
+  if (value?.openPlugins === undefined && Object.values(result).filter(v => v === defaultShortcuts.openPlugins).length > 1)
+    result.openPlugins = null;
   const assigned = Object.values(result).filter(Boolean);
   return new Set(assigned).size === assigned.length ? result : { ...defaultShortcuts };
 }

@@ -2,6 +2,7 @@ import type { Bot, ChatDraft, Timer } from "./model.ts";
 import { bindDraft } from "./workspace/drafts";
 import { botSettingsPrefix, channelChatPrefix, chatIdForPage, homeKey, schedulePrefix } from "./workspace/navigation";
 import { invoke, navigationStorage, useWorkspace } from "./workspace/useWorkspace";
+import { usePluginNavigation } from "./plugins/usePluginNavigation.ts";
 import { FileMenuError } from "./fileMenu";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -65,6 +66,8 @@ const AgentSettings = lazyView(() => import("./AgentSettings"), "AgentSettings")
 const AppSettings = lazyView(() => import("./AppSettings"), "AppSettings");
 const AgentTerminal = lazyView(() => import("./AgentInstallation"), "AgentTerminal");
 const ScheduleNavigation = lazyView(() => import("./Schedules"), "ScheduleNavigation");
+const PluginStage = lazyView(() => import("./plugins/PluginStage.tsx"), "PluginStage");
+const PluginsPage = lazyView(() => import("./plugins/PluginsPage.tsx"), "PluginsPage");
 const SchedulesPage = lazyView(() => import("./Schedules"), "SchedulesPage");
 const BotList = lazyView(() => import("./Bots"), "BotList");
 const BotDialog = lazyView(() => import("./Bots"), "BotDialog");
@@ -93,6 +96,7 @@ const lastAgentKey = "boteam:last-session-agent";
 const isSettingsPage = (page: string) => settingsPages.includes(page) || page.startsWith(botSettingsPrefix);
 export default function App() {
   const { t, shortcuts } = usePreferences();
+  const [pluginBot, setPluginBot] = useState("");
   const lastSettingsPage = useRef("local-accounts");
   const settingsSearch = useRef<HTMLInputElement | null>(null);
   const {
@@ -102,6 +106,9 @@ export default function App() {
   } = useWorkspace();
   const accountTokenUsage = useAccountTokenUsage(state.taskTimeline,state.view?.activity.usage);
   const [fileError, setFileError] = useState("");
+  const plugins = usePluginNavigation(invoke, ready ? state.pluginRevision : undefined, setFileError);
+  const currentPlugin = plugins.current;
+  const currentSection = plugins.active?.pinned ? "plugin:" + plugins.active.launch.id : "plugins";
   const [collapsed, setCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(() =>
     readStoredPaneWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
@@ -260,10 +267,11 @@ export default function App() {
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (e.defaultPrevented || e.repeat || !ready || dialog ||
-          document.querySelector('[aria-modal="true"], dialog[open]')) return;
+          document.querySelector('[aria-modal="true"], dialog[open], .plugin-stage')) return;
       const binding = shortcutFromEvent(e);
       if (!binding) return;
-      if (binding === shortcuts.toggleSidebar && page !== "profile") setCollapsed(value => !value);
+      if (binding === shortcuts.toggleSidebar && page !== "profile" && page !== "plugins") setCollapsed(value => !value);
+      else if (binding === shortcuts.openPlugins && !(e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable="true"],[role="textbox"]'))) select("plugins");
       else if (binding === shortcuts.newChat) newChat();
       else if (binding === shortcuts.searchChats) setDialog({ type: "search" });
       else if (binding === "Mod+F" && isSettingsPage(page) && (/Mac/i.test(navigator.platform) ? e.metaKey : e.ctrlKey)) {
@@ -276,7 +284,8 @@ export default function App() {
     }
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [ready, dialog, newChat, shortcuts, page]);
+  }, [ready, dialog, newChat, shortcuts, page, select]);
+  useEffect(() => { if (page !== "plugins") setPluginBot(""); }, [page]);
   const language = t("zh-CN", "en");
   useEffect(() => {
     if (ready && state.desktopNotificationsSupported)
@@ -409,6 +418,7 @@ export default function App() {
       onRemove: () => setDialog({ type: "removeBot", id: bot.id }),
       onReauthorize: id => setDialog({ type: "login", id }),
       onOpenChat: () => openBotHome(bot.id),
+      onOpenPlugins: () => { setPluginBot(bot.id); select("plugins"); },
       onOpenProfileFile: filename => openBotHome(bot.id, "files", filename),
     };
   }
@@ -427,14 +437,15 @@ export default function App() {
   const draftTitle = draft && !draft.legacyHome && (draft.name || (draft.kind === "group" ? t("新群聊", "New group chat") : panelMembers[0]?.name));
   const channelPage = page === "channels";
   const schedulePage = page === "schedules" || page.startsWith(schedulePrefix);
+  const pluginPage = page === "plugins";
   const profilePage = page === "profile";
   const section = profilePage || (isSettingsPage(page) || chat?.archived) ? "settings"
-    : (channelPage || page.startsWith(channelChatPrefix)) ? "channels" : schedulePage ? "schedules" : "home";
+    : (channelPage || page.startsWith(channelChatPrefix)) ? "channels" : schedulePage ? "schedules" : pluginPage ? "plugins" : "home";
   const settingsPage = chat?.archived ? "archived" : page;
   useEffect(() => {
     if (isSettingsPage(settingsPage)) lastSettingsPage.current = settingsPage;
   }, [settingsPage]);
-  const hasSecondary = !collapsed && !profilePage;
+  const hasSecondary = !collapsed && !profilePage && !pluginPage;
   const pageTitle = chat?.name || draftTitle || ({
     bots: t("Bot 管理", "Bots"), archived: t("已归档会话", "Archived chats"),
     schedules: t("定时任务", "Schedules"), channels: t("频道", "Channels"),
@@ -480,7 +491,9 @@ export default function App() {
     <div ref={shellRef} className={shellClasses} style={shellStyle}
       data-can-select-region={canAnnotate || undefined}>
       <FileMenuError.Provider value={setFileError}>
-      <WorkspaceNavigation section={section} select={select} settingsPage={section === "settings" && !profilePage ? settingsPage : lastSettingsPage.current}
+      <WorkspaceNavigation section={currentPlugin ? currentSection : section} select={target=>void plugins.afterClose(()=>select(target))}
+        plugins={plugins.items.filter(item=>item.pinned)} openPlugin={plugins.open}
+        settingsPage={section === "settings" && !profilePage ? settingsPage : lastSettingsPage.current}
         disabled={!ready} providerAccounts={state.agentSettings.providerAccounts} accounts={state.accounts} quotas={state.quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}/>
       {hasSecondary && (
         <>
@@ -535,9 +548,9 @@ export default function App() {
           />
         </>
       )}
-      <main className="main" hidden={workspaceVisible && workspace?.expanded}>
+      <main className="main" inert={!!currentPlugin} hidden={workspaceVisible && workspace?.expanded}>
         <header className={section === "channels" ? "topbar channel-topbar" : "topbar"}>
-          {collapsed && !profilePage && (
+          {collapsed && !profilePage && !pluginPage && (
             <IconButton
               icon={PanelLeftOpen}
               label={t("展开侧栏", "Expand sidebar")}
@@ -545,8 +558,9 @@ export default function App() {
             />
           )}
           {!hasSecondary && <div className="window-history"><HistoryButtons history={history} disabled={!ready}/></div>}
-          {section !== "schedules" && !profilePage && !isSettingsPage(page) && <div className="window-title">{pageTitle}</div>}
+          {section !== "schedules" && !profilePage && !pluginPage && !isSettingsPage(page) && <div className="window-title">{pageTitle}</div>}
           <div className="header-actions">
+            {pluginPage && <IconButton label={t("关闭插件页", "Close plugins")} icon={X} onClick={() => history.back ? history.move(-1) : select("home")}/>}
             {session?.kind === "group" && (
               <button
                 className="header-action"
@@ -595,6 +609,8 @@ export default function App() {
               <Spinner size={22} />
             )}
           </div>
+        ) : pluginPage ? (
+          <PluginsPage state={state} invoke={invoke} openStage={plugins.open} navigation={plugins.items} pin={plugins.pin} select={select} openBotHome={openBotHome} initialBot={pluginBot}/>
         ) : profilePage ? (
           <ProfilePage state={state} invoke={invoke}/>
         ) : channelPage ? (
@@ -821,6 +837,9 @@ export default function App() {
           newBot={draft => setDialog({ type: "bot", returnTo: { ...dialog, ...draft } })}
         />
       )}
+      {currentPlugin && <PluginStage key={currentPlugin.key} panelKey={currentPlugin.key}
+        stage={currentPlugin.stage} invoke={invoke} navigation={plugins.active} pin={plugins.pin}
+        onClose={()=>plugins.dismiss(currentPlugin.key)}/>}
       </FileMenuError.Provider>
     </div>
   );

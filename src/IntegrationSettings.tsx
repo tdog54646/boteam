@@ -93,6 +93,11 @@ function CatalogPage({ page, state, invoke, select }: Omit<SettingsNavigationPro
   return <SettingsPage title={mcp ? t("MCP 服务器", "MCP servers") : t("插件与技能", "Plugins and skills")}
     detail={mcp ? t("查看所选 Bot 和工作目录的 MCP 连接状态。", "Check MCP connections for a bot and working directory.")
       : t("查看所选 Bot 在工作目录中可用的插件、应用和技能。", "See the plugins, apps and skills available to a bot in its working directory.")}>
+    {page === "extensions" && <div className="settings-row">
+      <div className="row-copy"><strong>{t("工作台插件", "Workbench plugins")}</strong>
+        <small>{t("下载插件、管理本机安装和会话权限。", "Download plugins and manage local installations and chat permissions.")}</small></div>
+      <Button onClick={() => select("plugins")}>{t("打开插件页", "Open plugins")}</Button>
+    </div>}
     {!bot ? <div className="settings-row"><div className="row-copy">{t("创建 Bot 后可查看原生配置。", "Create a bot to view its CLI configuration.")}</div>
       <Button onClick={() => select("bots")}>{t("Bot 管理", "Manage bots")}</Button></div> : <>
       <section><h2>{t("查询范围", "Scope")}</h2><div className="settings-group">

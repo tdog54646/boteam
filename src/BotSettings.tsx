@@ -2,7 +2,7 @@ import type { BotBinding, BotConfig, ChannelPlatform, CommandArgs, CommandCall, 
 import { hasKey } from "../shared/guards.mts";
 import React, { useCallback, useRef, useState } from "react";
 import {
-  Activity, BookOpen, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen, Hourglass, Laptop,
+  Activity, Blocks, BookOpen, Bot, Brain, Check, ChevronLeft, ChevronRight, Eye, FolderOpen, Hourglass, Laptop,
   MessageSquare, Moon, Pencil, Plug, Share2, Shield, Smile, Trash2, Users, Wrench, type LucideIcon,
 } from "lucide-react";
 import { channelPlatforms } from "../shared/channel-catalog.mts";
@@ -35,6 +35,7 @@ export interface BotSettingsProps extends WorkspaceProps, BotBinding {
   embedded?: boolean;
   initialSection?: string;
   memoryRunId?: string | null;
+  onOpenPlugins?: () => void;
   onOpenProfileFile: (filename: "SOUL.md" | "MEMORY.md") => void;
 }
 interface RowProps {
@@ -223,7 +224,7 @@ function AccessSettings({ platforms, activeConnectors, access, configure, busy }
   </>;
 }
 
-function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenChat, onEdit, onRemove, onReauthorize, embedded, initialSection, memoryRunId, onOpenProfileFile }: BotSettingsProps) {
+function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenChat, onEdit, onRemove, onReauthorize, embedded, initialSection, memoryRunId, onOpenProfileFile, onOpenPlugins }: BotSettingsProps) {
   const t = useLanguage();
   const [section, setSection] = useState<SettingsSection>(initialSection && hasKey(pageNames, initialSection) ? initialSection : "main");
   const scroller = useRef<HTMLDivElement>(null);
@@ -322,6 +323,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       <Group title={t("访问权限", "Access")}>
         <Row icon={Plug} label={label("connectors")} value={activeConnectors.length ? String(activeConnectors.length) : t("无", "None")} open={() => goto("connectors")}/>
         <Row icon={Users} label={label("access")} value={t(accessLabel[1], accessLabel[2])} open={() => goto("access")}/>
+        {onOpenPlugins && <Row icon={Blocks} label={t("工作台插件", "Workbench plugins")} open={onOpenPlugins}/>}
         <Row icon={Wrench} label={label("tools")} open={() => goto("tools")}/>
         <Row icon={BookOpen} label={label("skills")} open={() => goto("skills")}/>
       </Group>
