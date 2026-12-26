@@ -39,6 +39,7 @@ Of the 44 entries in the [agent catalog](shared/agent-catalog.mts), 22 support b
 
 | Task | How it works |
 | --- | --- |
+| Extend the workspace | Open **Plugins**, second in the left rail. Install Excalidraw or Image Markup and pin it below Channels. The workspace previews DOCX and XLSX files without any plugins. [User guide](docs/plugins.md) · [Plugin development](docs/plugin-development.md) (Chinese) |
 | Work on code in parallel | Give development Bots separate assignments in a Git project group. Each gets a worktree from the current `HEAD`. Uncommitted edits stay in the original folder. Review file diffs in the chat overview. |
 | Leave precise feedback | Preview HTML, Markdown, spreadsheets, images and PDFs alongside the chat. Select text or mark a region in an image and send it back with a comment. |
 | Try another approach | **Fork chat** keeps the context and shares the working directory. To isolate file changes too, use the sidebar’s fork option with a new Git worktree. |
