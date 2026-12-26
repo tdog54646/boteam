@@ -13,6 +13,24 @@ window.boteam.dropAttachments('draft', ['/file'])
 transport['workspace:unknown']('snapshot')
 
 declare const invoke: Invoke
+const navigation=await invoke('pluginNavigation',{})
+if(navigation[0])await invoke('pluginPin',{...navigation[0].launch,pinned:true})
+// @ts-expect-error Only the installed manifest may choose the icon.
+await invoke('pluginPin',{id:'clock',revision:1,pinned:true,icon:'file-text'})
+// @ts-expect-error A stale client cannot pin a different version by ID alone.
+await invoke('pluginPin',{id:'clock',pinned:true})
+const catalog = await invoke('pluginList', {})
+const firstPlugin = catalog.entries[0]
+if (firstPlugin) await invoke('pluginPick', {builtin:firstPlugin.id})
+await invoke('pluginContributions', {botId:'a',chatId:'home'})
+// @ts-expect-error Native file paths must come from the main process dialog.
+await invoke('pluginPick',{path:'/tmp/untrusted'})
+// @ts-expect-error A plugin cannot supply an executable action.
+await invoke('pluginAction',{ref:'choice',language:'en',command:'shell'})
+// @ts-expect-error Mutations require a concurrency check and a receipt ID.
+await invoke('pluginDisable',{id:'a'})
+// @ts-expect-error A caller cannot grant filesystem access.
+await invoke('pluginReview',{id:'a',revision:0,digest:'b',operationId:'1',capabilities:['filesystem']})
 const initial = await invoke('snapshot')
 await invoke('channelSave', {id:'telegram', fields:{token:'fixture'}})
 // @ts-expect-error Private token fields cannot appear in the public workspace snapshot.
@@ -209,3 +227,31 @@ declare const serviceOrEvents: 'botServices' | 'botComposioEvents'
 invoke(serviceOrEvents, {...personScope, operation:'list'})
 // @ts-expect-error The workspace enforces the same operation boundaries.
 workspace.handle(serviceOrEvents, {...personScope, operation:'list'})
+
+const selectedPlugin={id:'id',version:'1.0.0',name:'search',ref:'ref'}
+invoke('send',{chatId:'chat',text:'query',pluginSelections:[selectedPlugin]})
+// @ts-expect-error Only host-issued versioned selections are accepted, never server parameters.
+invoke('send',{chatId:'chat',pluginSelections:[{url:'https://example.test'}]})
+// @ts-expect-error A first message cannot activate a plugin tool.
+invoke('sendDraft',{draft:{id:'a',kind:'direct',members:['bot']},pluginSelections:[selectedPlugin]})
+const searchScope={id:'install',revision:2,scope:{botId:'bot',chatId:'chat'}}
+invoke('pluginServiceAccess',{...searchScope,operation:'connect',url:'https://example.test',expected:null})
+// @ts-expect-error The caller cannot set custom HTTP headers.
+invoke('pluginServiceAccess',{...searchScope,operation:'connect',url:'https://example.test',expected:null,headers:{}})
+invoke('pluginRegistry',{operation:'subscribe',key:'ed25519:…',location:null})
+invoke('pluginReport',{source:'registry:digest',id:'viewer'})
+// @ts-expect-error The catalog cannot supply its own trusted public key.
+invoke('pluginRegistry',{operation:'subscribe',location:'https://example.test/catalog'})
+// @ts-expect-error A file-system path is not a package source.
+invoke('pluginPick',{registry:{source:'/tmp/desk',id:'desk'}})
+
+const pluginFrame={key:'instance',id:'plugin',revision:1,language:'zh' as const,scale:1,dark:false,bounds:{x:70,y:90,width:800,height:600}}
+invoke('pluginOpenPanel',{...pluginFrame,fileRef:'file'})
+invoke('pluginEditorAction',{key:pluginFrame.key,action:'saveAs'})
+invoke('pluginEditorAppearance',{key:pluginFrame.key,dark:true,scale:1})
+// @ts-expect-error The native picker owns the path.
+invoke('pluginEditorAction',{key:pluginFrame.key,action:'open',path:'/tmp/file.docx'})
+// @ts-expect-error The workbench cannot forge the contents of an isolated editor.
+invoke('pluginEditorAction',{key:pluginFrame.key,action:'save',bytes:[]})
+// @ts-expect-error Only a native selection can authorize reading a file.
+invoke('pluginOpenPanel',{...pluginFrame,path:'/tmp/untrusted.json'})
