@@ -223,6 +223,7 @@ export interface RunSettings {
 }
 
 export interface TaskRunSettings extends RunSettings {
+  requiresPlugin?: boolean
   slashCommand?: string
   goalObjective?: string
   extensionIds?: string[]
@@ -393,6 +394,7 @@ export interface TokenMetrics extends ChatMember {
 
 // Snapshot after private account fields are removed and database JSON columns are decoded.
 export interface WorkspaceSnapshot {
+  pluginRevision?: number
   revision: number
   replies?: never
   onboarded: boolean

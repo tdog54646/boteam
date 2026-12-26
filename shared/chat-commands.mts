@@ -1,3 +1,4 @@
+import type { PluginTurnSelection } from './contracts/plugins.mts'
 import type { ScheduleInput } from './contracts/schedules.mts'
 import type { ComposerActions, ModelCatalog, Annotation, Attachment, ChatDraft, RunSettings, Quota, SubagentEntry } from './renderer-models.mts'
 import type { ThreadGoal } from './contracts/agents.mts'
@@ -29,7 +30,8 @@ export interface MessageInput {
   slash?: {botId: string; name: string; arguments: string}
 }
 // Internal delegation receipts can quote a published result. Window commands cannot.
-export type Submission = Omit<MessageInput, 'replyToMessageId'> & ChatRef & {replyToMessageId?: string | null}
+type ChatSubmission = MessageInput & ChatRef & {pluginSelections?:PluginTurnSelection[]}
+export type Submission = Omit<ChatSubmission, 'replyToMessageId'> & {replyToMessageId?: string | null}
 export interface DraftSubmission extends MessageInput {
   draft: ChatDraft
   goalObjective?: string
@@ -79,7 +81,7 @@ export type PermissionTarget =
   | {botId: string; projectId?: never; provider?: never}
 
 export interface ChatCommands {
-  send: MessageInput & ChatRef
+  send: ChatSubmission
   sendDraft: DraftSubmission
   editMessage: EditMessage
   approve: {taskId: string; approvalId: string; allow: boolean}

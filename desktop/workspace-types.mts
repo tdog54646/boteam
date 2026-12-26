@@ -25,6 +25,7 @@ export interface DesktopNotification {
 export interface WorkspaceOptions extends ServiceOptions {
   root: string
   adapters: AgentAdapters
+  pluginSafeMode?: boolean
   codexExecutable?: string | null
   discoverCodex?: (signal: AbortSignal) => Promise<string | null>
   locate: typeof import('./native.mts').locate
@@ -122,6 +123,7 @@ export interface SlashInput {
   name: string
 }
 export interface QueuedTurn {
+  requiresPlugin?: boolean
   id: string
   chatId: string
   messageId: string
@@ -155,6 +157,7 @@ export interface TurnAttempt {
   isActive(): boolean
 }
 export interface EnqueueOptions {
+  pluginPage?: Partial<WindowContext>
   before?: () => void
   goalObjective?: string
   slash?: SlashInput
