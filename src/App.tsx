@@ -494,7 +494,7 @@ export default function App() {
       <OpenPluginFile.Provider value={filePlugins}>
       <FileMenuError.Provider value={setFileError}>
       <WorkspaceNavigation section={currentPlugin ? currentSection : section} select={target=>void plugins.afterClose(()=>select(target))}
-        plugins={plugins.items.filter(item=>item.pinned)} openPlugin={plugins.open}
+        panelKey={currentPlugin?.key} plugins={plugins.items.filter(item=>item.pinned)} openPlugin={plugins.open}
         settingsPage={section === "settings" && !profilePage ? settingsPage : lastSettingsPage.current}
         disabled={!ready} providerAccounts={state.agentSettings.providerAccounts} accounts={state.accounts} quotas={state.quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}/>
       {hasSecondary && (

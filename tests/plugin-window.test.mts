@@ -10,6 +10,36 @@ import { pluginWindowCommands } from '../desktop/plugins/window.mts'
 import { viewWorkspace } from './fixtures/workspace-views.mts'
 import { partial } from './fixtures/partial.mts'
 
+test('navigation hints only forward a bounded 2x bitmap or dismissal to the owning panel',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'boteam-plugin-hint-'))
+  const {ws}=viewWorkspace(root)
+  t.after(async()=>{await ws.close();await rm(root,{recursive:true,force:true})})
+  const page=partial<WindowContext>({documentRevision:1})
+  const api=pluginWindowCommands(ws,partial({}),()=>false)
+  const key=randomUUID()
+  const hint={x:37,y:52,width:72,height:47,pixels:new Uint8Array(72*47*16)}
+  assert.equal(api.pluginNavigationHint(page,{key,hint}),false)
+  const received:unknown[]=[]
+  ws.plugins.runtime.panels={
+    async open(){},layout(){},close(){},
+    navigationHint(owner,target,bitmap){
+      assert.equal(owner,page)
+      assert.equal(target,key)
+      received.push(bitmap)
+      return true
+    },
+  }
+  assert.equal(api.pluginNavigationHint(page,{key,hint}),true)
+  assert.equal(api.pluginNavigationHint(page,{key,hint:null}),true)
+  assert.throws(()=>api.pluginNavigationHint(page,{key:'invalid',hint:null}))
+  for(const invalid of [
+    {x:-1},{x:140},{y:5.1},{width:513,pixels:new Uint8Array(513*47*16)},
+    {height:81,pixels:new Uint8Array(72*81*16)},{width:0,pixels:new Uint8Array()},
+    {pixels:hint.pixels.subarray(1)},{html:'<span>label</span>'},
+  ]) assert.throws(()=>api.pluginNavigationHint(page,{key,hint:{...hint,...invalid}}))
+  assert.deepEqual(received,[hint,null])
+})
+
 test('reviewed bytes survive a source replacement and reloading the window cancels a late approval', async t=>{
   const root=await mkdtemp(join(tmpdir(),'boteam-plugin-window-'))
   const {ws}=viewWorkspace(root)

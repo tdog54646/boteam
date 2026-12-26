@@ -5,6 +5,7 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Blocks, CalendarCheck, ChevronLeft, ChevronRight, House, MessageSquare, MessagesSquare, PanelLeftClose, Search, Settings, UsersRound } from "lucide-react";
 import { Button, IconButton } from "./ui";
+import { NavigationHint } from "./NavigationHint.tsx";
 import { UserMenu } from "./UserMenu";
 import { useLanguage, usePreferences } from "./preferences";
 import "./workspace-navigation.css";
@@ -20,9 +21,9 @@ const selectedShapes: Record<string, React.ReactElement> = {
   </>,
 };
 
-export function WorkspaceNavigation({ section, select, disabled, settingsPage, providerAccounts, accounts, quotas, accountTokenUsage, invoke, plugins, openPlugin }: AccountRailProps & {
+export function WorkspaceNavigation({ section, select, disabled, settingsPage, providerAccounts, accounts, quotas, accountTokenUsage, invoke, plugins, openPlugin, panelKey }: AccountRailProps & {
   section:string; select:SelectPage; disabled:boolean; settingsPage:string;
-  plugins:PluginNavigation[]; openPlugin:(item:PluginNavigation)=>void;
+  panelKey?:string; plugins:PluginNavigation[]; openPlugin:(item:PluginNavigation)=>void;
 }) {
   const t = useLanguage();
   const [hintAnchor, setHintAnchor] = useState<HTMLButtonElement | null>(null);
@@ -32,11 +33,17 @@ export function WorkspaceNavigation({ section, select, disabled, settingsPage, p
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") dismiss(); };
     document.addEventListener("keydown", escape);
     window.addEventListener("blur", dismiss);
+    window.addEventListener("resize", dismiss);
     return () => {
       document.removeEventListener("keydown", escape);
       window.removeEventListener("blur", dismiss);
+      window.removeEventListener("resize", dismiss);
     };
   }, [hintAnchor]);
+  useEffect(() => {
+    // A different window can unpin the hovered button without a pointerout.
+    if (hintAnchor && (!hintAnchor.isConnected || hintAnchor.disabled)) setHintAnchor(null);
+  }, [hintAnchor, plugins, disabled]);
   function showHint(event: React.PointerEvent | React.FocusEvent) {
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest<HTMLButtonElement>(".workspace-destination");
@@ -84,9 +91,7 @@ export function WorkspaceNavigation({ section, select, disabled, settingsPage, p
       accounts={disabled ? [] : accounts} quotas={quotas} accountTokenUsage={accountTokenUsage} invoke={invoke}
       settingsButton={link("settings", t("设置", "Settings"), Settings, settingsPage)}/>
     {hintAnchor && !hintAnchor.disabled && createPortal(
-      <span className="workspace-nav-tooltip" aria-hidden="true" style={hintAnchor.dataset.pluginId?{
-        position:"fixed",left:hintAnchor.getBoundingClientRect().right+2,top:hintAnchor.getBoundingClientRect().top+18,
-      }:undefined}>{hintAnchor.getAttribute("aria-label")}</span>, hintAnchor)}
+      <NavigationHint anchor={hintAnchor} panelKey={panelKey} invoke={invoke}/>, hintAnchor)}
   </nav>;
 }
 

@@ -1,6 +1,6 @@
 import type {
   RegistryRequest, RegistryPackage, PluginRegistry, PluginServiceRequest, PluginConnection, PluginAudit, PluginChange, PluginDetail, PluginInstall, PluginListing, PluginMenu, PluginPreview, PluginReceipt,
-  PluginResult, PluginReview, PluginNavigation, EditorAction, PluginScope, PluginValue, PluginPanelRequest, PluginBounds,
+  PluginResult, PluginReview, PluginNavigation, EditorAction, PluginScope, PluginValue, PluginPanelRequest, PluginBounds, PluginNavigationHint,
 } from './contracts/plugins.mts'
 
 type Language = {language?: string}
@@ -12,6 +12,7 @@ export interface PluginCommands {
   pluginEditorAppearance: {key:string; dark:boolean; scale:number}
   pluginOpenPanel: PluginPanelRequest
   pluginResizePanel: {key:string; bounds:PluginBounds}
+  pluginNavigationHint: {key:string; hint:PluginNavigationHint | null}
   pluginClosePanel: {key:string}
   pluginNavigation: Record<string,never>
   pluginPin: {id:string; revision:number; pinned:boolean}
@@ -40,6 +41,7 @@ export interface PluginReplies {
   pluginEditorAppearance: void
   pluginOpenPanel: void
   pluginResizePanel: void
+  pluginNavigationHint: boolean
   pluginClosePanel: void
   pluginNavigation: PluginNavigation[]
   pluginPin: void

@@ -48,7 +48,8 @@
 .workspace-destination[aria-current=page] .lucide-settings circle { fill: var(--rail-active); stroke: none; }
 .workspace-nav-tooltip {
   position: absolute; z-index: 160; inset-inline-start: calc(100% + 2px); top: 50%; transform: translateY(-50%);
-  width: max-content; padding: 5px 12px; border-radius: 999px;
+  width: max-content; max-width: min(480px, 100vw - 68px); overflow: hidden; text-overflow: ellipsis;
+  padding: 5px 12px; border-radius: 999px;
   background: var(--fg); color: var(--canvas); box-shadow: 0 2px 7px rgb(0 0 0 / 12%);
   font-size: 13px; line-height: 19px; font-weight: 500; white-space: nowrap;
   pointer-events: none; animation: workspace-hint-appear 90ms ease-out 220ms backwards;

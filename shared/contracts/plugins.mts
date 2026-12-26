@@ -29,6 +29,8 @@ export interface PluginRuntimeSpec {
 }
 export interface PluginLaunch {id:string; revision:number; scope?:PluginScope}
 export interface PluginBounds {x:number; y:number; width:number; height:number}
+// The trusted navigation rail supplies a 2x premultiplied BGRA bitmap.
+export type PluginNavigationHint = PluginBounds & {pixels:Uint8Array}
 export type PluginFileOpen = {launch:PluginLaunch; fileRef:string; source:PluginSource; name:PluginText; editor?:EditorId}
 export type PluginPanelRequest = PluginLaunch & {
   fileRef?:string

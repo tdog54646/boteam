@@ -12,9 +12,10 @@ import { localize } from './manifest.mts'
 import { panelBounds,panelResources } from './panel-assets.mts'
 import { pluginQuery } from './turns.mts'
 import { editorPanel, type EditorPanel } from './editor-panel.mts'
+import { panelNavigationHint } from './navigation-hint.mts'
 import { chooseFile } from './panel-files.mts'
 
-type Instance={key:string; editor?:EditorPanel; layout:(b:PluginBounds)=>void; close:(crashed?:boolean)=>void}
+type Instance={key:string; hint:ReturnType<typeof panelNavigationHint>; editor?:EditorPanel; layout:(b:PluginBounds)=>void; close:(crashed?:boolean)=>void}
 const envelope=z.strictObject({method:z.string().max(30),payload:z.unknown().optional()})
 
 // One ephemeral partition, resource origin and IPC receiver per panel. No workbench channels.
@@ -56,6 +57,7 @@ export function pluginPanels(runtime:PluginRuntime):PluginPanelHost {
     guest.on('will-attach-webview',event=>event.preventDefault())
     guest.on('context-menu',event=>event.preventDefault())
     guest.on('will-prevent-unload',event=>event.preventDefault())
+    const hint=panelNavigationHint(window)
     const panelLifetime=new AbortController()
     let done=false, mounted=false, pending=0, picking=false
     const layout=(b:PluginBounds)=>{
@@ -64,6 +66,7 @@ export function pluginPanels(runtime:PluginRuntime):PluginPanelHost {
     const close=(crashed=false)=>{
       if (done) return
       done=true
+      hint.hide()
       panelLifetime.abort()
       editor?.dispose()
       current.delete(page)
@@ -88,12 +91,15 @@ export function pluginPanels(runtime:PluginRuntime):PluginPanelHost {
         guest.setZoomFactor(p.scale)
       }
     } catch(error) {close(true);throw error}
-    current.set(page,{key,layout,close,editor})
+    current.set(page,{key,layout,close,editor,hint})
     guest.once('destroyed',()=>close(true))
     guest.once('unresponsive',()=>close(true))
     guest.once('render-process-gone',()=>close(true))
-    if(!documentEditor)guest.on('before-input-event',(event,input)=>{
+    guest.on('before-input-event',(event,input)=>{
       if (input.type!=='keyDown') return
+      // Editor keystrokes do not bubble up to the navigation rail.
+      if (input.key==='Escape') hint.hide()
+      if (documentEditor) return
       if (input.key==='Escape' || ((input.meta || input.control) && input.key.toLowerCase()==='w')) {
         event.preventDefault()
         close()
@@ -198,6 +204,13 @@ export function pluginPanels(runtime:PluginRuntime):PluginPanelHost {
     appearance(page,key,dark,scale) {
       const item=current.get(page)
       if(item?.key===key)item.editor?.appearance(dark,scale)
+    },
+    navigationHint(page,key,hint) {
+      const item=current.get(page)
+      if(!item || item.key!==key)return false
+      if(hint)return item.hint.show(hint)
+      item.hint.hide()
+      return true
     },
     async prepareQuit() {
       for(const item of current.values()){

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import type { EditorAction, PluginNavigation, PluginFileOpen, PluginCapability, PluginEvent, PluginLaunch, PluginPanelRequest, PluginBounds } from '../../shared/contracts/plugins.mts'
+import type { EditorAction, PluginNavigation, PluginNavigationHint, PluginFileOpen, PluginCapability, PluginEvent, PluginLaunch, PluginPanelRequest, PluginBounds } from '../../shared/contracts/plugins.mts'
 import type { WindowContext } from '../workspace-types.mts'
 import type { Page } from './actions.mts'
 import { pluginSubject, readGrants, scopeSchema } from './policy.mts'
@@ -46,6 +46,7 @@ export type PluginPanelHost={
   appearance?:(page:WindowContext,key:string,dark:boolean,scale:number)=>void
   prepareQuit?:()=>Promise<boolean>
   layout(page:WindowContext,key:string,bounds:PluginBounds):void
+  navigationHint?(page:WindowContext,key:string,hint:PluginNavigationHint | null):boolean
   close(page:Page,key?:string):void
 }
 export class PluginRuntime {

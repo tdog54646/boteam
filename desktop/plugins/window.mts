@@ -13,6 +13,10 @@ type Host = AccountOperations & {plugins:PluginHost; closed:boolean}
 type Dialogs = Pick<Electron.Dialog,'showMessageBox'|'showOpenDialog'|'showSaveDialog'>
 const pixel=z.number().finite().min(0).max(32000)
 const bounds=z.strictObject({x:pixel,y:pixel,width:pixel,height:pixel})
+const navigationHint=z.strictObject({
+  x:pixel.int().max(128),y:pixel.int(),width:pixel.int().positive().max(512),height:pixel.int().positive().max(80),
+  pixels:z.instanceof(Uint8Array),
+}).refine(hint=>hint.pixels.byteLength===hint.width*hint.height*2*2*4)
 const panel=z.strictObject({...launchFields,fileRef:z.uuid().optional(),key:z.uuid(),language:z.enum(['zh','en']),dark:z.boolean(),scale:z.number().min(0.5).max(3),bounds})
 const language=z.enum(['zh','en']).optional()
 const registryChange={language,source:registryId,sequence:z.number().int().positive()}
@@ -22,7 +26,7 @@ const registryCommand=z.discriminatedUnion('operation',[
   z.strictObject({...registryChange,operation:z.literal('refresh')}),
   z.strictObject({...registryChange,operation:z.literal('remove')}),
 ])
-type Commands = 'pluginRegistry'|'pluginReport'|'pluginServiceAccess'|'pluginEditorAction'|'pluginEditorAppearance'|'pluginOpenPanel'|'pluginResizePanel'|'pluginClosePanel'|'pluginPick'|'pluginInstall'|'pluginReview'|'pluginRemove'|'pluginExport'
+type Commands = 'pluginRegistry'|'pluginReport'|'pluginServiceAccess'|'pluginEditorAction'|'pluginEditorAppearance'|'pluginOpenPanel'|'pluginResizePanel'|'pluginNavigationHint'|'pluginClosePanel'|'pluginPick'|'pluginInstall'|'pluginReview'|'pluginRemove'|'pluginExport'
 
 // Keep file paths and the final permission decision in the owning window.
 export function pluginWindowCommands(ws:Host,dialog:Dialogs,restoring:()=>boolean) {
@@ -138,6 +142,10 @@ export function pluginWindowCommands(ws:Host,dialog:Dialogs,restoring:()=>boolea
     pluginResizePanel(page,p) {
       const req=z.strictObject({key:z.uuid(),bounds}).parse(p)
       ws.plugins.runtime.panels?.layout(page,req.key,req.bounds)
+    },
+    pluginNavigationHint(page,p) {
+      const {key,hint}=z.strictObject({key:z.uuid(),hint:navigationHint.nullable()}).parse(p)
+      return ws.plugins.runtime.panels?.navigationHint?.(page,key,hint)??false
     },
     pluginClosePanel(page,p) {
       ws.plugins.runtime.panels?.close(page,z.strictObject({key:z.uuid()}).parse(p).key)

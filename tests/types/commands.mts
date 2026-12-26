@@ -247,6 +247,12 @@ invoke('pluginPick',{registry:{source:'/tmp/desk',id:'desk'}})
 
 const pluginFrame={key:'instance',id:'plugin',revision:1,language:'zh' as const,scale:1,dark:false,bounds:{x:70,y:90,width:800,height:600}}
 invoke('pluginOpenPanel',{...pluginFrame,fileRef:'file'})
+invoke('pluginNavigationHint',{key:pluginFrame.key,hint:null})
+invoke('pluginNavigationHint',{key:pluginFrame.key,hint:{x:37,y:50,width:60,height:48,pixels:new Uint8Array(60*48*16)}})
+// @ts-expect-error Only the trusted rail's bitmap is accepted, never plugin HTML.
+invoke('pluginNavigationHint',{key:pluginFrame.key,hint:{html:'<b>label</b>'}})
+// @ts-expect-error A hint must belong to a specific panel.
+invoke('pluginNavigationHint',{hint:null})
 invoke('pluginEditorAction',{key:pluginFrame.key,action:'saveAs'})
 invoke('pluginEditorAppearance',{key:pluginFrame.key,dark:true,scale:1})
 // @ts-expect-error The native picker owns the path.

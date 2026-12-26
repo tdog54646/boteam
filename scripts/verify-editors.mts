@@ -23,9 +23,9 @@ const guest=async(code:string)=>app.evaluate(async({webContents},script)=>{
   if(!target)throw Error('No live document')
   return target.executeJavaScript(script,true)
 },code)
-async function capture(name:string,editor=false) {
+async function capture(name:string,editor=false,keepPointer=false) {
   if(!images)return
-  await page.mouse.move(1,1)
+  if(!keepPointer)await page.mouse.move(1,1)
   // macOS's native window snapshot includes the child WebContentsView. Never
   // request screen recording or capture other windows in the fixture.
   if(!editor && process.platform==='darwin'){
@@ -369,6 +369,8 @@ async function workspaceFiles(){
   await expect(otherPins).toHaveCount(names.length)
   const otherRail=other.locator('.workspace-navigation')
   await otherRail.getByRole('button',{name:'图片标注',exact:true}).click()
+  await expect(other.locator('.plugin-stage').getByRole('button',{name:'打开文件'})).toBeEnabled()
+  await checkBackgroundHint(other)
   await other.locator('.plugin-stage').getByRole('button',{name:'从左侧导航栏取消固定'}).click()
   await expect(pins()).toHaveCount(names.length-1)
   await other.locator('.plugin-stage').getByRole('button',{name:'固定到左侧导航栏'}).click()
@@ -378,6 +380,84 @@ async function workspaceFiles(){
   await other.close()
   console.log('Verified cross-window pins')
   console.log('Verified the composer command and direct workspace editing')
+}
+async function checkBackgroundHint(editor:Page){
+  const front=await app.browserWindow(page)
+  const owner=await app.browserWindow(editor)
+  const visible=()=>owner.evaluate((w:Electron.BrowserWindow)=>w.getChildWindows().filter(child=>child.isVisible()).length)
+  await front.evaluate(w=>w.focus())
+  await expect.poll(()=>front.evaluate(w=>w.isFocused())).toBe(true)
+  const home=editor.locator('.workspace-navigation').getByRole('button',{name:'首页',exact:true})
+  await home.hover()
+  const tip=home.locator('.workspace-nav-tooltip')
+  await expect(tip).toHaveCSS('opacity','1')
+  await expect(tip).toHaveCSS('visibility','hidden')
+  assert.equal(await visible(),0)
+  assert.ok(await front.evaluate(w=>w.isFocused()))
+  await owner.evaluate(w=>w.focus())
+  await expect.poll(visible,{message:'Reactivating a hovered plugin window restores the hint'}).toBe(1)
+  await editor.mouse.move(120,135)
+  await expect.poll(()=>owner.evaluate(w=>w.getChildWindows().length)).toBe(0)
+  await owner.dispose()
+  await front.dispose()
+}
+// A DOM tooltip can have the right geometry while a native WebContentsView
+// covers it. Check the composited layer relative to its owning window.
+const nativeHints=()=>app.evaluate(({BrowserWindow,ImageView})=>{
+  const owner=BrowserWindow.getAllWindows()[0]!
+  const origin=owner.getContentBounds()
+  return owner.getChildWindows().filter(child=>child.isVisible() && child.contentView instanceof ImageView).map(child=>{
+    const {x,y,width,height}=child.getBounds()
+    return {x:x-origin.x,y:y-origin.y,width,height,focusable:child.isFocusable()}
+  })
+})
+async function checkNavHint(name:string,shot:string){
+  // Drive the same foreground hover with and without optional screenshots.
+  await app.evaluate(({app,BrowserWindow})=>{
+    const owner=BrowserWindow.getAllWindows()[0]!
+    if(!owner.isFocused()){app.focus({steal:true});owner.focus()}
+  })
+  await page.mouse.move(1,1)
+  const anchor=rail(name)
+  await expect(anchor).toBeEnabled()
+  await anchor.hover()
+  await expect(anchor.locator('.workspace-nav-tooltip')).toHaveText(name)
+  const box=await anchor.boundingBox()
+  assert.ok(box)
+  await expect.poll(nativeHints,{message:'Navigation hint above plugin: '+name,timeout:2500}).toHaveLength(1)
+  const [tip]=await nativeHints()
+  assert.ok(tip && !tip.focusable)
+  assert.ok(tip.x+tip.width>box.x+box.width+26)
+  assert.ok(Math.abs(tip.y+tip.height/2-box.y-box.height/2)<2)
+  await capture(shot,false,true)
+  // Move into the area occupied by the hint. It must not hold the pointer.
+  await page.mouse.move(tip.x+tip.width/2,tip.y+tip.height/2)
+  await expect.poll(nativeHints).toHaveLength(0)
+}
+async function checkHintDismissal(){
+  const home=rail('首页')
+  const tip=home.locator('.workspace-nav-tooltip')
+  await home.hover()
+  await page.mouse.move(120,135)
+  await expect(tip).toHaveCount(0)
+  await page.waitForTimeout(320) // Beyond the delayed appearance.
+  await expect.poll(nativeHints).toHaveLength(0)
+  await app.evaluate(({webContents})=>{
+    webContents.getAllWebContents().find(w=>w.getURL().startsWith('boteam-editor://'))!.focus()
+  })
+  await home.hover()
+  await expect.poll(nativeHints).toHaveLength(1)
+  const focused=await app.evaluate(({webContents})=>{
+    const editor=webContents.getFocusedWebContents()
+    if(!editor?.getURL().startsWith('boteam-editor://'))return false
+    editor.sendInputEvent({type:'keyDown',keyCode:'Escape'})
+    editor.sendInputEvent({type:'keyUp',keyCode:'Escape'})
+    return true
+  })
+  assert.ok(focused,'The navigation hint must not steal focus from the editor')
+  await expect.poll(nativeHints,{message:'Escape in the editor dismisses the navigation hint',timeout:2000}).toHaveLength(0)
+  await expect(stage()).toBeVisible()
+  await page.mouse.move(120,135)
 }
 async function pinned(){
   await expect(pins()).toHaveCount(names.length)
@@ -391,15 +471,22 @@ async function pinned(){
   await expect(pins()).toHaveCount(names.length)
   assert.deepEqual(await labels(),names)
   await rail('Excalidraw').hover()
+  await expect(rail('Excalidraw').locator('.workspace-nav-tooltip')).toBeVisible()
+  await expect.poll(nativeHints).toHaveLength(0)
   await expect(rail('Excalidraw').locator('svg')).toHaveAttribute('fill','none')
   await rail('Excalidraw').click()
   await waitFor("document.querySelector('canvas.excalidraw__canvas')")
   await capture('pinned-drawing')
+  await checkNavHint('首页','hint-home')
+  await checkHintDismissal()
+  await checkNavHint('定时任务','hint-schedules')
+  await checkNavHint('Excalidraw','hint-pinned')
   await rail('图片标注').click()
   await waitFor("document.getElementById('info')?.textContent.includes('PNG')")
   await expect(nav().locator('[aria-current="page"]')).toHaveCount(1)
   await expect(rail('Excalidraw').locator('svg')).toHaveAttribute('fill','none')
   await expect(rail('图片标注').locator('svg')).toHaveAttribute('fill','currentColor')
+  await checkNavHint('频道','hint-markup')
   await bar('从左侧导航栏取消固定').click()
   await expect(rail('图片标注')).toHaveCount(0)
   await expect(rail('插件')).toHaveAttribute('aria-current','page')
@@ -430,6 +517,7 @@ async function pinned(){
     await rail('Excalidraw').evaluate(el=>getComputedStyle(el).color))
   assert.ok(await stage().evaluate(el=>el.scrollWidth<=el.clientWidth))
   await capture('pinned-dark')
+  await checkNavHint('Plugins','hint-dark')
   await bar('Close plugin').click()
   console.log('Verified pin order, persistence, switching, removal, theme, language and large fonts')
 }
