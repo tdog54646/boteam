@@ -20,6 +20,9 @@ import { Workspace } from './workspace.mts'
 import { readWorkspaceSection } from './workspace-snapshot.mts'
 import { workspaceFeed, type WorkspaceChange } from '../shared/workspace-updates.mts'
 import { applyWorkspaceRestore } from './settings-data.mts'
+import { PluginWorkers } from './plugins/workers.mts'
+import { spawnWorker } from './plugins/worker-factory.mts'
+import { pluginPanels } from './plugins/views.mts'
 import { configurePanelBrowser } from './panel-browser.mts'
 import { webLinkUrl } from '../shared/web-link.mts'
 import { PanelTerminals } from './panel-terminals.mts'
@@ -90,6 +93,7 @@ else {
     const resetRenderer = () => {
       context.documentRevision = (context.documentRevision ?? 0) + 1
       context.viewedChatId = null
+      workspace.plugins.forget(context)
       context.storageRead?.abort()
       clearHtmlPreviews(context)
       workspace.avatarGeneration.cancelOwner(window)
@@ -163,6 +167,7 @@ else {
     }
     workspace = new Workspace({
       root: app.getPath('userData'),
+      pluginSafeMode: process.argv.includes('--disable-workbench-plugins'),
       safeStorage,
       openServiceUrl: url => shell.openExternal(url),
       isChatVisible: chatId => [...windows.values()].some(context =>
@@ -250,6 +255,8 @@ else {
       workspace.threadEdits.size > 0 || workspace.accounts.logins.size > 0 || workspace.channels.setups.size > 0 ||
       [...windows.values()].some(({terminals}) => [...terminals.sessions.values()].some(session => !session.exited)) ||
       !!workspace.db.get("SELECT 1 FROM tasks WHERE status IN ('queued','running','approval') LIMIT 1")
+    workspace.plugins.runtime.panels=pluginPanels(workspace.plugins.runtime)
+    new PluginWorkers(workspace.plugins.runtime,spawnWorker)
     const commands = createWindowCommands({workspace, host: electron, feed, updates, openWindow, openLink, busyForRestore})
 
     registerWindowIpc({ipcMain, windows, page, workspace, commands})
@@ -303,9 +310,19 @@ else {
     })
     app.on('window-all-closed', () => { if (!updates.busy) app.quit() })
     let readyToQuit = false
+    let checkingEditors = false
     app.on('before-quit', (event) => {
-      if (readyToQuit) return
+      if (readyToQuit || (workspace.closed && !checkingEditors)) return
       event.preventDefault()
+      if (checkingEditors) return
+      checkingEditors = true
+      void prepareToQuit().catch(() => { checkingEditors = false })
+    })
+    async function prepareToQuit() {
+      if (!workspace.closed && await workspace.plugins.runtime.panels?.prepareQuit?.() === false) {
+        checkingEditors = false
+        return
+      }
       electron.powerMonitor.off('suspend', onSuspend)
       electron.powerMonitor.off('resume', onResume)
       clearTimeout(refresh)
@@ -316,6 +333,6 @@ else {
           readyToQuit = true
           app.quit()
         })
-    })
+    }
   })
 }
