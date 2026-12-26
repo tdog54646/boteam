@@ -8,7 +8,7 @@ const cases = [
   'streaming-ui 5 --hover', 'streaming-ui 5 --focus',
   'message-navigator', 'composer-ui', 'composer-ui --draft-recovery', 'composer-ui --selection-chat',
   'codex-chat-ui', 'chat-actions', 'session-routes', 'project-sidebar', 'workspace-editor', 'workspace-views',
-  'bot-sidebar', 'bot-workbench', 'bot-connectors', 'bot-memory-navigation',
+  'bot-sidebar', 'plugins', 'plugin-apps', 'editors', 'bot-workbench', 'bot-connectors', 'bot-memory-navigation',
   'bot-auto-memory', 'bot-maintenance', 'antigravity-import', 'login-retry', 'provider-accounts', 'agent-update-availability',
 ]
 const env = { ...process.env }

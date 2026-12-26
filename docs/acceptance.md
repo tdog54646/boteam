@@ -1,5 +1,18 @@
 # 本机验收记录
 
+## 2026-12-26　工作台插件
+
+使用临时工作区、离线客户端和 macOS arm64 本地构建。先运行 `npm run check`，再运行 `npm run verify:ui`。后者串行执行以下三个插件场景，亦可在构建后单独运行。
+
+- [目录与安装](../scripts/verify-plugins.mts)覆盖侧栏第二个入口、搜索、安装、会话授权、插入与撤销草稿、跨窗口停用、更新、回退和重启。
+- [系统编辑器与导航](../scripts/verify-editors.mts)安装 Excalidraw 和图片标注，检查发布者卡片、固定顺序、跨窗口切换、重启、深色大字和移除。保存五种画布格式并测试文件直开、外部编辑合并、图片标注和导出。两个插件都启用后从工作区打开 DOCX 和 XLSX，确认仍使用原生预览且文件字节不变。
+- [旧版应用与工具](../scripts/verify-plugin-apps.mts)从测试夹具恢复 12 个历史安装并逐个打开，在工作区右键打开文件副本，检查导出内容、事件、按次批准的资料库检索、进程异常退出后的隔离，以及从签名源安装和撤销[专注时钟](../examples/plugins/focus-clock)。设置 `BOTEAM_TEST_EXECUTABLE` 为临时打包的 BoTeam 可执行文件后，单独运行该脚本可核对 ASAR 内的预加载桥与进程入口。
+- [检索服务](../tests/plugin-services.test.mts)使用模拟 HTTPS 和设备凭据存储，检查未审批时不请求、已断开时拒绝迟到的授权。[任务测试](../tests/plugin-turns.test.mts)覆盖身份、授权范围、取消和重放。[运行时测试](../tests/plugin-runtime.test.mts)覆盖队列、超时和关闭。[订阅源测试](../tests/plugin-registry.test.mts)覆盖签名、断网、内容替换与撤销。
+
+用上一版应用生成五个系统插件全部启用并固定的工作区，再用新版打开。确认仅保留 Excalidraw 和图片标注，旧版 Word、表格和 SQLite 的固定与文件关联均已解除。[升级回归测试](../tests/plugin-navigation.test.mts)另覆盖偏好保留、重启、同名本地插件与安全模式。
+
+另用本机 Codex CLI 和 Claude Code 接入仅监听回环地址的模拟模型服务，观察工具声明、调用和结果回传。该项未使用订阅额度，亦未验证外部模型或上线的第三方服务。安装和开发步骤见[插件指南](plugins.md)与[开发指南](plugin-development.md)。
+
 ## 2026-12-14　P0–P4 窗口按需读取
 
 本轮于 12 月 14 日开始，12 月 15 日完成复验。以 `fd334c19` 为基线，在 Apple M5、macOS 26.6.2、Node.js 24.16.0、Electron 45.2.1 的临时目录运行。对话、附件、审批、Bot 与渠道均使用测试数据。桌面测试使用真实 SQLite、预加载桥和 Electron 窗口，本轮未接入个人上游账号。复验命令及单窗口回退见[架构指南](architecture.md)，计时和样本范围见[性能记录](performance.md)。
