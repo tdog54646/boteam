@@ -1,0 +1,46 @@
+{
+  "manifestVersion": 2,
+  "apiVersion": 2,
+  "engines": {
+    "boteam": "1.0.0"
+  },
+  "id": "focus-clock",
+  "version": "1.0.0",
+  "name": {
+    "zh": "专注时钟",
+    "en": "Focus clock"
+  },
+  "author": "Desk Lab",
+  "category": "productivity",
+  "description": {
+    "zh": "为一件事计时，暂停后继续，关闭面板也能保留进度。",
+    "en": "Time a single task, pause or resume, and keep your place after closing the panel."
+  },
+  "execution": "sandboxed-ui",
+  "contributes": {},
+  "capabilities": [
+    {
+      "id": "panel.open",
+      "required": true,
+      "reason": {
+        "zh": "显示计时器与进度。",
+        "en": "Show the countdown and progress."
+      }
+    },
+    {
+      "id": "storage.local",
+      "required": true,
+      "reason": {
+        "zh": "只在本机记录标题、时间与完成次数。",
+        "en": "Keep the title, timer and completion count on this device."
+      }
+    }
+  ],
+  "runtime": {
+    "scope": "workspace",
+    "navigation": { "icon": "clock" },
+    "features": [
+      "storage.local"
+    ]
+  }
+}
