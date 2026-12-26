@@ -23,6 +23,7 @@ for (const path of [...packages, ...runtime]) {
   for (let parent = dirname(path); parent !== '/'; parent = dirname(parent)) parents.add(parent)
 }
 function ignore(file: string) {
+  if (file === '/vendor' || /^\/vendor\/orca-editors(\/|$)/.test(file)) return false
   if (file === '/dist/licenses') return true // copied outside the ASAR below
   if (/^\/dist\/(desktop|shared|services)(\/|$)/.test(file)) return !runtime.has(file) && !parents.has(file)
   if (!file || /^\/dist(\/|$)|^\/package\.json$/.test(file)) return false
