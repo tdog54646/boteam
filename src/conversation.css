@@ -2014,3 +2014,6 @@
 .turn-account-change { display: flex; align-items: center; gap: 6px; padding: 5px 0; color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .turn-account-change svg { flex: none; }
 .turn-account-change bdi { color: var(--fg); font-weight: 500; }
+
+.plugin-undo { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); margin-top: 6px; font-size: 12px; }
+.plugin-undo button { color: var(--fg); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }

@@ -223,7 +223,7 @@ export function getComposerDraft(scope: DraftScope) {
 }
 
 // An IPC reply or startup snapshot can beat another window's storage event.
-function latestDraft(scope: string) {
+export function latestDraft(scope: string) {
   syncScope(scope);
   return cache.get(scope);
 }

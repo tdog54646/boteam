@@ -28,6 +28,8 @@ import { RecipientChips, RecipientMenu, RecipientTrigger, useRecipientPicker } f
 import { startDraftGoal, submitMessage } from "./composer/submission";
 import { useComposerOperation } from "./composer/useComposerOperation";
 import { useComposerSettings } from "./composer/useComposerSettings";
+import { useNewDrawing } from "./fileMenu.ts";
+import { usePluginMenu } from "./plugins/usePluginMenu.ts";
 import { useDraftEditor } from "./composer/useDraftEditor";
 
 export interface SourceControl { pickFiles: () => Promise<boolean> }
@@ -38,6 +40,7 @@ export interface ComposerBindings {
   invoke: Invoke;
   firstProject?: Omit<ProjectChooserProps, "projects"> | null;
   onNewDraft: (input: ChatCreation) => void;
+  openBotPanel?: (view: "items" | "tools") => void;
   sourceControl: React.Ref<SourceControl>;
   onDraftFiles: (draft: SourceDraft) => void;
 }
@@ -49,6 +52,7 @@ type ComposerProps = ComposerBindings & {
   | {draft: ChatDraft; chat?: never; onOpenChat?: never; onSent: PickId}
 );
 
+const PluginActions = lazyView(() => import("./plugins/PluginActions.tsx"), "PluginActions");
 const SlackMirrorControl = lazyView(() => import("./BotManagedSlack"), "SlackMirrorControl");
 
 export function Composer({
@@ -58,6 +62,7 @@ export function Composer({
   invoke,
   draft,
   onNewDraft,
+  openBotPanel,
   onSent,
   onOpenChat = onSent,
   onBusyChange,
@@ -121,6 +126,11 @@ export function Composer({
     draftSettings: draft && inspectedBot && settingsByBot[inspectedBot.id], invoke });
   const settings = useComposerSettings(editor, { draft, state, members, invoke, actions });
   const pendingSettings = settings.pendingReview;
+  const newDrawing=useNewDrawing();
+  const plugins = usePluginMenu({
+    session, chatId: chat?.id, members, bot: inspectedBot, state, invoke, editor, setError,
+    showMenu: popup?.id === "add" && !popup.skillsOnly, busy: busy || workingFiles || !!pendingSettings,
+  });
   const controls = useCommandControls(editor, {
     chat, draft, invoke, onNewDraft, onOpenChat, setPopup, saveSettings: settings.save, planMode: actions.planMode,
   });
@@ -194,6 +204,10 @@ export function Composer({
     if (busy || pendingSettings || firstProject?.disabled || !slashTarget || !command) return;
     if (annotations.length) {
       setError(tr("请先发送或移除注释，再执行快捷命令。", "Send or remove the annotations before running a shortcut."));
+      return;
+    }
+    if (plugins.selected) {
+      setError(tr("请先移除本轮插件工具，再执行快捷命令。","Remove this turn’s tool before using a shortcut."));
       return;
     }
     const { action, name } = command;
@@ -305,8 +319,9 @@ export function Composer({
     void operation.run(async () => {
       const submitted = { ...input, attachmentIds: files.map(file => file.id) };
       const { chatId, remaining } = await submitMessage(target, submitted, route, {
-        slash: command, pendingSettings: settings.pending,
+        slash: command, pendingSettings: settings.pending, plugin:plugins.selected?.tool.selection,
       });
+      plugins.removeTool();
       attachments.sent(!draft && Boolean(remaining?.hasAttachments));
       setPopup(null);
       picker.closeAndFocus();
@@ -339,6 +354,13 @@ export function Composer({
             onChange={change => edit({ annotations: typeof change === "function" ? change(annotations) : change })}
           />}
           <AttachmentChips scope={scope} files={files} disabled={busy || workingFiles} remove={attachments.remove}/>
+          {plugins.selected && <div className="attachment-chips" aria-label={tr("本轮插件工具","Tool for this turn")}>
+            <span><Plug size={13}/><span>{tr("仅本轮","This turn")} · {plugins.selected.tool.selection.name}</span>
+              <button type="button" disabled={busy} aria-label={tr("移除本轮工具","Remove tool")} onClick={plugins.removeTool}>
+                <X size={12}/>
+              </button>
+            </span>
+          </div>}
           {extensionRecipients.some(id => extensions[id]?.length) && (
             <div className="attachment-chips" aria-label={tr("已选插件与技能", "Selected plugins and skills")}>
               {extensionRecipients.flatMap(id => (extensions[id] || []).map(item => (
@@ -396,6 +418,8 @@ export function Composer({
             }
             onFocus={() => { if (!slash.hasArguments) slash.reveal(); }}
             onChange={change}
+            onCompositionStart={() => { plugins.composing.current = true; }}
+            onCompositionEnd={() => { plugins.composing.current = false; }}
             onKeyDown={keyDown}
           />
           <div className="composer-tools">
@@ -409,6 +433,12 @@ export function Composer({
               }}
               filesDisabled={!canPick}
               {...attachments.tools}
+              onNewDrawing={newDrawing ? () => {setPopup(null);picker.close();newDrawing();} : undefined}
+              onPlugins={plugins.show ? () => {
+                setPopup(null);
+                picker.close();
+                plugins.show?.();
+              } : undefined}
               onDispatch={route.canOfferDispatch ? () => {
                 setPopup(null);
                 picker.close();
@@ -457,6 +487,14 @@ export function Composer({
               edit({ text: next.text, botMentions: next.mentions }, next.text.length);
             }}/>, document.body,
         )}
+        {plugins.active && inspectedBot && createPortal(
+          <PluginActions key={plugins.active.key} bot={inspectedBot} session={session} entries={plugins.active.entries}
+            openBotPanel={openBotPanel} invoke={invoke} onInsert={plugins.insert} onUse={plugins.useForTurn} onClose={plugins.close}/>, document.body,
+        )}
+        {plugins.undo && <div className="plugin-undo" role="status">
+          {tr("已插入草稿", "Added to draft")}
+          <button type="button" onClick={plugins.undo} disabled={busy}>{tr("撤销插入", "Undo insertion")}</button>
+        </div>}
         {controls.dialog && (controls.dialog.action !== "goal" || !pendingSettings) && <CommandDialog
           dialog={controls.dialog} accounts={accounts} chatId={chat?.id} invoke={invoke}
           draftGoal={pausedGoals[controls.dialog.bot.id]} onDraftSave={saveDraftGoal}

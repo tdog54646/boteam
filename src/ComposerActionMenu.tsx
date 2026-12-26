@@ -3,7 +3,7 @@ import { useLanguage } from "./preferences";
 import { agentsById } from "../shared/agent-catalog.mts";
 import React, { useLayoutEffect, useRef } from "react";
 import {
-  Boxes, Braces, Check, Eye, Hand, Lightbulb, Paperclip, Plug, Send, ShieldAlert, ShieldCheck,
+  Blocks, Boxes, Braces, Check, Eye, Hand, Lightbulb, Paperclip, PenTool, Plug, Send, ShieldAlert, ShieldCheck,
   ShieldEllipsis, Sparkles, Spline, SquarePen, Target, Text, type LucideIcon,
 } from "lucide-react";
 
@@ -35,6 +35,8 @@ interface CommandRowProps {
 export interface AttachmentActions {
   onFiles: () => void;
   onDispatch?: () => void;
+  onPlugins?: () => void;
+  onNewDrawing?: () => void;
   onSnippet: () => void;
   onSketch: () => void;
   onEditor: () => void;
@@ -285,6 +287,8 @@ export function AddMenu({
   retry,
   onFiles,
   onDispatch,
+  onPlugins,
+  onNewDrawing,
   onSnippet,
   onSketch,
   onEditor,
@@ -326,6 +330,8 @@ export function AddMenu({
               label={tr("文件和文件夹", "Files and folders")}
               onClick={onFiles}
             />
+            {onNewDrawing && <CommandRow icon={PenTool} label={tr("新建 Excalidraw 画布","New Excalidraw drawing")} onClick={onNewDrawing}/>}
+            {onPlugins && <CommandRow icon={Blocks} label={tr("工作台插件", "Workbench plugins")} onClick={onPlugins}/>}
             {onDispatch && <CommandRow icon={Send} label={tr("派给 Bot", "Delegate to a bot")} onClick={onDispatch}/>}
             <CommandRow
               icon={Braces}

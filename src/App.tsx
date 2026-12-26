@@ -652,6 +652,7 @@ export default function App() {
             refresh={refresh}
             members={panelMembers}
             agents={agents}
+            openBotPanel={chatBot ? view => view === "items" ? showBotTab("home") : showBotTab("settings", "tools") : undefined}
             openBotItem={(botId, itemId) => groupItemsAvailable && chat.members.includes(botId)
               ? showGroupItems(itemId) : setPanel({ kind:"bot", key:panelKey, botId, tab:"home", section:itemId })}
             openBotSettings={id => openBotHome(id, "settings")}

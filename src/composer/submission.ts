@@ -1,3 +1,4 @@
+import type { PluginTurnSelection } from "../../shared/contracts/plugins.mts";
 import type { DraftSubmission, MessageInput } from "../../shared/chat-commands.mts";
 import { finishComposerDraft, recordComposerSubmission, type DraftSettings } from "../composerDrafts.ts";
 import type { ChatDraft, Invoke, Participant, RunSettings } from "../model.ts";
@@ -57,6 +58,7 @@ interface DraftTarget {
 
 interface SubmissionOptions {
   slash?: MessageInput["slash"];
+  plugin?: PluginTurnSelection;
   pendingSettings?: Promise<RunSettings | void>;
 }
 
@@ -64,10 +66,11 @@ interface SubmissionOptions {
 // store reconciles with the latest input only once the host confirms success.
 export async function submitMessage(
   target: ChatTarget | DraftTarget, input: EditorInput, route: InputRoute,
-  { slash, pendingSettings }: SubmissionOptions = {},
+  { slash, pendingSettings, plugin }: SubmissionOptions = {},
 ) {
   const { scope, invoke, expectedProjectCwd } = target;
   if (pendingSettings) await pendingSettings;
+  if (plugin && (target.draft || slash)) throw new Error("仅能在已有私聊中发送本轮插件。");
   const message = messageInput(input, route, slash);
   let chatId = scope;
   if (target.draft) {
@@ -75,7 +78,7 @@ export async function submitMessage(
     await recordComposerSubmission(scope, input, request);
     ({ chatId } = await invoke("sendDraft", request));
   } else {
-    await invoke("send", { ...message, chatId, ...(expectedProjectCwd !== undefined && { expectedProjectCwd }) });
+    await invoke("send", { ...message, chatId, ...(plugin && {pluginSelections:[plugin]}), ...(expectedProjectCwd !== undefined && { expectedProjectCwd }) });
   }
   return { chatId, remaining: finishComposerDraft(scope, chatId, input) };
 }

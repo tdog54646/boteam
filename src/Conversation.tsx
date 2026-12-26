@@ -862,6 +862,7 @@ export function Conversation({
   sourceControl,
   onDraftFiles,
   restoreChat,
+  openBotPanel,
   openBotItem,
   openBotSettings,
   onError,
@@ -1205,6 +1206,7 @@ export function Conversation({
         </div>
       ) : (
         <Composer
+          openBotPanel={openBotPanel}
           onSent={jumpToConversationBottom}
           onOpenChat={onOpenChat}
           onNewDraft={onNewDraft}

@@ -41,10 +41,13 @@ for (const part of [
   'node_modules/katex/', 'node_modules/pdfjs-dist/', 'node_modules/@xterm/xterm/',
   '/src/BotSettings.tsx', '/src/ChannelSetupDialog.tsx', '/src/Bots.tsx', '/src/BotManagedSlack.tsx',
   '/src/AgentSettings.tsx', '/src/AppSettings.tsx', '/src/AgentInstallation.tsx', '/src/Schedules.tsx',
-  '/src/workspace/compare.ts',
+  '/src/workspace/compare.ts', '/src/plugins/PluginsPage.tsx', '/src/plugins/PluginActions.tsx', '/src/plugins/PluginStage.tsx',
 ]) {
   assert.ok(includes(chunks.values(), part), 'missing feature: ' + part)
   assert.ok(!includes(startup, part), 'eagerly loaded on the home screen: ' + part)
+}
+for (const part of ['/src/plugins/PluginsPage.tsx', '/src/plugins/PluginActions.tsx', '/src/plugins/PluginStage.tsx']) {
+  assert.ok(!includes(conversation, part), 'eagerly loaded in a plain conversation: ' + part)
 }
 assert.ok(!includes(conversation, 'node_modules/katex/'), 'a plain chat should not load a formula renderer')
 const math = [...chunks.values()].flatMap(chunk => chunk.moduleIds).filter(id => id.endsWith('/katex/dist/katex.mjs'))

@@ -1,0 +1,26 @@
+.modal.plugin-actions {
+  width: min(520px, 100%);
+  padding: 22px;
+  font-size: calc(13.5px * var(--font-scale, 1));
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+}
+.plugin-actions p { user-select: text; }
+.plugin-command-group + .plugin-command-group { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
+.plugin-command-group h3, .plugin-result h3 { margin-bottom: 8px; font-size: 1.08em; font-weight: 570; }
+.plugin-command-group h3 span { margin-left: 6px; font-weight: 420; color: var(--muted); font-size: .86em; }
+.plugin-command-group button {
+  display: flex; align-items: center; width: 100%; gap: .7em; border-radius: 8px; padding: .63em .55em;
+}
+.plugin-command-group button:hover { background: var(--hover); }
+.plugin-command-group svg { color: var(--muted); flex-shrink: 0; }
+.plugin-command-group svg:last-child { margin-left: auto; }
+.plugin-result > p:not(.plugin-proposal), .plugin-result-time { color: var(--muted); margin-bottom: 5px; font-size: .95em; }
+.plugin-proposal { border: 1px solid var(--line); border-radius: 9px; background: var(--under); padding: 14px; white-space: pre-wrap; margin: 12px 0; line-height: 1.7; user-select: text; max-height: 40vh; overflow: auto; }
+.plugin-counts { display: grid; grid-template-columns: repeat(auto-fit,minmax(100px,1fr)); gap: 8px; padding-block: 8px; }
+.plugin-counts > div { background: var(--under); padding: 11px; border: 1px solid var(--line); border-radius: 9px; }
+.plugin-counts dt { font-size: .92em; color: var(--muted); }
+.plugin-counts dd { font-size: 1.56em; font-weight: 550; margin-top: 5px; }
+.plugin-result-time { display: flex; align-items: center; gap: 6px; }
+.plugin-action-buttons { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 20px; }
+.plugin-action-buttons .btn { white-space: normal; height: auto; min-height: 30px; }
