@@ -132,14 +132,17 @@ try {
   await item(menu, '分享').click()
   await expect.poll(shareCount).toBe(1)
 
-  await chatButton.focus()
-  await page.keyboard.press('Shift+F10')
-  await item(menu, '分区').focus()
-  await page.keyboard.press('ArrowRight')
+  // Reopening the menu under the previous Share click can put a different
+  // item under the pointer. Its pointerenter would take keyboard focus.
+  await page.mouse.move(0, 0)
+  await chatButton.press('Shift+F10')
+  const sectionItem = item(menu, '分区')
+  await sectionItem.press('ArrowRight')
+  await expect(sectionItem).toHaveAttribute('aria-expanded', 'true')
   const sections = page.getByRole('menu', { name: '分区', exact: true })
   await expect(sections.getByRole('menuitem').first()).toBeFocused()
   await page.keyboard.press('ArrowLeft')
-  await expect(item(menu, '分区')).toBeFocused()
+  await expect(sectionItem).toBeFocused()
   await page.keyboard.press('ArrowRight')
   await item(sections, '草稿').click()
   const custom = page.getByRole('region', { name: '草稿', exact: true })

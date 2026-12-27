@@ -122,6 +122,7 @@ try {
       if (resource || url.origin===oauth) trace.push((init.method || 'GET')+' '+url.pathname)
       if (url.origin === 'https://backend.composio.dev') {
         const path = url.pathname.replace('/api/v3.1','')
+        if (path.startsWith('/toolkits/')) trace.push((init.method || 'GET')+' '+path)
         if (new Headers(init.headers).get('x-api-key') !== 'local-test-key') return json({},401)
         const toolkits = [
           {slug:'outlook',name:'Outlook',composio_managed_auth_schemes:['OAUTH2']},
@@ -513,13 +514,18 @@ try {
   await dialog.getByRole('button',{name:/管理项目密钥|Manage project key/}).click()
   await dialog.getByRole('button',{name:/^(移除工具|Remove tools)$/}).click()
   await expect.poll(async()=>(await invoke('botServices',{id:bot,action:'status'})).hasSession).toBe(false)
+  // Back remounts the catalog. Wait for its autofocus before clicking
+  // another tile, which can otherwise move while the step is closing.
   await back()
+  await expect(search).toBeFocused()
   await add('Manual OAuth')
   await expect(dialog.getByRole('heading',{name:/设置 OAuth 客户端|Set up an OAuth client/})).toBeVisible()
   await expect.poll(()=>app.evaluate(()=>globalThis.fixtureNativePages)).toContain('auth-configs')
   assert.equal((await invoke('botServices',{id:bot,action:'status'})).hasSession,false)
   await back()
+  await expect(search).toBeFocused()
   await add('Anonymous Tool')
+  await expect.poll(()=>app.evaluate(()=>globalThis.fixtureTrace.filter(p=>p==='GET /toolkits/anonymoustool').length)).toBe(1)
   await expect(dialog).toHaveCount(0)
   assert.equal((await invoke('botServices',{id:bot,action:'status'})).hasSession,true)
   assert.equal(await app.evaluate(()=>globalThis.fixtureComposio.links),1)
