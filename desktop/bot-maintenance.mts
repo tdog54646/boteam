@@ -21,7 +21,7 @@ import {
   maintenanceFailure, recordMaintenance, sourceIssues, type MaintenanceKind, type MaintenanceResult,
 } from './bot-maintenance-results.mts'
 import { normalizeCandidate } from './bot-suggestions.mts'
-import { patrolHours } from './bot-config.mts'
+import { patrolHours, readGroupMode } from './bot-config.mts'
 
 type MaintenanceOwner = TidyOwner & {
   items:Pick<BotItems,'comment'>
@@ -97,16 +97,21 @@ export class BotMaintenance {
   }
   // A local, one-time comment per waiting episode. No external
   // message, model call, project access or repeated work is authorized.
-  private checkWaiting(botId:string,now:number) {
-    const rows=this.db.all<{id:string;episode:string}>(`SELECT i.id,e.id AS episode FROM bot_items i
+  private checkWaiting(botId:string,now:number,personal:boolean) {
+    const rows=this.db.all<{id:string;episode:string;replyMode:string|null}>(`SELECT i.id,e.id AS episode,g.replyMode
+      FROM bot_items i LEFT JOIN bot_groups g ON g.chatId=i.chatId
       JOIN bot_item_events e ON e.rowid=(SELECT max(entry.rowid) FROM bot_item_events entry
         WHERE entry.itemId=i.id AND entry.kind='status' AND entry.status='waiting')
       WHERE i.botId=? AND i.status='waiting' AND i.waitNote<>'' AND e.createdAt<=?
         AND coalesce(i.snoozedUntil,0)<=?
+        AND ((g.chatId IS NOT NULL AND EXISTS(SELECT 1 FROM members m WHERE m.chatId=i.chatId AND m.botId=i.botId))
+          OR (? AND (EXISTS(SELECT 1 FROM bot_profiles p WHERE p.homeChatId=i.chatId AND p.botId=i.botId)
+            OR EXISTS(SELECT 1 FROM bot_side_chats s WHERE s.chatId=i.chatId AND s.botId=i.botId))))
         AND NOT EXISTS(SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
           WHERE w.itemId=i.id AND w.event IS NULL AND b.state<>'cancelled')
         AND NOT EXISTS(SELECT 1 FROM bot_item_requests q WHERE q.botId=? AND q.requestKey='check-back:'||e.id)
-      ORDER BY e.createdAt LIMIT 20`,botId,now-3*day,now,botId)
+      ORDER BY e.createdAt`,botId,now-3*day,now,Number(personal),botId)
+      .filter(row=>row.replyMode===null ? personal : readGroupMode(row.replyMode).proactiveDelegation).slice(0,20)
     for (const row of rows) this.profiles.items.comment({botId,itemId:row.id,requestKey:'check-back:'+row.episode,
       text:'这项工作已经等待三天，尚未设置自动跟进。外部条件有变化吗？可在这里回复以继续处理。'})
     if (rows.length) this.profiles.workspace.notify()
@@ -126,7 +131,7 @@ export class BotMaintenance {
       if (!row) continue
       const config = this.profiles.config(row)
       if (config.paused) continue
-      if (check && config.proactiveDelegation) this.checkWaiting(botId,now)
+      if (check) this.checkWaiting(botId,now,!!config.proactiveDelegation)
       const patrol = config.lookAround
       const nextPatrol = patrol.on && ['codex','claude'].includes(row.provider) &&
         latestSlot(now,patrolHours[patrol.every],patrol.weekdaysOnly,false)

@@ -103,6 +103,11 @@ export async function coordinate(ctx:Manager) {
     return waiting.length ? '已登记 PR 等待，正在跟进 '+waiting.map(p=>p.pr).join('、')+'。' :
       '已安排执行，等待 Worker 回报后继续核对。'
   }
+  if (ctx.role==='coordinator' || ctx.role==='handoff') {
+    const contact=db.get<{type:string}>(
+      "SELECT type FROM orchestration_messages WHERE sourceId=? AND type IN ('question','handoff')",task.id)
+    if (contact) return contact.type==='handoff'?'已发出移交请求，等待接管结果。':'已发出咨询，等待成员答复。'
+  }
   const notice=await completionNotice(ctx)
   if (!notice || ctx.role!=='coordinator' && ctx.role!=='handoff' || !ctx.attempt.state.verified) return notice
   const chain=active(ctx)

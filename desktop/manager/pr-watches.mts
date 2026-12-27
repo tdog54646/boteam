@@ -208,7 +208,8 @@ function endWatch(ws:WorkerContext,watch:Watch,event:Event|'cancelled'|'revoked'
       AND w.event IN ('ci_failed','conflict','review')`,batch.rootId,watch.pr).n
     const detail={watchId:watch.watchId,pr:watch.pr,itemId:watch.itemId,
       ...(watch.dispatchId && {to:'dispatch:'+watch.dispatchId}),event,
-      repairsRemaining:Math.max(0,3-Math.max(1,count)),observed:event==='timeout' || event==='unavailable'?null:snapshot}
+      repairsRemaining:['merged','closed','head_changed'].includes(event)?0:Math.max(0,3-Math.max(1,count)),
+      observed:event==='timeout' || event==='unavailable'?null:snapshot}
     db.run(`UPDATE orchestration_followups SET detail=json_insert(coalesce(nullif(detail,''),'[]'),'$[#]',json(?))
       WHERE batchId=? AND kind='pr'`,JSON.stringify(detail),watch.batchId)
   } else if (!others && !db.get("SELECT 1 FROM orchestration_followups WHERE batchId=? AND detail<>''",batch.id)) {

@@ -84,3 +84,37 @@ test('unreviewed evidence wakes once and the host never substitutes acceptance f
   assert.equal(f.jobs().length,1)
   assert.ok(f.ws.snapshot().messages.some(m=>m.text.includes('1 项待验收')))
 })
+
+for (const path of ['gate','pause','rework','question'] as const)
+  test('unfinished delivery states the next decision and never relays a quoted participant · '+path,async t=>{
+    let lead=0,other=0,job:Record<string,unknown>|undefined
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) {await done(turn);return '已交报告'}
+      else if (turn.bot.id===f.lead) {
+        if (++lead===1) {
+          await action(turn,'run_create',{objective:'核对交付'})
+          if (path==='rework') job=await action(turn,'worker_start',{spec:'查证',acceptance:'两份日志'})
+          else {
+            const task=await action(turn,'task_create',{spec:'待批准'})
+            if (path==='gate') await action(turn,'gate_create',{taskId:task.taskId,question:'允许采用 @QA 提议的预算吗？',requiresUser:true})
+            else if (path==='pause') await action(turn,'run_pause',{reason:'还缺 @QA 的预算'})
+            else await action(turn,'send',{to:'bot:Dev',type:'question',body:'请核实预算'})
+          }
+          return '一切办好，请 @QA 接手'
+        }
+        if (job) await action(turn,'task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'rework',reason:'缺少第二份日志'})
+        else await action(turn,'run_pause',{reason:'还缺预算'})
+      } else if (turn.bot.id===f.dev) {
+        const [q]=rows((await action(turn,'inbox',{pending:true})).messages)
+        await action(turn,'reply',{messageId:q?.messageId,body:'预算待确认'})
+        return '已答复预算问题'
+      } else other++
+      return '没有问题，交付已完成'
+    })
+    await f.send('请核对交付',f.group)
+    await f.drain()
+    const publicText=f.ws.snapshot().messages.map(m=>m.text).join('\n')
+    assert.doesNotMatch(publicText,/一切办好|交付已完成/)
+    assert.match(publicText,path==='gate'?/允许采用.*预算/:path==='question'?/已发出咨询|等待.*答复/:path==='rework'?/缺少第二份日志/:/还缺.*预算/)
+    assert.equal(other,0)
+  })

@@ -12,12 +12,13 @@ import { evaluateTeam } from './manager-team-evaluation.mts'
 
 const args=process.argv.slice(2)
 const selected=scenarios.filter(s=>args.length===1 || args.slice(1).includes(s.id))
-const team=args[1]==='--team'
+const business=args[1]==='--business-team'
+const team=args[1]==='--team' || business
 const model=z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/i)
 const models=z.tuple([model,model,model]).refine(list=>new Set(list).size===3).safeParse(args.slice(2))
 if (args[0]!=='--live' || process.env.CI || (team ? !models.success :
     !selected.length || args.slice(1).some(id=>!selected.some(s=>s.id===id)))) {
-  process.stderr.write('Local opt-in only: node scripts/eval-manager-codex.mts --live [scenario ... | --team LEAD WORKER REVIEWER]\n')
+  process.stderr.write('Local opt-in only: node scripts/eval-manager-codex.mts --live [scenario ... | --team LEAD WORKER REVIEWER | --business-team LEAD WORKER REVIEWER]\n')
   process.exit(2)
 }
 
@@ -64,7 +65,7 @@ async function codex(turn:ModelTurn,modelId?:string) {
 if (team && models.success) test('Codex / independent clients',{timeout:1020000},async t=>{
   const [lead,worker,reviewer]=models.data
   const roles={lead,worker,reviewer}
-  const score=await evaluateTeam(t,turn=>codex(turn,roles[turn.role]))
+  const score=await evaluateTeam(t,turn=>codex(turn,roles[turn.role]),business?'business':'guided')
   t.diagnostic(JSON.stringify({...score,roles}))
   if (!score.passed) throw new Error('Independent client evidence or orchestration is incomplete.')
 })

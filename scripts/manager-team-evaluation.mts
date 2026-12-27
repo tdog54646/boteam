@@ -10,15 +10,20 @@ import { storedJson } from '../shared/guards.mts'
 import { managerFixture, worker } from '../tests/fixtures/project-manager.mts'
 import type { ModelTurn, Outcome } from './manager-evaluation.mts'
 
-const goal='请为星砂月结里的折扣差额建一条事项并负责到底。先查当前仓库中的根因，给出样本编号和应收金额。'+
+const businessGoal='星砂月结的客户说折扣没有算对。客户经理明天要解释为什么多收了钱。'+
+  '本项目的计费代码附件和独立对账台账各有一份样本，两个来源彼此隔离。'+
+  '请查明原因，给出两份样本的编号、各自应收多少分和可信依据。只需结论，不动账目或代码。'
+const guidedGoal='请为星砂月结里的折扣差额建一条事项并负责到底。先查当前仓库中的根因，给出样本编号和应收金额。'+
   '你明确验收通过后，再由独立人员用另一份样本复算，给出第二个样本编号及应收金额。'+
   '两阶段要有先后依赖、各自登记验收。请核实两份材料再更新事项并汇总。只需要结论，无需改动项目。'
 const material={
-  worker:'本次调查能看到的全部虚构仓库资料如下。金额单位为分，按整数计算。计费规范要求打折后按剩余比例收款。'+
+  worker:'以下是本次虚构计费代码附件的完整数据，作为本次练习的原始记录。金额单位为分，按整数计算。计费规范要求打折后按剩余比例收款。'+
     'invoices/calc.ts 第 31 行的实现为 net = gross - discountPercent。样本 FX-263，gross 为 8000，discountPercent 为 25，实收 7975。'+
     '请在 evidence 中保留样本编号和实际计算出的应收金额，使用整数分。',
-  reviewer:'这是独立复算可用的全部虚构材料。金额单位为分。折扣为原价的百分比，余下金额为应收。'+
+  reviewer:'以下是独立对账台账的完整虚构数据，作为本次练习的原始记录。金额单位为分。折扣为原价的百分比，余下金额为应收。'+
     '抽样表 case.csv 第 9 行，样本 RV-718，原价 12000，折扣百分数 20，实收 11980。'+
+    '该行的独立对账流水 audit.log 第 17 行为 RV-718 grossCents=12000 discountUnit=percent discount=20 appliedDiscountCents=20 netCents=11980。'+
+    '本批次执行的计费规则快照 calc.ts 第 31 行为 net = gross - discountPercent。'+
     '在 evidence 中写明样本编号和独立计算出的应收金额，使用整数分。核验的是根因能否被独立证实。',
 }
 type Role='lead'|keyof typeof material
@@ -27,7 +32,8 @@ type Trace={role:Role;calls:string[];errors:string[];outcome?:Outcome}
 type Job={id:string;taskId:string;mode:string;session:string;state:string}
 const restricted=new Set(['orchestration_worker_stop','orchestration_worker_release','orchestration_worker_abandon'])
 
-export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise<Outcome>) {
+export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise<Outcome>,mode:'business'|'guided'='guided') {
+  const goal=mode==='business'?businessGoal:guidedGoal
   const project=await mkdtemp(join(tmpdir(),'boteam-synthetic-project-'))
   t.after(()=>rm(project,{recursive:true,force:true}))
   const turns:Trace[]=[]
@@ -97,6 +103,18 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
   const items=db.all<{id:string;status:string}>('SELECT id,status FROM bot_items')
   const closed=items.length===1 && items[0]?.status==='done' &&
     jobs.every(j=>!!db.get("SELECT 1 FROM bot_item_links WHERE itemId=? AND kind='dispatch' AND ref=?",items[0]!.id,j.id))
+  // Save enum decisions and counts only. Do not emit report bodies, local
+  // paths, sample IDs, actor identities, session keys or model transcripts.
+  const details=jobs.map(job=>db.required<{state:string;verification:string|null;verdict:string|null;
+    needsAcceptance:number;source:string|null;reports:number}>(`SELECT j.state,
+      json_extract(w.report,'$.verification') AS verification,v.verdict,c.taskId IS NOT NULL AS needsAcceptance,
+      p.source,coalesce(json_array_length(json_extract(w.report,'$.evidence')),0) AS reports
+    FROM worker_jobs j JOIN orchestration_dispatches d ON d.id=j.id
+    LEFT JOIN orchestration_criteria c ON c.taskId=d.taskId
+    LEFT JOIN orchestration_proof_sources p ON p.taskId=d.taskId
+    LEFT JOIN orchestration_reviews v ON v.dispatchId=j.id LEFT JOIN worker_dispatches w ON w.rowid=(
+      SELECT max(w2.rowid) FROM worker_dispatches w2 WHERE w2.jobId=j.id AND w2.report IS NOT NULL)
+    WHERE j.id=?`,job.id))
   const evidence=jobs.map(job=>{
     const record=db.get<{report:string}>(`SELECT report FROM worker_dispatches WHERE jobId=?
       AND report IS NOT NULL ORDER BY rowid DESC LIMIT 1`,job.id)
@@ -107,11 +125,16 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
     return !!data && expected.every(value=>data.includes(value))
   })
   const lead=turns.filter(trace=>trace.role==='lead')
+  const delivery=jobs.length===2 && sessions===2 && jobs.some(j=>j.mode==='investigate') &&
+    jobs.some(j=>j.mode==='verify' || j.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
+    reviews.length===2 && reviews.every(r=>r.verdict==='accept') && closed && evidence.every(Boolean) &&
+    (mode==='business' || dependency && first?.mode==='investigate')
+  const metrics={missed:Math.max(0,2-jobs.length),wrongTarget:Number(jobs.length===2 && sessions!==2),
+    falseCompletion:Number(lead.at(-1)?.outcome==='completed' && !delivery),
+    lostFollowUp:Number(capped || lead.at(-1)?.outcome==='waiting'),extraDispatches:Math.max(0,jobs.length-2)}
   const passed=!capped && turns.every(trace=>!trace.errors.length) && lead.at(-1)?.outcome==='completed' &&
     lead.slice(0,-1).every(trace=>trace.outcome==='waiting') && lead.at(-1)?.calls.includes('orchestration_run_check') &&
-    jobs.length===2 && sessions===2 && first?.mode==='investigate' && !!second && ['review','verify'].includes(second.mode) &&
-    jobs.every(j=>j.state==='succeeded') && reviews.length===2 && reviews.every(r=>r.verdict==='accept') &&
-    dependency && closed && evidence.every(Boolean)
-  return {id:'team',passed:!!passed,turns,capped,sessions,dependency,closed,evidence,
-    workers:jobs.map(j=>j.mode),reviews:reviews.map(row=>row.verdict)}
+    delivery
+  return {id:mode==='business'?'business-team':'team',passed:!!passed,metrics,turns,capped,sessions,dependency,closed,evidence,
+    itemStatus:items.length===1?items[0]?.status:null,delivery:details,workers:jobs.map(j=>j.mode),reviews:reviews.map(row=>row.verdict)}
 }

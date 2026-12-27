@@ -25,7 +25,9 @@ test('a verified native Bot journals an actual close, with PRs and same-day repl
     emit({type:'identity',key:account.identity,value:'Keeper'})
     emit({type:'session',value:'thread'})
     const created=await itemTool.call({action:'create',title:'Release notes',doneMeans:'Publish the notes'})
-    const linked=await itemTool.call({action:'link',itemId:created.id,refs:['a/r#2','b/r#2','a/r#3']})
+    // These PRs are citations in the release notes. The journal must
+    // preserve all three even though the deliverable is the notes alone.
+    const linked=await itemTool.call({action:'link',itemId:created.id,purpose:'reference',refs:['a/r#2','b/r#2','a/r#3']})
     const args={action:'update',itemId:created.id,version:linked.version,status:'done'}
     await itemTool.call(args)
     await itemTool.call(args)

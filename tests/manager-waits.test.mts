@@ -263,3 +263,16 @@ test('a waiting session that was signed out cannot resume and the owner learns w
   assert.equal(current.status,'needs_you')
   assert.match(current.ask,/授权|会话|工作区/)
 })
+
+for (const enabled of [true,false]) test('local waiting check-backs follow the group setting, independent of private delegation · '+enabled,async t=>{
+  const f=await managerFixture(t,()=>'不能调用模型')
+  await f.ws.handle('botConfigure',{id:f.lead,proactiveDelegation:!enabled})
+  await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.lead,proactiveDelegation:enabled}})
+  const {items}=f.ws.botProfiles
+  const {id:itemId}=items.create({botId:f.lead,chatId:f.group,title:'等待团队资料'})
+  const record=items.update({botId:f.lead,itemId,status:'waiting',waitNote:'等报告'})
+  await f.ws.botProfiles.maintenance.tick(record.updatedAt+4*day)
+  const current=items.get(f.lead,itemId)
+  assert.equal(current.activity.filter(e=>e.kind==='comment' && e.actor==='bot').length,Number(enabled))
+  assert.equal(f.turns.length,0)
+})

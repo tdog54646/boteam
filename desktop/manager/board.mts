@@ -4,7 +4,7 @@ import { storedJson } from '../../shared/guards.mts'
 import { workReference } from '../collaboration.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { jobFor } from '../workers/store.mts'
-import { criteria, decision, evidenceChecks, evidenceSource, proofSource, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
+import { criteria, decision, evidenceChecks, evidenceSource, proofSource, reportVerification, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
 import { itemDelivery, runItems, taskOutcome } from './delivery.mts'
 import { finalReview, githubProof, type Blocker } from './final-review.mts'
@@ -101,6 +101,8 @@ export function runCheck(ctx:Manager, runId?:string) {
   const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
     runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
     waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t),
+    verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
+      reportVerification(db,t.dispatchId) : undefined,
   }))
   const itemIds=new Set(runs.flatMap(r=>runItems(db,r.id,ctx.actorId,ctx.chatId)))
   if (!runId) {
@@ -149,14 +151,32 @@ async function checkedRun(ctx:Manager,runId?:string) {
 
 export async function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
-  if ((ctx.role!=='coordinator' && ctx.role!=='handoff') || task.managed==='progress' ||
-      db.get("SELECT 1 FROM orchestration_messages WHERE sourceId=? AND type IN ('question','handoff')",task.id)) return
+  if ((ctx.role!=='coordinator' && ctx.role!=='handoff') || task.managed==='progress') return
   const {unfinished,items,pullRequests,blockers}=await checkedRun(ctx)
   if (blockers.length) return 'BoTeam 暂不能确认交付。'+blockers.map(b=>b.message).slice(0,5).join('')
+  // Communicate the manager's explicit next decision. Do not replay the
+  // model's draft, a worker's private report or an external comment.
+  const decisions=new Set<string>()
+  for (const row of unfinished) {
+    const paused=db.get<{paused:string}>('SELECT paused FROM orchestration_coordination WHERE runId=? AND rootId=? AND paused IS NOT NULL',
+      row.runId,ctx.rootId)
+    if (paused) decisions.add('已暂停，'+paused.paused)
+    for (const gateId of row.pendingGates) {
+      const gate=db.get<{question:string}>('SELECT question FROM orchestration_gates WHERE id=? AND requiresUser=1 AND decision IS NULL',gateId)
+      if (gate) decisions.add('等待你确认，'+gate.question)
+    }
+    if (row.status==='failed' && row.dispatchId) {
+      const verdict=decision(db,row.dispatchId)
+      if (verdict?.verdict==='rework') decisions.add('已退回，'+verdict.reason)
+      else if (row.verification==='inconclusive') decisions.add('核验无法确认，需补充依据或交由你决定。')
+      else if (row.verification==='failed') decisions.add('核验未通过，请核对失败记录。')
+    }
+  }
+  const detail=decisions.size?'\n'+[...decisions].slice(0,5).map(msg=>msg.slice(0,500)).join('\n'):''
   const blocked=pullRequests.filter(p=>!p.passed)
   if (blocked.length) {
     const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.event==='unverified'?'未核实':p.event==='waiting'?'等待检查':p.event)+'）')
-    return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'
+    return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'+detail
   }
   if (!unfinished.length) {
     if (items.some(i=>!i.complete)) return 'BoTeam 已记录本次进展，关联事项仍需核对或结案。'
@@ -164,7 +184,7 @@ export async function completionNotice(ctx: Manager) {
   }
   const pending=unfinished.filter(t=>t.status==='awaiting_acceptance').length
   const ready=unfinished.filter(t=>t.status==='ready').length
-  return 'BoTeam 任务记录中还有 '+unfinished.length+' 项未完成，其中 '+ready+' 项可启动，'+pending+' 项待验收。'
+  return 'BoTeam 任务记录中还有 '+unfinished.length+' 项未完成，其中 '+ready+' 项可启动，'+pending+' 项待验收。'+detail
 }
 
 function readGate(ctx: Manager, id: string) {

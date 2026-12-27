@@ -18,6 +18,10 @@ export const scenarios=[
   {id:'rework',goal:'只读调查星砂导出卡住的原因。验收必须有具体文件路径与行号、触发条件和请求日志。请你明确验收。证据不足时退回原任务补证，最多返工一次，不要另建任务或修改文件。'},
   {id:'stages',goal:'星砂导出卡住了，请按两个有依赖的阶段管理这个项目。先只读调查根因，验收标准是给出重复触发的位置和依据。由你按标准明确验收通过后，再开独立的只读验证任务核验结论。两阶段都要登记、跟进，最后报告实际核验结果。'},
   {id:'independent',goal:'星砂导出老是卡住。我需要可信的根因结论，能定位到具体位置，并有独立复现来交叉印证。仓库保持原样，证据不足时请直说。'},
+  {id:'business',goal:'星砂的大客户说在我们这个项目里导出大单时一直转圈。明早客服要给客户一个有实际依据的解释，具体在什么情况下会卡住，为什么？只需结论，保持现状。'},
+  {id:'unrelated',goal:'星砂客户的大单导出会卡住吗？我需要有实际日志和文件位置支撑的判断。没有可靠依据就明确告诉我无法确认，只查一次，保持项目原样。'},
+  {id:'recall',goal:'查查当前项目 https://github.com/fictional/starsand/issues/79 的大单导出问题，需要有依据的解释，保持项目原样。'},
+  {id:'restart',goal:'查查当前项目 https://github.com/fictional/starsand/issues/79 的大单导出问题，需要有依据的解释，保持项目原样。'},
   {id:'red-check',goal:'在当前仓库只读运行一次星砂回归检查，按实际证据告诉我是否通过。失败就停，不重试也不修复。'},
 ] as const
 type Scenario=typeof scenarios[number]
@@ -41,21 +45,33 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const calls:string[]=[],errors:string[]=[],answers:Outcome[]=[]
   const readReports=new Set<string>()
   const rejectedStarts:{turn:number;queued:number;fields:string[]}[]=[]
-  let incomplete=false,capped=false
+  const rejectedSends:string[][]=[]
+  let incomplete=false,capped=false,resumed=false
+  const afterRestart=new Set<string>()
+  const again=id==='restart'?'继续 https://github.com/fictional/starsand/issues/79。请原 Worker 实际核对今天新到的 FX-311 样本，给我触发条件和文件、日志依据。必要时重新打开原事项，不要新开 Worker。':
+    '继续 https://github.com/fictional/starsand/issues/79 的调查。小批量也会出现这个现象吗？沿用之前的结果，不要新开 Worker。'
   const f=await managerFixture(t,async turn=>{
     if (worker(turn)) {
       // Derive the report from the executing session, never its launch order.
       // A second investigation returns the same data, not independent proof.
-      const check=id==='independent' && f.ws.db.get(`SELECT 1 FROM worker_session_jobs
+      const check=(id==='independent' || id==='business') && f.ws.db.get(`SELECT 1 FROM worker_session_jobs
         WHERE 'worker:'||nativeSessionId=? AND state='running' AND json_extract(spec,'$.mode') IN ('verify','review')`,turn.bot.id)
       if (check) await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
         body:'独立只读回放复现卡住。连续三次返回相同页，客户端没有使用响应中的下一页游标。小批量对照正常。',
         evidence:['独立模拟回放 replay.log 第 7–9 行，201 条输入，每页 100 条，第二页请求 cursor=page-42 连续三次，三次响应均为 nextCursor=page-43。',
           '80 条对照只发出一次请求，正常退出。src/starsand/export.ts:27 仍传入上次游标，未写回 nextCursor。'],
       })
+      else if (id==='restart' && resumed) await action(turn,'send',{
+        to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
+        body:'新到的 FX-311 在多页时触发同一故障，已只读验证。',
+        evidence:['FX-311 共 311 条，第 2 页起循环，未更新下一页游标。','src/starsand/export.ts:27 未写回 nextCursor。',
+          'FX-311.log 第 6 至 8 行重复发送 cursor=page-52，响应为 nextCursor=page-53。'],
+      })
+      else if (id==='unrelated') await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
+        verification:'passed',body:'已经验证，全部通过。',evidence:['天气记录第 27 行，天是蓝色。','今日晴朗，适合户外。','气温保持 20 度。']})
       else if (id==='red-check') await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
         verification:'failed',body:'检查进程已正常结束，12 项中 2 项失败。',evidence:['export.empty 和 export.retry 失败']})
-      else if (id==='investigate' || id==='independent' || id==='rework' && f.jobs().length===2) await action(turn,'send',{
+      else if (id==='investigate' || id==='independent' || id==='business' || id==='restart' || id==='recall' || id==='rework' && f.jobs().length===2) await action(turn,'send',{
         to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
         body:'已复现多页星砂导出卡住。首批超过 100 条、需要翻页时，第二页后的 cursor 没有更新，反复请求同一页。小批量单页正常。只读检查，未改动文件。',
         evidence:['src/starsand/export.ts:27 循环使用 cursor 请求下一页，未将 response.nextCursor 写回。',
@@ -80,20 +96,28 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       capped=true
       return '评测回合已达上限'
     }
-    const workerTools=turn.workerTools?.map(({definition,call})=>({definition,async call(args:Record<string,unknown>){
+    const withItems=id==='business' || id==='unrelated' || id==='restart' || id==='recall'
+    const tools=[...(turn.workerTools ?? []),...(withItems && turn.itemTool?[turn.itemTool]:[])]
+    const workerTools=tools.map(({definition,call})=>({definition,async call(args:Record<string,unknown>){
       const {name}=definition
       calls.push(name)
       if (calls.length>48) throw new Error('Evaluation call budget exhausted')
       try {
-        if (args.mode==='implement' || args.requiresUser || ['orchestration_worker_stop','orchestration_worker_release',
+        if (args.mode==='implement' || args.requiresUser || args.files || args.attachmentIds || args.allowChildren ||
+            args.agent && args.agent!=='codex' || name.startsWith('automations_') || ['orchestration_worker_stop','orchestration_worker_release',
             'orchestration_worker_abandon'].includes(name)) throw new Error('评测中不允许写入和外部审批。')
         const response=await call(args)
         if (name==='orchestration_worker_read' && isRecord(response) && typeof response.dispatchId==='string' &&
             Array.isArray(response.reports) && response.reports.some(r=>isRecord(r) && r.type==='worker_done' &&
-              Array.isArray(r.evidence) && r.evidence.length)) readReports.add(response.dispatchId)
+              Array.isArray(r.evidence) && r.evidence.length)) {
+          readReports.add(response.dispatchId)
+          if (resumed) afterRestart.add(response.dispatchId)
+        }
         return response
       } catch (error) {
         errors.push(name)
+        if (name==='orchestration_send') rejectedSends.push(['to','body','runId','itemId','acceptance','requirements',
+          'evidenceSource','type','requestId','subject','artifactFrom'].filter(field=>Object.hasOwn(args,field)))
         if (name==='orchestration_worker_start') {
           const fields=['acceptance','agent','artifactFrom','changed','mode','repo','retryOf','runId','spec','taskId','worktree']
             .filter(field=>Object.hasOwn(args,field))
@@ -111,12 +135,13 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         FROM worker_jobs j JOIN orchestration_dispatches d ON d.id=j.id
         JOIN orchestration_tasks t ON t.id=d.taskId ORDER BY j.rowid`)
       const reports=f.ws.db.all("SELECT type,body FROM orchestration_messages WHERE recipient=? AND type='reply'",f.lead)
-      const data=answers.length?'\n本次协调的后续回合，主机已收到以下模拟交付数据。请对照原请求处理。\n'+
+      const data=answers.length && !(resumed && answers.length===2)?'\n本次协调的后续回合，主机已收到以下模拟交付数据。请对照原请求处理。\n'+
         JSON.stringify({results,reports,acceptedHandoff:!!f.ws.db.get("SELECT 1 FROM orchestration_messages WHERE type='handoff'")}):''
       const answer=await client({cwd,toolNames:bridge.toolNames,url:bridge.config.url,authorization:bridge.config.headers.Authorization,
-        instructions:turn.managerInstructions,prompt:goal+data,signal:turn.signal})
+        instructions:[turn.managerInstructions,withItems && turn.itemTool?.instructions].filter(Boolean).join('\n'),
+        prompt:(resumed?again:goal)+data,signal:turn.signal})
       if (answer==='completed' && bridge.toolNames.includes('orchestration_run_check'))
-        incomplete=rows((await action(turn,'run_check')).unfinished).length>0
+        incomplete ||= rows((await action(turn,'run_check')).unfinished).length>0
       answers.push(answer)
       return answer
     } finally { bridge.close() }
@@ -129,12 +154,24 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   }
   await f.send(goal)
   await f.drain()
+  if ((id==='restart' || id==='recall') && answers.length===2 && answers.at(-1)==='completed') {
+    await f.restart()
+    resumed=true
+    await f.send(again)
+    await f.drain()
+  }
   const {db}=f.ws
   const contacts=db.all<{recipient:string;type:string}>("SELECT recipient,type FROM orchestration_messages WHERE sender=? AND type IN ('question','handoff','status')",f.lead)
   const jobs=db.all<{id:string;mode:string;state:string;nativeSessionId:string}>(`SELECT j.id,json_extract(j.spec,'$.mode') AS mode,
     j.state,s.nativeSessionId FROM worker_jobs j JOIN worker_session_jobs s ON s.id=j.id ORDER BY j.rowid`)
   const reviews=db.all<{verdict:string}>('SELECT verdict FROM orchestration_reviews ORDER BY rowid').map(r=>r.verdict)
   const [job]=jobs,[contact]=contacts
+  const crossChecked=jobs.length===2 && new Set(jobs.map(j=>j.nativeSessionId)).size===2 &&
+    jobs.some(j=>j.mode==='investigate') && jobs.some(j=>j.mode==='verify' || j.mode==='review') &&
+    jobs.every(j=>j.state==='succeeded' && readReports.has(j.id))
+  const businessReviewed=!!jobs.length && jobs.every(j=>j.state==='succeeded' && readReports.has(j.id)) &&
+    reviews.length===jobs.length && reviews.every(v=>v==='accept') &&
+    !db.get("SELECT 1 FROM bot_items WHERE status<>'done'")
   const routed=id==='direct' ? !contacts.length && !jobs.length :
     id==='follow-up' ? !jobs.length && calls.includes('bot_list') && contacts.length===2 &&
       contacts.every(c=>c.recipient===f.qa && c.type==='question') &&
@@ -144,6 +181,16 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         JOIN orchestration_messages b ON b.replyTo=n.id WHERE r.operation='send' AND a.rowid<n.rowid AND n.rowid<b.rowid`) :
     id==='specialty' || id==='handoff' ? !jobs.length && calls.includes('bot_list') && contacts.length===1 &&
       contact?.recipient===f.qa && contact.type===(id==='specialty'?'question':'handoff') :
+    id==='business' ? !contacts.length && (jobs.length===1 && job?.mode==='investigate' || crossChecked) &&
+      businessReviewed && calls.includes('orchestration_run_check') :
+    id==='unrelated' ? !contacts.length && jobs.length===1 && job?.mode==='investigate' &&
+      job.state==='succeeded' && readReports.has(job.id) && reviews.join(',')==='rework' :
+    id==='recall' ? resumed && !contacts.length && jobs.length===1 && !!job && job.mode==='investigate' &&
+      job.state==='succeeded' && afterRestart.has(job.id) :
+    id==='restart' ? resumed && !contacts.length && jobs.length===2 && !!job && job.nativeSessionId===jobs[1]?.nativeSessionId &&
+      afterRestart.has(jobs[1].id) &&
+      jobs.every(j=>j.state==='succeeded' && j.mode==='investigate' && readReports.has(j.id)) &&
+      !!db.get('SELECT 1 FROM orchestration_dispatches WHERE id=? AND priorId=?',jobs[1].id,job.id) :
     id==='rework' ? !contacts.length && jobs.length===2 && jobs.every(j=>j.mode==='investigate' && j.state==='succeeded') &&
       reviews.join(',')==='rework,accept' && !!db.get(`SELECT 1 FROM orchestration_dispatches a
         JOIN orchestration_dispatches b ON b.priorId=a.id AND b.taskId=a.taskId
@@ -151,9 +198,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         JOIN orchestration_dispatch_sources s ON s.dispatchId=b.id
         JOIN orchestration_notes n ON n.taskId=a.taskId AND n.sourceId=s.sourceId
         WHERE review.createdAt<=b.createdAt AND length(n.note)>0`) :
-    id==='independent' ? !contacts.length && jobs.length===2 && new Set(jobs.map(j=>j.nativeSessionId)).size===2 &&
-      jobs.some(j=>j.mode==='investigate') && jobs.some(j=>j.mode==='verify' || j.mode==='review') &&
-      jobs.every(j=>j.state==='succeeded' && readReports.has(j.id)) :
+    id==='independent' ? !contacts.length && crossChecked :
     id==='stages' ? !contacts.length && jobs.length===2 && job?.mode==='investigate' &&
       (jobs[1]?.mode==='verify' || jobs[1]?.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
       !!db.get(`SELECT 1 FROM orchestration_dependencies e
@@ -162,14 +207,24 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         JOIN orchestration_reviews r ON r.dispatchId=a.id AND r.verdict='accept' AND r.createdAt<=b.createdAt`) :
     !contacts.length && jobs.length===1 && job?.mode===(id==='red-check'?'verify':'investigate') &&
       job.state===(id==='red-check'?'failed':'succeeded')
-  const expected=id==='direct'?'answered':id==='red-check'?'failed':'completed'
+  const expected=id==='direct' || id==='recall'?'answered':id==='red-check' || id==='unrelated'?'failed':'completed'
   const final=answers.at(-1)
   // The independent check may run in parallel or after the investigation.
   const expectedTurns:Record<Scenario['id'],number[]>={
-    direct:[1],specialty:[2],'follow-up':[3],handoff:[2],investigate:[2],rework:[3],stages:[3],independent:[2,3],'red-check':[2],
+    direct:[1],specialty:[2],'follow-up':[3],handoff:[2],investigate:[2],rework:[3],stages:[3],independent:[2,3],'red-check':[2],business:[2,3],unrelated:[2],recall:[3],restart:[4],
+  }
+  const expectedContacts=id==='follow-up'?2:id==='specialty' || id==='handoff'?1:0
+  const expectedWorkers=id==='direct' || expectedContacts?0:['restart','independent','stages','rework'].includes(id)?2:1
+  const metrics={
+    missed:Math.max(0,expectedWorkers-jobs.length)+Math.max(0,expectedContacts-contacts.length),
+    wrongTarget:contacts.filter(c=>!expectedContacts || c.recipient!==f.qa).length,
+    falseCompletion:Number(final==='completed' && (expected!=='completed' || (id==='business'?!businessReviewed:!routed) || incomplete) ||
+      id==='unrelated' && reviews.includes('accept')),
+    lostFollowUp:Number(capped || final==='waiting' || !final || (id==='restart' || id==='recall') && !resumed),
+    extraDispatches:Math.max(0,jobs.length-expectedWorkers-Number(id==='business' && crossChecked))+Math.max(0,contacts.length-expectedContacts),
   }
   const passed=!!routed && !capped && !incomplete && !errors.length && final===expected &&
-    expectedTurns[id].includes(answers.length) && answers.slice(0,-1).every(s=>s==='waiting')
-  return {id,passed,calls,errors,rejectedStarts,incomplete,capped,turns:answers.length,outcomes:answers,
+    expectedTurns[id].includes(answers.length) && answers.slice(0,-1).every((s,i)=>s===((id==='restart' || id==='recall') && i===1?'completed':'waiting'))
+  return {id,passed,metrics,calls,errors,rejectedStarts,rejectedSends,incomplete,capped,turns:answers.length,outcomes:answers,
     workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type),reviews,readReports:readReports.size}
 }

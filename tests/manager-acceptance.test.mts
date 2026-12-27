@@ -188,3 +188,31 @@ test('the accepted handoff owner cannot silently drop ready tasks',async t=>{
   assert.ok(f.ws.snapshot().messages.some(m=>/BoTeam.*1 项.*未完成/.test(m.text)))
   assert.equal(f.jobs().length,0)
 })
+
+test('inconclusive verification is explicit in the final check and the public reply',async t=>{
+  let job:Record<string,unknown>|undefined
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
+        verification:'inconclusive',evidence:['只有对账样本'],body:'信息不足以证明原因'})
+      return '核验结束'
+    }
+    if (!job) {
+      job=await action(turn,'worker_start',{spec:'独立复核',mode:'verify',acceptance:'金额与原因'})
+      return '已安排'
+    }
+    const state=await action(turn,'run_check')
+    const [open]=rows(state.unfinished)
+    assert.equal(open?.taskId,job.taskId)
+    assert.equal(open?.status,'failed')
+    assert.equal(open?.verification,'inconclusive')
+    assert.equal(state.readyToClose,false)
+    assert.equal(state.complete,false)
+    assert.match(turn.managerInstructions ?? '',/inconclusive/)
+    return '可以结案'
+  })
+  await f.send()
+  await f.drain()
+  assert.ok(f.ws.snapshot().messages.some(m=>m.text.includes('核验无法确认')))
+  assert.ok(!f.ws.snapshot().messages.some(m=>m.text==='可以结案'))
+})

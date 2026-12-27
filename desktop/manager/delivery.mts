@@ -27,11 +27,13 @@ export type PrEvent='merged'|'closed'|'conflict'|'review'|'comment'|'ci_passed'|
 export function eventOf(initial:PullRequestState,now:PullRequestState):PrEvent|undefined {
   if (now.head!==initial.head || now.branch!==initial.branch || now.headRepo!==initial.headRepo) return 'head_changed'
   if (now.state==='CLOSED') return 'closed'
+  // A merged PR can still have a failed check or unresolved discussion.
+  // End the wait independently of whether it satisfies the delivery contract.
+  if (now.state==='MERGED') return 'merged'
   if (now.draft) return
   if (now.mergeable==='CONFLICTING') return 'conflict'
   if (now.checks==='FAILURE' || now.checks==='ERROR') return 'ci_failed'
   if (now.review==='CHANGES_REQUESTED' || now.unresolved || now.truncated) return 'review'
-  if (now.state==='MERGED') return 'merged'
   if (now.discussion!==initial.discussion && !(initial.review!==now.review && now.review==='APPROVED')) return 'comment'
   if (now.checks==='SUCCESS' && now.mergeable==='MERGEABLE' && now.review!=='REVIEW_REQUIRED') return 'ci_passed'
   if (now.review!==initial.review) return 'comment'

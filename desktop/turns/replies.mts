@@ -188,7 +188,7 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
       db.run(`UPDATE ${forkContextTable(bot)} SET seedMessageId=NULL WHERE chatId=? AND botId=?`, chatId, bot.id)
     if (publish) {
       const seq = db.publishGroupMessage(chatId, replyId)
-      if (groupCutoff != null) ctx.publishRelays(task,seq,savedSegments)
+      if (groupCutoff != null && !state.deliveryNotice) ctx.publishRelays(task,seq,savedSegments)
     }
     if (groupCutoff != null && nativeThreadId && !separateSession) {
       db.run(`INSERT INTO group_delivery(chatId,botId,threadId,throughSeq) VALUES(?,?,?,?)

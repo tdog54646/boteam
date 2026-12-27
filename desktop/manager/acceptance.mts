@@ -97,6 +97,16 @@ function latestReport(db:Database,dispatchId:string) {
     AND t.verifiedKey<>'' AND w.report IS NOT NULL ORDER BY w.rowid DESC LIMIT 1`,dispatchId)
 }
 
+export function reportVerification(db:Database,dispatchId:string) {
+  // Missing or malformed legacy evidence cannot turn failure into success.
+  try {
+    const record=latestReport(db,dispatchId)
+    const data=parseReport(storedJson(record.report))
+    if (data.type==='worker_done' && data.taskId===dispatchId && data.dispatchId===record.taskId) return data.verification
+  } catch { return undefined }
+  return undefined
+}
+
 // Read-only verification on a later turn. Do not manufacture a new read
 // receipt, and do not carry the original reader's write permissions forward.
 export function confirmedReport(ctx:Manager,taskId:string,dispatchId:string) {

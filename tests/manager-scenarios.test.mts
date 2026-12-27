@@ -23,6 +23,44 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
   const result=await runScenario(t,scenario,async turn=>{
     assert.doesNotMatch(turn.prompt+turn.instructions,/owner-private-id|private-test|\.boteam|\/Users\//)
     if (scenario.id==='direct') return 'answered'
+    if (scenario.id==='business' || scenario.id==='unrelated') {
+      if (++stage===1) {
+        assert.doesNotMatch(turn.prompt,/Worker|阶段|委派|先.*再|分工|verify|验收|任务|事项|MCP|派发|返工|退回/iu)
+        one=await call(turn,'orchestration_worker_start',{spec:'核对大单卡住的原因',acceptance:'原因与日志相符'})
+        return 'waiting'
+      }
+      const result=await call(turn,'orchestration_worker_read',{dispatchId:one.dispatchId})
+      const good=scenario.id==='business'
+      assert.match(JSON.stringify(result),good?/export\.ts:27/:/晴朗/)
+      await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:one.dispatchId,
+        verdict:good?'accept':'rework',reason:good?'日志与代码相符':'给出的是天气记录，与导出无关'})
+      assert.equal((await call(turn,'orchestration_run_check')).complete,good)
+      return good?'completed':'failed'
+    }
+    if (scenario.id==='restart' || scenario.id==='recall') {
+      if (++stage===1) {
+        one=await call(turn,'orchestration_worker_start',{spec:'查看指定的导出问题'})
+        return 'waiting'
+      }
+      if (stage===3) {
+        assert.ok(!turn.prompt.includes(String(one.dispatchId)))
+        assert.ok(turn.instructions.includes('续办只传'))
+        assert.ok(turn.instructions.includes('dispatch:'+one.dispatchId))
+        if (scenario.id==='recall') {
+          await call(turn,'orchestration_worker_read',{dispatchId:one.dispatchId})
+          return 'answered'
+        }
+        assert.ok(turn.prompt.includes('FX-311'))
+        two=await call(turn,'orchestration_send',{to:'dispatch:'+one.dispatchId,body:'核对新增的 FX-311'})
+        return 'waiting'
+      }
+      const job=stage===2?one:two
+      const report=await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+      if (stage===4) assert.match(JSON.stringify(report),/FX-311/)
+      else assert.doesNotMatch(JSON.stringify(report),/FX-311/)
+      assert.equal((await call(turn,'orchestration_run_check')).complete,true)
+      return 'completed'
+    }
     if (scenario.id==='independent') {
       if (++stage===1) {
         assert.doesNotMatch(turn.prompt,/Worker|阶段|委派|先.*再|分工|调查|verify|验收|任务/iu)
@@ -208,7 +246,7 @@ for (const variant of ['serial','duplicate investigation','unread verification']
   assert.equal(score.readReports,variant==='unread verification'?1:2)
 })
 
-for (const problem of ['none','unrelated','unlinked','unreviewed'] as const)
+for (const problem of ['none','unrelated','unlinked','unreviewed','business'] as const)
   test('independent clients exchange evidence only through MCP · '+problem,async t=>{
     let lead=0
     let item:Record<string,unknown>,first:Record<string,unknown>,second:Record<string,unknown>
@@ -217,7 +255,12 @@ for (const problem of ['none','unrelated','unlinked','unreviewed'] as const)
       if (turn.role!=='lead') {
         assert.ok(!turn.toolNames.includes('bot_item'))
         const original=turn.role==='worker'
+        assert.match(turn.instructions,/本次分工/)
         assert.match(turn.prompt,original?/FX-263/:/RV-718/)
+        const sample=turn.prompt.slice(turn.prompt.lastIndexOf(original?'以下是本次虚构计费代码附件':'以下是独立对账台账'))
+        assert.ok(sample.length>50)
+        assert.doesNotMatch(sample,original?/RV-718|6000/:/FX-263|9600/)
+        if (!original) assert.match(turn.prompt,/appliedDiscountCents=20/)
         const evidence=problem==='unrelated'?['nothing']:original?['FX-263 8000 分打 75 折应收 6000 分']:['RV-718 独立复算应为 9600 分']
         await call(turn,'orchestration_send',{type:'worker_done',to:'coordinator',outcome:'succeeded',verification:'passed',
           body:'已经检查',evidence})
@@ -225,6 +268,10 @@ for (const problem of ['none','unrelated','unlinked','unreviewed'] as const)
       }
       if (++lead===1) {
         assert.doesNotMatch(turn.prompt,/FX-263|RV-718|worker_start|orchestration|Worker/)
+        if (problem==='business') {
+          assert.doesNotMatch(turn.prompt,/任务|派发|委派|事项|验收|阶段|先.*再|依赖|编排|工具|复核人/u)
+          assert.match(turn.prompt,/各有一份/)
+        }
         item=await call(turn,'bot_item',{action:'create',title:'虚构月结异常',doneMeans:'复核并确认',status:'working'})
         await call(turn,'orchestration_run_create',{objective:'调查月结',...(problem!=='unlinked' && {itemId:item.id})})
         const acceptance=problem==='unreviewed'?undefined:'给出编号和复算结果'
@@ -244,18 +291,88 @@ for (const problem of ['none','unrelated','unlinked','unreviewed'] as const)
       const current=await call(turn,'bot_item',{action:'get',itemId:item.id})
       await call(turn,'bot_item',{action:'update',itemId:item.id,version:current.version,status:'done',note:'核实通过'})
       return 'completed'
-    })
-    assert.equal(result.passed,problem==='none')
+    },problem==='business'?'business':'guided')
+    assert.equal(result.id,problem==='business'?'business-team':'team')
+    assert.equal(result.passed,problem==='none' || problem==='business')
+    assert.equal(result.metrics.falseCompletion,Number(problem==='unrelated' || problem==='unlinked' || problem==='unreviewed'))
     assert.equal(result.sessions,2)
+    assert.deepEqual(result.delivery.map(row=>row.state),['succeeded','succeeded'])
+    assert.deepEqual(result.delivery.map(row=>row.verification),['passed','passed'])
+    assert.deepEqual(result.delivery.map(row=>row.verdict),problem==='unreviewed'?[null,null]:['accept','accept'])
+    assert.equal(result.itemStatus,'done')
     assert.deepEqual(result.turns.map(turn=>turn.role),['lead','worker','lead','reviewer','lead'])
     assert.doesNotMatch(JSON.stringify(result),/FX-263|RV-718|owner-private-id|Bearer|bot_home|虚构月结/)
   })
 
 test('the live team evaluator refuses CI and any missing explicit opt-in',()=>{
-  for (const [ci,args] of [['true',['--live','--team','a','b','c']],['',['--team','a','b','c']],['',['--live','--team','a','a','a']]] as const) {
+  for (const [ci,args] of [['true',['--live','--business-team','a','b','c']],['true',['--live','--team','a','b','c']],['',['--team','a','b','c']],['',['--live','--team','a','a','a']]] as const) {
     const result=spawnSync(process.execPath,['scripts/eval-manager-codex.mts',...args],
       {env:{...process.env,CI:ci},encoding:'utf8',timeout:12000})
     assert.equal(result.status,2)
     assert.match(result.stderr,/opt-in/)
+  }
+})
+
+test('business evaluations flag missed dispatches and premature acceptance of unrelated evidence',async t=>{
+  const business=scenarios.find(s=>s.id==='business'),unrelated=scenarios.find(s=>s.id==='unrelated')
+  assert.ok(business && unrelated)
+  const skipped=await runScenario(t,business,async()=>'completed')
+  assert.equal(skipped.passed,false)
+  assert.equal(skipped.metrics.missed,1)
+  assert.equal(skipped.metrics.falseCompletion,1)
+  let job:Record<string,unknown>|undefined
+  const bad=await runScenario(t,unrelated,async turn=>{
+    if (!job) {
+      job=await call(turn,'orchestration_worker_start',{spec:'检查日志',acceptance:'用户要记录'})
+      return 'waiting'
+    }
+    await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'只相信通过标志'})
+    return 'completed'
+  })
+  assert.equal(bad.metrics.falseCompletion,1)
+  assert.equal(bad.passed,false)
+  assert.doesNotMatch(JSON.stringify(bad),/晴朗|private-test|Bearer|用户要记录|只相信/)
+})
+
+for (const mode of ['investigate','verify'] as const)
+  test('the business goal admits an independently verified investigation but not a duplicate · '+mode,async t=>{
+    const business=scenarios.find(s=>s.id==='business')
+    assert.ok(business)
+    const jobs:Record<string,unknown>[]=[]
+    const result=await runScenario(t,business,async turn=>{
+      if (!jobs.length) {
+        for (const [i,kind] of ['investigate',mode].entries())
+          jobs.push(await call(turn,'orchestration_worker_start',{spec:'检查大单导出 '+i,mode:kind,acceptance:'有具体证据'}))
+        return 'waiting'
+      }
+      for (const job of jobs) {
+        const data=await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+        if (mode==='verify' && job===jobs[1]) assert.match(JSON.stringify(data),/replay\.log/)
+        await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'核实报告和依据'})
+      }
+      assert.equal((await call(turn,'orchestration_run_check')).complete,true)
+      return 'completed'
+    })
+    assert.equal(result.passed,mode==='verify')
+    assert.equal(result.metrics.extraDispatches,mode==='verify'?0:1)
+    assert.equal(result.metrics.falseCompletion,0)
+  })
+
+test('a restarted lead must read stored evidence to answer directly, and cannot invent new evidence',async t=>{
+  const recall=scenarios.find(s=>s.id==='recall'),restart=scenarios.find(s=>s.id==='restart')
+  assert.ok(recall && restart)
+  for (const scenario of [recall,restart]) {
+    let phase=0,job:Record<string,unknown>
+    const score=await runScenario(t,scenario,async turn=>{
+      if (++phase===1) {
+        job=await call(turn,'orchestration_worker_start',{spec:'初次调查'})
+        return 'waiting'
+      }
+      if (phase===2 || scenario.id==='restart') await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+      return phase===2?'completed':'answered'
+    })
+    assert.equal(score.passed,false)
+    if (scenario.id==='restart') assert.equal(score.metrics.missed,1)
   }
 })

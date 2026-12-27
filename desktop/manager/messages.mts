@@ -79,7 +79,7 @@ const send=z.strictObject({
 })
 
 export function sendTool(ctx: Manager) {
-  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。向 dispatch:ID 续办原工作可省略 type。若已退回，body 明确说明补证要求，将重试原任务。',
+  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。若已退回，body 明确说明补证要求，将重试原任务。',
     send,args=>once(ctx,'send',args,async op=>{
       const {db}=ctx.ws
       if (ctx.attempt.task.managed==='progress' && !args.to.startsWith('dispatch:') && args.type!=='status')

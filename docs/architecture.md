@@ -29,7 +29,7 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 | [咨询、移交、续办](../desktop/manager/messages.mts) | `orchestration_send`、`orchestration_ask`、`orchestration_reply` | `bot:ID` 接收 question、handoff 或被动 status。接管以原生身份核实为准。Worker 的 ask 只交给直属上级。对 `dispatch:ID` 续办时关联前次派发 |
 | [读取和重放](../desktop/manager/context.mts) | `orchestration_check`、`orchestration_inbox`、`orchestration_request_show` | check 默认领取未读，peek、all 和 inbox 只读。领取批次与 requestId 回执同事务保存。查回执核对根、成员、聊天和账号。相同编号更换参数或复用旧执行回报会被拒绝 |
 | [管理工作](../desktop/manager/board.mts) | `orchestration_run_create/current/list/show/use/check/start/pause`、`orchestration_task_create/list/update/review`、`orchestration_gate_create/list/resolve` | 斜线分隔同前缀的工具。查看不切换 Run。依赖只指向同一 Run 已有任务。涉及用户决策的门须通过真实审批 |
-| [关联事项](../desktop/manager/items.mts)和 [PR 跟进](../desktop/manager/pr-watches.mts) | `bot_item`、`automations_watch_pr/list/cancel` | 通过同一事项关联计划、真实派发和 GitHub PR。等待按原会话、身份、权限及期限结算 |
+| [关联事项](../desktop/manager/items.mts)和 [PR 跟进](../desktop/manager/pr-watches.mts) | `bot_item`、`bot_work_pr`、`automations_watch_pr/list/cancel` | 通过同一事项关联计划、真实派发和 GitHub PR。等待按原会话、身份、权限及期限结算 |
 | [启动](../desktop/manager/launch.mts)与[控制](../desktop/manager/controls.mts) | `orchestration_worker_start/list/show/read/stop/abandon/release` | 每次启动一个就绪任务或传入 spec。停止、放弃和释放分别审批。放弃撤销回报资格，释放保留工作树和交付记录 |
 
 [私聊](../desktop/bot-delegations.mts)和[群聊](../desktop/group-reviews.mts)沿用已有成员授权与回送通道。每次写操作重查当前权限。预约、扣额、写入业务记录和回执在一个事务里完成，提交后才通知和排队。多个独立调用分别返回结果。同一回合的多份咨询与 Worker 共享一个最终汇总。移交后原负责人只能转达结果。
@@ -40,7 +40,7 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 
 群内咨询按问题编号收取 `orchestration_reply`，核实答复者身份和执行状态后，将各成员的正式答复或失败原因交给协调者。成员无需再发一份公开答复。群内的咨询完成通知只报告收到的有效答复数和咨询人数。
 
-- **群内接力**。[发布回复](../desktop/turns/replies.mts)时检查最后一次工具之后的有效最终段。[接力模块](../desktop/group-relays.mts)按全群名字消歧，在同一事务标记来源回合已处理，保存各次点名的位置和新任务，提交后进入成员队列。零接收人也会留下判定。接力直接引用公开回复，重启沿用原预约。
+- **群内接力**。[发布回复](../desktop/turns/replies.mts)时检查最后一次工具之后的有效最终段。[接力模块](../desktop/group-relays.mts)按全群名字消歧，在同一事务标记来源回合已处理，保存各次点名的位置和新任务，提交后进入成员队列。零接收人也会留下判定。接力直接引用公开回复，重启沿用原预约。主机生成的等待、阻塞和验收状态不触发接力。
 - **防止循环**。[协作记录](../desktop/collaboration.mts)以 `collaboration_roots` 保存用户约束、当前负责人、接管次数、自动联系数和停止标记。`collaboration_turns` 关联原生任务、上级、成员和接力深度。按根和成员建立唯一索引，回送和咨询另行核验。只有同一负责人收到同一成员、同一绑定的正式答复后可再问一次，规范化后相同的问题会被拒绝。原请求编号重放时返回原回执。对同一根下的原生 Worker 线程，按实际会话合并别名。最近两次成功派发的任务说明、回报和产物版本都相同时，拒绝第三次同文续办。停止先封闭整条链，再中断任务并释放审批和工作目录。回执沿用原派工关系，额度续跑和重启都不能重新派一份。
 - **升级与回退**。启动时增建协作表、Worker 表和索引，在事务内更新旧联系索引。无项目指纹的旧 Run 仅限原请求，未指定验收条件的旧任务保留原结算规则。旧群派工补可空的 `purpose` 来区分咨询、接管，原有 `task` 和 `review` 保持原义。旧配置缺少开关时均关闭，旧记录不补算历史接力。便携备份保留经校验的个人和群设置，按既有规则不迁移可执行派工关系和接力队列。需要回退行为时关闭开关，等已接单的工作完成或停止整条链。切回旧版本前先备份，旧版无法识别新协作状态。
 
@@ -50,11 +50,13 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 
 一条用户消息对应一个 `collaboration_roots` 记录。新的项目经理协议将版本与期限记录在根策略中。[编排表](../desktop/manager/store.mts)和[原生执行表](../desktop/workers/store.mts)分工如下。
 
-- 根下可创建多个 Run。每个 Run 可登记多个 Task。一个 Task 可在有依据的重试中对应多次 Dispatch。公开的 `dispatchId` 对应 `worker_jobs.id`，`attemptId` 对应实际执行回合的 `tasks.id`。向原 Dispatch 续办会创建关联的新 Task 和 Dispatch，原记录保留。
+- 根下可创建多个 Run。每个 Run 可登记多个 Task。一个 Task 可在有依据的重试中对应多次 Dispatch。公开的 `dispatchId` 对应 `worker_jobs.id`，`attemptId` 对应实际执行回合的 `tasks.id`。向原 Dispatch 续办会创建关联的新 Task 和 Dispatch，保留已有验收标准。退回补证沿用原 Task，历史派发和判定保留。
 - [跨轮计划](../desktop/manager/runs.mts)用会话、执行者、账号绑定和项目目录身份限定历史范围。查看不获得操作权。未绑定 Run 时，省略编号的任务、决策门和 Worker 清单查询返回空列表。显式指定编号仍需校验权限。仅同一原负责人在新的用户回合中可用 `run_use` 重新绑定空闲且未停止的计划。历史派发、原请求回执、审批、时限和预算归属保持不变。
 - 同一协调回合的多次启动合入一个 `worker_batches` 批次。[登记](../desktop/workers/admission.mts)在事务内检查祖先、任务状态和全根额度。[调度器](../desktop/workers/runner.mts)只认领已批准的工作。依赖满足时由模型选择下一步，或按其通过 [run_start](../desktop/manager/coordinator.mts) 提前指定的只读步骤启动。下级等待时释放并发位，结束后回到直属上级。
 - [执行回合](../desktop/workers/dispatch.mts)只接收任务、直接依赖的交付和授权上下文。[回报](../desktop/workers/tools.mts)按身份、线程、目录和尝试编号核对。提交 worker_done 后还需原生回合正常退出。核验和复核回报通过 `verification` 和 `evidence` 区分检查执行与检查通过。失败、无法确认、超时或中断均不放行下游。
 - 设置 `acceptance` 后，任务等待[显式验收](../desktop/manager/acceptance.mts)。协调者核对最新派发与有效证据。有产物时还需给出版本并重新计算指纹。退回保留判定理由，重试须引用最新失败派发并提交 `changed`，新执行者能看到修正要求。`orchestration_gate_resolve` 必须提供布尔值 `allow`。确认框显示允许继续或终止任务，`false` 取消任务，缺少该字段时决策门保持关闭。旧回执仍可按请求编号查询。
+- [交付状态](../desktop/manager/delivery.mts)按同一事项归集 Run、派发和目标 PR。任务通过、可结案、已完成分别对应 `workComplete`、`readyToClose`、`complete`。主机在 [最终核对](../desktop/manager/final-review.mts) 中重算产物版本、核对已读报告并复查远端状态。Bot 关闭事项的事务会在写入前再次确认记录和授权。
+- [PR 跟进](../desktop/manager/pr-watches.mts)可以独立登记，或绑定[可验证的工作树](../desktop/manager/pr-identity.mts)。多个等待可以并行，按事件交回负责人。每次注册最长 365 天，超出原根请求的两小时仅可执行有限状态读取和本地交还。升级时按原批次 ID 迁移单条等待。
 - `run_check` 列出当前范围内的未完成任务和已登记 PR 的最新事件。`next` 区分等待、决定下一步、验收、处理决策门及检查阻塞。负责人和接管方收尾时，主机按实际记录提示未完成项。关于跨轮续办、事项、PR 和验收的具体约束，见[项目经理协议](manager-delegation.md)。
 - [目录核验](../desktop/workers/directory.mts)绑定项目路径和文件系统身份。Git 写任务默认从 HEAD 创建工作树。当前本机实现中 `new-child` 与 `new-top-level` 均使用 BoTeam 管理的独立工作树，`current` 使用获准目录。同群咨询的 `artifactFrom` 只允许指定成员在全新只读会话核对授权版本。比较提交、索引、跟踪文件差异和未跟踪文件内容，Git 忽略的文件不在指纹内。
 - 每条公开回复最多邀请 3 位新成员，连续接力最多 3 跳，接管最多 2 次。联系、接力、Worker 派发、续办和安全重试共用 8 个名额。Worker 最深 4 层，最多同时执行 1 至 4 项，每个 Task 最多提问 2 次。单次尝试 30 分钟，根请求 2 小时。只有启动前临时资源错误会自动重试 1 次。显式重试要求最新失败派发、已变化的条件和有效授权，连续 3 次启动失败后拒绝。
@@ -92,6 +94,8 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 用真实持久化回执替换示例并一致地匿名化 ID。Worker 调用还需提供实际 `workerMode`。追问单列一个步骤，保留 `followUpTo`，并在同一范围内先列出原问题回执。丢失响应时记录 `receipt: null` 和原请求编号，明确遭拒才标为 `failure: "rejected"`。写入审批与实际写入分别按 Dispatch 记录。根据证据和最终答复独立标注 pending、completed、passed 或 failed。输出按执行器统计漏派、误派、选人、模式、复用、禁联、重复、未经批准的写入和验收偏差。严格模式下未知或不合格结果返回 1，格式错误返回 2。CI 使用固定样本和临时工作区，不调用真实订阅。
 
 [真实模型场景](../scripts/manager-evaluation.mts)与离线 CI 共用临时工作区、虚构成员、主进程 MCP 服务和 SQLite 回执。经用户授权后，在本机已登录的 Codex CLI 上运行 `npm run eval:manager:codex`。任何被拒绝的工具调用都使场景不通过。派发失败的诊断只保留回合、已有派发数和固定字段名。单个场景最多运行 4 个模型回合，超出时保留脱敏轨迹并记为失败。可用 `npm run eval:manager:codex -- stages red-check` 只评测依赖编排与失败核验。场景 `follow-up` 要求在首次正式答复后只向原成员追问一次，验证两次回执的关联和顺序。`investigate` 提供完整的虚构文件位置、触发条件和请求日志。`rework` 首次仅给出不完整证据，评分必须同时看到退回、原任务带修正说明重试、新证据和再次验收，直接接受第一份报告判为失败。`independent` 只提出定位与独立复现目标，不指定拆分步骤、人数或工具。模型可以并行或按依赖安排。评分要求两次成功派发分别用于调查与核验，来自不同的原生会话，且负责人实际读取了两份带证据的回报。重复调查或只看一份回报都会失败。每个负责人回合使用临时只读会话，禁用外接应用、插件、Shell 和联网搜索，注入虚构目标及上轮结构化报告。只让真实模型扮演负责人，同事与执行者使用受控回报。评分检查实际收件人、动作、依赖顺序、验收记录、未完成项和模型报告的状态，不评价回复文风。在 CI 中拒绝运行在线入口。
+
+`business` 只给客户投诉和目标，可选择调查或调查加独立验证。`unrelated` 要求识别自报通过但与目标无关的证据。`recall` 和 `restart` 在重启后分别检查读回已知答案和复用原 Worker 核查新样本。`--business-team` 对三个隔离角色只给出客户的业务问题，不规定分工步骤。命令及判定范围见[项目经理协议](manager-delegation.md#验证与升级)。
 
 本轮同时对照 Orca 的[名录与 SOUL 专长](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/shared/bot-roster.ts)、[回报合并](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/main/runtime/orchestration/mailbox/structured-mail/structured-mail-coalesce.ts)、[按请求去重](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/main/runtime/orchestration/db/bot-requests/bot-request-store.ts)及[真实客户端评测](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/cli/bot-orchestration-eval/bot-orchestration-eval-conversation.ts)。
 

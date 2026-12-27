@@ -115,3 +115,61 @@ for (const group of [false,true]) test('verified handoff owner uses only their o
   assert.equal(qa,3)
   assert.equal(lead,2)
 })
+
+test('a handoff survives two restarts and validates two repositories with the same PR number before closing',async t=>{
+  let itemId='',dispatchId='',phase=0,qa=0,lead=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn,'核实两仓联动')
+    else if (turn.bot.id===f.lead) {
+      if (++lead===1) await action(turn,'send',{to:'bot:QA',type:'handoff',body:'接管双仓交付与两次检查'})
+      else {
+        assert.ok(!names(turn).includes('automations_watch_pr'))
+        assert.ok(!names(turn).includes('orchestration_worker_start'))
+      }
+    } else {
+      assert.equal(turn.bot.id,f.qa)
+      if (++qa===1) {
+        itemId=id((await item(turn,{action:'create',title:'联动交付'})).id)
+        dispatchId=id((await action(turn,'worker_start',{itemId,spec:'核对交付',acceptance:'核实两端'})).dispatchId)
+      } else if (qa===2) {
+        const report=await action(turn,'worker_read',{dispatchId})
+        await action(turn,'task_review',{taskId:report.taskId,dispatchId,verdict:'accept',reason:'已核实两端契约'})
+        await invoke(turn,'automations_watch_pr',{pr:'example/server#79',itemId,dispatchId})
+        await invoke(turn,'automations_watch_pr',{pr:'example/client#79',itemId})
+      } else {
+        const state=await action(turn,'run_check')
+        assert.equal(rows(state.pullRequests).length,2)
+        assert.equal(state.workComplete,true)
+        const current=await item(turn,{action:'get',itemId})
+        const close={action:'update',itemId,version:current.version,status:'done',note:'两端均通过'}
+        if (phase===1) {
+          assert.equal(state.readyToClose,false)
+          await assert.rejects(item(turn,close),/PR/)
+        } else {
+          assert.equal(state.readyToClose,true)
+          await item(turn,close)
+          assert.equal((await action(turn,'run_check')).complete,true)
+        }
+      }
+    }
+    return '已核实'
+  },{serviceRequest:async (_url,init)=>{
+    const {variables:{repo}}=JSON.parse(String(init?.body))
+    return githubState({repository:'example/'+repo,ci:phase===2 || phase===1 && repo==='server'?'SUCCESS':'PENDING'})
+  }})
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+  connectGitHub(f,f.qa)
+  await f.send('请负责两端的联动交付',f.group)
+  await f.drain()
+  for (phase=1;phase<=2;phase++) {
+    await f.restart()
+    f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+    await f.ws.workers.checkPullRequests()
+    await f.drain()
+    assert.equal(qa,2+phase)
+  }
+  assert.equal(lead,2)
+  assert.equal(f.ws.botProfiles.items.get(f.qa,itemId).status,'done')
+  assert.deepEqual(f.ws.db.all('SELECT event FROM orchestration_pr_watches').map(r=>r.event),['ci_passed','ci_passed'])
+  assert.equal(f.jobs().length,1)
+})

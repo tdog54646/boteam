@@ -252,3 +252,32 @@ for (const type of ['draft','bot_comment','approval','head_changed','same_owner'
     }
     assert.equal(stage,3)
   })
+
+for (const extra of ['open_thread','failed_ci'] as const)
+  test('merged is terminal even when delivery evidence is still incomplete · '+extra,async t=>{
+    let stage=0,merged=false,itemId=''
+    const pr='example/demo#79'
+    const f=await managerFixture(t,async turn=>{
+      if (++stage===1) itemId=id((await invoke(turn,'automations_watch_pr',{pr})).itemId)
+      else {
+        const [watch]=rows((await invoke(turn,'automations_watch_list')).watches)
+        assert.equal(watch?.event,'merged')
+        assert.ok(turn.prompt.includes('"repairsRemaining":0'))
+        const check=await action(turn,'run_check')
+        assert.equal(check.readyToClose,false)
+        assert.equal(check.complete,false)
+        await assert.rejects(invoke(turn,'automations_watch_pr',{pr,itemId}),/结束/)
+      }
+      return '核实结果'
+    },{serviceRequest:async()=>!merged ? response('PENDING') :
+      response(extra==='failed_ci'?'FAILURE':'SUCCESS',{state:'MERGED',reviewThreads:{pageInfo:{hasNextPage:false},
+        nodes:extra==='open_thread'?[{isResolved:false,comments:empty}]:[]}})})
+    connection(f)
+    await f.send()
+    await f.drain()
+    merged=true
+    f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+    await f.ws.workers.checkPullRequests()
+    await f.drain()
+    assert.equal(stage,2)
+  })

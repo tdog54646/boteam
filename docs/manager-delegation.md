@@ -1,44 +1,57 @@
 # 项目经理的委派、跟进与验收
 
-在支持本机 MCP 的 Bot 上开启主动委派。模型负责拆分、选人、协调和判断证据是否充分。主进程核实收件人、权限、依赖、预算和真实回执。[使用说明](guide.zh-CN.md#主动委派和群内自动接力)涵盖群设置和发送示例。
+在支持本机 MCP 的 Bot 上[开启主动委派](guide.zh-CN.md#主动委派和群内自动接力)。模型决定要不要协作、交给谁、怎样拆分、何时追问和是否验收。主进程根据当前身份、项目、授权、交付记录和预算执行决定。自动接力独立开关，两项默认都关闭。
 
 ## 从请求到交付
 
-| 阶段 | 模型可以决定什么 | 主机保证什么 |
+| 阶段 | 模型负责 | 主机负责 |
 | --- | --- | --- |
-| P6.1 判断需求 | 直接回答、咨询、移交或分工 | 开放式问题保留工具。禁联、亲自处理、只读、禁止 Worker 和串行等明确限制仍受检查，文字不授予写权限 |
-| P6.2 首轮与接力 | 按上下文理解正文中的成员，决定何时联系 | 输入框和主进程共用首轮规则。接力只读取公开最终段，排除已联系成员、内部回报、进度与代码引用 |
-| P6.3 选择与续办 | 查 `bot_list`、`bot_chats`、`agent_list`、`bot_work_list`，比较 SOUL 专长、关联服务、项目和已有工作 | 首轮 `currentWork` 最多给出四个当前聊天和项目中可续办的地址，排除原生历史、任务正文及结果。每次执行重新检查范围与账号绑定 |
-| P6.4 事项 | 建立或复用一个事项，用 `itemId` 关联计划与派发，核实后结案 | 新建计划、派发、续办、返工和事项关联按各自的工具调用原子保存。原负责人回报时只恢复本聊天事项权限 |
-| P6.5 持续跟进 | 逐步派发，或选定按依赖启动的只读步骤。必要时记录暂停原因 | 主进程只调度明确指定且已就绪的步骤。汇总漏掉已就绪或待验收任务时有限次提醒 |
-| P6.6 PR | 登记、查询或取消单次等待，决定是否请求修复、换版本复检或交还用户 | 主机读取受限 GitHub 状态，不把外部评论正文交给模型。每次等待只结算一次，绑定原授权和期限 |
-| P6.7 验收 | 按报告逐项接受或退回，决定是否继续下游 | 通过前核对最新已验证报告的读取记录、版本和证据索引，失败、无法确认、缺项或过期均不自动放行 |
-| P6.8 验证 | 用真实角色在隔离样本中协调 | CI 以同一 MCP 服务和 SQLite 记录做离线回放。在线评测必须另行授权并明确启动 |
+| P7.1 首轮 | 解释目标和约束，可以直接答、咨询、移交或派工 | 解析首轮收件人和明确限制。禁止新开时仍可续办，禁止联系或只读时不放宽权限 |
+| P7.2 工作身份 | 结合专长和历史，确认同一工作、另开理由或独立复核 | 校验仓库、事项、账号、原生会话和最新派发。多个仓库同号时保留歧义 |
+| P7.3 核对 PR | 指定 PR 或要求查找当前 Worker 的提交 | 比对原工作树、远端仓库、分支、提交和工作区状态，只有唯一匹配可自动绑定 |
+| P7.4 完成判定 | 判断交付目标，区分参考、交付和必须合并的 PR | 计划检查、事项结案和公开汇总核对同一组任务和 PR，跨请求重入仍保留阻塞 |
+| P7.5 接管 | 根据主人在事项里的新要求继续，或接手正式移交 | 核实主人评论及范围。接管者只使用自己的授权，原负责人只转达 |
+| P7.6 跟进 | 选择就绪步骤、等待、暂停、补证、修复或交还用户 | 持久化单次和并行等待。按实际回报再唤醒，过期不延长模型执行权 |
+| P7.7 验收 | 明确要求和证据来源，判断每份证据能否证明目标 | 复核派发、已读报告、独立会话、产物版本和最新 GitHub 状态 |
+| P7.8 验证 | 用虚构任务观察模型是否能自主决定工作过程 | CI 离线回放真实 MCP 和 SQLite。在线评测须单独授权 |
 
-## 关键调用
+## 委派和续办
 
-1. 用 `bot_item` 的 `list`、`get` 或 `create` 核对目标与 `doneMeans`。用 `orchestration_run_create({objective, itemId})` 绑定计划。直接使用 `orchestration_worker_start({spec, itemId})` 新建的隐式计划也会继承事项。给已有未绑定计划的单次派发传 `itemId` 时，只关联该次工作及其后续。可用 `bot_item` 的 `link` 补录 `dispatch:ID`、`owner/repo#123` 或 PR 链接。
-2. 同一工作优先通过 `orchestration_send({to: "dispatch:ID", body})` 续办。可以用原始编号、关联的 PR 编号或事项编号找到它。一般续办创建关联的新任务。向已退回的最新派发发送具体补证要求时，沿用原任务和验收条件。也可用 `orchestration_worker_start({taskId, retryOf, changed})` 重新派发。对已指定编号的相同工作，另开独立调查或实施时用 `freshReason` 说明差异。复核产物须使用全新只读会话和正确的 `artifactFrom`。
-3. 用 `orchestration_task_create` 登记依赖和标准。先建任务本身不会启动它。主机接收 `orchestration_run_start({runId, steps: [{taskId, mode}]})` 后，在经核实的协调回合收尾时启动已就绪的调查、验证或评审。写入单独派发且须审批。用 `orchestration_run_pause({runId, reason})` 暂停后续调度，保留在途工作。跨请求重绑计划后须重新选择步骤。
-4. 汇总遗漏就绪或待验收工作时，用同一线程请求负责人作决定。同一组任务、状态、派发只提醒一次，每条根请求最多三次。私有进度和收尾提醒不能代替公开邀请。正式咨询、接力和 Worker 共用根请求的八个名额。自动重试和续办也计数。相同条件下连续两份相同结果会阻止原样重复派发，换请求编号或另开同类会话不会重置预算。
-5. 单一验收标准用 `acceptance`。多个标准用 `requirements`，最多 16 项，Worker 应返回 `verification` 和有序的 `evidence`。先调用 `orchestration_worker_read`，随后以最新派发编号调用 `orchestration_task_review`。每个 `checks` 条目提供从 1 开始的 `criterion` 和 `evidenceIndex`，并填写 `reason`。同一份证据不能重复使用。缺少依据时用 `rework` 并指出缺口。结构校验无法判断报告是否真实或解释是否合理。
-6. 用 `orchestration_run_check` 检查本次计划。再读取事项最新版本，核对交付、PR 和 `doneMeans`，记录结果并显式更新状态。用户仍可手动处理事项。没有声明验收条件的一般调查保留成功结算语义。
+1. 用 `bot_list`、`bot_chats` 和 `agent_list` 分别查成员、会话及本机执行器。专长来自 SOUL.md 的公开简介，已关联服务只提供类型。使用 `orchestration_send` 的 `question` 咨询，`handoff` 移交整件工作，`status` 只记录进度。正式答复用 `orchestration_reply`。
+2. 用 `repo_list`、`worktree_ps`、`bot_work_list` 查项目和当前工作。首轮 `currentWork` 最多列四个可续办地址，省略历史正文和结果。需要区分仓库时，在 `orchestration_task_create` 或 `orchestration_worker_start` 传 `workRef`，例如 `issue:org/api#79`、`pr:org/app#79`。GitHub 链接、`Issue #79`、`PR #79`、`事项 #79` 可定位已有工作。裸 `org/app#79` 不预判类型。
+3. 需要追踪时用 `bot_item` 核实或建立事项和 `doneMeans`，给 `orchestration_run_create` 或 `orchestration_worker_start` 传 `itemId`。事后用 `link` 补录 `dispatch:ID` 也会关联同一 Run 的其他任务。一条事项可涵盖多个 Run。同一交付链不能跨事项。主人从事项详情继续时，只能管理当前事项。跨请求查看历史不恢复写权限，原负责人用 `orchestration_run_use` 重绑同一项目的空闲计划后重新选择下一步。
+4. `orchestration_task_create` 先登记依赖。用 `orchestration_worker_start` 启动就绪任务，或用 `orchestration_run_start` 指明需要自动推进的只读步骤。写入另行审批。用 `orchestration_run_pause` 暂缓后续步骤，不中断在途工作。普通续办向 `dispatch:ID` 发送 `body`，关联新任务并沿用原标准。向已退回的派发补证会重试原任务。也可用原 `taskId`、`retryOf` 和 `changed` 重试。另开同一工作要说明 `freshReason`。
+5. 对应回报、已登记事件、遗漏的就绪或待验收工作可唤醒负责人。同一组任务、状态和派发只提醒一次，每个根请求至多三次。用原 `requestId` 查询或重放回执不重复扣额。联系、群接力、Worker 启动及续办共用八个名额。接管最多两次，群接力最多三跳，每条至多三人，嵌套 Worker 最深四层。沿用已访问成员、祖先、依赖顺序、相同要求和结果去重。程序不能可靠识别全部同义改写，额度仍然有效。
 
-## PR 等待
+## 单次与并行 PR 等待
 
-`automations_watch_pr({itemId, dispatchId, pr, minutes, requestId})` 需要原负责人、可续办的最新成功派发、同聊天未关闭事项和已启用的唯一 GitHub 连接。时间和请求编号可以省略。新注册应用申请读取检查、提交状态和内容，现有应用可能需要在 GitHub 上补权限。[GitHub App 权限](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app)及[提交的检查汇总](https://docs.github.com/en/graphql/reference/commits)说明了相关数据。
+已有 PR 可直接用 `automations_watch_pr({pr: "org/api#79"})` 登记，复用唯一匹配的事项或创建跟进事项。多个事项匹配时须指定 `itemId`。不必为等待虚构 Worker。同一事项可登记多个 PR，每条有独立的 `watchId`。用 `automations_watch_list` 查看，`automations_watch_cancel` 取消指定等待。获得回执后结束本回合。
 
-- 获得等待回执后立即结束回合。用 `automations_watch_list` 看记录，用 `automations_watch_cancel({watchId})` 取消。应用运行时约每分钟查询一次，默认最多两小时，并为原请求回报预留一分钟。连续三次未得到可用状态时报告无法确认。
-- 持久化事件只保留 PR 引用、提交、检查与评审状态、讨论摘要指纹及主机关联。连接器只读 GitHub，不发送评论、不执行推送或合并。发现非预期提交变化时暂停该事项的自动修复并交还用户确认。草稿期间不因检查失败唤醒。
-- 失败、冲突或阻塞评审后由负责人判断是否请原 Worker 处理。没有新提交时禁止重复登记失败版本。自动修复最多两轮，同一请求的同一事项和 PR 最多六次等待。明确通过或合并才允许把已跟踪的 PR 当作已通过。超时、取消或无权核验均不能证明已通过。
-- 重启按原授权、聊天、目录、事项版本和账号复核等待。项目或凭据被替换、用户停止或修改事项时，不采信迟到的网络响应。没有运行程序期间不查询，重新启动后以实际可见状态为准。
+- 对真实 Worker，先用 `bot_work_pr({dispatchId})` 核实交付，再给 `automations_watch_pr` 传 `dispatchId`。省略 `pr` 时查当前仓库下同分支的最多 30 条候选，要求来源仓库、分支和 HEAD 一致且结果唯一完整。不能证明跨仓库 fork、脏工作树或多个匹配中的任意一个。普通目录可明确跟踪外部 PR，不能证明 Worker 交付了该提交。
+- `bot_item` 的 `link` 默认使用 `purpose=delivery`，要求检查成功、无冲突、无待处理评审或未解决讨论，且可合并或已合并。使用 `purpose=merge` 时还必须已合并。纯资料用 `purpose=reference`，不参与续办匹配或结案判定。已有交付不能降级为参考。已绑定提交不能用独立观察覆盖。
+- 本机须有该 Bot 唯一有效的 GitHub 连接并启用服务。旧安装可能要补充[GitHub App 读取权限](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app)。只读取提交、检查和评审等状态，不传递外部评论正文，不在 GitHub 上发言、合并或发布。
+- BoTeam 运行期间约每分钟读取一次状态。默认两小时，`minutes` 或 ISO 时间 `by` 最远 365 天。重启重新核实凭据、负责人、工作区和事项版本。三次读取失败或超时会提示无法确认。超出原请求两小时执行期限的有效等待仅可读取约定状态并在本地提示主人，不能唤醒模型或派工。没有运行应用期间不轮询。只有等待说明、没有自动等待的事项，三天后在已开启主动委派的对应会话里只补一条本地事项评论。
+- 同一失败只允许一次修复派发。需要推送新提交后才可重新登记失败版本的跟进。每个根请求内每条 PR 最多两轮自动修复、六次观察，整个请求最多登记 16 次。检测到来源不明的新提交时交还用户。合并或关闭后不重复登记。修复、改写、重新授权均需原有权限检查。
+
+## 证据和最终验收
+
+单一标准用 `acceptance`，多项用 `requirements`，最多 16 条。先用 `orchestration_worker_read` 读最新报告，再用 `orchestration_task_review` 指明任务、派发、`verdict`、`reason` 及实际产物 `version`。多项验收的 `checks` 逐条提供从 1 开始的 `criterion`、`evidenceIndex` 和具体理由，不得复用证据。证据不符时以 `rework` 退回。
+
+| 建任务时的 `evidenceSource` | 额外约束 |
+| --- | --- |
+| `report` | 负责人亲读并核对这份报告。来源是 Worker 自报 |
+| `artifact` | 要求实际产物和可重算版本 |
+| `github` | 关联该 Worker 的提交并等待 PR 通过，验收时重新读取 |
+| `independent` | 在同一 Run 以原任务为 `parentId` 新建只读 `verify` 或 `review`，核验写入产物时传原派发 `artifactFrom`。读两份报告后在验收时传 `reviewDispatchId`。不能让复核任务依赖尚待它证明的验收结果 |
+
+没有登记任何验收要求的一般调查仍可按成功回报结算。主机能验证来源、版本和关联性。自然语言证据是否足以证明业务结论由负责人判断。不同会话也可能使用同一底层模型。
+
+`orchestration_run_check` 返回 `unfinished`、`items`、`pullRequests` 和 `blockers`。先确认 `workComplete` 表示任务均通过，再确认 `readyToClose` 表示可结案。核实原目标、证据和事项最新版本后显式更新 `done`，再次核对 `complete`。关联事项未关闭不能报告整体完成。主机在最终检查、Bot 结案和负责人公开汇总时复核证据与产物，重读已通过的目标 PR。网络失败、授权或版本变化会阻止确认。文件和外部服务在检查后仍可能变化。主人可以手动处理事项。
 
 ## 验证与升级
 
-`npm run test:manager` 在 [GitHub Actions](../.github/workflows/check.yml) 和本机使用临时数据库、虚构成员、模拟 GitHub 和真实 MCP 工具。随后运行 `npm run check`。桌面预览、接力、分阶段验收和重载由 `npm run verify:ui` 检查。
+- `npm run test:manager` 在 [GitHub Actions](../.github/workflows/check.yml) 和本机使用临时数据库、虚构成员、模拟 GitHub 与真实 MCP 工具。全仓运行 `npm run check`，桌面预览、接力、分阶段验收和重启由 `npm run verify:ui` 检查。
+- 获准使用真实本机 Codex 订阅后，`npm run eval:manager:codex` 运行 13 个负责人场景。可加 `-- business unrelated recall restart` 只运行开放目标、无关证据和两种重启场景。用 `-- --team LEAD WORKER REVIEWER` 或 `-- --business-team LEAD WORKER REVIEWER` 指定三个不同模型运行[分角色评测](../scripts/manager-team-evaluation.mts)。后者只给业务目标。评分核对实际派发、会话、报告、判定和事项状态。CI 禁用在线入口。
+- 启动时增建关联表和索引。旧单条 PR 等待在事务中迁移，以原批次编号保留公开等待编号。旧验收记录继续可查，不补造缺失证据。便携备份不恢复运行队列和授权。回退前先停止在途工作、取消等待并备份。旧版不能消费新等待结构，需使用升级前备份。
 
-获准使用真实的本机 Codex 订阅后，可用 `npm run eval:manager:codex` 运行九个负责人场景。用 `npm run eval:manager:codex -- --team LEAD WORKER REVIEWER` 指定三个不同的可用模型 ID，运行[独立角色评测](../scripts/manager-team-evaluation.mts)。调查者与复核者分别获得不同的虚构样本。按真实依赖顺序、不同原生会话、两次验收、两份证据和事项关闭情况评分。仅保留脱敏调用摘要。CI 禁用在线入口。
-
-启动时按需创建关联表和索引。旧派发、旧验收记录及未绑定计划继续可读。旧记录不补造证据或等待。便携备份沿用原有边界，不恢复可执行队列和授权。回退前取消等待、停止在途工作并备份。旧版本不能消费新跟进记录。
-
-本次以 Orca 固定版本 [1ed13f4d](https://github.com/stablyai/orca/commit/1ed13f4d1afb314cd9cb73b65c19e8bcf96bfd15) 的[负责人规则](https://github.com/stablyai/orca/blob/1ed13f4d1afb314cd9cb73b65c19e8bcf96bfd15/src/main/bots/turns/bot-preamble.ts)、[当前工作提示](https://github.com/stablyai/orca/blob/1ed13f4d1afb314cd9cb73b65c19e8bcf96bfd15/src/main/bots/work/bot-work-turn-note.ts)、[事项关联](https://github.com/stablyai/orca/blob/1ed13f4d1afb314cd9cb73b65c19e8bcf96bfd15/src/main/runtime/rpc/methods/orchestration/messaging/worker-follow-up-item.ts)、[计划协调](https://github.com/stablyai/orca/blob/1ed13f4d1afb314cd9cb73b65c19e8bcf96bfd15/src/main/runtime/orchestration/coordinator/coordinator.ts)、[单次 PR 等待](https://github.com/stablyai/orca/blob/1ed13f4d1afb314cd9cb73b65c19e8bcf96bfd15/src/cli/automations/automation-watch-pr.ts)和[事件策略](https://github.com/stablyai/orca/blob/1ed13f4d1afb314cd9cb73b65c19e8bcf96bfd15/src/main/bots/automations/bot-pr-watch-policy.ts)为参照。BoTeam 沿用本机 MCP、当前可授权成员与项目范围。配对远程主机、服务租户身份和长驻 GitHub Webhook 不在本协议范围内。
+对照 [Orca cb1c62b3](https://github.com/stablyai/orca/commit/cb1c62b35ff278bac73836fa19810c7547bf1ee8) 的[负责人提示](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/turns/bot-preamble.ts)、[当前工作](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/work/bot-work-turn-note.ts)、[关联 PR](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/work/bot-work-pr-match.ts)、[事项关联](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/items/bot-items-link-join.ts)、[结案核对](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/items/bot-item-close-guard.ts)、[计划协调](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/runtime/orchestration/coordinator/coordinator.ts)、[等待回访](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/items/bot-item-waiting-check-back.ts)和[事件策略](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/automations/bot-pr-watch-policy.ts)。BoTeam 保留本机 MCP、明确授权与群接力限制，未接入远程配对主机或常驻 Webhook。
