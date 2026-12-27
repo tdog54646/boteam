@@ -434,8 +434,16 @@ async function checkHistory(page: Page, turns: number, expect: typeof import('@p
   const marker = (i: number) => page.locator('.message-nav-marker[data-turn="' + i + '"]')
   // Move keyboard focus across a group boundary. The focused and active
   // markers may be thousands of messages apart, with exactly one tab stop.
-  await (await scrollRail(page,127)).focus()
-  await page.keyboard.press('ArrowDown')
+  // Let initial bottom alignment and the composer's autofocus finish before
+  // placing keyboard focus on the rail. A slow first paint can otherwise
+  // redirect the very first key back into the composer.
+  await page.bringToFront()
+  await expect(page.locator('.message-log')).toHaveAttribute('data-measured','')
+  await expect(marker(turns-1)).toHaveAttribute('aria-current','location')
+  const initial = await scrollRail(page,127)
+  await initial.focus()
+  await expect(initial).toBeFocused()
+  await initial.press('ArrowDown')
   await expect(marker(128)).toBeFocused()
   await expect(marker(128)).toHaveAttribute('data-target', 'true')
   await expect(page.locator('.message-nav-marker[tabindex="0"]')).toHaveCount(1)

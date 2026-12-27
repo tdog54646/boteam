@@ -4,9 +4,9 @@ import { fixtureInvoke } from './fixture-invoke.mts'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { expect, type ElectronApplication } from '@playwright/test'
 import { connectorApps, curatedComposioApps, mcpAppUrl } from '../shared/bot-connector-catalog.mts'
 import { launchCredentialFixture } from './isolated-credential-storage.mts'
@@ -81,8 +81,17 @@ try {
   issuer.listen(0, '127.0.0.1')
   await once(issuer, 'listening')
   issuerOrigin = 'http://127.0.0.1:' + (issuer.address() as import('node:net').AddressInfo).port
+  // The catalog creates a Bot but never sends a model turn. Exercise the
+  // installed, signed-out path without relying on a developer's CLI or login.
+  const home = join(profile,'home')
+  const bin = join(home,'.local','bin')
+  await mkdir(bin,{recursive:true})
+  await writeFile(join(bin,'codex'),'#!/bin/sh\nexit 1\n',{mode:0o700})
   app = await launchCredentialFixture(profile, {
     ...(executable && {executablePath:resolve(executable)}), timeout:150_000,
+    env:{HOME:home,USERPROFILE:home,PATH:[bin,'/usr/bin','/bin'].join(delimiter),
+      ...Object.fromEntries(['LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','TMPDIR','SystemRoot']
+        .filter(key=>process.env[key]).map(key=>[key,process.env[key]]))},
   })
   assert.equal(await realpath(await app.evaluate(({app}) => app.getPath('userData'))), profile)
   const page = await app.firstWindow({timeout:90_000})

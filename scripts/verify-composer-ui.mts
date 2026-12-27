@@ -1306,7 +1306,8 @@ async function verifyQuotaResetHints(page: Page, expect: typeof import('@playwri
 
 async function selectVisibleText(page: Page, expect: typeof import('@playwright/test').expect, body: Locator, excerpt: string) {
   await body.scrollIntoViewIfNeeded()
-  const points = await body.evaluate((node, excerpt) => {
+  await page.evaluate(async()=>{ await document.fonts.ready })
+  const measure = () => body.evaluate((node, excerpt) => {
     const walker = document.createTreeWalker(node,NodeFilter.SHOW_TEXT)
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       const start = (text as Text).data.indexOf(excerpt)
@@ -1319,7 +1320,17 @@ async function selectVisibleText(page: Page, expect: typeof import('@playwright/
     }
     throw new Error('Missing selection fixture')
   }, excerpt)
-  await page.mouse.move(points[0]!,points[1]!)
+  // Group mentions and a late scroll correction can move the text even
+  // while its containing row remains visible. Only press the mouse after
+  // the actual range has stayed under the pointer across two paint frames.
+  let points = await measure()
+  await expect.poll(async()=>{
+    points = await measure()
+    await page.mouse.move(points[0]!,points[1]!)
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+    const current = await measure()
+    return current.every((value,i)=>Math.abs(value-points[i]!)<0.25)
+  }).toBe(true)
   await page.mouse.down()
   await page.mouse.move(points[2]!,points[3]!,{steps:8})
   await page.mouse.up()
