@@ -196,9 +196,9 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     LEFT JOIN bot_items i ON i.id=l.itemId AND i.chatId=s.chatId AND i.botId=s.ownerId
     LEFT JOIN threads th ON th.chatId=s.chatId AND th.botId='worker:'||s.id AND th.accountId=s.accountId AND th.threadId=s.threadId
     WHERE s.ownerId=? AND s.chatId=? AND s.source=? AND s.sourceIdentity=? AND r.stopped=0 AND b.actorId=? AND b.binding=? AND j.depth=1
-      AND json_valid(j.spec) AND json_valid(r.policy) AND (? IS NULL OR j.id=?)
+      AND json_valid(j.spec) AND json_valid(r.policy) AND (? IS NULL OR j.id=?) AND (? IS NULL OR i.id=?)
     ORDER BY (SELECT rowid FROM worker_jobs WHERE id=j.id) DESC LIMIT 50`,
-    sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,requested,requested)
+    sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,requested,requested,ctx.itemScope ?? null,ctx.itemScope ?? null)
     .map(row=>{
       if (row.itemId && !links.has(row.itemId)) links.set(row.itemId,ctx.ws.db.all<{ref:string;purpose:string|null}>(
         `SELECT l.ref,p.purpose FROM bot_item_links l LEFT JOIN bot_item_pr_purposes p ON p.itemId=l.itemId AND p.ref=l.ref

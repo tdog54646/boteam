@@ -27,11 +27,11 @@ const workerPolicy = z.object({
 })
 const policySchema = z.object({
   manager:z.object({version:z.literal(1),deadline:z.number().int().positive()}).optional(),
-  worker:workerPolicy.optional(), reviewers:z.array(z.string()).optional(),
+  itemScope:z.uuid().optional(),worker:workerPolicy.optional(), reviewers:z.array(z.string()).optional(),
   initiator:z.string(), group:z.boolean(), blocked:z.boolean(), excluded:z.array(z.string()), readOnly:z.boolean(),
   proactive:z.boolean(), relay:z.boolean(), explicit:z.boolean(),
 })
-type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'|'reviewers'> & {managerRouting?:boolean}
+type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'|'reviewers'> & {managerRouting?:boolean;itemScope?:string}
 type Contact = DispatchMode | 'relay'
 interface Link {
   rootId: string

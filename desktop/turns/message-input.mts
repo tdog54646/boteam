@@ -127,7 +127,8 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
   if (!Array.isArray(mentionedBotIds) || mentionedBotIds.length > 100 ||
       mentionedBotIds.some(id => typeof id !== 'string' || !id || id.startsWith('agent:')))
     throw new Error('请重新选择要提及的 Bot。')
-  const local = !channel && !options.sideChat && !delivery && !origin && !itemComment && !slash && !goalObjective
+  const source = !channel && !options.sideChat && !delivery && !origin && !slash && !goalObjective
+  const local = source && !itemComment
   const directory = local ? db.all<{id:string;name:string}>('SELECT id,name FROM bots WHERE archived=0') : []
   if (local && chat.kind==='group')
     directory.push(...db.all<{id:string;name:string}>('SELECT id,name FROM bot_peer_group_members WHERE chatId=?',chatId))
@@ -135,6 +136,27 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
   if (privateChat && (!owner || members.size !== 1)) throw new Error('此聊天的 Bot 已不可用。')
   const privateOwner = privateChat ? owner : null
   const actor = session && agentActor(db,session.provider,null,null,chatId)
+  // An owner comment already has exactly one authenticated addressee.
+  // Body mentions are context for that lead, never additional recipients.
+  if (source && itemComment && !actor && !edit && !mentionedBotIds.length && recipients?.length===1 &&
+      recipients[0]===itemComment.botId && members.has(itemComment.botId) &&
+      db.get("SELECT 1 FROM bot_items WHERE id=? AND botId=? AND chatId=? AND status NOT IN ('done','canceled')",
+        itemComment.id,itemComment.botId,chatId)) {
+    const group=chat.kind==='group' ? ctx.botProfiles.groupMode(chatId) : null
+    const room=managerRoster(ctx,chatId,privateOwner,group)
+    if (room?.some(m=>m.id===itemComment.botId)) {
+      const bot=ctx.chatBot(itemComment.botId,readAgentSettings(db))
+      const account=db.account(bot.accountId)
+      if (localManagerProvider(account) && !account.gateway && ctx.accounts.adapter(account.provider).managerTools) {
+        const prose=input.text?.trim()?addressableText(required(input.text,200_000,true)):''
+        const candidates=db.all<{id:string;name:string}>('SELECT id,name FROM bots WHERE archived=0')
+        const caps=delegationLimits(prose,candidates,group?room:[])
+        return {bots:[bot],peerTargets:[],mentions:new Set<string>(),references:undefined,limits:{...caps,managerRouting:true,
+          itemScope:itemComment.id,worker:managerWorkerLimits(prose,input.text)},reference:false,
+          dispatchIntent:undefined,chat,owner,members,channel,session,privateOwner}
+      }
+    }
+  }
   const mode = local && chat.kind==='group' ? ctx.botProfiles.groupMode(chatId) : null
   const roster = local && managerRoster(ctx,chatId,privateOwner,mode)
   if (input.expectedGroupRecipients !== undefined && (!roster || !mode || edit))

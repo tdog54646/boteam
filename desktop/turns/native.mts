@@ -114,14 +114,17 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     const adapter = ctx.accounts.adapter(account.provider)
     if (!task.managed || task.managed==='summary')
       verifyContact(db,task,adapter.permissionModes ?? [],ctx.currentBotAccount,bots.composer)
+    const ownerReply=item?.chatItemId && db.get(`SELECT 1 FROM bot_item_events e JOIN bot_items i ON i.id=e.itemId
+      WHERE e.taskId=? AND e.kind='comment' AND e.actor='user' AND i.id=? AND i.botId=? AND i.chatId=?
+      AND i.status NOT IN ('done','canceled')`,id,item.chatItemId,bot.id,chatId)
     const eligible=!tool && !session.side && !task.guest && !task.origin &&
-      !slashCommand && !goalObjective && !item?.chatItemId && !task.channelInvitation
+      !slashCommand && !goalObjective && (!item?.chatItemId || !!ownerReply) && !task.channelInvitation
     const manager=await projectManager(ctx.workers,attempt,cwd,eligible,bindRequest=>{
       const scope={id,chatId,bot,account,cwd,permission,planMode,signal,bindRequest,
         baseCommit:session.baseCommit,leaseRoot:session.leaseRoot}
       return task.groupCutoff!=null || task.managed==='progress' && collaboration(db,id)?.policy.group ? ctx.reviews.tool(scope) : ctx.botDelegations.tool(scope)
     },approve)
-    const managed=manager ?? await workerTools(ctx.workers,attempt,cwd,eligible)
+    const managed=manager ?? await workerTools(ctx.workers,attempt,cwd,eligible && !item?.chatItemId)
     signal.throwIfAborted()
     // Recovery can safely replay an interrupted preflight until this point.
     db.run(turnMetadata.start,new Date().toISOString(),id)

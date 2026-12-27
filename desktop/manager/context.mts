@@ -20,6 +20,7 @@ export interface Manager {
   binding: string
   role: ManagerRole
   observed: Map<string,string>
+  itemScope?:string
   job?: Job
   question?: Mail
   approve: AgentApprove
@@ -39,6 +40,12 @@ export function active(ctx: Manager) {
   const chain=collaboration(ws.db,task.id)
   if (!chain?.policy.manager || chain.rootId!==ctx.rootId || chain.actorId!==task.bot.id ||
       chain.policy.manager.deadline<=Date.now()) throw new Error('编排请求已过期或身份已变更。')
+  if (ctx.itemScope && (chain.policy.itemScope!==ctx.itemScope || chain.policy.initiator!==ctx.actorId ||
+      !ws.db.get(`SELECT 1 FROM collaboration_turns c JOIN tasks t ON t.id=c.taskId
+        JOIN bot_items i ON i.id=t.chatItemId JOIN bot_item_events e ON e.taskId=t.id AND e.itemId=i.id
+        WHERE c.rootId=? AND c.kind='initial' AND t.botId=? AND i.botId=t.botId AND t.chatId=? AND i.chatId=t.chatId
+          AND e.kind='comment' AND e.actor='user' AND i.id=?`,ctx.rootId,ctx.actorId,ctx.chatId,ctx.itemScope)))
+    throw new Error('原事项或评论来源已失效。')
   if (task.managed) {
     const dispatch=dispatchFor(ws.db,task.id)
     if (!dispatch) throw new Error('执行回合已失效。')

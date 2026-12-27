@@ -32,8 +32,8 @@ function checkLimit(ctx: Manager) {
 
 function coordinator(ctx: Manager) {
   const chain=active(ctx)
-  return ctx.role==='coordinator' && chain.ownerId===ctx.actorId && chain.policy.initiator===ctx.actorId &&
-    chain.handoffs===0 && chain.proactive && !chain.policy.blocked
+  return (ctx.role==='coordinator' || ctx.role==='handoff') && chain.ownerId===ctx.actorId &&
+    chain.proactive && !chain.policy.blocked
 }
 
 // Persist a non-reversible project key, never a raw working path. An old
@@ -84,12 +84,15 @@ function visible(ctx: Manager, key?: string, id?: string) {
       WHERE c.rootId=r.rootId AND t.status NOT IN ('done','failed','interrupted')) AS idle
     FROM orchestration_runs r JOIN collaboration_roots o ON o.id=r.rootId AND o.stopped=0
     WHERE r.chatId=? AND r.actorId=? AND r.binding=? AND (? IS NULL OR r.id=?)
-      AND (r.rootId=? OR (o.ownerId=r.actorId AND o.handoffs=0 AND o.chatId=r.chatId
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM orchestration_run_items ri WHERE ri.runId=r.id AND ri.itemId=?))
+      AND (r.rootId=? OR (o.ownerId=r.actorId AND (o.chatId=r.chatId OR EXISTS(
+        SELECT 1 FROM collaboration_turns hand JOIN tasks t ON t.id=hand.taskId WHERE hand.kind='handoff'
+          AND hand.rootId=o.id AND hand.actorId=r.actorId AND t.chatId=r.chatId AND t.verifiedKey<>''))
         AND EXISTS(SELECT 1 FROM orchestration_run_scopes s
           WHERE s.runId=r.id AND s.rootId=r.rootId AND s.projectKey=?)
         AND NOT EXISTS(SELECT 1 FROM orchestration_run_scopes s WHERE s.runId=r.id AND s.rootId=?)))
     ORDER BY (r.rootId=?) DESC,r.rowid DESC LIMIT 100`,
-    ctx.chatId,ctx.actorId,ctx.binding,id ?? null,id ?? null,ctx.rootId,key ?? null,ctx.rootId,ctx.rootId)
+    ctx.chatId,ctx.actorId,ctx.binding,id ?? null,id ?? null,ctx.itemScope ?? null,ctx.itemScope ?? null,ctx.rootId,key ?? null,ctx.rootId,ctx.rootId)
 }
 
 export function runTools(ctx:Manager, tasks:(ctx:Manager,runId:string)=>unknown[]) {
@@ -102,7 +105,8 @@ export function runTools(ctx:Manager, tasks:(ctx:Manager,runId:string)=>unknown[
         return db.transaction(()=>{
           authority(ctx)
           const run=createRun(ctx,args.objective,key)
-          if (args.itemId) db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',run.id,openItem(ctx,args.itemId).id)
+          const itemId=args.itemId ?? ctx.itemScope
+          if (itemId) db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',run.id,openItem(ctx,itemId).id)
           return op.save(runView(ctx,run))
         })
       })),

@@ -12,7 +12,7 @@ export function openItem(ctx:Manager, ref:string) {
   const chain=authority(ctx)
   if (ctx.job || ctx.question || !writeScope(ctx,chain)) throw new Error('本回合不能更改事项。')
   const item=ctx.ws.botProfiles.items.row(ctx.actorId,ref)
-  if (item.chatId!==ctx.chatId || isItemClosed(item.status)) throw new Error('只能关联本聊天中未关闭的事项。')
+  if (item.chatId!==ctx.chatId || isItemClosed(item.status) || ctx.itemScope && ctx.itemScope!==item.id) throw new Error('只能关联本聊天中未关闭的事项。')
   return item
 }
 
@@ -21,7 +21,7 @@ export function openItem(ctx:Manager, ref:string) {
 export function attachWork(ctx:Manager, dispatchId:string, requested?:string) {
   const {db,botProfiles:{items}}=ctx.ws
   const existing=dispatchItem(db,dispatchId)
-  const ref=requested ?? existing
+  const ref=requested ?? existing ?? ctx.itemScope
   if (!ref) return
   const item=openItem(ctx,ref)
   if (existing && existing!==item.id) throw new Error('不能将已有工作移到另一个事项。')
@@ -46,7 +46,7 @@ export function returnItems(ctx:Manager, chain:ReturnType<typeof authority>) {
   const {task}=ctx.attempt
   const readOnly=task.managed!=='summary' || !writeScope(ctx,chain)
   return botItemTool(ctx.ws.botProfiles.items,{
-    botId:ctx.actorId,chatId:ctx.chatId,taskId:task.id,replyId:task.replyId,readOnly,
+    botId:ctx.actorId,chatId:ctx.chatId,taskId:task.id,replyId:task.replyId,readOnly,itemScope:ctx.itemScope,
     verify:()=>{
       const live=authority(ctx)
       if (!readOnly && !writeScope(ctx,live)) throw new Error('事项写入权限已变更。')

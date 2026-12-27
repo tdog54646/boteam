@@ -9,6 +9,7 @@ interface ItemToolOptions {
   chatId: string
   taskId: string
   replyId: string
+  itemScope?:string
   readOnly?: boolean
   verify(): void
   notify(): void
@@ -45,8 +46,8 @@ const itemRules = [
   '核对实际交付是否符合 doneMeans。符合时先用 comment 记录结果或证据，再主动 update 原事项为 done 后答复；仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
 ].join('\n')
 
-export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
-  const actions = readOnly ? ['list', 'get'] : Object.keys(fields)
+export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, itemScope, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
+  const actions = readOnly ? ['list', 'get'] : Object.keys(fields).filter(action=>!itemScope || action!=='create')
   const definition = {
     name: itemToolName,
     description: readOnly ? 'Read this Bot’s items in the current chat.' : 'Track an owner commitment, deliverable or decision, including an accepted review. Reuse its item. Routine questions need only a reply. Record evidence and mark the item done yourself when its acceptance criteria are satisfied.',
@@ -86,6 +87,7 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
       const allChats = args.scope === 'bot'
       if (args.scope !== undefined && (!canAccessOwnerChat || (args.scope!=='chat' && args.scope!=='bot'))) throw new Error('无法在此聊天访问其他事项。')
       return items.list(botId, allChats ? undefined : chatId)
+        .filter(item=>!itemScope || item.id===itemScope)
         .filter(item=>!allChats || item.chatId === chatId || canAccessOwnerChat?.(item.chatId)).filter(item=>args.all || !['done','canceled'].includes(item.status))
         .map(({id,number,title,status,version}) => ({id,number,title,status,version}))
     }
@@ -99,6 +101,7 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
     if (action !== 'create') {
       if (typeof input.itemId !== 'string' || !input.itemId.trim()) throw new Error('请选择事项编号。')
       const item = items.get(botId, input.itemId)
+      if (itemScope && item.id!==itemScope) throw new Error('只能操作本次评论的事项。')
       if (item.chatId !== chatId && !canAccessOwnerChat?.(item.chatId)) throw new Error('当前聊天中没有这个事项。')
       targetChatId = item.chatId
       if (targetChatId !== chatId && (input.files?.length || input.attachmentIds?.length))

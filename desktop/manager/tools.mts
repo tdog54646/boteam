@@ -31,6 +31,7 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     chain.kind==='initial' && !chain.ownerId ? 'participant' :
     chain.ownerId===bot.id && (chain.kind==='initial' || chain.kind==='return') ? 'coordinator' : 'summary'
   const ctx: Manager={ws,attempt,cwd,actorId:bot.id,chatId,rootId:chain.rootId,binding:accountBinding(account),role,
+    itemScope:role==='coordinator' && chain.policy.initiator===bot.id ? chain.policy.itemScope : undefined,
     job,question,directory,approve,pending:new Map(),observed:new Map()}
   const delivery=question ?? incoming(ctx)
   if (question || chain.kind==='question' || chain.kind==='handoff') {
@@ -61,13 +62,13 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     tools.push(...discoveryTools(ctx).filter(t=>['bot_list','bot_chats'].includes(t.definition.name)),sendTool(ctx))
   } else if (enabled && allowed && (role==='coordinator' || role==='handoff')) {
     tools.push(...discoveryTools(ctx),sendTool(ctx),...boardTools(ctx),...workerViews(ctx))
-    if (role==='coordinator' && launch && managed!=='progress') tools.push(...coordinatorTools(ctx))
-    if (role==='coordinator' && managed!=='progress' && chain.policy.initiator===bot.id && !chain.handoffs)
+    if (launch && managed!=='progress') tools.push(...coordinatorTools(ctx))
+    if (managed!=='progress' && !chain.policy.readOnly && !chain.policy.reviewers?.includes(bot.id))
       tools.push(...prTools(ctx))
     if (launch && !chain.policy.reviewers?.includes(bot.id)) tools.push(startTool(ctx))
   }
   if (tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
-  const facts={role,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
+  const facts={role,itemScope:ctx.itemScope,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
     currentWork:enabled && allowed ? await currentWork(ctx,chain) : undefined,
     readOnlyReviewers:chain.policy.reviewers,reuseOnly:worker?.reuseOnly,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,

@@ -22,7 +22,19 @@ export function deliverItemCommentReply(workspace: ItemTurnContext, taskId: stri
       AND EXISTS (SELECT 1 FROM bot_item_events e WHERE e.itemId=t.chatItemId
         AND e.taskId=t.id AND e.kind='comment' AND e.actor='user')
       AND NOT EXISTS (SELECT 1 FROM bot_item_events e WHERE e.itemId=t.chatItemId
-        AND e.taskId=t.id AND e.kind='comment' AND e.actor='bot')`,taskId)
+        AND e.taskId=t.id AND e.kind='comment' AND e.actor='bot')
+    UNION ALL
+    SELECT t.botId,i.id AS chatItemId,m.text,m.segments,m.id AS replyId FROM tasks t
+      JOIN messages m ON m.taskId=t.id JOIN worker_dispatches w ON w.taskId=t.id AND w.role='summary'
+      JOIN collaboration_turns c ON c.taskId=t.id AND c.kind='return'
+      JOIN collaboration_roots r ON r.id=c.rootId AND r.ownerId=t.botId AND r.stopped=0
+      JOIN collaboration_turns origin ON origin.rootId=r.id AND origin.kind='initial' AND origin.actorId=t.botId
+      JOIN tasks a ON a.id=origin.taskId AND a.chatId=t.chatId
+      JOIN bot_items i ON a.chatItemId=i.id AND i.chatId=t.chatId AND i.botId=t.botId
+    WHERE t.id=? AND t.status='done' AND t.verifiedKey<>'' AND t.chatItemId IS NULL AND json_valid(r.policy)
+      AND json_extract(r.policy,'$.itemScope')=i.id
+      AND EXISTS (SELECT 1 FROM bot_item_events e WHERE e.itemId=i.id AND e.taskId=a.id AND e.kind='comment' AND e.actor='user')
+      AND NOT EXISTS (SELECT 1 FROM bot_item_events e WHERE e.itemId=i.id AND e.taskId=t.id AND e.kind='comment' AND e.actor='bot')`,taskId,taskId)
   if (!task) return
   const segments: { phase: string, text: string }[] = task.segments ? JSON.parse(task.segments) : []
   const finalSegments = segments.filter(part => part.phase==='final_answer')

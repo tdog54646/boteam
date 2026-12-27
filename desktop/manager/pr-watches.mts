@@ -38,7 +38,8 @@ function visible(ctx:Manager) {
   const {db}=ctx.ws
   return db.all<Watch & {state:string}>(`SELECT w.*,b.state FROM orchestration_pr_watches w
     JOIN worker_batches b ON w.batchId=b.id JOIN bot_items i ON i.id=w.itemId AND i.botId=b.actorId AND i.chatId=b.chatId
-    WHERE b.actorId=? AND b.binding=? AND b.chatId=? ORDER BY w.rowid DESC LIMIT 100`,ctx.actorId,ctx.binding,ctx.chatId)
+    WHERE b.actorId=? AND b.binding=? AND b.chatId=? AND (? IS NULL OR w.itemId=?)
+    ORDER BY w.rowid DESC LIMIT 100`,ctx.actorId,ctx.binding,ctx.chatId,ctx.itemScope ?? null,ctx.itemScope ?? null)
 }
 
 function notify(ws:WorkerContext,actor:string) {
@@ -64,7 +65,7 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     if (pr && db.get(`SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
       WHERE b.rootId=? AND w.itemId=? AND w.pr=? AND w.event='head_changed'`,rootId,item.id,pr))
       throw new Error('检测到其他来源的新提交，请等待用户核实接管。')
-    if (!live.policy.manager || live.policy.initiator!==actorId || live.handoffs ||
+    if (!live.policy.manager || live.ownerId!==actorId ||
         connected(ws,actorId)!==revision || item.status==='needs_you')
       throw new Error('当前请求不能安排 GitHub 跟进。')
     const work=workHistory(ctx,source,sourceIdentity,args.dispatchId)[0]
