@@ -23,8 +23,9 @@ export function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: str
   const dispatch=managed && dispatchFor(db,id)
   const job=dispatch && dispatch.jobId ? jobFor(db,dispatch.jobId) : undefined
   const question=questionFor(db,id)
-  const role: ManagerRole=managed==='answer' ? 'summary' : job ? 'worker' :
+  const role: ManagerRole=managed==='answer' ? 'answer' : job ? 'worker' :
     chain.kind==='relay' ? 'relay' : question ? 'question' : chain.kind==='handoff' ? 'handoff' :
+    chain.kind==='initial' && !chain.ownerId ? 'participant' :
     chain.ownerId===bot.id && (chain.kind==='initial' || chain.kind==='return') ? 'coordinator' : 'summary'
   const ctx: Manager={ws,attempt,cwd,actorId:bot.id,chatId,rootId:chain.rootId,binding:accountBinding(account),role,
     job,question,directory,approve,pending:new Map(),observed:new Map()}

@@ -226,7 +226,7 @@ test('same-root corrections and a later user follow-up queue on one real thread,
     phase++
     if (phase===1) first=id((await action(turn,'worker_start',{spec:'查根因'})).dispatchId)
     if (phase===2) {
-      const next=await action(turn,'send',{to:'dispatch:'+first,body:'也核对日志'})
+      const next=await action(turn,'send',{to:'dispatch:'+first,type:'handoff',body:'也核对日志'})
       second=id(next.dispatchId)
       assert.equal(next.priorDispatchId,first)
     }
@@ -315,4 +315,22 @@ for (const group of [false,true]) test((group?'group':'private')+' handoff waits
   await f.drain()
   assert.equal(f.turns.length,7)
   assert.equal(f.used(),3)
+})
+
+test('multiple public addressees answer directly without a manager and only invite a fresh relay once',async t=>{
+  const f=await managerFixture(t,turn=>{
+    assert.deepEqual(names(turn),[])
+    if (turn.bot.id===f.dev) {
+      assert.match(turn.managerInstructions || '',/· relay/)
+      assert.equal(turn.permission,'read-only')
+      return '补充 @Lead'
+    }
+    assert.match(turn.managerInstructions || '',/· participant/)
+    return '请 @Dev 补充'
+  })
+  await f.send('@Lead 和 @QA 各自回答',f.group)
+  await f.drain()
+  assert.equal(f.turns.filter(turn=>turn.bot.id===f.dev).length,1)
+  assert.equal(f.turns.length,3)
+  assert.equal(f.used(),1)
 })

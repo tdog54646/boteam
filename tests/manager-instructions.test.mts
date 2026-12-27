@@ -3,7 +3,7 @@ import test from 'node:test'
 import { managerInstructions, orchestrationGuide } from '../desktop/manager/instructions.mts'
 
 test('manager role instructions are versioned and list the scoped tools once in a stable order', () => {
-  for (const role of ['coordinator', 'handoff', 'question', 'worker', 'relay', 'summary'] as const) {
+  for (const role of ['coordinator', 'handoff', 'question', 'worker', 'relay', 'summary', 'participant', 'answer'] as const) {
     const prompt = managerInstructions(role, ['repo_list', 'bot_list', 'repo_list'])
     assert.equal(prompt, managerInstructions(role, ['bot_list', 'repo_list']))
     assert.match(prompt, /BoTeam orchestration v1/)
@@ -15,6 +15,18 @@ test('manager role instructions are versioned and list the scoped tools once in 
   assert.match(managerInstructions('summary', []), /验收/)
   assert.match(managerInstructions('question', []), /禁止另行派工/)
   assert.match(managerInstructions('question', ['orchestration_worker_start']), /只读助手.*for.*本问题编号/)
+})
+
+test('coordinators get actionable discovery, dispatch and wake guidance without name-based task selection', () => {
+  const prompt=managerInstructions('coordinator',['bot_list','bot_work_list','orchestration_send'])
+  assert.match(prompt,/项目经理/)
+  assert.match(prompt,/例外|亲自|自己/)
+  assert.match(prompt,/读取.*仓库|仓库.*读取/)
+  assert.match(prompt,/dispatch:/)
+  assert.match(prompt,/requestId/)
+  assert.match(prompt,/就绪/)
+  assert.match(managerInstructions('answer',['orchestration_reply']),/直属.*问题/)
+  assert.match(managerInstructions('participant',[]),/直接回答/)
 })
 
 test('on-demand orchestration references expose bounded pages and reject unknown names', () => {

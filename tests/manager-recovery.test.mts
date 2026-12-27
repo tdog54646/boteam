@@ -340,3 +340,55 @@ test('each parent answer only claims its own child question when siblings ask in
   assert.equal(replies,2)
   assert.deepEqual(f.jobs().map(j=>j.state),['succeeded','succeeded'])
 })
+
+test('an old unstarted worker_plan recovers with only legacy tools after adding the orchestration tables',async t=>{
+  let old=true
+  const f=await managerFixture(t,async turn=>{
+    if (old) {
+      assert.equal(turn.managerInstructions,undefined)
+      assert.ok(!names(turn).some(name=>name.startsWith('orchestration_')))
+      if (!turn.threadId && !worker(turn))
+        await invoke(turn,'worker_plan',{steps:[{key:'legacy',task:'升级之前的任务'}]})
+      else if (worker(turn)) {
+        const queued=f.ws.db.required<{jobId:string;taskId:string}>("SELECT jobId,taskId FROM worker_dispatches WHERE role='work'")
+        await invoke(turn,'worker_report',{taskId:queued.jobId,dispatchId:queued.taskId,
+          type:'worker_done',outcome:'succeeded',body:'旧任务完成'})
+      } else assert.match(turn.prompt,/旧任务完成/)
+    } else {
+      assert.ok(names(turn).includes('bot_list'))
+      assert.ok(!names(turn).includes('worker_plan'))
+    }
+    return '升级检查'
+  })
+  const adapter=f.ws.adapters.codex!
+  adapter.managerTools=false
+  const queue=f.ws.queueTask.bind(f.ws)
+  t.mock.method(f.ws,'queueTask',(...args:Parameters<typeof queue>)=>args[0].managed ? undefined : queue(...args))
+  await f.send('使用 Worker 调查日志')
+  await f.drain(false)
+  assert.equal(f.jobs().length,1)
+  assert.equal(f.turns.length,1)
+  // Reproduce the old on-disk schema in this one disposable test profile.
+  // Keep the legacy worker rows and native reservation exactly as persisted.
+  f.ws.db.db.exec(`DROP VIEW worker_session_jobs;
+    DROP TABLE orchestration_artifacts;
+    DROP TABLE orchestration_messages;
+    DROP TABLE orchestration_requests;
+    DROP TABLE orchestration_sessions;
+    DROP TABLE orchestration_notes;
+    DROP TABLE orchestration_dispatches;
+    DROP TABLE orchestration_dependencies;
+    DROP TABLE orchestration_gates;
+    DROP TABLE orchestration_tasks;
+    DROP TABLE orchestration_runs;`)
+  adapter.managerTools=true
+  await f.restart()
+  await f.drain()
+  assert.equal(f.turns.length,3)
+  assert.deepEqual(f.jobs().map(j=>j.state),['succeeded'])
+  assert.equal(f.ws.db.required('SELECT count(*) AS n FROM orchestration_dispatches').n,0)
+  old=false
+  await f.send('升级后的普通消息')
+  await f.drain()
+  assert.equal(f.turns.length,4)
+})

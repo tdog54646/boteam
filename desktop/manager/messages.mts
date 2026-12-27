@@ -69,13 +69,13 @@ export function inboxTools(ctx: Manager) {
 }
 
 const send=z.strictObject({
-  to:ref,type:z.enum(['question','handoff','status','message','followup']).optional(),
+  to:ref,type:z.enum(['question','handoff','status','dispatch','message','followup']).optional(),
   subject:body(240).optional(),body:body(),reason:body(240).optional(),
   runId:ref.optional(),chatId:ref.optional(),artifactFrom:ref.optional(),...request,
 })
 
 export function sendTool(ctx: Manager) {
-  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。向 dispatch:ID 发 message 续办原工作。',
+  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。向 dispatch:ID 续办原工作可省略 type。',
     send,args=>once(ctx,'send',args,async op=>{
       const {db}=ctx.ws
       const chain=authority(ctx,args.type!=='status')
@@ -83,12 +83,13 @@ export function sendTool(ctx: Manager) {
       if (args.to.startsWith('dispatch:')) {
         const dispatchId=args.to.slice('dispatch:'.length)
         if (!z.uuid().safeParse(dispatchId).success || args.chatId || args.artifactFrom ||
-            args.type && !['message','followup'].includes(args.type))
+            args.type && !['dispatch','handoff','message','followup'].includes(args.type))
           throw new Error('续办只能投递给原 Dispatch。')
         return launch(ctx,{spec:args.body,runId,title:args.subject},op,dispatchId)
       }
       const mode=args.type
-      if (!args.to.startsWith('bot:') || !mode || mode==='message' || mode==='followup') throw new Error('请指定 Bot 地址和投递类型。')
+      if (!args.to.startsWith('bot:') || mode!=='question' && mode!=='handoff' && mode!=='status')
+        throw new Error('请指定 Bot 地址和投递类型。')
       const bot=botAddress(ctx,args.to,mode,args.chatId)
       const targetBinding=accountBinding(db.account(ctx.ws.chatBot(bot.id).accountId))
       if (args.artifactFrom) {
