@@ -112,6 +112,10 @@ export function initManagerTables(db: Database) {
     taskId TEXT PRIMARY KEY REFERENCES orchestration_criteria(taskId) ON DELETE CASCADE,
     requirements TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS orchestration_proof_sources(
+    taskId TEXT PRIMARY KEY REFERENCES orchestration_criteria(taskId) ON DELETE CASCADE,
+    source TEXT NOT NULL CHECK(source IN ('report','artifact','github','independent'))
+  );
   CREATE TABLE IF NOT EXISTS orchestration_report_reads(
     dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -128,6 +132,11 @@ export function initManagerTables(db: Database) {
   CREATE TABLE IF NOT EXISTS orchestration_evidence(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_reviews(dispatchId) ON DELETE CASCADE,
     reader TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, digest TEXT NOT NULL, checks TEXT
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_independent_checks(
+    dispatchId TEXT PRIMARY KEY REFERENCES orchestration_reviews(dispatchId) ON DELETE CASCADE,
+    reviewDispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    reader TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, digest TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS orchestration_dispatch_sources(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,

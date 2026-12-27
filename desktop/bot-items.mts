@@ -248,7 +248,7 @@ export class BotItems {
     if (changed) this.afterWrite?.(item.botId)
   }
 
-  update(input: ItemWrite) {
+  update(input: ItemWrite, confirmDelivery?:()=>void) {
     return this.write('update',input,actor=>{
       const item = this.row(input.botId,input.itemId)
       if (has(input,'version') && input.version !== item.version) throw new Error('事项已更新，请查看最新内容后重试。')
@@ -262,7 +262,7 @@ export class BotItems {
       const beforeStatus = item.status
       const status = has(input,'status') ? checkedStatus(input.status) : beforeStatus
       if (actor==='bot' && (status==='done' || status==='canceled') && status!==beforeStatus)
-        checkItemDelivery(this.db,item.id,status)
+        checkItemDelivery(this.db,item.id,status,confirmDelivery)
       if (closed(beforeStatus)) {
         if ((status !== beforeStatus || changes.length) && !['working','planned'].includes(status))
           throw new Error('请先将事项重新打开为「进行中」或「已计划」。')

@@ -4,15 +4,16 @@ import { storedJson } from '../../shared/guards.mts'
 import { workReference } from '../collaboration.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { jobFor } from '../workers/store.mts'
-import { criteria, decision, evidenceChecks, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
-import { authority, body, once, ref, request, tool, update, type Manager } from './context.mts'
+import { criteria, decision, evidenceChecks, evidenceSource, proofSource, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
+import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
 import { itemDelivery, runItems, taskOutcome } from './delivery.mts'
+import { finalReview, githubProof, type Blocker } from './final-review.mts'
 import { createRun, currentRun, findRun, runTools } from './runs.mts'
 import type { Gate, OrchestrationDispatch, Task } from './store.mts'
 
 const runArgs={runId:ref.optional()}
 const taskFields={...runArgs,spec:body(),workRef:workReference.optional(),acceptance:body(1200).optional(),title:body(160).optional(),parentId:ref.optional(),
-  requirements:requirementsSchema.optional(),deps:z.array(ref).max(maxSteps-1).optional()}
+  evidenceSource:proofSource.optional(),requirements:requirementsSchema.optional(),deps:z.array(ref).max(maxSteps-1).optional()}
 const taskSchema=z.strictObject({...taskFields,...request})
 type NewTask = z.output<typeof taskSchema>
 
@@ -44,7 +45,7 @@ export function createTask(ctx: Manager, input: NewTask, quick=false, key?:strin
   db.run(`INSERT INTO orchestration_tasks(id,runId,title,spec,parentId,createdAt) VALUES(?,?,?,?,?,?)`,
     id,run.id,input.title || input.spec.slice(0,80),input.spec,input.parentId ?? null,Date.now())
   if (input.workRef) db.run('INSERT INTO orchestration_task_work(taskId,ref) VALUES(?,?)',id,input.workRef)
-  requireReview(db,id,input.acceptance,input.requirements)
+  requireReview(db,id,input.acceptance,input.requirements,input.evidenceSource)
   for (const dep of deps) db.run('INSERT INTO orchestration_dependencies(taskId,dependencyId) VALUES(?,?)',id,dep)
   return findTask(ctx,id)
 }
@@ -70,7 +71,7 @@ export function taskView(ctx: Manager, task: Task) {
   const dispatch=latest(ctx,task.id)
   return {taskId:task.id,runId:task.runId,workRef:taskWork(ctx,task.id),parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
     deps:deps.map(d=>d.id),waitingFor:waiting.map(d=>d.id),pendingGates:gates.map(g=>g.id),
-    acceptance:criteria(db,task.id),requirements:requirements(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
+    acceptance:criteria(db,task.id),evidenceSource:evidenceSource(db,task.id),requirements:requirements(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
     version:dispatch ? jobFor(db,dispatch.id).artifact : undefined,
     dispatchId:dispatch?.id ?? null,result:(dispatch ?
       (['failed','succeeded','awaiting_acceptance'].includes(state) ? jobFor(db,dispatch.id).result : '') : task.result).slice(0,2000)}
@@ -110,19 +111,48 @@ export function runCheck(ctx:Manager, runId?:string) {
       itemIds.add(id)
   }
   const records=[...itemIds].map(id=>itemDelivery(db,id))
-  const pullRequests=records.flatMap(record=>record.pullRequests)
+  const unlinked=runs.flatMap(run=>db.all<{pr:string;dispatchId:string}>(`SELECT p.pr,p.dispatchId
+    FROM orchestration_worker_prs p JOIN orchestration_dispatches d ON d.id=p.dispatchId
+    JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?
+      AND NOT EXISTS(SELECT 1 FROM bot_item_links l WHERE l.kind='dispatch' AND l.ref=d.id)`,run.id))
+  const pullRequests=[...records.flatMap(record=>record.pullRequests),...unlinked.map(p=>({
+    ...p,itemId:null,purpose:'delivery',event:'unverified',passed:false,
+  }))]
   const items=records.map(({itemId,status,workComplete,readyToClose,complete})=>({itemId,status,workComplete,readyToClose,complete}))
   const workComplete=(all.length>0 || pullRequests.length>0) && !unfinished.length && items.every(i=>i.workComplete)
-  const readyToClose=workComplete && items.every(i=>i.readyToClose)
+  const readyToClose=workComplete && !unlinked.length && items.every(i=>i.readyToClose)
   const complete=readyToClose && items.every(i=>i.complete)
-  return {complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests}
+  return {complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,runIds:runs.map(r=>r.id)}
 }
 
-export function completionNotice(ctx: Manager) {
+async function checkedRun(ctx:Manager,runId?:string) {
+  const {runIds,...current}=runCheck(ctx,runId)
+  const blockers:Blocker[]=[]
+  if (current.readyToClose) {
+    const result=await finalReview(ctx,{itemIds:current.items.map(i=>i.itemId),runIds})
+    blockers.push(...result.blockers)
+    const {runIds:latestIds,...after}=runCheck(ctx,runId)
+    if (hash([runIds,current])!==hash([latestIds,after]))
+      blockers.push({message:'交付记录已更新，请重新核对。'})
+  }
+  if (blockers.length) {
+    current.readyToClose=current.complete=false
+    for (const item of current.items) if (blockers.some(b=>!b.itemId || b.itemId===item.itemId))
+      item.readyToClose=item.complete=false
+    for (const pr of current.pullRequests) {
+      const issue=blockers.find(b=>!b.taskId && (!b.pr || b.pr===pr.pr && b.itemId===pr.itemId))
+      if (issue) { pr.passed=false; pr.event=issue.event ?? 'unverified' }
+    }
+  }
+  return {...current,blockers}
+}
+
+export async function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
   if ((ctx.role!=='coordinator' && ctx.role!=='handoff') || task.managed==='progress' ||
       db.get("SELECT 1 FROM orchestration_messages WHERE sourceId=? AND type IN ('question','handoff')",task.id)) return
-  const {unfinished,items,pullRequests}=runCheck(ctx)
+  const {unfinished,items,pullRequests,blockers}=await checkedRun(ctx)
+  if (blockers.length) return 'BoTeam 暂不能确认交付。'+blockers.map(b=>b.message).slice(0,5).join('')
   const blocked=pullRequests.filter(p=>!p.passed)
   if (blocked.length) {
     const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.event==='unverified'?'未核实':p.event==='waiting'?'等待检查':p.event)+'）')
@@ -155,7 +185,7 @@ export function boardTools(ctx: Manager) {
     ...runTools(ctx,tasks),
     tool(ctx,'orchestration_run_check','收尾前核对任务、关联事项与 PR。workComplete 仅表示工作通过，readyToClose 可进入最终验收，核对后逐项结案再查 complete。',z.strictObject(runArgs),args=>{
       if (args.runId) findRun(ctx,args.runId)
-      return runCheck(ctx,args.runId)
+      return checkedRun(ctx,args.runId)
     }),
     tool(ctx,'orchestration_task_create','登记任务与同一 Run 内的依赖。单个标准用 acceptance，多项验收用 requirements 数组，均须明确验收后才满足依赖。',taskSchema,
       args=>update(ctx,'task_create',args,()=>taskView(ctx,createTask(ctx,args)))),
@@ -181,9 +211,9 @@ export function boardTools(ctx: Manager) {
       db.run('UPDATE orchestration_tasks SET state=?,result=? WHERE id=?',state,args.result ?? '',task.id)
       return taskView(ctx,findTask(ctx,task.id))
     })),
-    tool(ctx,'orchestration_task_review','worker_read 后验收或退回。产物须传精确 version。验收 requirements 时 checks 每项给 criterion 和 evidenceIndex（均从 1 开始）及 reason。',z.strictObject({
+    tool(ctx,'orchestration_task_review','worker_read 后验收或退回。产物须传精确 version。独立复核传 reviewDispatchId。验收 requirements 时 checks 每项给 criterion 和 evidenceIndex（均从 1 开始）及 reason。',z.strictObject({
       taskId:ref,dispatchId:ref,version:ref.optional(),verdict:z.enum(['accept','rework']),reason:body(2000),
-      checks:evidenceChecks.optional(),...request,
+      checks:evidenceChecks.optional(),reviewDispatchId:ref.optional(),...request,
     }),args=>once(ctx,'task_review',args,async op=>{
       const check=()=>{
         authority(ctx)
@@ -193,16 +223,23 @@ export function boardTools(ctx: Manager) {
             view.waitingFor.length) throw new Error('只能验收本任务最新的未决交付。')
         return task
       }
-      check()
-      if (args.verdict==='accept') await verifyDelivery(ctx,args.dispatchId,args.version,args.checks)
-      else if (args.checks) throw new Error('退回时请在 reason 中明确说明缺失的条件。')
+      const source=evidenceSource(db,check().id)
+      let confirmPr:(()=>void)|undefined
+      if (args.verdict==='accept') {
+        await verifyDelivery(ctx,args.dispatchId,args.version,args.checks,args.reviewDispatchId)
+        if (source==='github') confirmPr=await githubProof(ctx,args.dispatchId)
+      } else if (args.checks || args.reviewDispatchId) throw new Error('退回时请在 reason 中明确说明缺失的条件。')
       return db.transaction(()=>{
         const task=check()
-        const read=args.verdict==='accept' && verifiedDelivery(ctx,args.dispatchId,args.version,args.checks)
+        if (source!==evidenceSource(db,task.id)) throw new Error('验收要求已变更。')
+        confirmPr?.()
+        const read=args.verdict==='accept' && verifiedDelivery(ctx,args.dispatchId,args.version,args.checks,args.reviewDispatchId)
         db.run(`INSERT INTO orchestration_reviews(dispatchId,sourceId,verdict,reason,version,createdAt) VALUES(?,?,?,?,?,?)`,
           args.dispatchId,ctx.attempt.task.id,args.verdict,args.reason,jobFor(db,args.dispatchId).artifact,Date.now())
         if (read) db.run('INSERT INTO orchestration_evidence(dispatchId,reader,digest,checks) VALUES(?,?,?,?)',
           args.dispatchId,read.reader,read.digest,args.checks?JSON.stringify(args.checks):null)
+        if (read && read.proof) db.run(`INSERT INTO orchestration_independent_checks(dispatchId,reviewDispatchId,reader,digest)
+          VALUES(?,?,?,?)`,args.dispatchId,read.proof.reviewDispatchId,read.proof.reader,read.proof.digest)
         return op.save(taskView(ctx,task))
       })
     })),

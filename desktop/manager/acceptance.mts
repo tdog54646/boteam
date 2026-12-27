@@ -8,6 +8,12 @@ import { jobFor, sessionFor } from '../workers/store.mts'
 import { active, body, hash, type Manager } from './context.mts'
 
 const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().trim()
+export const proofSource=z.enum(['report','artifact','github','independent'])
+export type ProofSource=z.output<typeof proofSource>
+export function evidenceSource(db:Database,taskId:string) {
+  const row=db.get<{source:string}>('SELECT source FROM orchestration_proof_sources WHERE taskId=?',taskId)
+  return row && proofSource.parse(row.source)
+}
 export const requirementsSchema=z.array(body(400)).min(1).max(16)
   .refine(values=>new Set(values.map(normalized)).size===values.length)
 const index=z.number().int().min(1).max(16)
@@ -18,17 +24,23 @@ export function requirements(db:Database,taskId:string) {
   const row=db.get<{requirements:string}>('SELECT requirements FROM orchestration_requirements WHERE taskId=?',taskId)
   return row ? requirementsSchema.parse(storedJson(row.requirements)) : undefined
 }
-export const expectation=(acceptance?:string,items?:string[])=>acceptance ?? (items && '逐项核对验收条件与独立证据')
+export const expectation=(acceptance?:string,items?:string[],source?:ProofSource)=>
+  acceptance ?? (items ? '逐项核对验收条件与独立证据' : source && '核实交付物与指定证据来源 '+source)
 
 export const criteria=(db:Database, taskId:string)=>
   db.get<{acceptance:string}>('SELECT acceptance FROM orchestration_criteria WHERE taskId=?',taskId)?.acceptance
 
-export function requireReview(db:Database, taskId:string, acceptance?:string,items?:string[]) {
-  acceptance=expectation(acceptance,items)
+export function requireReview(db:Database, taskId:string, acceptance?:string,items?:string[],source?:ProofSource) {
+  acceptance=expectation(acceptance,items,source)
   if (!acceptance) return
   const saved=criteria(db,taskId)
   if (saved && saved!==acceptance) throw new Error('派发不能覆盖原任务的验收标准。')
   if (!saved) db.run('INSERT INTO orchestration_criteria(taskId,acceptance) VALUES(?,?)',taskId,acceptance)
+  if (source) {
+    const original=evidenceSource(db,taskId)
+    if (original && original!==source) throw new Error('不能覆盖原验收的证据来源。')
+    if (!original) db.run('INSERT INTO orchestration_proof_sources(taskId,source) VALUES(?,?)',taskId,source)
+  }
   if (items) {
     const existing=requirements(db,taskId)
     if (existing && hash(existing)!==hash(items)) throw new Error('不能改写原任务的验收条件。')
@@ -79,14 +91,86 @@ function checkCoverage(requested:string[]|undefined,evidence:string[],checks:Che
   }
 }
 
-// Never treat a free-text claim or an uncommitted worker return as evidence.
-// Rejections remain possible when the workspace or its version has changed.
-export function verifiedDelivery(ctx:Manager, dispatchId:string, version?:string, checks?:Checks) {
+function latestReport(db:Database,dispatchId:string) {
+  return db.required<Report>(`SELECT w.taskId,w.report FROM worker_dispatches w
+    JOIN tasks t ON t.id=w.taskId WHERE w.jobId=? AND w.role IN ('work','resume') AND t.status='done'
+    AND t.verifiedKey<>'' AND w.report IS NOT NULL ORDER BY w.rowid DESC LIMIT 1`,dispatchId)
+}
+
+// Read-only verification on a later turn. Do not manufacture a new read
+// receipt, and do not carry the original reader's write permissions forward.
+export function confirmedReport(ctx:Manager,taskId:string,dispatchId:string) {
   const {db}=ctx.ws
   const job=jobFor(db,dispatchId)
-  const record=db.required<Report>(`SELECT w.taskId,w.report FROM worker_dispatches w
-    JOIN tasks t ON t.id=w.taskId WHERE w.jobId=? AND w.role IN ('work','resume') AND t.status='done'
-    AND t.verifiedKey<>'' AND w.report IS NOT NULL ORDER BY w.rowid DESC LIMIT 1`,job.id)
+  const read=db.get<{digest:string;checks:string|null;reader:string;sourceId:string}>(`SELECT e.*,v.sourceId
+    FROM orchestration_evidence e JOIN orchestration_reviews v ON v.dispatchId=e.dispatchId
+    JOIN orchestration_report_reads r ON r.sourceId=e.reader AND r.dispatchId=e.dispatchId AND r.digest=e.digest
+    JOIN tasks t ON t.id=e.reader AND t.botId=r.actorId AND t.chatId=?
+    JOIN tasks a ON a.id=v.sourceId AND a.botId=t.botId AND a.chatId=t.chatId
+    WHERE e.dispatchId=? AND v.verdict='accept' AND v.version IS ? AND r.actorId=? AND r.binding=?
+      AND (t.id=? OR (t.status='done' AND t.verifiedKey<>''))
+      AND (a.id=? OR (a.status='done' AND a.verifiedKey<>''))`,ctx.chatId,dispatchId,job.artifact,
+    ctx.actorId,ctx.binding,ctx.attempt.task.id,ctx.attempt.task.id)
+  const record=latestReport(db,dispatchId)
+  if (!read || read.digest!==fingerprint(dispatchId,job.artifact,record)) throw new Error('验收报告或读取证据已变更。')
+  const report=parseReport(storedJson(record.report))
+  if (report.type!=='worker_done' || report.outcome!=='succeeded' || !report.evidence?.length)
+    throw new Error('尚无有效的验收证据。')
+  checkCoverage(requirements(db,taskId),report.evidence,read.checks?evidenceChecks.parse(storedJson(read.checks)):undefined)
+  const source=evidenceSource(db,taskId)
+  if (source==='artifact' && !job.artifact) throw new Error('验收版本已遗失。')
+  if (source==='independent') {
+    const proof=db.required<{reviewDispatchId:string;reader:string;digest:string}>(
+      'SELECT * FROM orchestration_independent_checks WHERE dispatchId=?',dispatchId)
+    const current=independent(ctx,dispatchId,proof.reviewDispatchId,proof.reader)
+    if (proof.digest!==current.digest) throw new Error('独立复核报告已变更。')
+  }
+  return read.digest
+}
+
+// For code use the same delivered bytes. For a read-only investigation
+// the verifier must be a separate, explicitly attached task in this Run.
+function independent(ctx:Manager,dispatchId:string,reviewDispatchId:string,reader?:string) {
+  const {db}=ctx.ws
+  const link=db.get<{taskId:string;parentId:string|null;reviewOf:string|null;mode:string}>(`SELECT d.taskId,t.parentId,
+    json_extract(j.spec,'$.reviewOf') AS reviewOf,json_extract(j.spec,'$.mode') AS mode
+    FROM orchestration_dispatches d JOIN worker_jobs j ON j.id=d.id
+    JOIN orchestration_tasks t ON t.id=d.taskId JOIN orchestration_runs r ON r.id=t.runId
+    JOIN orchestration_tasks subject ON subject.runId=t.runId AND subject.id<>t.id
+    JOIN orchestration_dispatches original ON original.taskId=subject.id AND original.rowid<d.rowid
+    WHERE original.id=? AND d.id=? AND r.actorId=? AND r.chatId=? AND r.binding=?
+      AND d.control IS NULL AND j.state='succeeded' AND (t.parentId=subject.id OR json_extract(j.spec,'$.reviewOf')=original.id)
+      AND NOT EXISTS(SELECT 1 FROM orchestration_dispatches n WHERE n.taskId=d.taskId AND n.rowid>d.rowid)`,
+    dispatchId,reviewDispatchId,ctx.actorId,ctx.chatId,ctx.binding)
+  if (!link || !['review','verify'].includes(link.mode)) throw new Error('请指定同一计划中独立核验本次交付的派发。')
+  const job=jobFor(db,dispatchId)
+  const review=jobFor(db,reviewDispatchId)
+  const session=sessionFor(db,review.sessionId)
+  const owner=sessionFor(db,job.sessionId)
+  workerAccount(ctx.ws,session.accountId,session.binding)
+  if (session.writable || owner.id===session.id || owner.source!==session.source || owner.sourceIdentity!==session.sourceIdentity ||
+      job.artifact!==review.artifact || job.artifact && link.reviewOf!==job.id)
+    throw new Error('独立核验必须是同一交付版本的新只读会话。')
+  const record=latestReport(db,reviewDispatchId)
+  const report=parseReport(storedJson(record.report))
+  if (report.type!=='worker_done' || report.taskId!==reviewDispatchId || report.dispatchId!==record.taskId ||
+      report.outcome!=='succeeded' || report.verification!=='passed' || !report.evidence?.length)
+    throw new Error('独立核验未通过或缺少证据。')
+  const digest=fingerprint(reviewDispatchId,review.artifact,record)
+  if (reader && !db.get(`SELECT 1 FROM orchestration_report_reads r JOIN tasks t ON t.id=r.sourceId
+    WHERE r.dispatchId=? AND r.sourceId=? AND r.actorId=? AND r.binding=? AND r.digest=? AND t.chatId=? AND t.botId=r.actorId
+      AND (t.id=? OR (t.status='done' AND t.verifiedKey<>''))`,
+    reviewDispatchId,reader,ctx.actorId,ctx.binding,digest,ctx.chatId,ctx.attempt.task.id))
+    throw new Error('独立复核的读取证据已失效。')
+  return {reviewDispatchId,digest,reader:reader ?? checkedRead(ctx,reviewDispatchId,digest)}
+}
+
+// Never treat a free-text claim or an uncommitted worker return as evidence.
+// Rejections remain possible when the workspace or its version has changed.
+export function verifiedDelivery(ctx:Manager, dispatchId:string, version?:string, checks?:Checks,reviewDispatchId?:string) {
+  const {db}=ctx.ws
+  const job=jobFor(db,dispatchId)
+  const record=latestReport(db,job.id)
   const report=parseReport(storedJson(record.report))
   if (job.state!=='succeeded' || report.type!=='worker_done' || report.taskId!==job.id ||
       report.dispatchId!==record.taskId || report.outcome!=='succeeded' || !report.evidence?.length ||
@@ -95,6 +179,11 @@ export function verifiedDelivery(ctx:Manager, dispatchId:string, version?:string
   const digest=fingerprint(dispatchId,job.artifact,record)
   const reader=checkedRead(ctx,dispatchId,digest)
   const {taskId}=db.required<{taskId:string}>('SELECT taskId FROM orchestration_dispatches WHERE id=?',dispatchId)
+  const source=evidenceSource(db,taskId)
+  if (source==='artifact' && !job.artifact) throw new Error('必须有实际的交付产物版本。')
+  if (source==='independent' && !reviewDispatchId) throw new Error('必须提供独立复核派发编号 reviewDispatchId。')
+  if (source!=='independent' && reviewDispatchId) throw new Error('请先登记独立复核为本任务的证据来源。')
+  const proof=reviewDispatchId ? independent(ctx,dispatchId,reviewDispatchId) : undefined
   const requested=requirements(db,taskId)
   if (requested && report.verification!=='passed') throw new Error('逐项验收需要已通过的核验结果。')
   checkCoverage(requested,report.evidence,checks)
@@ -103,11 +192,11 @@ export function verifiedDelivery(ctx:Manager, dispatchId:string, version?:string
   if (db.get(`SELECT 1 FROM worker_session_jobs newer WHERE newer.nativeSessionId=?
     AND (SELECT rowid FROM worker_jobs WHERE id=newer.id)>(SELECT rowid FROM worker_jobs WHERE id=?)`,session.id,job.id))
     throw new Error('原执行会话已有更新，旧版本不能作为本次验收依据。')
-  return {session,reader,digest}
+  return {session,reader,digest,proof}
 }
 
-export async function verifyDelivery(ctx:Manager, dispatchId:string, version?:string,checks?:Checks) {
-  const {session}=verifiedDelivery(ctx,dispatchId,version,checks)
+export async function verifyDelivery(ctx:Manager, dispatchId:string, version?:string,checks?:Checks,reviewDispatchId?:string) {
+  const {session}=verifiedDelivery(ctx,dispatchId,version,checks,reviewDispatchId)
   if (version && await artifactVersion(checkout(session),ctx.attempt.state.controller.signal)!==version)
     throw new Error('交付版本已改变，请重新验证。')
 }

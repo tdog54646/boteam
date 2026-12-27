@@ -7,7 +7,7 @@ import { parseReport, verification } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, sessionFor, specsFor } from '../workers/store.mts'
 import { receiptTool } from '../workers/tools.mts'
 import { currentRun, findRun } from './runs.mts'
-import { requirementsSchema } from './acceptance.mts'
+import { proofSource, requirementsSchema } from './acceptance.mts'
 import { authority, body, once, receipt, ref, request, tool, type Manager, type Request } from './context.mts'
 import { botAddress, workHistory } from './directory.mts'
 import { project } from './projects.mts'
@@ -74,7 +74,7 @@ export function inboxTools(ctx: Manager) {
 const send=z.strictObject({
   to:ref.transform(v=>v.replace(/^bot:\s*/iu,'bot:')),type:z.enum(['question','handoff','status','dispatch','message','followup']).optional(),
   subject:body(240).optional(),body:body(),reason:body(240).optional(),
-  acceptance:body(1200).optional(),requirements:requirementsSchema.optional(),
+  acceptance:body(1200).optional(),evidenceSource:proofSource.optional(),requirements:requirementsSchema.optional(),
   runId:ref.optional(),itemId:ref.optional(),chatId:ref.optional(),artifactFrom:ref.optional(),followUpTo:ref.optional(),...request,
 })
 
@@ -108,12 +108,12 @@ export function sendTool(ctx: Manager) {
           if (args.runId && args.runId!==returned.runId || args.body.length>1000)
             throw new Error('返工须在原 Run 中进行，请用不超过 1000 字说明修正要求。')
           return launch(ctx,{...returned,retryOf:dispatchId,changed:args.body,itemId:args.itemId,
-            acceptance:args.acceptance,requirements:args.requirements},op,dispatchId)
+            acceptance:args.acceptance,requirements:args.requirements,evidenceSource:args.evidenceSource},op,dispatchId)
         }
         return launch(ctx,{spec:args.body,runId,title:args.subject,itemId:args.itemId,
-          acceptance:args.acceptance,requirements:args.requirements},op,dispatchId)
+          acceptance:args.acceptance,requirements:args.requirements,evidenceSource:args.evidenceSource},op,dispatchId)
       }
-      if (args.itemId || args.acceptance || args.requirements) throw new Error('事项与验收条件仅用于续办 Worker。')
+      if (args.itemId || args.acceptance || args.requirements || args.evidenceSource) throw new Error('事项与验收条件仅用于续办 Worker。')
       const mode=args.type
       if (!args.to.startsWith('bot:') || mode!=='question' && mode!=='handoff' && mode!=='status')
         throw new Error('请指定 Bot 地址和投递类型。')

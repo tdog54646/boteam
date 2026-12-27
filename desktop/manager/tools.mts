@@ -10,6 +10,7 @@ import { workerViews } from './controls.mts'
 import type { Manager } from './context.mts'
 import { currentWork, discoveryTools, guideTool } from './directory.mts'
 import { managerInstructions, type ManagerRole } from './instructions.mts'
+import { beforeClose } from './final-review.mts'
 import { startTool } from './launch.mts'
 import { returnItems } from './items.mts'
 import { prTools } from './pr-watches.mts'
@@ -77,6 +78,7 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
       runCheck(ctx).unfinished.slice(0,16) : undefined,
     wake:managed || chain.kind}
   return {
+    beforeClose:enabled && allowed ? (id:string)=>beforeClose(ctx,id) : undefined,
     itemTool:managed && role==='coordinator' && enabled && allowed ? returnItems(ctx,chain) : undefined,
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
     managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name))+'\n本轮主机上下文 '+JSON.stringify(facts),

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { sameWork } from '../../shared/work-references.mts'
 import { storedJson } from '../../shared/guards.mts'
 import { pullRequest } from '../bot-item-links.mts'
 import { isReadOnlyItemRun } from '../bot-item-tool.mts'
@@ -10,6 +11,7 @@ import { identity, sourceDirectory, verifyOrigin, verifyPath } from '../workers/
 import { batchFor, type WorkerContext } from '../workers/store.mts'
 import { authority, once, ref, request, tool, update, type Manager } from './context.mts'
 import { reserveFollowUp } from './coordinator.mts'
+import { deliveryChecks, eventOf, snapshotPasses, type PrEvent as Event } from './delivery.mts'
 import { workHistory } from './directory.mts'
 import { connected, rememberPr, resolveDelivery } from './pr-identity.mts'
 import { writeScope } from './executors.mts'
@@ -21,21 +23,7 @@ const argumentsSchema=z.strictObject({pr:ref.optional(),itemId:ref.optional(),di
   minutes:z.number().int().min(1).max(525600).optional(),by:z.iso.datetime({offset:true}).optional(),...request})
 type Watch={watchId:string;batchId:string;itemId:string;itemVersion:number;dispatchId:string|null;pr:string;revision:string;snapshot:string;
   expiresAt:number;nextCheck:number;failures:number;event:string|null}
-type Event='merged'|'closed'|'conflict'|'review'|'comment'|'ci_passed'|'ci_failed'|'head_changed'|'timeout'|'unavailable'
 
-function eventOf(initial:PullRequestState,now:PullRequestState):Event|undefined {
-  if (now.head!==initial.head || now.branch!==initial.branch || now.headRepo!==initial.headRepo) return 'head_changed'
-  if (now.state==='CLOSED') return 'closed'
-  if (now.draft) return
-  if (now.mergeable==='CONFLICTING') return 'conflict'
-  if (now.checks==='FAILURE' || now.checks==='ERROR') return 'ci_failed'
-  if (now.review==='CHANGES_REQUESTED' || now.unresolved || now.truncated) return 'review'
-  if (now.state==='MERGED') return 'merged'
-  if (now.discussion!==initial.discussion && !(initial.review!==now.review && now.review==='APPROVED')) return 'comment'
-  if (now.checks==='SUCCESS' && now.mergeable==='MERGEABLE' && now.review!=='REVIEW_REQUIRED') return 'ci_passed'
-  if (now.review!==initial.review) return 'comment'
-  return undefined
-}
 
 function visible(ctx:Manager) {
   const {db}=ctx.ws
@@ -56,6 +44,11 @@ function explicitPr(value?:string) {
   return pr
 }
 
+function checkWorkPr(workRef?:string|null,pr?:string) {
+  if (pr && workRef?.startsWith('pr:') && !sameWork('pr:'+pr,workRef))
+    throw new Error('该 PR 与此 Worker 的原始工作标识不符。')
+}
+
 async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
   const {ws,attempt,actorId,chatId,rootId}=ctx
   const {db}=ws
@@ -73,6 +66,7 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     const work=dispatchId ? workHistory(ctx,source,sourceIdentity,dispatchId)[0] : undefined
     if (dispatchId && (!work?.canContinue || work.status!=='succeeded' || !work.latest))
       throw new Error('请先核对本聊天已交付、可续办的最新 Worker。')
+    checkWorkPr(work?.workRef,pr)
     const selected=args.itemId ?? ctx.itemScope ?? work?.itemId
     const linked=!selected && pr ? db.all<{id:string}>(`SELECT i.id FROM bot_item_links l JOIN bot_items i ON i.id=l.itemId
       WHERE l.kind='pr' AND l.ref=? AND i.chatId=? AND i.botId=? AND i.status NOT IN ('done','canceled') LIMIT 2`,
@@ -80,6 +74,8 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     if (linked.length>1) throw new Error('找到多个关联事项，请明确指定 itemId。')
     const target=selected ?? linked[0]?.id
     const item=target ? openItem(ctx,target) : undefined
+    if (item && pr && !dispatchId && deliveryChecks(db,item.id).some(p=>p.pr===pr && p.bound))
+      throw new Error('此 PR 已绑定 Worker，请使用对应派发编号。')
     if (item?.status==='needs_you' || work?.itemId && work.itemId!==item?.id)
       throw new Error('请核对事项、负责人和待决定的问题。')
     if (pr && db.get(`SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
@@ -118,8 +114,11 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     const repairs=history.filter(w=>['ci_failed','conflict','review'].includes(w.event))
     if (repairs.length>=3 || history.length>=6) throw new Error('已达到 PR 跟进上限，请报告现状并交由用户决定。')
     const merge=live.item && db.get("SELECT 1 FROM bot_item_pr_purposes WHERE itemId=? AND ref=? AND purpose='merge'",live.item.id,pr)
+    const green=history.filter(w=>w.event==='ci_passed').at(-1)
+    if (green && !repairs.length && eventOf(prSnapshot.parse(storedJson(green.snapshot)),snapshot)==='head_changed')
+      throw new Error('通过后 PR 来源或提交已改变，请先由用户确认。')
     if (history.some(w=>w.event==='merged' || w.event==='closed' ||
-        !merge && w.event==='ci_passed' && prSnapshot.parse(storedJson(w.snapshot)).head===snapshot.head))
+        !merge && w.event==='ci_passed' && snapshotPasses(snapshot) && eventOf(prSnapshot.parse(storedJson(w.snapshot)),snapshot)==='ci_passed'))
       throw new Error('该 PR 或版本已结束等待，不能重复登记。')
     if (repairs.some(w=>prSnapshot.parse(storedJson(w.snapshot)).head===snapshot.head))
       throw new Error('请确认 Worker 已推送新的提交，避免重复等待失败的版本。')
@@ -156,15 +155,17 @@ export function prTools(ctx:Manager) {
       z.strictObject({dispatchId:ref,pr:ref.optional()}),async ({dispatchId,pr})=>{
         const revision=connected(ws,ctx.actorId)
         const {source,sourceIdentity}=await project(ctx,undefined,dispatchId)
-        const check=()=>{
+        const check=(target?:string)=>{
           authority(ctx)
           const work=workHistory(ctx,source,sourceIdentity,dispatchId)[0]
           if (connected(ws,ctx.actorId)!==revision || !work?.canContinue || work.status!=='succeeded')
             throw new Error('需要当前项目中可核验的最新 Worker 交付。')
+          checkWorkPr(work.workRef,target)
         }
-        check()
-        const match=await resolveDelivery(ws,ctx.actorId,revision,ctx.attempt.state.controller.signal,dispatchId,explicitPr(pr))
-        check()
+        const target=explicitPr(pr)
+        check(target)
+        const match=await resolveDelivery(ws,ctx.actorId,revision,ctx.attempt.state.controller.signal,dispatchId,target)
+        check(match.pr)
         if (!match.local) throw new Error('目录工作没有可核验的 GitHub 仓库。')
         rememberPr(ws.db,dispatchId,match.pr,match.local)
         return {dispatchId,pr:match.pr,...match.local,state:match.snapshot.state,checks:match.snapshot.checks}
@@ -303,6 +304,11 @@ async function checkWatch(ws:WorkerContext,w:Watch) {
     try {
       snapshot=await ws.botServices.nativeConnectors.pullRequest(b.actorId,w.revision,w.pr,ws.lifetime.signal)
       event=eventOf(initial,snapshot)
+      if (event==='ci_passed' && db.get(`SELECT 1 FROM orchestration_pr_watches previous
+        JOIN bot_item_pr_purposes p ON p.itemId=previous.itemId AND p.ref=previous.pr
+        JOIN worker_batches b ON b.id=previous.batchId WHERE p.purpose='merge' AND p.itemId=? AND p.ref=?
+          AND b.rootId=? AND previous.event='ci_passed' AND json_extract(previous.snapshot,'$.head')=?`,
+        w.itemId,w.pr,b.rootId,snapshot.head)) event=undefined
     } catch {
       failed=true
       if (w.failures>=2) event='unavailable'

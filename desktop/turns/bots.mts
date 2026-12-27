@@ -3,7 +3,7 @@ import type { TaskEvent } from '../../shared/renderer-models.mts'
 import type { AgentTask } from '../adapters/types.mts'
 import type { AttachmentStore } from '../attachments.mts'
 import { collaboration } from '../collaboration.mts'
-import { botItemTool, isReadOnlyItemRun, linkedItemPrompt } from '../bot-item-tool.mts'
+import { type BeforeClose, botItemTool, isReadOnlyItemRun, linkedItemPrompt } from '../bot-item-tool.mts'
 import type { MemoryTurn, TurnSelection } from '../bot-memory-types.mts'
 import { botOwnSkills, botSkillPrompt, type BotSkill } from '../bot-own-skills.mts'
 import type { BotOwnTools } from '../bot-own-tools.mts'
@@ -70,7 +70,7 @@ function memoryOptions(ctx: BotContext, task: QueuedTurn, session: TurnSession,
 }
 
 async function itemTools(ctx: BotContext, {task, state, isActive}: TurnAttempt, session: TurnSession,
-  memoryTurn: MemoryTurn, itemContext: LinkedItem | undefined, prompt: string) {
+  memoryTurn: MemoryTurn, itemContext: LinkedItem | undefined, prompt: string, beforeClose?: BeforeClose) {
   const {db} = ctx
   const {id, bot, chatId, account, replyId, guest, planMode, permission} = task
   const {controller} = state
@@ -87,7 +87,7 @@ async function itemTools(ctx: BotContext, {task, state, isActive}: TurnAttempt, 
   const readOnly = isReadOnlyItemRun({permission,planMode})
   const ownerPrivate = !guest && !relation && !botDelegation && !linkedId &&
     ctx.botProfiles.workspaceKind(chatId,bot.id) === 'private'
-  const itemTool = botItemTool(items, {botId:bot.id, chatId, taskId:id, replyId,
+  const itemTool = botItemTool(items, {beforeClose,botId:bot.id, chatId, taskId:id, replyId,
     itemScope:linkedId && collaboration(db,id)?.policy.itemScope===linkedId ? linkedId : undefined,
     canAccessOwnerChat:ownerPrivate ? target => ctx.botProfiles.workspaceKind(target,bot.id) === 'private' : undefined,
     attachFiles: readOnly ? undefined : (paths,record) => ctx.attachments.attachBotFiles({chatId,replyId,cwd:itemCwd},paths,record),
@@ -124,7 +124,7 @@ async function itemTools(ctx: BotContext, {task, state, isActive}: TurnAttempt, 
   return {itemTool, prompt}
 }
 
-type BotInput = Pick<AgentTask, 'prompt' | 'recoverSession'> & {item?: LinkedItem; quotaMemory?: TurnSelection; relay?: boolean}
+type BotInput = Pick<AgentTask, 'prompt' | 'recoverSession'> & {beforeClose?: BeforeClose; item?: LinkedItem; quotaMemory?: TurnSelection; relay?: boolean}
 
 // Only the owner's private conversation may receive automatic memory. A
 // resumed thread already has its original snapshot and can reuse its picks.
@@ -174,7 +174,7 @@ export async function prepareBot(ctx: BotContext, attempt: TurnAttempt, session:
   }
   controller.signal.throwIfAborted()
   const tools = !input.relay && !origin && !slashCommand && !goalObjective && toolProviders.includes(account.provider)
-    ? await itemTools(ctx, attempt, session, memoryTurn, item, prompt) : {prompt}
+    ? await itemTools(ctx, attempt, session, memoryTurn, item, prompt, input.beforeClose) : {prompt}
   return {
     ...tools, ownServers:activity.relay?.servers ?? [],
     recoverSession: recoverSession ? (newId: string) => {

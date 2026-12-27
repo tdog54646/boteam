@@ -91,7 +91,8 @@ for (const event of ['ci_passed','ci_failed','conflict','review','merged','close
     await f.ws.workers.checkPullRequests()
     await f.drain()
     assert.equal(stage,event==='cancel'||event==='revoked'?2:3)
-    assert.equal(reads,['ci_failed','ci_passed','merged'].includes(event)?3:['cancel','timeout','revoked'].includes(event)?1:2)
+    // Both explicit checks and the public reply must re-read a previously green head.
+    assert.equal(reads,['ci_passed','merged'].includes(event)?6:event==='ci_failed'?3:['cancel','timeout','revoked'].includes(event)?1:2)
   })
 
 function connection(f:Awaited<ReturnType<typeof managerFixture>>) {
@@ -142,7 +143,7 @@ for (const result of ['success','exhausted'] as const) test('follow a PR on the 
     return '进度已记录'
   },{serviceRequest:async()=>{
     const oid=String(attempts).repeat(40)
-    const checks=expectEvent ? result==='success' && attempts===3?'SUCCESS':'FAILURE' : 'PENDING'
+    const checks=result==='success' && events===3 ? 'SUCCESS' : expectEvent ? result==='success' && attempts===3?'SUCCESS':'FAILURE' : 'PENDING'
     return response(checks,{headRefOid:oid,commits:{nodes:[{commit:{oid,statusCheckRollup:{state:checks}}}]}})
   }})
   connection(f)

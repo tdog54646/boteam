@@ -107,3 +107,108 @@ for (const why of ['repo','head','branch','fork','dirty','changed','revoked','am
     await f.drain()
     assert.equal(stage,2)
   })
+
+test('a GitHub proof is bound to a live passing observation of this exact dispatch',async t=>{
+  const cwd=await repository(t)
+  const head=git(cwd,'rev-parse','HEAD')
+  let stage=0,itemId='',dispatchId='',taskId='',ci='PENDING'
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++stage===1) {
+      itemId=id((await item(turn,{action:'create',title:'核实提交'})).id)
+      const start=await action(turn,'worker_start',{itemId,spec:'检查当前分支',evidenceSource:'github'})
+      dispatchId=id(start.dispatchId)
+      taskId=id(start.taskId)
+    } else if (stage===2) {
+      await action(turn,'worker_read',{dispatchId})
+      await invoke(turn,'automations_watch_pr',{dispatchId,itemId,pr:'example/demo#79'})
+      await assert.rejects(action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'刚开始'}),/PR/)
+    } else {
+      const accept={taskId,dispatchId,verdict:'accept',reason:'已核对该提交及检查'}
+      ci='FAILURE'
+      await assert.rejects(action(turn,'task_review',accept),/PR/)
+      ci='SUCCESS'
+      assert.equal((await action(turn,'task_review',accept)).status,'completed')
+      const current=await item(turn,{action:'get',itemId})
+      await item(turn,{action:'update',itemId,status:'done',version:current.version,note:'交付通过'})
+      assert.equal((await action(turn,'run_check')).complete,true)
+    }
+    return '完成'
+  },{cwd,serviceRequest:async()=>githubState({ci,head})})
+  connectGitHub(f)
+  await f.send('检查 PR 并跟进')
+  await f.drain()
+  ci='SUCCESS'
+  f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+  await f.ws.workers.checkPullRequests()
+  await f.drain()
+  assert.equal(stage,3)
+})
+
+test('an explicit PR work reference cannot be redirected to another repository even for an external check',async t=>{
+  let stage=0,dispatchId='',calls=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++stage===1) dispatchId=id((await action(turn,'worker_start',{
+      spec:'跟进指定 PR',workRef:'pr:example/demo#79',
+    })).dispatchId)
+    else {
+      await assert.rejects(invoke(turn,'automations_watch_pr',{dispatchId,pr:'another/demo#79'}),/PR/)
+      assert.equal(calls,0)
+      assert.equal((await invoke(turn,'automations_watch_pr',{dispatchId,pr:'example/demo#79'})).status,'waiting')
+    }
+    return 'ok'
+  },{serviceRequest:async()=>{calls++;return githubState()}})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  assert.equal(stage,2)
+})
+
+test('a verified Worker PR cannot be left out of the Run by omitting the item',async t=>{
+  const cwd=await repository(t)
+  const head=git(cwd,'rev-parse','HEAD')
+  let stage=0,dispatchId=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++stage===1) dispatchId=id((await action(turn,'worker_start',{spec:'检查分支'})).dispatchId)
+    else {
+      await invoke(turn,'bot_work_pr',{dispatchId,pr:'example/demo#79'})
+      const status=await action(turn,'run_check')
+      assert.equal(status.complete,false)
+      assert.equal(status.readyToClose,false)
+      assert.equal(rows(status.pullRequests)[0]?.pr,'example/demo#79')
+      assert.equal(rows(status.pullRequests)[0]?.event,'unverified')
+    }
+    return 'ok'
+  },{cwd,serviceRequest:async()=>githubState({head,ci:'SUCCESS'})})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  assert.equal(stage,2)
+})
+
+test('a standalone observation cannot silently supersede a verified Worker commit',async t=>{
+  const cwd=await repository(t)
+  const head=git(cwd,'rev-parse','HEAD')
+  const pr='example/demo#79'
+  let stage=0,itemId='',dispatchId=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++stage===1) {
+      itemId=id((await item(turn,{action:'create',title:'检查提交'})).id)
+      dispatchId=id((await action(turn,'worker_start',{itemId,spec:'检查分支'})).dispatchId)
+    } else {
+      await invoke(turn,'bot_work_pr',{dispatchId,pr})
+      await item(turn,{action:'link',itemId,refs:[pr],purpose:'reference'})
+      assert.equal((await action(turn,'run_check')).readyToClose,false)
+      await assert.rejects(invoke(turn,'automations_watch_pr',{itemId,pr}),/Worker|派发/)
+      assert.equal((await invoke(turn,'automations_watch_pr',{itemId,pr,dispatchId})).identity,'worker')
+    }
+    return 'ok'
+  },{cwd,serviceRequest:async()=>githubState({head})})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  assert.equal(stage,2)
+})

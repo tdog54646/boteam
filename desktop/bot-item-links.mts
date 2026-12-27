@@ -2,7 +2,7 @@ import type { Database } from './database.mts'
 import type { BotItem, ItemRow } from './bot-item-types.mts'
 
 import { pullRequest } from '../shared/pull-request-ref.mts'
-import { itemDelivery } from './manager/delivery.mts'
+import { deliveryTasks, itemDelivery } from './manager/delivery.mts'
 
 export { pullRequest }
 
@@ -28,7 +28,7 @@ export function dispatchItem(db:Database, dispatchId:string) {
 
 // An owner may close an item manually. An agent cannot certify pending work,
 // a failed verification or an unreviewed result as a finished commitment.
-export function checkItemDelivery(db:Database,itemId:string,status:'done'|'canceled') {
+export function checkItemDelivery(db:Database,itemId:string,status:'done'|'canceled',confirm?:()=>void) {
   if (!has(db,'orchestration_run_items')) return
   const record=itemDelivery(db,itemId)
   if (status==='canceled') {
@@ -37,6 +37,10 @@ export function checkItemDelivery(db:Database,itemId:string,status:'done'|'cance
   }
   if (record.pullRequests.some(pr=>!pr.passed)) throw new Error('PR 尚未确认通过，请先核对结果。')
   if (!record.readyToClose) throw new Error('关联工作尚未全部通过，请先核对交付、阻塞和验收状态。')
+  if (record.pullRequests.length || deliveryTasks(db,itemId).length) {
+    if (!confirm) throw new Error('请由当前负责人复核交付后再关闭事项。')
+    confirm()
+  }
 }
 
 function workers(db: Database) {

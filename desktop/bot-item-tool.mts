@@ -4,7 +4,9 @@ import type { BotItems } from './bot-items.mts'
 import { itemQuestionsSchema } from '../shared/bot-item-questions.mts'
 import { createHash } from 'node:crypto'
 
+export type BeforeClose=(itemId:string)=>Promise<(()=>void)|undefined>
 interface ItemToolOptions {
+  beforeClose?:BeforeClose
   botId: string
   chatId: string
   taskId: string
@@ -46,7 +48,7 @@ const itemRules = [
   '核对实际交付是否符合 doneMeans。符合时先用 comment 记录结果或证据，再主动 update 原事项为 done 后答复；仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
 ].join('\n')
 
-export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, itemScope, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
+export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, itemScope, beforeClose, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
   const actions = readOnly ? ['list', 'get'] : Object.keys(fields).filter(action=>!itemScope || action!=='create')
   const definition = {
     name: itemToolName,
@@ -115,8 +117,11 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
     // a single turn share a receipt, including edits made from an old version.
     const requestKey = createHash('sha256').update(JSON.stringify([taskId,action,input])).digest('hex')
     const {files, ...data} = input
+    const confirm = beforeClose && action==='update' && data.status==='done' && typeof data.itemId==='string' && !items.replay(botId,requestKey)
+      ? await beforeClose(data.itemId) : undefined
     const write = (ids?: string[]) => {
       verify()
+      if (action==='update') return items.update({...data,botId,taskId,actor:'bot',requestKey},confirm)
       return items[action]({...data, ...(ids && {attachmentIds:[...(data.attachmentIds ?? []), ...ids]}),
         ...(action === 'comment' && targetChatId === chatId && {messageId:replyId}), botId, chatId:targetChatId, taskId, actor:'bot', requestKey})
     }

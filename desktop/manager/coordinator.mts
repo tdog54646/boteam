@@ -103,7 +103,7 @@ export async function coordinate(ctx:Manager) {
     return waiting.length ? '已登记 PR 等待，正在跟进 '+waiting.map(p=>p.pr).join('、')+'。' :
       '已安排执行，等待 Worker 回报后继续核对。'
   }
-  const notice=completionNotice(ctx)
+  const notice=await completionNotice(ctx)
   if (!notice || ctx.role!=='coordinator' && ctx.role!=='handoff' || !ctx.attempt.state.verified) return notice
   const chain=active(ctx)
   if (!chain.policy.manager || !chain.proactive || chain.blocked || chain.ownerId!==ctx.actorId) return notice

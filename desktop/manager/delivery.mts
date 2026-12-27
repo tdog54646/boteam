@@ -22,6 +22,22 @@ export function taskOutcome(db:Database,task:Task) {
   return row.state && ['succeeded','failed','blocked','cancelled'].includes(row.state) ? row.state : 'dispatched'
 }
 
+export type PrEvent='merged'|'closed'|'conflict'|'review'|'comment'|'ci_passed'|'ci_failed'|'head_changed'|'timeout'|'unavailable'
+
+export function eventOf(initial:PullRequestState,now:PullRequestState):PrEvent|undefined {
+  if (now.head!==initial.head || now.branch!==initial.branch || now.headRepo!==initial.headRepo) return 'head_changed'
+  if (now.state==='CLOSED') return 'closed'
+  if (now.draft) return
+  if (now.mergeable==='CONFLICTING') return 'conflict'
+  if (now.checks==='FAILURE' || now.checks==='ERROR') return 'ci_failed'
+  if (now.review==='CHANGES_REQUESTED' || now.unresolved || now.truncated) return 'review'
+  if (now.state==='MERGED') return 'merged'
+  if (now.discussion!==initial.discussion && !(initial.review!==now.review && now.review==='APPROVED')) return 'comment'
+  if (now.checks==='SUCCESS' && now.mergeable==='MERGEABLE' && now.review!=='REVIEW_REQUIRED') return 'ci_passed'
+  if (now.review!==initial.review) return 'comment'
+  return undefined
+}
+
 export function snapshotPasses(p:PullRequestState,merge=false) {
   return (p.state==='MERGED' || !merge && p.state==='OPEN' && p.mergeable==='MERGEABLE') &&
     !p.draft && p.checks==='SUCCESS' && !p.truncated && !p.unresolved &&
@@ -43,31 +59,35 @@ export function runItems(db:Database,runId:string,actorId:string,chatId:string) 
       JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?)`,actorId,chatId,runId,runId).map(row=>row.id)
 }
 
-type Check={pr:string;purpose:string;dispatchId:string|null;event:string|null;snapshot:string|null;
+type Check={bound:string|null;pr:string;purpose:string;dispatchId:string|null;event:string|null;snapshot:string|null;
   batchId:string|null;batchState:string|null;revision:string|null;binding:string|null;head:string|null}
 
 export function deliveryChecks(db:Database,itemId:string) {
   // Key by the stable commitment. run_use changes the root, never the
   // identity of a PR or its latest observed state.
-  return db.all<Check>(`WITH targets(pr) AS (
+  return db.all<Check>(`WITH worker AS (
+    SELECT p.*,p.rowid AS ordinal FROM orchestration_worker_prs p JOIN bot_item_links l ON l.ref=p.dispatchId
+      AND l.kind='dispatch' WHERE l.itemId=?
+  ),targets(pr) AS (
     SELECT ref FROM bot_item_links WHERE kind='pr' AND itemId=?
     UNION SELECT pr FROM orchestration_pr_watches WHERE itemId=?
-    UNION SELECT p.pr FROM orchestration_worker_prs p JOIN bot_item_links l ON l.ref=p.dispatchId AND l.kind='dispatch' WHERE l.itemId=?
-  ) SELECT x.pr,coalesce(use.purpose,'delivery') AS purpose,w.dispatchId,w.event,w.snapshot,w.batchId,
+    UNION SELECT pr FROM worker
+  ) SELECT x.pr,CASE WHEN p.dispatchId IS NOT NULL AND use.purpose='reference' THEN 'delivery'
+      ELSE coalesce(use.purpose,'delivery') END AS purpose,p.dispatchId AS bound,w.dispatchId,w.event,w.snapshot,w.batchId,
     w.revision,b.state AS batchState,b.binding,p.head
     FROM targets x LEFT JOIN bot_item_pr_purposes use ON use.itemId=? AND use.ref=x.pr
     LEFT JOIN orchestration_pr_watches w ON w.rowid=(SELECT max(w2.rowid) FROM orchestration_pr_watches w2
       WHERE w2.itemId=? AND w2.pr=x.pr)
     LEFT JOIN worker_batches b ON b.id=w.batchId
-    LEFT JOIN orchestration_worker_prs p ON p.dispatchId=w.dispatchId
-    WHERE use.purpose IS NOT 'reference' OR w.batchId IS NOT NULL
+    LEFT JOIN worker p ON p.ordinal=(SELECT max(ordinal) FROM worker WHERE pr=x.pr)
+    WHERE use.purpose IS NOT 'reference' OR w.batchId IS NOT NULL OR p.dispatchId IS NOT NULL
     ORDER BY x.pr`,itemId,itemId,itemId,itemId,itemId).map(row=>{
     const parsed=prSnapshot.safeParse(storedJson(row.snapshot))
-    const event=row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
+    const event=row.bound && row.dispatchId!==row.bound ? 'unverified' : row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
     const valid=typeof row.pr==='string' && pullRequest(row.pr)?.ref===row.pr
     const passed=valid && parsed.success && (event==='ci_passed' || event==='merged') &&
       (!row.head || parsed.data.head===row.head) && snapshotPasses(parsed.data,row.purpose==='merge')
-    return {...row,pr:valid?row.pr:'invalid',event,passed,expected:parsed.success?parsed.data:undefined}
+    return {...row,dispatchId:row.bound ?? row.dispatchId,pr:valid?row.pr:'invalid',event,passed,expected:parsed.success?parsed.data:undefined}
   })
 }
 
