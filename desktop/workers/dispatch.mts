@@ -1,6 +1,6 @@
 import { storedJson } from '../../shared/guards.mts'
 import { collaboration, readOnlyMode } from '../collaboration.mts'
-import { dispatchRecord } from '../manager/store.mts'
+import { dependencyInputs, dispatchRecord } from '../manager/store.mts'
 import type { TaskRow } from '../rows.mts'
 import { turnSettings } from '../turn-data.mts'
 import { reserveTurn } from '../turns/submission.mts'
@@ -76,11 +76,14 @@ function instructions(ws: WorkerContext, batch: Batch, role: Dispatch['role'], d
       return '请用 orchestration_reply 按原问题编号回答直属 Worker，不扩大其授权。'+data+'\n'+
         JSON.stringify({messageId:ask.dispatchId,question:ask.body,dispatchId:job.id,taskId:delivery.taskId,runId:task.runId})
     }
+    const deps=dependencyInputs(ws.db,[job.id])
+    if (deps.some(dep=>dep.status!=='succeeded')) throw new Error('直接依赖尚未交付。')
     return '只在当前工作区执行所列步骤。'+(spec.mode==='implement'?'仅修改已授权范围，遵守原生审批。':'只读执行。')+
       (spec.reviewOf?'检查当前交付版本，含已提交、暂存、未暂存和未跟踪的改动。':'')+
       '用 orchestration_send 给 coordinator 发送 worker_done，报告实际结果和依据。\n'+
       JSON.stringify({runId:task.runId,taskId:delivery.taskId,dispatchId:job.id,attemptId:dispatchId,depth:job.depth,
         spec:spec.task,mode:spec.mode,acceptance:spec.acceptance})+
+      (deps.length?'\n直接依赖的交付。'+data+'\n'+JSON.stringify(deps.map(({key,taskId,result})=>({key,taskId,result}))):'')+
       (role==='resume'?'\n上级答复或下级结果。'+data+'\n'+job.result:'')
   }
   if (!job) return '受管 Worker 计划已结束。请恢复原始用户任务，逐项核对证据、实际产物位置、失败和阻塞，再向用户给出一次最终答复。'+

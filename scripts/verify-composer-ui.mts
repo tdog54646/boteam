@@ -3,6 +3,7 @@
 import type { AccountRequest, AgentModel, AgentScope, AgentTask, ForkRequest, GoalRequest } from '../desktop/adapters/types.mts'
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
 import { loadDesktop } from './desktop-runtime.mts'
+import { isRecord } from '../shared/guards.mts'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -101,9 +102,12 @@ async function launchFixtureMain() {
     return modelReads
   }
   let cancelledQuestions = 0
+  const consultations=new Set<string>()
+  const reviews=new Map<string,string>()
   function adapter(provider: string) {
     const codex = provider === 'codex'
     return {
+      managerTools:true,
       permissionModes: codex ? ['default','auto-review','read-only','full'] : ['default','plan'],
       async composerActions({ chatId, bot, cwd }: AgentScope) {
         const inProject = basename(cwd) === commandDirectory
@@ -211,58 +215,88 @@ async function launchFixtureMain() {
           emit({ type: 'text', value: '首条任务已采用只读权限。' })
           return
         }
-        const report = workerTools?.find(tool=>tool.definition.name==='worker_report')
-        if (report) {
+        const session=()=>emit({type:'session',value:'quote-'+chatId+'-'+bot.id})
+        async function call(name: string, args: Record<string,unknown>={}) {
+          const tool=workerTools?.find(tool=>tool.definition.name===name)
+          assert.ok(tool,'Missing '+name)
+          const result=await tool.call(args)
+          assert.ok(isRecord(result))
+          return result
+        }
+        if (bot.id.startsWith('worker:')) {
           emit({type:'session',value:'managed-'+bot.id})
-          const taskId = /"taskId":"([^"]+)"/u.exec(prompt)?.[1]
-          const dispatchId = /"dispatchId":"([^"]+)"/u.exec(prompt)?.[1]
-          assert.ok(taskId && dispatchId)
-          assert.ok(bot.id.startsWith('worker:'))
           assert.equal(reviewDelegation,undefined)
-          const review = bot.name.includes('check')
-          if (review) {
-            assert.equal(account.id,'account-'+first)
-            assert.equal(permission,'read-only')
-            assert.match(prompt,/调查数据可信/)
-          }
-          await report.call({type:'worker_done',taskId,dispatchId,outcome:'succeeded',
+          assert.equal(account.id,'account-'+first)
+          assert.equal(permission,'read-only')
+          const review=bot.name.includes('check')
+          if (review) assert.match(prompt,/调查数据可信/)
+          await call('orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
             body:review ? '校验数据通过' : '调查数据可信',evidence:['本地验收记录']})
           emit({type:'text',value:review ? '完成复核' : '调查已交付'})
           return
         }
-        if (bot.id===second && prompt.includes('分阶段调查阈值')) {
-          emit({type:'session',value:'quote-'+chatId+'-'+bot.id})
-          const plan = workerTools?.find(tool=>tool.definition.name==='worker_plan')
-          assert.ok(plan)
-          await plan.call({steps:[
-            {key:'collect',task:'收集本地记录'},
-            {key:'check',mode:'review',task:'独立核对阈值',dependsOn:['collect']},
-          ]})
-          emit({type:'text',value:'已登记两项任务。'})
-          return
-        }
-        if (bot.id===second && prompt.includes('校验数据通过')) {
-          emit({type:'session',value:'quote-'+chatId+'-'+bot.id})
-          emit({type:'text',value:'分阶段核验汇总完毕。'})
-          return
-        }
-        if (bot.id===first && prompt.includes('咨询：阈值应该写成什么格式？')) {
-          emit({type:'session',value:'quote-' + chatId + '-' + bot.id})
-          if (reviewDelegation) {
-            assert.deepEqual(reviewDelegation.members?.map(member=>[member.id,member.modes]),[[second,['question']]])
-            await reviewDelegation.request!({botId:second,mode:'question',task:'核对验收阈值的表示方式',reason:'负责文档格式'},'ask-format')
-            emit({type:'text',value:'已咨询 @文案助手。'})
+        if (chatId && bot.id===first && reviews.has(chatId)) {
+          session()
+          if (prompt.includes('校验数据通过')) {
+            reviews.delete(chatId)
+            emit({type:'text',value:'分阶段核验汇总完毕。'})
           } else {
-            assert.ok(prompt.includes('写作百分比'))
-            emit({type:'text',value:'已采纳文案助手的格式建议。'})
+            assert.match(prompt,/调查数据可信/)
+            const ready=await call('orchestration_task_list',{ready:true})
+            assert.ok(Array.isArray(ready.tasks) && ready.tasks.length===1 && ready.tasks[0].taskId===reviews.get(chatId))
+            await call('orchestration_worker_start',{taskId:reviews.get(chatId),name:'check',mode:'review'})
+            emit({type:'text',value:'开始独立核验。'})
           }
           return
         }
-        if (bot.id===second && prompt.endsWith('核对验收阈值的表示方式')) {
+        if (bot.id===first && prompt.endsWith('先分阶段调查阈值，再独立复核')) {
+          assert.ok(chatId)
+          session()
+          await call('orchestration_run_create',{objective:'分阶段核验'})
+          const collect=await call('orchestration_task_create',{spec:'收集本地记录'})
+          const check=await call('orchestration_task_create',{spec:'独立核对阈值',deps:[collect.taskId]})
+          assert.ok(typeof check.taskId==='string' && !check.ready)
+          reviews.set(chatId,check.taskId)
+          await call('orchestration_worker_start',{taskId:collect.taskId,name:'collect'})
+          emit({type:'text',value:'已登记两项任务，先调查。'})
+          return
+        }
+        if (bot.id===second && workerTools?.some(tool=>tool.definition.name==='orchestration_reply')) {
+          session()
           assert.equal(permission,'plan')
           assert.equal(reviewDelegation,undefined)
-          emit({type:'session',value:'quote-' + chatId + '-' + bot.id})
-          emit({type:'text',value:'写作百分比，保留一位小数。'})
+          const {messages}=await call('orchestration_inbox',{pending:true})
+          assert.ok(Array.isArray(messages) && messages.length===1 && messages[0].body==='核对验收阈值的表示方式')
+          const body='写作百分比，保留一位小数。'
+          await call('orchestration_reply',{messageId:messages[0].messageId,body})
+          emit({type:'text',value:body})
+          return
+        }
+        if (chatId && bot.id===first && consultations.has(chatId)) {
+          session()
+          const {messages}=await call('orchestration_check')
+          assert.ok(Array.isArray(messages) && messages.some(m=>m.type==='reply' && m.body.includes('写作百分比')))
+          consultations.delete(chatId)
+          emit({type:'text',value:'已采纳文案助手的格式建议。'})
+          return
+        }
+        if (bot.id===first && prompt.endsWith('咨询：阈值应该写成什么格式？')) {
+          assert.ok(chatId)
+          session()
+          assert.equal(reviewDelegation,undefined)
+          const {bots}=await call('bot_list')
+          assert.ok(Array.isArray(bots) && bots.some(b=>b.id===second && b.actions.includes('question')))
+          await call('orchestration_send',{to:'bot:'+second,type:'question',body:'核对验收阈值的表示方式',
+            reason:'负责文档格式',requestId:'ask-format'})
+          consultations.add(chatId)
+          emit({type:'text',value:'已咨询 @文案助手。'})
+          return
+        }
+        if (prompt.endsWith('各自确认收到')) {
+          session()
+          assert.equal(reviewDelegation,undefined)
+          assert.equal(workerTools,undefined)
+          emit({type:'text',value:bot.name+'确认收到。'})
           return
         }
         if (bot.id===third && prompt.includes('写出本周的验收阈值。') && prompt.includes('请 @研究助手 复核。')) {
@@ -1136,23 +1170,34 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   await field.fill('@工程助手 请向 @文案')
   await page.getByRole('button',{name:/文案助手.*编辑账号/}).click()
   await expect(field).toHaveValue('@工程助手 请向 @文案助手 ')
-  await field.pressSequentially('咨询：阈值应该写成什么格式？')
-  await expect(page.locator('.slash-caption')).toContainText('咨询 · 文案助手')
+  await field.pressSequentially('各自确认收到')
+  await expect(page.locator('.slash-caption')).toContainText('首轮收件人 · 工程助手、文案助手 · 各自回复')
+  await field.press('Enter')
+  await expect(log).toContainText('工程助手确认收到。')
+  await expect(log).toContainText('文案助手确认收到。')
+  const direct=await read()
+  const both=direct.messages.find(m=>m.chatId===chatId && m.text.endsWith('各自确认收到'))
+  assert.deepEqual(direct.tasks.filter(t=>t.messageId===both?.id).map(t=>t.botId).sort(),[first,second].sort())
+  assert.equal(direct.groupReviews.filter(row=>row.chatId===chatId).length,0)
+  await field.fill('@工程助手 请向文案助手咨询：阈值应该写成什么格式？')
+  await expect(page.locator('.slash-caption')).toHaveText('首轮收件人 · 工程助手')
   await field.press('Enter')
   await expect(log).toContainText('已采纳文案助手的格式建议。')
   const dispatched = await read()
   const request = dispatched.messages.find(m=>m.chatId===chatId && m.text.includes('咨询：阈值应该写成什么格式？'))
   assert.deepEqual(request?.recipients,[first])
   assert.equal(dispatched.groupReviews.filter(row=>row.chatId===chatId && row.mode==='question').length,1)
-  assert.equal(dispatched.tasks.filter(task=>task.chatId===chatId && task.botId===second).length,2)
+  assert.equal(dispatched.tasks.filter(task=>task.chatId===chatId && task.botId===second).length,3)
   await log.locator('.delegation-disclosure').first().click()
   await expect(log).toContainText('负责文档格式')
-  await field.fill('@文案助手 先分阶段调查阈值，再让 @工程助手 独立复核')
-  await expect(page.locator('.slash-caption')).toContainText('完成后独立复核 · 工程助手')
+  await field.fill('@工程助手 先分阶段调查阈值，再独立复核')
+  await expect(page.locator('.slash-caption')).toHaveText('首轮收件人 · 工程助手')
   await field.press('Enter')
   await expect(log).toContainText('分阶段核验汇总完毕。')
-  const progress = log.getByRole('region',{name:'受管 Worker'})
-  const completed = progress.getByRole('button',{name:/工程助手.*评审.*check.*已完成/})
+  const cards = log.getByRole('region',{name:'受管 Worker'})
+  await expect(cards).toHaveCount(2)
+  const progress = cards.filter({has:page.getByRole('button',{name:/评审.*check.*已完成/})})
+  const completed = progress.getByRole('button',{name:/评审.*check.*已完成/})
   await expect(completed).toBeVisible()
   await expect(progress.locator('.delegation-event-controls').last()).toHaveCSS('opacity','1')
   await completed.click()
@@ -1160,7 +1205,7 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   await expect(progress).toContainText('本地验收记录')
   const afterPlan = await read()
   assert.equal(afterPlan.tasks.filter(row=>row.chatId===chatId && row.botId.startsWith('worker:')).length,2)
-  assert.equal(afterPlan.tasks.filter(row=>row.chatId===chatId && row.workers?.state==='closed').length,1)
+  assert.equal(afterPlan.tasks.filter(row=>row.chatId===chatId && row.workers?.state==='closed').length,2)
   await page.reload()
   await expect(completed).toBeVisible()
   console.log('Group messaging checks passed for recipient selection, delegation, managed workers, automatic relays, and draft recovery.')

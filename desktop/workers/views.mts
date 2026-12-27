@@ -1,6 +1,7 @@
 import { isRecord, storedJson } from '../../shared/guards.mts'
 import type { Task } from '../../shared/renderer-models.mts'
 import type { Database } from '../database.mts'
+import { dependencyInputs } from '../manager/store.mts'
 import { specsFor, terminalStates, type Job } from './store.mts'
 
 interface Row extends Job {
@@ -20,11 +21,13 @@ export function attachWorkerProgress(db: Database, tasks: Task[]) {
   const rows = db.all<Row>(`SELECT j.*,b.parentTaskId,b.state AS batchState,t.status AS delivery,
     s.directory,a.provider,r.name AS reviewer,n.status AS current
     FROM worker_batches b JOIN worker_jobs j ON j.batchId=b.id
-    JOIN worker_sessions s ON s.id=j.sessionId AND s.chatId=b.chatId
+    LEFT JOIN orchestration_sessions link ON link.sessionId=j.sessionId
+    JOIN worker_sessions s ON s.id=coalesce(link.originalId,j.sessionId) AND s.chatId=b.chatId
     LEFT JOIN accounts a ON a.id=s.accountId LEFT JOIN bots r ON r.id=j.reviewerId
     LEFT JOIN tasks t ON t.id=b.resumeTaskId LEFT JOIN tasks n ON n.id=j.activeTaskId
     WHERE b.parentTaskId IN (SELECT value FROM json_each(?)) ORDER BY j.rowid`,JSON.stringify(tasks.map(t=>t.id)))
   const byTask = new Map(tasks.map(t=>[t.id,t]))
+  const dependencies=Map.groupBy(dependencyInputs(db,rows.map(row=>row.id)),row=>row.consumer)
   for (const [parent,jobs] of Map.groupBy(rows,row=>row.parentTaskId)) {
     const task = byTask.get(parent)
     const first = jobs[0]
@@ -40,7 +43,8 @@ export function attachWorkerProgress(db: Database, tasks: Task[]) {
         const status = job.current==='approval' || job.current==='queued' ? job.current : job.state
         return {id:job.id,key:job.key,task:spec.task.slice(0,500),mode:spec.mode,acceptance:spec.acceptance,
           status,provider:job.provider || '',reviewer:job.reviewer ?? undefined,depth:job.depth,
-          dependsOn:spec.dependsOn,reused:!!spec.reuse,version:job.artifact ?? undefined,
+          dependsOn:dependencies.get(job.id)?.map(dep=>dep.key) ?? spec.dependsOn,
+          reused:!!spec.reuse,version:job.artifact ?? undefined,
           cwd:typeof dir?.cwd==='string' ? dir.cwd : undefined,
           branch:typeof dir?.branch==='string' ? dir.branch : undefined,
           result:terminalStates.has(job.state) && typeof job.result==='string' ? job.result.slice(0,2000) : ''}

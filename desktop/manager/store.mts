@@ -129,6 +129,20 @@ export interface Mail {
 export const dispatchRecord = (db: Database, id: string) =>
   db.get<OrchestrationDispatch>('SELECT * FROM orchestration_dispatches WHERE id=?',id)
 
+// Only direct edges within the same run are inputs. A retry replaces the
+// failed attempt as a dependency, but its old report stays in the archive.
+export function dependencyInputs(db: Database, dispatchIds: string[]) {
+  return db.all<{consumer:string;taskId:string;key:string;result:string;status:string}>(`SELECT d.id AS consumer,
+    p.id AS taskId,coalesce(j.key,p.title) AS key,substr(coalesce(j.result,p.result),1,2000) AS result,
+    coalesce(j.state,p.state) AS status
+    FROM orchestration_dispatches d JOIN orchestration_tasks t ON t.id=d.taskId
+    JOIN orchestration_dependencies e ON e.taskId=t.id
+    JOIN orchestration_tasks p ON p.id=e.dependencyId AND p.runId=t.runId
+    LEFT JOIN worker_jobs j ON j.id=(SELECT prior.id FROM orchestration_dispatches prior
+      WHERE prior.taskId=p.id ORDER BY prior.rowid DESC LIMIT 1)
+    WHERE d.id IN (SELECT value FROM json_each(?)) ORDER BY e.rowid`,JSON.stringify(dispatchIds))
+}
+
 export function questionFor(db: Database, id: string) {
   return db.get<Mail>(`SELECT m.* FROM orchestration_messages m WHERE m.type='question' AND (m.targetId=?
     OR m.id=(SELECT d.questionId FROM worker_batches b JOIN worker_jobs j ON j.batchId=b.id

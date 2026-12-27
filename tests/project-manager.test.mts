@@ -40,6 +40,10 @@ test('runs, receipts, dependencies, gates and blind review advance only on expli
       assert.equal(turn.permission,'read-only')
       assert.equal(turn.reviewDelegation,undefined)
       assert.ok(!names(turn).includes('orchestration_worker_start'))
+      if (phase>1) {
+        assert.ok(turn.prompt.includes('步骤已完成 '+(phase-1)))
+        assert.ok(!turn.prompt.includes('步骤已完成 '+(phase-2)))
+      }
       await done(turn,'步骤已完成 '+phase)
       return '私人原始输出 @QA'
     }
@@ -59,9 +63,9 @@ test('runs, receipts, dependencies, gates and blind review advance only on expli
       assert.deepEqual(rows((await action(turn,'task_list',{ready:true})).tasks).map(r=>r.taskId),[a])
       assert.equal(f.jobs().length,0)
       await assert.rejects(action(turn,'worker_start',{taskId:b}))
-      const start=await action(turn,'worker_start',{taskId:a,requestId:'start-a'})
+      const start=await action(turn,'worker_start',{taskId:a,requestId:'start-a',name:'diagnose'})
       assert.equal(start.runId,runId)
-      assert.deepEqual(await action(turn,'worker_start',{requestId:'start-a',taskId:a}),start)
+      assert.deepEqual(await action(turn,'worker_start',{requestId:'start-a',taskId:a,name:'diagnose'}),start)
       await assert.rejects(action(turn,'worker_start',{taskId:a,requestId:'duplicate'}))
       return '已安排调查'
     }
@@ -88,6 +92,8 @@ test('runs, receipts, dependencies, gates and blind review advance only on expli
   assert.equal(phase,4)
   assert.equal(f.used(),3)
   assert.equal(f.turns.length,7)
+  const cards=f.ws.snapshot().tasks.flatMap(t=>t.workers?.jobs ?? [])
+  assert.deepEqual(cards.find(job=>job.task==='验证')?.dependsOn,['diagnose'])
   assert.equal(new Set(f.jobs().map(r=>r.sessionId)).size,3)
   await f.restart()
   await f.drain()
