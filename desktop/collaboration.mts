@@ -358,7 +358,7 @@ export function consultationReport(db: Database, taskId: string) {
   const reply=db.get<{text:string;replyId:string;publishSeq:number|null}>(`SELECT a.body AS text,m.id AS replyId,m.publishSeq
     FROM orchestration_messages a JOIN tasks t ON t.id=a.sourceId JOIN messages m ON m.taskId=t.id
     WHERE a.replyTo=? AND a.type='reply' AND t.status='done' AND t.verifiedKey<>''`,question.id)
-  return reply ? {...reply,status:'done',segments:null} : forwardedReport(db,taskId) ??
+  return reply ? {...reply,status:'done',segments:null,answer:{questionId:question.id,body:reply.text}} : forwardedReport(db,taskId) ??
     {status:'failed',error:'咨询未收到有效回执。',text:'',segments:null}
 }
 

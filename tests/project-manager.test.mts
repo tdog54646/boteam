@@ -334,3 +334,66 @@ test('multiple public addressees answer directly without a manager and only invi
   assert.equal(f.turns.length,3)
   assert.equal(f.used(),1)
 })
+
+for (const scenario of ['single','parallel','partial']) test('group consultations deliver each typed answer once without a public quote · '+scenario,async t=>{
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id!==f.lead) {
+      const [question]=rows((await action(turn,'inbox',{pending:true})).messages)
+      if (turn.bot.id!==f.dev || scenario!=='partial')
+        await action(turn,'reply',{messageId:question?.messageId,body:turn.bot.name+' 正式答复 @Dev'})
+      return turn.bot.id===f.qa?'':'无关原生输出'
+    }
+    if (!turn.threadId) {
+      await action(turn,'send',{to:'bot:QA',type:'question',body:'核查边界'})
+      if (scenario!=='single') await action(turn,'send',{to:'bot:Dev',type:'question',body:'核查实现'})
+      return '等候顾问意见'
+    }
+    assert.equal(turn.prompt.match(/QA 正式答复 @Dev/g)?.length,1)
+    assert.equal(turn.prompt.match(/Dev 正式答复 @Dev/g)?.length ?? 0,scenario==='parallel'?1:0)
+    assert.doesNotMatch(turn.prompt,/无关原生输出|咨询未完成/)
+    if (scenario==='partial') assert.match(turn.prompt,/尚未按原消息编号答复/)
+    return '综合结论'
+  })
+  await f.send('请给出建议',f.group)
+  await f.drain(scenario!=='partial')
+  assert.equal(f.turns.length,scenario==='single'?3:4)
+  const summary=f.ws.db.required<{author:string;text:string;replyToMessageId:string|null}>(`SELECT m.* FROM group_reviews r
+    JOIN tasks t ON t.id=r.resumeTaskId JOIN messages m ON m.id=t.messageId`)
+  assert.equal(summary.author,'system')
+  assert.equal(summary.replyToMessageId,null)
+  assert.match(summary.text,scenario==='parallel'?/有效答复 2 份/:/有效答复 1 份/)
+  assert.doesNotMatch(summary.text,/正式答复|无关原生输出/)
+})
+
+test('same-root aliases and later roots keep the original work reference through an unnumbered follow-up',async t=>{
+  let phase=0,latest=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      if (phase>1) assert.ok(turn.threadId)
+      await done(turn)
+    } else if (++phase===1) latest=id((await action(turn,'worker_start',{spec:'调查',mode:'verify'})).dispatchId)
+    else if ([3,4,6,8].includes(phase)) {
+      const work=rows((await invoke(turn,'bot_work_list',{workRef:'pr:72'})).work)
+      assert.equal(work[0]?.dispatchId,latest)
+      assert.equal(work[0]?.canContinue,phase!==8)
+      assert.ok(work.slice(1).every(row=>!row.canContinue))
+      const follow=()=>action(turn,'send',{to:'dispatch:'+latest,body:'继续调查'})
+      if (phase===8) await assert.rejects(follow(),/续办/)
+      else latest=id((await follow()).dispatchId)
+    }
+    return '继续处理'
+  })
+  await f.send('调查 PR #72')
+  await f.drain()
+  await f.send('Continue the same worker with the new logs.')
+  await f.drain()
+  assert.equal(f.ws.db.required('SELECT count(*) AS n FROM orchestration_sessions').n,1)
+  await f.restart()
+  await f.send('请继续处理 PR #72')
+  await f.drain()
+  await f.send('请继续处理 PR #73')
+  await f.drain()
+  assert.equal(phase,8)
+  assert.equal(new Set(f.turns.filter(worker).map(turn=>turn.bot.id)).size,1)
+  assert.equal(f.jobs().length,4)
+})

@@ -184,6 +184,8 @@ for (const stale of [false,true]) test('group consultation binds a fresh QA work
       return '已请 QA 验证'
     }
     assert.equal(qaTurns,2)
+    assert.match(turn.prompt,stale?/必须重验/:/共同版本核验通过/)
+    assert.doesNotMatch(turn.prompt,/正在核对|已答复/)
     assert.match(JSON.stringify(await action(turn,'inbox')),stale?/必须重验/:/共同版本核验通过/)
     return '已汇总'
   },{cwd})
@@ -266,4 +268,57 @@ test('the two worker questions are shared by every dispatch for the logical task
   await f.drain()
   assert.equal(asks,2)
   assert.deepEqual(f.jobs().map(j=>j.state),['failed','succeeded'])
+})
+
+for (const legacy of [false,true]) test('version-bound verification requires a fresh dispatch even after a restart · legacy='+legacy,async t=>{
+  const cwd=await realpath(await mkdtemp(join(tmpdir(),'boteam-manager-folder-')))
+  t.after(()=>rm(cwd,{force:true,recursive:true}))
+  const file=join(cwd,'export.txt')
+  let checked=false
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      assert.equal(turn.cwd,cwd)
+      assert.equal(turn.threadId,null)
+      if (turn.bot.name.includes('edit')) await writeFile(file,'delivered')
+      else {
+        assert.equal(turn.permission,'read-only')
+        assert.equal(await readFile(file,'utf8'),'delivered')
+        checked=true
+      }
+      if (legacy) {
+        const dispatch=f.ws.db.required<{jobId:string;taskId:string}>(
+          "SELECT jobId,taskId FROM worker_dispatches WHERE role='work' ORDER BY rowid DESC LIMIT 1")
+        await invoke(turn,'worker_report',{taskId:dispatch.jobId,dispatchId:dispatch.taskId,
+          type:'worker_done',outcome:'succeeded',body:'已完成'})
+      } else await done(turn)
+    } else if (!turn.threadId) {
+      if (legacy) await invoke(turn,'worker_plan',{steps:[
+        {key:'edit',task:'修复导出',mode:'implement'},
+        {key:'check',task:'验证导出',mode:'verify',dependsOn:['edit'],artifactFrom:'edit'},
+      ]})
+      else await decide(f.ws,turn,action(turn,'worker_start',{name:'edit',spec:'修复导出',mode:'implement'}),true)
+    } else if (!checked) {
+      await action(turn,'worker_start',{spec:'验证导出',mode:'verify',artifactFrom:f.jobs()[0]!.id})
+    } else if (turn.prompt.endsWith('再次核对交付')) {
+      const [verify,writer]=rows((await invoke(turn,'bot_work_list')).work)
+      assert.ok(verify?.version)
+      assert.equal(verify.version,writer?.version)
+      assert.equal(verify.canContinue,false)
+      await assert.rejects(action(turn,'send',{to:'dispatch:'+verify.dispatchId,body:'复测'}),/续办/)
+      await action(turn,'worker_start',{spec:'复测交付',mode:'verify',artifactFrom:writer?.dispatchId})
+    } else if (f.jobs().length===3) assert.match(turn.prompt,/版本已经变化/)
+    return '已核实'
+  },{cwd})
+  f.ws.adapters.codex!.managerTools=!legacy
+  await f.send('使用 Worker 修复导出并验证')
+  await f.drain()
+  assert.ok(checked)
+  f.ws.adapters.codex!.managerTools=true
+  await f.restart()
+  await writeFile(file,'changed')
+  await f.send('再次核对交付')
+  await f.drain(false)
+  assert.deepEqual(f.jobs().map(j=>j.state),['succeeded','succeeded','failed'])
+  assert.equal(new Set(f.jobs().map(j=>j.sessionId)).size,3)
+  assert.equal(f.turns.filter(worker).length,2)
 })

@@ -75,6 +75,7 @@ interface Work {
   version: string | null
   branch: string | null
   agent: string
+  artifactBound: number
   reusable: number
   latest: number
   started: number
@@ -87,9 +88,10 @@ export function workHistory(ctx: Manager, source: string, sourceIdentity: string
   const ref=chain.policy.worker?.workRef ?? null
   return ctx.ws.db.all<Work>(`SELECT j.id AS dispatchId,s.id AS sessionId,j.rootId,coalesce(t.runId,j.rootId) AS runId,
     coalesce(t.id,j.id) AS taskId,s.ownerId AS actorId,substr(json_extract(j.spec,'$.task'),1,500) AS task,
-    json_extract(r.policy,'$.worker.workRef') AS workRef,json_extract(j.spec,'$.mode') AS mode,
+    json_extract(origin.policy,'$.worker.workRef') AS workRef,json_extract(j.spec,'$.mode') AS mode,
     j.state AS status,d.control,b.state AS batchState,j.artifact AS version,
     CASE WHEN json_valid(s.directory) THEN json_extract(s.directory,'$.branch') END AS branch,a.provider AS agent,
+    (json_extract(first.spec,'$.reviewOf') IS NOT NULL OR json_extract(first.spec,'$.artifactFrom') IS NOT NULL) AS artifactBound,
     (th.threadId IS NOT NULL AND r.stopped=0 AND s.directory IS NOT NULL AND s.sourceIdentity=?
       AND j.reviewerId IS NULL AND json_extract(j.spec,'$.mode')<>'review' AND (d.control IS NULL OR d.control='released')
       AND j.state NOT IN ('cancelled','blocked','failed') AND b.state<>'cancelled') AS reusable,
@@ -98,6 +100,9 @@ export function workHistory(ctx: Manager, source: string, sourceIdentity: string
     EXISTS(SELECT 1 FROM worker_dispatches wd JOIN tasks n ON n.id=wd.taskId
       WHERE wd.jobId=j.id AND n.startedAt IS NOT NULL) AS started
     FROM worker_session_jobs j JOIN worker_sessions s ON s.id=j.nativeSessionId
+    -- Aliases reserve later attempts. The original job owns the thread's work reference and artifact binding.
+    JOIN worker_jobs first ON first.rowid=(SELECT min(rowid) FROM worker_jobs WHERE sessionId=s.id)
+    JOIN collaboration_roots origin ON origin.id=first.rootId AND json_valid(origin.policy) AND json_valid(first.spec)
     JOIN accounts a ON a.id=s.accountId JOIN worker_batches b ON b.id=j.batchId
     JOIN collaboration_roots r ON r.id=j.rootId
     LEFT JOIN orchestration_dispatches d ON d.id=j.id LEFT JOIN orchestration_tasks t ON t.id=d.taskId
@@ -106,7 +111,7 @@ export function workHistory(ctx: Manager, source: string, sourceIdentity: string
       AND json_valid(j.spec) AND json_valid(r.policy) AND (? IS NULL OR j.id=?)
     ORDER BY (SELECT rowid FROM worker_jobs WHERE id=j.id) DESC LIMIT 50`,
     sourceIdentity,ctx.actorId,ctx.chatId,source,ctx.actorId,ctx.binding,dispatchId ?? null,dispatchId ?? null)
-    .map(row=>({...row,canContinue:!!(row.reusable && row.latest && !chain.policy.worker?.fresh && (!ref || ref===row.workRef) &&
+    .map(row=>({...row,canContinue:!!(row.reusable && !row.artifactBound && row.latest && !chain.policy.worker?.fresh && (!ref || ref===row.workRef) &&
       ctx.ws.adapters[row.agent]?.managerTools && chain.proactive && !chain.blocked)}))
 }
 function publicWork(row: ReturnType<typeof workHistory>[number]) {

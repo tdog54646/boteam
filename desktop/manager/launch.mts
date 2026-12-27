@@ -90,6 +90,7 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   const host=await project(ctx)
   if (args.repo && args.repo!==host.repoId) throw new Error('当前项目未授权该仓库。')
   const prior=follow && workHistory(ctx,host.source,host.sourceIdentity,follow)[0]
+  if (prior && prior.artifactBound) throw new Error('产物核验不能直接续办，请用 artifactFrom 指定写入者的 Dispatch，启动全新只读核验。')
   if (follow && (!prior || !prior.canContinue)) throw new Error('原执行会话不可续办，请核验来源、状态和权限。')
   const helper=ctx.role==='question'
   const mode=prior ? z.enum(workerModes).parse(prior.mode) : args.mode ?? (helper?'review':'investigate')

@@ -109,3 +109,14 @@ test('questions about worker commands and negations do not require a plan or sel
   for (const text of ['使用 Codex Worker 分析如何修复','请启动 Worker 查清为什么超时','Use a worker to explain the bug'])
     assert.equal(workerRequest(text).explicit,true,text)
 })
+
+test('manager isolation is about the worker or session, not the age of the input',()=>{
+  for (const text of ['Continue the same worker with the new logs.', 'Check fresh evidence in the same thread.',
+    '沿用原线程，查看全新的日志','继续原来的 Worker，检查新建的文件'])
+    assert.equal(workerRequest(text,true).fresh,false,text)
+  for (const text of ['Start a fresh session.', 'Use a new Claude Code worker.', 'Ask another worker.',
+    'Use a different agent.', 'Perform a blind review.', '请重新开一个 worker', '另开会话', '用全新线程',
+    '换个人处理', '换一个执行者', '请盲审'])
+    assert.equal(workerRequest(text,true).fresh,true,text)
+  assert.equal(workerRequest('Continue the same worker with the new logs.').fresh,true)
+})

@@ -10,7 +10,11 @@ export function workerRequest(text: string, manager = false) {
   const disabled = howTo || /(?:不要|不许|禁止|无需|不必|(?<!分)别)\s*(?:并行|分阶段)|\b(?:do not|don't|never)\s+(?:run|work|investigate|test) in parallel/iu.test(prose) ||
     /(?:不要|禁止|不许|不必|不得|(?<!分)别|无需|不用|do not|don't|never|without|no)\s*(?:(?:再|使用|启动|启用|派|创建|委派|给|调用|用|让|开|开启|受管|其他|任何|新的?|start|use|launch|create|run|spawn|a|any|new|managed)\s*){0,8}(?:worker|子智能体|子代理|sub-?agent|codex|claude|antigravity)/iu.test(prose)
   const provider = disabled ? undefined : requestedProvider
-  const fresh = /(?:重新开|另开|新开|新建|全新|盲审|换个人)|\b(?:new|fresh|blind review)\b/iu.test(prose)
+  const fresh = manager
+    ? /盲审|换一?个人|找其他人|\bblind[ -]review\b/iu.test(prose) ||
+      /(?:重新开|另开|新开|新建|全新|(?<![更刷重])新|另一个|换|其他)\s*(?:一?个\s*)?(?:的\s*)?(?:(?:独立|原生|受管|codex|claude(?: code)?|antigravity)\s*){0,2}(?:worker|agent|子智能体|子代理|执行者|执行人|会话|线程|对话|上下文)/iu.test(prose) ||
+      /\b(?:new|fresh|different|another|separate)\s+(?:(?:native|managed|independent|codex|claude(?: code)?|antigravity)\s+){0,2}(?:workers?|(?:sub-?)?agents?|executor|session|thread|conversation|context)\b/iu.test(prose)
+    : /(?:重新开|另开|新开|新建|全新|盲审|换个人)|\b(?:new|fresh|blind review)\b/iu.test(prose)
   const refs = new Set<string>()
   for (const match of prose.matchAll(/(?:\b(pr|issue)|事项)\s*#\s*([1-9]\d{0,11})\b/giu))
     refs.add((match[1]?.toLowerCase() ?? 'item')+':'+match[2])
