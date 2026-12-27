@@ -1,9 +1,12 @@
+import { agentsById } from '../../shared/agent-catalog.mts'
 import { addressableText, delegationLimits, resolveMentions, unknownLeadingMention } from '../../shared/member-addressing.mts'
+import { localManagerProvider, managerInitialRoute } from '../../shared/initial-recipients.mts'
 import { stagedReview, workerRequest } from '../../shared/worker-intent.mts'
 import { botDispatchIntent, groupDispatchIntent } from '../../shared/bot-dispatch-intent.mts'
 import { annotationMessage } from '../../shared/chat-annotations.mts'
 import type { Submission } from '../../shared/chat-commands.mts'
 import type { Accounts } from '../accounts.mts'
+import { botPolicy } from '../collaboration.mts'
 import { agentActor } from '../agent-sessions.mts'
 import { readAgentSettings } from '../agent-settings.mts'
 import type { BotPeerGroups } from '../bot-peer-groups.mts'
@@ -25,10 +28,10 @@ export interface RecipientContext {
   members(ids: string[]): BotRow[]
 }
 
-export function required(value: unknown, max = 120) {
+export function required(value: unknown, max = 120, preserveIndent = false) {
   if (typeof value !== 'string' || !value.trim() || value.length > max)
     throw new Error('内容为空或超过长度限制。')
-  return redact(value.trim())
+  return redact(preserveIndent ? value.trimEnd() : value.trim())
 }
 
 // Only an explicit instruction in the current user's text can authorize a
@@ -46,6 +49,59 @@ function privateDispatch(db: Database, {text, mentionedBotIds = []}: Submission,
   const selected = intent.chooseTargets ? {...intent, targetIds:available.map(bot => bot.id)} : intent
   if (!selected.targetIds.length) throw new Error('当前没有可接单的 Bot。')
   return selected
+}
+
+function managerRoster(ctx: RecipientContext, chatId: string, privateOwner: string | null | undefined,
+  mode: ReturnType<RecipientContext['botProfiles']['groupMode']>) {
+  if (!mode?.proactiveDelegation && !(privateOwner && botPolicy(ctx.db,privateOwner)?.proactiveDelegation)) return
+  const settings = readAgentSettings(ctx.db)
+  const local = ctx.db.all<{id:string;name:string;accountId:string;provider:string}>(`SELECT b.id,b.name,b.accountId,a.provider
+    FROM members m JOIN bots b ON b.id=m.botId JOIN accounts a ON a.id=b.accountId
+    LEFT JOIN bot_profiles p ON p.botId=b.id WHERE m.chatId=? AND b.archived=0 AND bot_paused(p.config)=0
+    ORDER BY m.rowid`,chatId).filter(bot=>settings.agents[bot.provider]?.enabled!==false && agentsById[bot.provider]?.chat)
+  if (!local.some(bot=>{
+    const account = ctx.db.account(bot.accountId)
+    return localManagerProvider(account) && !account.gateway && ctx.accounts.adapter(account.provider).managerTools===true
+  })) return
+  return [...local,...(mode ? ctx.db.all<{id:string;name:string}>(
+    'SELECT id,name FROM bot_peer_group_members WHERE chatId=? ORDER BY rowid',chatId) : [])]
+}
+
+type RoomAudience = Pick<Parameters<typeof managerInitialRoute>[1], 'mode' | 'directory' | 'roster'>
+function managerRecipients(ctx: RecipientContext, input: Submission, {privateOwner,mode,directory,roster,prose,limits,mentions,edit}: {
+  privateOwner?: string | null
+  prose: string
+  limits: ReturnType<typeof delegationLimits>
+  mentions: Set<string>
+  edit: boolean
+} & RoomAudience) {
+  const {chatId,recipients=[]} = input
+  if (!Array.isArray(recipients) || recipients.length>100 || recipients.some(id=>typeof id!=='string'))
+    throw new Error('请选择成员。')
+  const selected = privateOwner ? [...mentions] : [...new Set([...recipients,...mentions])]
+  const route = managerInitialRoute(prose,{owner:privateOwner,mode,directory,roster,excluded:limits.excluded,
+    selected,bindings:[...mentions]})
+  if (!edit && (route.unknown || route.tokens.some(t=>t.ambiguous)))
+    throw new Error('请从成员名单中确认点名对象。')
+  if ((!edit && recipients.length && route.recipients.some(id=>!recipients.includes(id))) ||
+      (privateOwner && recipients.some(id=>id!==privateOwner)) ||
+      (mode && mentions.size && recipients.some(id=>!mentions.has(id) && !limits.excluded.includes(id))))
+    throw new Error('点名对象和接收人不一致，请重新选择。')
+  const targets = edit ? recipients.filter(id=>!limits.excluded.includes(id)) : route.recipients
+  if (mode && targets.some(id=>!roster.some(bot=>bot.id===id) && !mentions.has(id)))
+    throw new Error('请明确选择受邀成员。')
+  if (!edit) for (const id of route.tokens.flatMap(token=>token.ids)) {
+    if (!limits.excluded.includes(id)) mentions.add(id)
+  }
+  const peerTargets = mode && targets.length ? ctx.peerGroups.targets(chatId,targets,mode) : []
+  const local = targets.filter(id=>!peerTargets.some(peer=>peer.id===id))
+  const settings = readAgentSettings(ctx.db)
+  const bots = local.map(id=>ctx.chatBot(id,settings))
+  if (limits.solo && targets.length>1) throw new Error('本轮要求单独处理，请只选择一位接收人。')
+  const references = privateOwner && mentions.size ?
+    [...mentions].map(id=>({id,name:ctx.chatBot(id,settings).name})) : undefined
+  return {bots,peerTargets,mentions,references,limits:{...limits,managerRouting:true,worker:workerRequest(input.text || '',true)},
+    reference:!!references,dispatchIntent:undefined}
 }
 
 function resolveRecipients(ctx: RecipientContext, input: Submission, options: EnqueueOptions) {
@@ -67,18 +123,23 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
       mentionedBotIds.some(id => typeof id !== 'string' || !id || id.startsWith('agent:')))
     throw new Error('请重新选择要提及的 Bot。')
   const local = !channel && !options.sideChat && !delivery && !origin && !itemComment && !slash && !goalObjective
-  const prose = local && input.text ? addressableText(required(input.text,200_000)) : ''
   const directory = local ? db.all<{id:string;name:string}>('SELECT id,name FROM bots WHERE archived=0') : []
   if (local && chat.kind==='group')
     directory.push(...db.all<{id:string;name:string}>('SELECT id,name FROM bot_peer_group_members WHERE chatId=?',chatId))
-  const limits = local ? delegationLimits(prose,directory) : undefined
-  const allowed = (id: string) => !limits?.excluded.includes(id)
-  const mentions = new Set(mentionedBotIds.filter(allowed))
   const privateChat = !channel && chat.kind === 'direct'
   if (privateChat && (!owner || members.size !== 1)) throw new Error('此聊天的 Bot 已不可用。')
   const privateOwner = privateChat ? owner : null
   const actor = session && agentActor(db,session.provider,null,null,chatId)
   const mode = local && chat.kind==='group' ? ctx.botProfiles.groupMode(chatId) : null
+  const roster = local && managerRoster(ctx,chatId,privateOwner,mode)
+  const prose = local && input.text ? addressableText(required(input.text,200_000,!!roster)) : ''
+  const limits = local ? delegationLimits(prose,directory,roster ? (mode ? roster : []) : undefined) : undefined
+  const allowed = (id: string) => !limits?.excluded.includes(id)
+  const mentions = new Set(mentionedBotIds.filter(allowed))
+  if (roster && limits) {
+    const manager = managerRecipients(ctx,input,{privateOwner,mode,directory,roster,prose,limits,mentions,edit:!!edit})
+    return {...manager,chat,owner,members,channel,session,privateOwner}
+  }
   const groupRoster = mode && (mode.autoRelay || mode.proactiveDelegation) ? directory.filter(m=>members.has(m.id)) : []
   const worker = limits && workerRequest(input.text || '')
   const stage = mode?.proactiveDelegation && input.text ? stagedReview(input.text,groupRoster,[...mentions],
@@ -184,7 +245,7 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
     throw new Error('本轮要求单独处理，请只选择一位接收人。')
   const reference = !dispatchIntent && (mentions.size>0 || !!privateOwner &&
     resolveMentions(prose,directory.filter(m=>m.id!==privateOwner),[],{allowEveryone:false,allowGlued:true}).length>0)
-  const policy = limits && {...limits,worker:worker && {...worker,reviewerId:stage?.reviewer}}
+  const policy = limits && {...limits,managerRouting:false,worker:worker && {...worker,reviewerId:stage?.reviewer}}
   return {bots, peerTargets, mentions, references, limits:policy, reference, dispatchIntent, chat, owner, members, channel, session, privateOwner}
 }
 
@@ -233,12 +294,13 @@ export function messageInput(ctx: RecipientContext, input: Submission, options: 
   if (annotations !== undefined) {
     if (slash || goalObjective || origin || delivery)
       throw new Error('请在普通消息中添加注释。')
-    text = annotationMessage(text, annotations)
+    const indent = route.limits?.managerRouting && text.trim() ? text.slice(0,text.length-text.trimStart().length) : ''
+    text = indent + annotationMessage(text, annotations)
   }
-  const message = hasContent && text === '' ? '' : required(text, 200_000)
+  const message = hasContent && text === '' ? '' : required(text, 200_000,route.limits?.managerRouting)
   const mentionContext = references && bots[0] && ('当前对话由 ' + JSON.stringify(bots[0].name) +
     ' 负责。本轮提及的 Bot：' + JSON.stringify(references) + '。' +
-    (dispatchIntent ? '' : '本轮由你直接回答。用户问“你是谁”时，请介绍你自己。不要转问其他 Bot 或声称已派工。'))
+    (route.limits?.managerRouting || dispatchIntent ? '' : '本轮由你直接回答。用户问“你是谁”时，请介绍你自己。不要转问其他 Bot 或声称已派工。'))
   const dispatchInstruction = dispatchIntent && ('本轮用户已授权 ' + dispatchIntent.mode +
     '。请使用派工工具交付任务，向接单者说明目标、已有成果和交付要求。' +
     (dispatchIntent.chooseTargets ? '从工具提供的 Bot 中选择合适的接单者。' : '接单者以本轮工具名单为准。') +
@@ -254,7 +316,7 @@ export function messageInput(ctx: RecipientContext, input: Submission, options: 
     ...(first && {draftDigest:first.digest}),
     ...(mentions.size && {mentionedBotIds:[...mentions]}),
     ...(imageIds.length && {imageIds}),
-    ...((annotations?.length || edit?.annotationSuffix) && {annotationLength:message.length - redact(typed.trim()).length}),
+    ...((annotations?.length || edit?.annotationSuffix) && {annotationLength:message.length - redact(route.limits?.managerRouting ? typed.trimEnd() : typed.trim()).length}),
   } satisfies MessageMetadata)
   return {...route, extensionIdsByBot, message, mentionContext, dispatchInstruction, ordinaryGroup, imageIds, inputMeta}
 }

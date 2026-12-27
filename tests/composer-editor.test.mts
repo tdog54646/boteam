@@ -12,6 +12,7 @@ const owner = {id:'owner', name:'Owner', accountId:'a'}
 const fern = {id:'fern', name:'Fern', accountId:'a'}
 const other = {...fern, id:'other'}
 const state = {bots:[owner, fern, other], accounts:[{id:'a', provider:'codex', status:'ready' as const}]}
+const gatewayState = {...state,accounts:[{...state.accounts[0],gatewayUrl:'https://gateway.example'}]}
 const direct = {id:'chat', kind:'direct' as const, members:[owner.id]}
 const group = {id:'chat', kind:'group' as const, members:[fern.id, other.id]}
 
@@ -248,10 +249,10 @@ test('negative and quoted mentions do not address recipients in a group or ordin
   assert.deepEqual(directRoute.mentionedBotIds,[])
 })
 
-test('an explicit group dispatch routes only to its coordinator while an ordinary @ remains direct', () => {
+test('legacy group dispatch with a gateway coordinator preserves its original routing', () => {
   const qa = {...other,name:'QA'}
   const room = {...group,members:['owner','fern','other'],replyMode:{kind:'bot' as const,botId:'owner',proactiveDelegation:true}}
-  const route = (text:string) => routeInput(partial(room),[owner,fern,qa],partial({...state,bots:[owner,fern,qa]}),{...editorInput(),text})
+  const route = (text:string) => routeInput(partial(room),[owner,fern,qa],partial({...gatewayState,bots:[owner,fern,qa]}),{...editorInput(),text})
   assert.deepEqual(route('@Fern 请让 @QA 审查').recipients,['fern'])
   assert.deepEqual(route('请让 @QA 审查').recipients,['owner'])
   assert.deepEqual(route('@QA 请看看').recipients,['other'])
@@ -269,16 +270,39 @@ test('collaborating groups flag unknown leading addresses and support CJK glued 
   assert.deepEqual(route('~~~\n@QA 查看\n~~~').recipients,[])
 })
 
-test('a staged review previews the reviewer and sends only the leading coordinator',()=>{
+test('a legacy gateway staged review previews the reviewer and sends only the leading coordinator',()=>{
   const room = {...group,members:[owner.id,fern.id],replyMode:{kind:'bot' as const, botId:owner.id, proactiveDelegation:true}}
   const input = editorInput(partial<ComposerDraft>({text:'@Owner 先修复，再让 @Fern 独立复核'}))
-  const route = routeInput(partial(room),[owner,fern],partial({...state,bots:[owner,fern]}),input)
+  const route = routeInput(partial(room),[owner,fern],partial({...gatewayState,bots:[owner,fern]}),input)
   assert.equal(route.staged?.reviewer,fern.id)
   assert.deepEqual(route.dispatch?.targetIds,[fern.id])
   const payload = messageInput(input,route)
   assert.deepEqual(payload.recipients,[owner.id])
   assert.deepEqual(payload.mentionedBotIds,[owner.id,fern.id])
-  const disabled = routeInput(partial({...room,replyMode:{kind:'mentions'}}),[owner,fern],partial({...state,bots:[owner,fern]}),input)
+  const disabled = routeInput(partial({...room,replyMode:{kind:'mentions'}}),[owner,fern],partial({...gatewayState,bots:[owner,fern]}),input)
   assert.equal(disabled.staged,undefined)
   assert.deepEqual(disabled.recipients,[owner.id,fern.id])
+})
+
+test('manager preview names first recipients, respects exclusions, and keeps private mentions as references',()=>{
+  const lead = {...owner,proactiveDelegation:true}
+  const qa = {...other,name:'QA'}
+  const bots = [lead,fern,qa]
+  const room = {...group,members:bots.map(b=>b.id),replyMode:{kind:'bot' as const,botId:lead.id,proactiveDelegation:true}}
+  const route = (text:string) => routeInput(partial(room),bots,partial({...state,bots}),{...editorInput(),text})
+  const staged = route('@Owner @Fern 修复，完成后请 @QA 复核')
+  assert.deepEqual(staged.recipients,bots.map(b=>b.id))
+  assert.equal(staged.dispatch,null)
+  assert.equal(staged.staged,undefined)
+  assert.deepEqual(route('@everyone 不要联系 @QA').recipients,[lead.id,fern.id])
+  assert.deepEqual(route('不要联系 @everyone').recipients,[])
+  assert.deepEqual(route('参考 “@QA” 和 `@Fern`').recipients,[lead.id])
+  const indented = {...editorInput(),text:'    @QA check this'}
+  assert.deepEqual(route(indented.text).recipients,[lead.id])
+  assert.equal(messageInput(indented,route(indented.text)).text,indented.text)
+  const privateRoute = routeInput(partial(direct),[lead],partial({...state,bots}),
+    {...editorInput(),text:'派给 @QA：修复导出'})
+  assert.deepEqual(privateRoute.recipients,[lead.id])
+  assert.deepEqual(privateRoute.mentionedBotIds,[qa.id])
+  assert.equal(privateRoute.dispatch,null)
 })

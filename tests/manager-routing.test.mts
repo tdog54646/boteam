@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { messageInput } from '../desktop/turns/message-input.mts'
+import { managerFixture } from './fixtures/project-manager.mts'
+
+test('a private manager sees references and worker restrictions without an inferred dispatch or write grant', async t => {
+  const f = await managerFixture(t,()=>'ok')
+  for (const text of ['@QA 是谁', '派给 @QA：用 Codex 修复 PR #72，继续上次的工作']) {
+    const input = messageInput(f.ws,{chatId:f.home,text,recipients:[f.lead],mentionedBotIds:[f.qa]}, {})
+    assert.deepEqual(input.bots.map(b=>b.id),[f.lead])
+    assert.equal(input.limits?.managerRouting,true)
+    assert.equal(input.dispatchIntent,undefined)
+    assert.doesNotMatch(input.mentionContext || '',/不要转问/)
+    assert.equal(input.limits?.worker?.explicit,false)
+    assert.equal(input.limits?.worker?.write,false)
+    assert.equal(input.limits?.worker?.followUp,false)
+  }
+  const required = messageInput(f.ws,{chatId:f.home,text:'用 Codex 重新开一个 Worker 检查 PR #72'}, {})
+  assert.equal(required.limits?.worker?.provider,'codex')
+  assert.equal(required.limits?.worker?.workRef,'pr:72')
+  assert.equal(required.limits?.worker?.fresh,true)
+  const refusal = messageInput(f.ws,{chatId:f.home,text:'不要用 Worker，只读'}, {})
+  assert.equal(refusal.limits?.worker?.disabled,true)
+  assert.equal(refusal.limits?.readOnly,true)
+})
+
+test('group manager resolves first recipients from unquoted mentions and explicit exclusions',async t=>{
+  const f = await managerFixture(t,()=>'ok')
+  const route = (text:string, recipients:string[]=[]) =>
+    messageInput(f.ws,{chatId:f.group,text,recipients},{})
+  const initial = route('@Lead @Dev 先修复，完成后请 @QA 复核')
+  assert.deepEqual(initial.bots.map(b=>b.id),[f.lead,f.dev,f.qa])
+  assert.equal(initial.dispatchIntent,undefined)
+  assert.equal(initial.limits?.managerRouting,true)
+  assert.deepEqual(route('@Lead 让 Dev 修复，完成后请 QA 复核').bots.map(b=>b.id),[f.lead])
+  assert.deepEqual(route('@everyone 不要联系 @QA').bots.map(b=>b.id).sort(),[f.lead,f.dev].sort())
+  assert.deepEqual(route('不要联系 @everyone').bots,[])
+  assert.deepEqual(route('@Dev 任务细节：不要联系 @QA').bots.map(b=>b.id),[f.dev])
+  assert.deepEqual(route('参考 “@QA” 和 `@Dev`').bots.map(b=>b.id),[f.lead])
+  assert.deepEqual(route('    @QA check this').bots.map(b=>b.id),[f.lead])
+  assert.throws(()=>route('@Lost 检查'),/确认点名/)
+  assert.throws(()=>route('@Lead @QA 检查',[f.lead]),/接收人/)
+  assert.throws(()=>route('@Lead @QA work alone'),/单独/)
+})
+
+test('opted-out private chats retain explicit legacy dispatch',async t=>{
+  const f = await managerFixture(t,()=>'ok',{disabled:true})
+  const input = messageInput(f.ws,{chatId:f.home,text:'派给 @QA：检查文档',recipients:[f.lead],mentionedBotIds:[f.qa]}, {})
+  assert.deepEqual(input.dispatchIntent?.targetIds,[f.qa])
+  assert.ok(!input.limits?.managerRouting)
+})
+
+test('a gateway recipient in a mixed group uses the same first-turn rule as local recipients',async t=>{
+  const f = await managerFixture(t,()=>'ok')
+  f.ws.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)',
+    'gateway','claude','gateway-fixture',JSON.stringify({status:'ready',gatewayUrl:'https://gateway.example'}))
+  f.ws.db.run('UPDATE bots SET accountId=? WHERE id=?','gateway',f.qa)
+  const input = messageInput(f.ws,{chatId:f.group,text:'请让 @QA 审查',recipients:[]},{})
+  assert.deepEqual(input.bots.map(b=>b.id),[f.qa])
+  assert.ok(input.limits?.managerRouting)
+  assert.equal(input.dispatchIntent,undefined)
+})

@@ -82,7 +82,7 @@ export function useRecipientPicker(
       const { caret, ...patch } = insertMention(input, bot, mention.start, end);
       edit(patch, caret);
       close();
-    } else if (!mention && route.recipients.includes(bot.id)) {
+    } else if (!mention && (route.managerRouting ? route.addressed : route.recipients).includes(bot.id)) {
       remove(bot.id);
       textarea.current?.focus();
     } else select([...selected, bot.id]);
@@ -159,7 +159,7 @@ export function RecipientChips({ picker, route, bots, text }: RecipientChipsProp
   const mention = route.isBotDirect || route.dispatching;
   return <div className="recipient-chips">
     {addressed.map(id => {
-      const name = bots.find(bot => bot.id === id)?.name || tr("已移除的 Bot", "Removed bot");
+      const name = route.candidates.find(bot => bot.id === id)?.name || bots.find(bot => bot.id === id)?.name || tr("已移除的 Bot", "Removed bot");
       return <button type="button" key={id}
         aria-label={mention ? tr(`移除对 ${name} 的提及`, `Remove mention of ${name}`)
           : tr(`移除接收人 ${name}`, `Remove recipient ${name}`)}

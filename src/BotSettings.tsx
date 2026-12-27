@@ -137,8 +137,8 @@ function CollaborationSettings({bot, supported, configure, busy}: {
   return <>
     <Group>
       <Row label={<>{label}<small>{supported
-        ? t("允许此 Bot 使用受管 Worker，或请其他 Bot 协助、接管任务。可能消耗账号额度。群聊单独设置。",
-          "Let this bot start managed workers, ask other bots for help or transfer work. This can use account quotas. Groups have separate settings.")
+        ? t("私聊始终先发给此 Bot。它可根据请求请提到的成员协助，或启动受管 Worker，可能消耗账号额度。群聊单独设置。",
+          "This bot receives your private message first. It can ask a mentioned bot for help or start managed workers. This can use account quotas. Groups have separate settings.")
         : t("此智能体暂不支持发起委派。", "This agent cannot initiate delegation.")}</small></>}>
         <Switch label={label} checked={supported && !!bot.proactiveDelegation} disabled={busy || !supported}
           onChange={() => configure({proactiveDelegation:!bot.proactiveDelegation})}/>

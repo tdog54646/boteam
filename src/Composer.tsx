@@ -144,7 +144,7 @@ export function Composer({
   const stopping = activeTasks.length > 0 && !hasContent;
   const canSend = Boolean(
     hasContent && (recipients.length || (chat?.replyMode && members.length) || slash.match) &&
-    !unavailableMention && !conflictingExtensions && !dispatch?.error && !ambiguous && !picker.editing &&
+    !route.soloConflict && !unavailableMention && !conflictingExtensions && !dispatch?.error && !ambiguous && !picker.editing &&
     !settings.savingDraft && !pendingSettings && !busy && !firstProject?.disabled && filesReady && !workingFiles,
   );
   const followup = useComposerFollowup(editor, route, { chat, members, state, invoke, followupAnchor },
@@ -386,6 +386,19 @@ export function Composer({
               {slash.exact.argumentHint}
             </small>
           )}
+          {route.managerRouting && hasContent && !ambiguous && !unavailableMention && <small className="slash-caption">
+            {tr("首轮收件人", "First recipients")} · {recipients.length
+              ? recipients.map(id => candidates.find(bot => bot.id === id)?.name || owner?.name).join(tr("、", ", "))
+              : tr("无人回复", "No replies")}
+            {recipients.length > 1 && tr(" · 各自回复", " · Each replies directly")}
+            {route.limits?.blocked && tr(" · 禁止委派", " · No delegation")}
+            {!!route.limits?.excluded.length && <>{tr(" · 禁止联系 ", " · Do not contact ")}
+              {route.limits.excluded.map(id => candidates.find(bot => bot.id === id)?.name ||
+                state.bots.find(bot => bot.id === id)?.name).join(tr("、", ", "))}</>}
+            {route.limits?.readOnly && tr(" · 只读", " · Read-only")}
+          </small>}
+          {route.soloConflict && <Notice>{tr("本轮要求单独处理，请只选择一位接收人。",
+            "This request calls for one respondent. Choose a single recipient.")}</Notice>}
           {dispatch?.error && <Notice>{tr(dispatch.error, "Choose a single action and the appropriate number of bots.")}</Notice>}
           {dispatching && dispatch?.mode && <small className="slash-caption">{route.staged
             ? tr("完成后独立复核","Independent review after completion") : dispatchModeLabel(dispatch.mode, tr)} · {dispatch.chooseTargets

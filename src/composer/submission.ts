@@ -21,7 +21,7 @@ export function messageInput(
     }] as const];
   }));
   return {
-    text: input.text.trim(), recipients: route.recipients, nativeActions,
+    text: route.managerRouting ? input.text.trimEnd() : input.text.trim(), recipients: route.recipients, nativeActions,
     ...(input.annotations.length > 0 && { annotations: input.annotations }),
     ...(route.addressed.length > 0 && { mentionedBotIds: route.mentionedBotIds }),
     attachmentIds: input.attachmentIds,

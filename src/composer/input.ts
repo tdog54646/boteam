@@ -1,4 +1,5 @@
 import { addressableText, delegationLimits, unknownLeadingMention } from "../../shared/member-addressing.mts";
+import { localManagerProvider, managerInitialRoute } from "../../shared/initial-recipients.mts";
 import { stagedReview } from "../../shared/worker-intent.mts";
 import { botDispatchIntent, groupDispatchIntent, type DispatchIntent } from "../../shared/bot-dispatch-intent.mts";
 import type { ComposerDraft } from "../composerDrafts.ts";
@@ -64,16 +65,27 @@ export function routeInput(session: Session, members: Participant[], state: Work
     : members[0];
   const match = slashToken(text);
   const prose = match || session.channelBotId ? text : addressableText(text);
-  const excluded = new Set(match || session.channelBotId ? [] : delegationLimits(prose, candidates).excluded);
+  const groupDispatch = isGroup && !match && session.replyMode?.proactiveDelegation;
+  const eligible = isGroup ? groupMembers : candidates;
+  const managerRouting = !match && (groupDispatch || isBotDirect && owner?.proactiveDelegation) &&
+    eligible.some(bot => (isGroup || bot.id === owner?.id) &&
+      localManagerProvider(state.accounts.find(account => account.id === bot.accountId)));
+  const directory = managerRouting ? [...state.bots.filter(bot => !bot.archived), ...(session.peerMembers || [])] : candidates;
+  const limits = match || session.channelBotId ? undefined : delegationLimits(prose, directory, managerRouting ? groupMembers : undefined);
+  const excluded = new Set(limits?.excluded);
+  const initial = managerRouting && managerInitialRoute(prose, {
+    owner: isBotDirect ? owner?.id : undefined, mode: isGroup ? session.replyMode : undefined,
+    directory, roster: groupMembers, excluded: limits?.excluded || [], selected: isGroup ? selected : [],
+    bindings: selected, picked: botMentions,
+  });
   const groupAutomation = !!(isGroup && !match && (session.replyMode?.proactiveDelegation || session.replyMode?.autoRelay));
-  const tokens = match ? [] : resolveMentions(
+  const tokens = initial ? initial.tokens : match ? [] : resolveMentions(
     prose, session.channelBotId && owner ? [...candidates, owner] : candidates, selected,
     { allowEveryone: isGroup, allowGlued: groupAutomation, everyoneMembers: groupMembers, picked: botMentions },
   );
-  const addressed = [...new Set([...(isGroup ? selected : []), ...tokens.flatMap(token => token.ids)])].filter(id => !excluded.has(id));
+  const addressed = initial ? initial.addressed : [...new Set([...(isGroup ? selected : []), ...tokens.flatMap(token => token.ids)])].filter(id => !excluded.has(id));
   const unresolvedMentions = tokens.filter(token => token.ambiguous);
   const dispatchChat = session.kind === "agent" || isBotDirect;
-  const groupDispatch = isGroup && !match && session.replyMode?.proactiveDelegation;
   const dispatchCandidates = groupDispatch ? members : dispatchChat ? state.bots.filter(bot => !bot.archived && bot.id !== owner?.id) : [];
   const author = members[0];
   // A name in the brief after a colon cannot disambiguate the dispatch target.
@@ -81,11 +93,11 @@ export function routeInput(session: Session, members: Participant[], state: Work
   const commandBindings = briefStart < 0 ? addressed : tokens
     .filter(token => token.start < briefStart).flatMap(token => token.ids).filter(id => !excluded.has(id));
   const fallback = session.replyMode?.kind === "bot" ? session.replyMode.botId : undefined;
-  const staged = groupDispatch ? stagedReview(text, members, addressed, fallback) : undefined;
-  const groupOrder = groupDispatch && !staged ? groupDispatchIntent(text, members, commandBindings, fallback) : undefined;
+  const staged = !initial && groupDispatch ? stagedReview(text, members, addressed, fallback) : undefined;
+  const groupOrder = !initial && groupDispatch && !staged ? groupDispatchIntent(text, members, commandBindings, fallback) : undefined;
   const dispatch: DispatchIntent | null = staged ? (staged.reviewer
     ? {mode:"review",targetIds:[staged.reviewer]} : {mode:null,targetIds:[],error:staged.error})
-    : groupOrder ? groupOrder.intent : dispatchChat && !match
+    : groupOrder ? groupOrder.intent : !initial && dispatchChat && !match
     ? botDispatchIntent(text, dispatchCandidates, commandBindings, author?.name)
     : null;
   const dispatching = Boolean(dispatch?.targetIds.length || dispatch?.chooseTargets);
@@ -93,9 +105,9 @@ export function routeInput(session: Session, members: Participant[], state: Work
   const canOfferDispatch = dispatchChat && ["codex", "claude", "antigravity"].includes(provider || "");
   const mentionsSelf = session.channelBotId && addressed.includes(session.channelBotId);
   const available = new Set(candidates.map(bot => bot.id));
-  const unavailableMention = addressed.some(id => !available.has(id)) || (groupAutomation && unknownLeadingMention(prose,tokens));
+  const unavailableMention = addressed.some(id => !available.has(id)) || (initial ? initial.unknown : groupAutomation && unknownLeadingMention(prose,tokens));
   const coordinator = staged?.coordinator || groupOrder?.coordinator;
-  const recipients = coordinator ? [coordinator] : !isBotDirect && !dispatching && (isGroup || addressed.length)
+  const recipients = initial ? initial.recipients : coordinator ? [coordinator] : !isBotDirect && !dispatching && (isGroup || addressed.length)
     ? addressed.filter(id => available.has(id))
     : members.slice(0, 1).map(bot => bot.id);
   const extensionRecipients = isGroup ? recipients : members.slice(0, 1).map(bot => bot.id);
@@ -103,6 +115,7 @@ export function routeInput(session: Session, members: Participant[], state: Work
     extensionRecipients.some(id => extensions[id]?.length);
   const hasCommand = recipients.length > 0 && recipients.every(id => extensions[id]?.length);
   return {
+    managerRouting: !!initial, limits, soloConflict: !!initial && !!limits?.solo && recipients.length > 1,
     isGroup, groupDispatch, isBotDirect, owner, candidates, groupMembers, slashTarget, match, tokens, addressed,
     unresolvedMentions, ambiguous: unresolvedMentions.length > 0, dispatch, dispatching, dispatchCandidates,
     canOfferDispatch, mentionsSelf, unavailableMention, recipients, extensionRecipients, conflictingExtensions,

@@ -85,11 +85,11 @@ const alone = /(?:[只仅](?:能|许|要|需|让|由)?你(?:自己|独自|本人
 const forbid = /(?:(?:不要|不必|不用|无需|禁止|不许|不能|不得|(?<!分)别|暂缓|取消|暂不|不再|不)\s*(?:再|去|向)?\s*(?:打扰|联系|通知|叫人|找|问|咨询|转交|转派|派给|委派|分派|派工|派发|分配给|交给|指派|委托|邀请|接力|唤醒|[@＠]|(?:让|请|给|叫)\s*[@＠]|(?:把|将|让|给|请|叫).{0,60}(?:委派|派给|派活|派工|派发|接手|接管|协助|审查|评审|复核|转交|参与|联系|分配给|交给))|\b(?:do not|don['’]t|never|without|no)\s+(?:delegat(?:e|ion|ing)|assign|dispatch|ask|hand\s*off|contact|mention|invite|notify|involve|ping)\b)/iu
 const noWrite = /(?:不要|禁止|不许|不得|别)\s*(?:再|直接)?(?:修改|更改|写入|改动|改|写)\s*(?:任何|源)?(?:代码|文件|仓库|磁盘)|(?:只读|仅供分析)|\b(?:read-only|read only(?=\s*(?:$|[,.!;]|mode\b))|do not (?:edit|modify|write)|don['’]t (?:edit|modify|write))\b/iu
 
-export function delegationLimits(prose: string, candidates: readonly NamedEntity[]) {
+export function delegationLimits(prose: string, candidates: readonly NamedEntity[], managerRoster?: readonly NamedEntity[]) {
   // A leading address followed by a colon still introduces the user's
   // instruction. An assignment's own brief may contain quoted task material.
   const instruction = prose.replace(/^\s*(?:[@＠][^\s,:：，。]{1,100}|要求|注意|任务|规则)\s*[:：]/u,'')
-  const head = instruction.split(/[:：]/u,1)[0] || ''
+  const head = managerRoster ? instruction : instruction.split(/[:：]/u,1)[0] || ''
   const excluded = new Set<string>()
   const solo = alone.test(head)
   let blocked = solo
@@ -97,6 +97,11 @@ export function delegationLimits(prose: string, candidates: readonly NamedEntity
     const at = clause.search(forbid)
     if (at < 0) continue
     const tail = clause.slice(at).toLowerCase()
+    // With an empty name directory only the built-in @everyone aliases can match.
+    if (managerRoster?.length && resolveMentions(tail,[],[],{allowGlued:true}).length) {
+      for (const member of managerRoster) excluded.add(member.id)
+      blocked = true
+    }
     let named = false
     for (const {id,name} of candidates) {
       if (!name) continue

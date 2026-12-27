@@ -566,7 +566,7 @@ export function ChatDialog({
         {!onEditDraft && <div className="settings-group">
           {([
             [tr("主动委派", "Proactive delegation"), proactive, setProactive,
-              tr("允许负责人使用受管 Worker，或按职责选择群成员咨询、评审或接管任务。", "Let the coordinator start managed workers or ask members for advice, reviews or a handoff.")],
+              tr("支持主动委派的本机群组中，所有被 @ 的成员都会立即收件。需要先后顺序时，只 @ 负责人，再写明其他人的分工。", "In groups with a supported local bot, everyone you @ receives the first message. For work in stages, @ only the coordinator and describe the other roles by name.")],
             [tr("群内自动接力", "Automatic group relays"), autoRelay, setAutoRelay,
               tr("回复正文中的 @ 会邀请本机成员只读发言，包括普通提及。最多接力 3 轮。", "An @mention in a final reply invites a local member to respond read-only, even in passing. Up to three hops.")],
           ] as const).map(([label,checked,setChecked,hint])=>

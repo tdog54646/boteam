@@ -3,13 +3,19 @@ import type { NamedEntity } from './renderer-models.mts'
 
 // Explicit activation for ordinary agents. An opted-in Bot also receives the
 // planner on unambiguous owner turns, without a second model classification.
-export function workerRequest(text: string) {
+export function workerRequest(text: string, manager = false) {
   const prose = addressableText(text)
-  const howTo = /(?:如何|怎么|怎样|能否|是否可以)\s*(?:使用|用|启动|开|调用|创建|并行|分阶段)|\bhow (?:to|(?:do|can|would|should) (?:i|we|you)) (?:use|create|spawn|launch|run|start|delegate to)\b/iu.test(prose)
+  const howTo = !manager && /(?:如何|怎么|怎样|能否|是否可以)\s*(?:使用|用|启动|开|调用|创建|并行|分阶段)|\bhow (?:to|(?:do|can|would|should) (?:i|we|you)) (?:use|create|spawn|launch|run|start|delegate to)\b/iu.test(prose)
   const requestedProvider = /(?:^|[\s，。,：:]|请)(?:让|用|使用|启动|派|交给|调用|use|start|ask|launch|have|run|delegate to)\s*(?:(?:a|an|new|fresh)\s+)*(codex|claude(?: code)?|antigravity)(?=[^\w-]|$)/iu.exec(prose)?.[1]?.toLowerCase().split(' ')[0]
   const disabled = howTo || /(?:不要|不许|禁止|无需|不必|(?<!分)别)\s*(?:并行|分阶段)|\b(?:do not|don't|never)\s+(?:run|work|investigate|test) in parallel/iu.test(prose) ||
     /(?:不要|禁止|不许|不必|不得|(?<!分)别|无需|不用|do not|don't|never|without|no)\s*(?:(?:再|使用|启动|启用|派|创建|委派|给|调用|用|让|开|开启|受管|其他|任何|新的?|start|use|launch|create|run|spawn|a|any|new|managed)\s*){0,8}(?:worker|子智能体|子代理|sub-?agent|codex|claude|antigravity)/iu.test(prose)
   const provider = disabled ? undefined : requestedProvider
+  const fresh = /(?:重新开|另开|新开|新建|全新|盲审|换个人)|\b(?:new|fresh|blind review)\b/iu.test(prose)
+  const refs = new Set<string>()
+  for (const match of prose.matchAll(/(?:\b(pr|issue)|事项)\s*#\s*([1-9]\d{0,11})\b/giu))
+    refs.add((match[1]?.toLowerCase() ?? 'item')+':'+match[2])
+  const workRef = refs.size===1 ? [...refs][0] : undefined
+  if (manager) return {disabled,provider,workRef,fresh,explicit:false,write:false,followUp:false,reviewLast:false}
   const explicit = !disabled && (!!provider ||
     /(?:启动|使用|用|开|派|安排|调用|交给|创建|让|要求|拆成)\s*(?:一个|多个|一组|几个|新的|受管|[一二三四五六七八\d]+个|并行|\s){0,8}(?:workers?\b|子智能体|子代理)|\b(?:use|create|spawn|run|assign|launch|start|delegate to)\s+(?:(?:a|an|new|managed|fresh|parallel|separate|multiple|\d+)\s+)*(?:workers?|sub-?agents?)\b/iu.test(prose) ||
     /(?:并行|分阶段)(?:执行|调查|修复|验证|检查|测试)|(?:拆开|拆分|分开)并行|(?:run|execute|work|investigate|test) in parallel/iu.test(prose))
@@ -21,11 +27,6 @@ export function workerRequest(text: string) {
   const explain = /(?:如何|怎么|怎样|能否|能不能|是否|解释|讨论|建议|思路|方案|设计稿|是什么|为什么)|(?:分析|审查|复核|评审|检查|验证)(?:(?:上次|刚才|之前|这次|已有|这份|这个|的)\s*)*(?:实现|修改|改动|修复)|\b(?:how (?:to|do|can|would|should)|what (?:is|does|did)|explain|describe|suggest|discuss|proposal|plan only|(?:inspect|review|check|verify) (?:this |the |a )?(?:fix|change|patch))\b/iu.test(intent)
   const write = !reviewLast && !explain && /(?:修好|修复|改好|修正|实现|更改|更新|编写|重构|新增|改动|修改|写入|添加功能|落地|开发功能)|\b(?:fix|implement|change|edit|refactor|write|patch|modify|update|repair)\b/iu.test(prose) &&
     !/(?:不要|不需要|无需|禁止|先不|暂不|不许|(?<!分)别|只需|不必)\s*(?:修复|修好|修改|写入|实现|更改|改|重构|开发)|(?:仅|只)(?:排查|调查|分析|定位|审查)|\b(?:do not|don't|without)\s+(?:fix|edit|modif|writ|chang|patch)/iu.test(prose)
-  const fresh = /(?:重新开|另开|新开|新建|全新|盲审|换个人)|\b(?:new|fresh|blind review)\b/iu.test(prose)
-  const refs = new Set<string>()
-  for (const match of prose.matchAll(/(?:\b(pr|issue)|事项)\s*#\s*([1-9]\d{0,11})\b/giu))
-    refs.add((match[1]?.toLowerCase() ?? 'item')+':'+match[2])
-  const workRef = refs.size===1 ? [...refs][0] : undefined
   const followUp = !fresh && refs.size<=1 && (!!workRef || /(?:接着|接续|沿用|继续(?:上次|刚才|之前|原来的|这个|该|原)|上次的|刚才那)|\b(?:resume|follow up|continue (?:the |that |last |previous ))/iu.test(prose))
   return {explicit,disabled,provider,write,fresh,followUp,reviewLast:reviewLast && refs.size<=1,workRef}
 }
