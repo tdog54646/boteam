@@ -7,7 +7,7 @@ import { isItemClosed as closed, isItemStatus } from '../shared/bot-item-status.
 import { decodeItem, decodeEvent } from './bot-item-data.mts'
 import { normalizeItemQuestions, answerItemQuestions } from '../shared/bot-item-questions.mts'
 import { randomUUID } from 'node:crypto'
-import { attachItemLinks, linkItemRefs, recordItemWorker } from './bot-item-links.mts'
+import { attachItemLinks, checkItemDelivery, linkItemRefs, recordItemWorker } from './bot-item-links.mts'
 
 type StatusDetails = Pick<ItemRecord, 'waitNote' | 'ask' | 'options'> & Partial<QuestionState> & { status: ItemStatus | null }
 
@@ -134,6 +134,7 @@ export class BotItems {
       for (const [column,initial] of [['waitNote',''],['ask',''],['options','[]'],['questionState','']]) {
         if (!itemColumns.includes(column)) db.db.exec(`ALTER TABLE bot_items ADD COLUMN ${column} TEXT NOT NULL DEFAULT '${initial}'`)
       }
+      db.db.exec('CREATE INDEX IF NOT EXISTS bot_item_link_targets ON bot_item_links(kind,ref)')
       if (legacy) db.db.exec(`
         INSERT INTO bot_items(id,botId,taskId,chatId,title,detail,status,updatedAt)
           SELECT id,botId,taskId,chatId,title,detail,status,updatedAt FROM bot_items_legacy ORDER BY rowid;
@@ -256,6 +257,7 @@ export class BotItems {
       }
       const beforeStatus = item.status
       const status = has(input,'status') ? checkedStatus(input.status) : beforeStatus
+      if (actor==='bot' && status==='done' && beforeStatus!=='done') checkItemDelivery(this.db,item.id)
       if (closed(beforeStatus)) {
         if ((status !== beforeStatus || changes.length) && !['working','planned'].includes(status))
           throw new Error('请先将事项重新打开为「进行中」或「已计划」。')

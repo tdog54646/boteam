@@ -48,7 +48,7 @@ export async function registerGitHubApp(host: LoginHost, signal: AbortSignal, {o
     public:false, redirect_url:callback.redirectUri, callback_urls:[callback.redirectUri],
     // GitHub requires a URL whenever hook_attributes is provided, even for inactive hooks.
     ...(eventUrl ? {hook_attributes:{active:true,url:eventUrl},default_events:['issues','issue_comment','pull_request','pull_request_review_comment']} : {}),
-    default_permissions:{issues:'write',pull_requests:'write',metadata:'read'},
+    default_permissions:{issues:'write',pull_requests:'write',metadata:'read',checks:'read',statuses:'read',contents:'read'},
   }
   // The GitHub manifest endpoint accepts a browser POST. Only this short-lived local page serves the form.
   const bridge = createServer((req,res)=>{

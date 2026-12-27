@@ -80,7 +80,6 @@ test('a request to run serially still executes both workers, one at a time',asyn
 test('a named read-only review preserves the preceding work and restricts the named reviewer',async t=>{
   const f=await managerFixture(t,async turn=>{
     if (turn.bot.id===f.lead) {
-      if (turn.chatId===f.group) return 'ok'
       assert.notEqual(turn.permission,'read-only')
       const actions=(await entry(turn,f.qa)).actions
       assert.deepEqual(actions,['question','status'])
@@ -92,7 +91,7 @@ test('a named read-only review preserves the preceding work and restricts the na
   await f.drain()
   await f.send('@Lead 请先修好，再让 @QA 只读复核',f.group)
   await f.drain()
-  assert.equal(f.turns.length,3)
+  assert.deepEqual(f.turns.map(turn=>turn.bot.id),[f.lead,f.lead])
 })
 
 test('a manager can choose an eligible local executor with confirmation, but cannot override a locked provider',async t=>{

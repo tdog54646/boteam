@@ -1,4 +1,6 @@
 import type { Database } from '../database.mts'
+import type { BotItems } from '../bot-items.mts'
+import type { PullRequestState } from '../github-pr-state.mts'
 import type { ComposerSettings } from '../composer.mts'
 import type { AccountOperations, ActorDirectory, TaskControl, WorkspaceResources } from '../workspace-resources.mts'
 import type { WorkerStep } from './plan.mts'
@@ -7,7 +9,10 @@ import { storedJson } from '../../shared/guards.mts'
 
 export type WorkerContext = Pick<WorkspaceResources,'db'|'root'|'adapters'|'lifetime'|'notify'|'closed'|'threadEdits'|'taskRuns'> &
   Pick<ActorDirectory,'chatBot'> & AccountOperations & Pick<TaskControl,'event'|'interruptTask'|'queueTask'> & {
-    botProfiles: {specialty(id:string):string|null}
+    botProfiles: {specialty(id:string):string|null;items:BotItems}
+    botServices: {config(id:string):{active:boolean};nativeConnectors:{
+      pullRequest(botId:string,revision:string,ref:string,signal:AbortSignal):Promise<PullRequestState>
+    }}
     running: ReadonlyMap<string,unknown>
     workers: {scheduleDeadline(): void; advance(id?:string): void; sessionSignal(id:string): AbortSignal; release(id:string): void}
     composer: Pick<ComposerSettings,'read'>

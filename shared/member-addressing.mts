@@ -167,11 +167,18 @@ function reviewScope(prose: string, members: readonly NamedEntity[]) {
   return scoped.size ? [...scoped] : undefined
 }
 
+// "要不要" is an open choice. Only normalize modal alternatives in the
+// restriction scan. Keep the original message, mention offsets and grants.
+export function constraintText(prose: string) {
+  return prose.replaceAll('需不需要','是否需要').replaceAll('需要不需要','是否需要')
+    .replaceAll('要不要','是否').replaceAll('用不用','是否').replaceAll('能不能','是否能')
+}
+
 export function delegationLimits(prose: string, candidates: readonly NamedEntity[], managerRoster?: readonly NamedEntity[]) {
   // A leading address followed by a colon still introduces the user's
   // instruction. An assignment's own brief may contain quoted task material.
   const instruction = prose.replace(/^\s*(?:[@＠][^\s,:：，。]{1,100}|要求|注意|任务|规则)\s*[:：]/u,'')
-  const head = managerRoster ? instruction : instruction.split(/[:：]/u,1)[0] || ''
+  const head = managerRoster ? constraintText(instruction) : instruction.split(/[:：]/u,1)[0] || ''
   const excluded = new Set<string>()
   const solo = alone.test(head)
   let blocked = solo
@@ -189,8 +196,9 @@ export function delegationLimits(prose: string, candidates: readonly NamedEntity
     }
     if (!named) blocked = true
   }
-  const restricted=noWrite.test(prose)
-  const reviewers=restricted && managerRoster ? reviewScope(prose,candidates) : undefined
+  const restrictions=managerRoster ? constraintText(prose) : prose
+  const restricted=noWrite.test(restrictions)
+  const reviewers=restricted && managerRoster ? reviewScope(restrictions,candidates) : undefined
   return {blocked,solo,excluded:[...excluded],readOnly:restricted && !reviewers,...(reviewers && {reviewers})}
 }
 

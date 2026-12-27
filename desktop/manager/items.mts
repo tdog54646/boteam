@@ -1,0 +1,56 @@
+import { isItemClosed } from '../../shared/bot-item-status.mts'
+import { dispatchItem } from '../bot-item-links.mts'
+import { botItemTool } from '../bot-item-tool.mts'
+import { authority, type Manager } from './context.mts'
+import { writeScope } from './executors.mts'
+
+export function runItem(ctx:Manager, runId:string) {
+  return ctx.ws.db.get<{itemId:string}>('SELECT itemId FROM orchestration_run_items WHERE runId=?',runId)?.itemId
+}
+
+export function openItem(ctx:Manager, ref:string) {
+  const chain=authority(ctx)
+  if (ctx.job || ctx.question || !writeScope(ctx,chain)) throw new Error('本回合不能更改事项。')
+  const item=ctx.ws.botProfiles.items.row(ctx.actorId,ref)
+  if (item.chatId!==ctx.chatId || isItemClosed(item.status)) throw new Error('只能关联本聊天中未关闭的事项。')
+  return item
+}
+
+// Called inside the dispatch transaction. On rejection neither the worker
+// nor the item event nor a partially successful receipt can escape.
+export function attachWork(ctx:Manager, dispatchId:string, requested?:string) {
+  const {db,botProfiles:{items}}=ctx.ws
+  const existing=dispatchItem(db,dispatchId)
+  const ref=requested ?? existing
+  if (!ref) return
+  const item=openItem(ctx,ref)
+  if (existing && existing!==item.id) throw new Error('不能将已有工作移到另一个事项。')
+  if (db.get(`SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    WHERE b.rootId=? AND w.itemId=? AND w.event='head_changed'`,ctx.rootId,item.id))
+    throw new Error('检测到其他来源的新提交，请用户核实接管后再继续。')
+  if (db.get(`SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    WHERE b.rootId=? AND w.itemId=? AND w.event IN ('ci_failed','conflict','review')
+    GROUP BY w.pr HAVING count(*)>=3`,ctx.rootId,item.id))
+    throw new Error('已达到本次 PR 修复上限，请向用户报告剩余阻塞。')
+  const input={botId:ctx.actorId,itemId:item.id,taskId:ctx.attempt.task.id}
+  const linked=items.link({...input,refs:['dispatch:'+dispatchId]})
+  if (item.status==='planned' || item.status==='waiting' || item.status==='needs_you' && !item.ask && !item.questionsUnavailable)
+    items.update({...input,version:linked.version,status:'working'})
+  db.afterCommit(()=>{items.afterWrite?.(ctx.actorId);ctx.ws.notify()})
+  return item.id
+}
+
+// A verified owner returns in a read-only native session. Restore only
+// chat-scoped item access, never service companions, owner memory or files.
+export function returnItems(ctx:Manager, chain:ReturnType<typeof authority>) {
+  const {task}=ctx.attempt
+  const readOnly=task.managed!=='summary' || !writeScope(ctx,chain)
+  return botItemTool(ctx.ws.botProfiles.items,{
+    botId:ctx.actorId,chatId:ctx.chatId,taskId:task.id,replyId:task.replyId,readOnly,
+    verify:()=>{
+      const live=authority(ctx)
+      if (!readOnly && !writeScope(ctx,live)) throw new Error('事项写入权限已变更。')
+    },
+    notify:()=>ctx.ws.notify(),
+  })
+}

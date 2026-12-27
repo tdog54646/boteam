@@ -9,7 +9,7 @@ import { active, type Manager } from './context.mts'
 
 // A read-only return turn may still request a write for its original
 // owner. Neither a later relaxation nor a later restriction can be ignored.
-function writeScope(ctx:Manager, chain:ReturnType<typeof active>) {
+export function writeScope(ctx:Manager, chain:ReturnType<typeof active>) {
   const {ws,job}=ctx
   if (chain.policy.readOnly || ctx.question) return false
   if (job) return !!sessionFor(ws.db,job.sessionId).writable && !!dispatchRecord(ws.db,job.id)?.writeApproved

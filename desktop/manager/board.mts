@@ -3,14 +3,14 @@ import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { jobFor, terminalStates } from '../workers/store.mts'
-import { criteria, decision, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
+import { criteria, decision, evidenceChecks, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
 import { authority, body, once, ref, request, tool, update, type Manager } from './context.mts'
 import { createRun, currentRun, findRun, runTools } from './runs.mts'
 import type { Gate, OrchestrationDispatch, Task } from './store.mts'
 
 const runArgs={runId:ref.optional()}
 const taskFields={...runArgs,spec:body(),acceptance:body(1200).optional(),title:body(160).optional(),parentId:ref.optional(),
-  deps:z.array(ref).max(maxSteps-1).optional()}
+  requirements:requirementsSchema.optional(),deps:z.array(ref).max(maxSteps-1).optional()}
 const taskSchema=z.strictObject({...taskFields,...request})
 type NewTask = z.output<typeof taskSchema>
 
@@ -37,7 +37,7 @@ export function createTask(ctx: Manager, input: NewTask, quick=false, key?:strin
   const id=randomUUID()
   db.run(`INSERT INTO orchestration_tasks(id,runId,title,spec,parentId,createdAt) VALUES(?,?,?,?,?,?)`,
     id,run.id,input.title || input.spec.slice(0,80),input.spec,input.parentId ?? null,Date.now())
-  requireReview(db,id,input.acceptance)
+  requireReview(db,id,input.acceptance,input.requirements)
   for (const dep of deps) db.run('INSERT INTO orchestration_dependencies(taskId,dependencyId) VALUES(?,?)',id,dep)
   return findTask(ctx,id)
 }
@@ -73,7 +73,7 @@ export function taskView(ctx: Manager, task: Task) {
   const dispatch=latest(ctx,task.id)
   return {taskId:task.id,runId:task.runId,parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
     deps:deps.map(d=>d.id),waitingFor:waiting.map(d=>d.id),pendingGates:gates.map(g=>g.id),
-    acceptance:criteria(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
+    acceptance:criteria(db,task.id),requirements:requirements(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
     version:dispatch ? jobFor(db,dispatch.id).artifact : undefined,
     dispatchId:dispatch?.id ?? null,result:(dispatch ?
       (['failed','succeeded','awaiting_acceptance'].includes(state) ? jobFor(db,dispatch.id).result : '') : task.result).slice(0,2000)}
@@ -104,7 +104,14 @@ export function runCheck(ctx:Manager, runId?:string) {
     runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
     waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t),
   }))
-  return {complete:all.length>0 && !unfinished.length,total:all.length,unfinished}
+  const pullRequests=db.all<{pr:string;event:string|null;itemId:string;dispatchId:string}>(`SELECT w.pr,w.event,w.itemId,w.dispatchId
+    FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    JOIN orchestration_dispatches d ON d.id=w.dispatchId JOIN orchestration_tasks t ON t.id=d.taskId
+    WHERE b.rootId=? AND b.actorId=? AND b.chatId=? AND b.binding=? AND (? IS NULL OR t.runId=?)
+      AND w.rowid=(SELECT max(w2.rowid) FROM orchestration_pr_watches w2 WHERE w2.itemId=w.itemId AND w2.pr=w.pr)
+    ORDER BY w.rowid`,ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding,runId ?? null,runId ?? null)
+  const complete=all.length>0 && !unfinished.length && pullRequests.every(w=>w.event==='ci_passed' || w.event==='merged')
+  return {complete,total:all.length,unfinished,...(pullRequests.length && {pullRequests})}
 }
 
 export function completionNotice(ctx: Manager) {
@@ -139,7 +146,7 @@ export function boardTools(ctx: Manager) {
       if (args.runId) findRun(ctx,args.runId)
       return runCheck(ctx,args.runId)
     }),
-    tool(ctx,'orchestration_task_create','登记任务与同一 Run 内的依赖。设置 acceptance 后必须由协调者明确验收才能满足依赖。',taskSchema,
+    tool(ctx,'orchestration_task_create','登记任务与同一 Run 内的依赖。单个标准用 acceptance，多项验收用 requirements 数组，均须明确验收后才满足依赖。',taskSchema,
       args=>update(ctx,'task_create',args,()=>taskView(ctx,createTask(ctx,args)))),
     tool(ctx,'orchestration_task_list','查看任务与阻塞原因。ready=true 仅列出可启动任务。',z.strictObject({
       ...runArgs,ready:z.boolean().optional(),status:ref.optional(),
@@ -163,8 +170,9 @@ export function boardTools(ctx: Manager) {
       db.run('UPDATE orchestration_tasks SET state=?,result=? WHERE id=?',state,args.result ?? '',task.id)
       return taskView(ctx,findTask(ctx,task.id))
     })),
-    tool(ctx,'orchestration_task_review','核实最新派发后验收或退回。产物须传精确 version，退回后用 retryOf 和 changed 重试原任务。',z.strictObject({
-      taskId:ref,dispatchId:ref,version:ref.optional(),verdict:z.enum(['accept','rework']),reason:body(2000),...request,
+    tool(ctx,'orchestration_task_review','worker_read 后验收或退回。产物须传精确 version。验收 requirements 时 checks 每项给 criterion 和 evidenceIndex（均从 1 开始）及 reason。',z.strictObject({
+      taskId:ref,dispatchId:ref,version:ref.optional(),verdict:z.enum(['accept','rework']),reason:body(2000),
+      checks:evidenceChecks.optional(),...request,
     }),args=>once(ctx,'task_review',args,async op=>{
       const check=()=>{
         authority(ctx)
@@ -175,12 +183,15 @@ export function boardTools(ctx: Manager) {
         return task
       }
       check()
-      if (args.verdict==='accept') await verifyDelivery(ctx,args.dispatchId,args.version)
+      if (args.verdict==='accept') await verifyDelivery(ctx,args.dispatchId,args.version,args.checks)
+      else if (args.checks) throw new Error('退回时请在 reason 中明确说明缺失的条件。')
       return db.transaction(()=>{
         const task=check()
-        if (args.verdict==='accept') verifiedDelivery(ctx,args.dispatchId,args.version)
+        const read=args.verdict==='accept' && verifiedDelivery(ctx,args.dispatchId,args.version,args.checks)
         db.run(`INSERT INTO orchestration_reviews(dispatchId,sourceId,verdict,reason,version,createdAt) VALUES(?,?,?,?,?,?)`,
           args.dispatchId,ctx.attempt.task.id,args.verdict,args.reason,jobFor(db,args.dispatchId).artifact,Date.now())
+        if (read) db.run('INSERT INTO orchestration_evidence(dispatchId,reader,digest,checks) VALUES(?,?,?,?)',
+          args.dispatchId,read.reader,read.digest,args.checks?JSON.stringify(args.checks):null)
         return op.save(taskView(ctx,task))
       })
     })),

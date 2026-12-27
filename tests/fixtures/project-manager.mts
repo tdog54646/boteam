@@ -6,8 +6,10 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { TestContext } from 'node:test'
 import { Workspace } from '../../desktop/workspace.mts'
+import type { ServiceRequest } from '../../desktop/bot-service-types.mts'
 import { isRecord } from '../../shared/guards.mts'
 import { fixtureAdapter } from './agent-adapter.mts'
+import { partial } from './partial.mts'
 import type { WorkspaceTask } from './task.mts'
 
 export type Turn = WorkspaceTask
@@ -48,7 +50,7 @@ export async function decide<T>(ws: Workspace, turn: Turn, operation: Promise<T>
 }
 
 export async function managerFixture(t: TestContext, respond: (turn: Turn)=>string|Promise<string>,
-    options: {cwd?:string; concurrency?:number; disabled?:boolean}={}) {
+    options: {cwd?:string; concurrency?:number; disabled?:boolean; serviceRequest?:ServiceRequest}={}) {
   const root=await mkdtemp(join(tmpdir(),'boteam-orchestration-'))
   const turns: Turn[]=[]
   const failures: unknown[]=[]
@@ -68,7 +70,11 @@ export async function managerFixture(t: TestContext, respond: (turn: Turn)=>stri
       }
     },
   })
-  const config={root,adapters:{codex:adapter},locate:async()=>({bin:process.execPath,source:root,appInstalled:true})}
+  const config={root,adapters:{codex:adapter},locate:async()=>({bin:process.execPath,source:root,appInstalled:true}),
+    ...(options.serviceRequest && {serviceRequest:options.serviceRequest,safeStorage:partial<Electron.SafeStorage>({
+      isEncryptionAvailable:()=>true,encryptString:(v:string)=>Buffer.from(v).reverse(),
+      decryptString:(v:Uint8Array)=>Buffer.from(v).reverse().toString(),
+    })})}
   let ws=new Workspace(config)
   t.after(async()=>{await ws.close(); await rm(root,{recursive:true,force:true})})
   ws.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)','local','codex','owner-private-id','{"status":"ready"}')

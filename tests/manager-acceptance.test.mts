@@ -54,6 +54,7 @@ test('a manager can reject a delivery, retry the same task with new constraints 
       await assert.rejects(action(turn,'worker_start',{taskId:next}))
       const review={taskId,dispatchId:attempt,verdict:round===1?'rework':'accept',reason:round===1?'缺 Linux 结果':'已逐项核对两套记录'}
       if (round===2) await assert.rejects(action(turn,'task_review',{...review,dispatchId:initial}))
+      await action(turn,'worker_read',{dispatchId:attempt})
       const decision=await action(turn,'task_review',review)
       assert.deepEqual(await action(turn,'task_review',review),decision)
       await assert.rejects(action(turn,'task_review',{...review,requestId:'override'+round,verdict:'accept'}))
@@ -92,6 +93,7 @@ test('acceptance checks the delivered bytes again and a negative gate cannot be 
       dispatchId=id(start.dispatchId)
     } else {
       const version=id((await action(turn,'worker_show',{dispatchId})).version)
+      await action(turn,'worker_read',{dispatchId})
       const review={taskId,dispatchId,verdict:'accept',version,reason:'核对原始产物'}
       await assert.rejects(action(turn,'task_review',{...review,version:'old'}))
       await writeFile(file,'modified')
@@ -134,7 +136,9 @@ test('wake and completion expose unfinished tasks without auto-starting them or 
   assert.equal(f.used(),1)
   const last=f.ws.snapshot().messages.find(m=>m.text.includes('我认为全部办完'))
   assert.match(last?.text || '',/BoTeam.*1 项.*未完成/)
-  assert.equal(f.turns.length,3)
+  assert.equal(f.turns.length,4)
+  assert.equal(f.turns.filter(worker).length,1)
+  assert.equal(f.ws.db.required("SELECT count(*) AS n FROM orchestration_followups WHERE kind='decision'").n,1)
 })
 
 test('run_check separates a queued dispatch from a ready task, an acceptance and a blocked dependency',async t=>{
@@ -153,9 +157,11 @@ test('run_check separates a queued dispatch from a ready task, an acceptance and
     } else {
       const pending=rows((await action(turn,'run_check')).unfinished)
       assert.equal(pending[0]?.next,'review')
+      await action(turn,'worker_read',{dispatchId})
       await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'证据有效'})
       const ready=rows((await action(turn,'run_check')).unfinished)
       assert.deepEqual(ready.map(i=>[i.taskId,i.status,i.next]),[[next,'ready','decide']])
+      await action(turn,'run_pause',{reason:'等待新的测试输入'})
     }
     return 'ok'
   })

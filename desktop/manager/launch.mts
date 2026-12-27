@@ -3,21 +3,22 @@ import { z } from 'zod'
 import { submitPlan } from '../workers/admission.mts'
 import { workerModes } from '../workers/plan.mts'
 import { jobFor, jobsFor, sessionFor, specsFor, terminalStates } from '../workers/store.mts'
-import { criteria, requireReview } from './acceptance.mts'
+import { criteria, expectation, requirementsSchema, requireReview } from './acceptance.mts'
 import { createTask, findTask, latest, taskView } from './board.mts'
 import { authority, body, once, ref, request, tool, type Manager, type Request } from './context.mts'
 import { workHistory } from './directory.mts'
 import { project } from './projects.mts'
 import { selectExecutor } from './executors.mts'
-import { scopeKey } from './runs.mts'
+import { attachWork } from './items.mts'
+import { currentRun, scopeKey } from './runs.mts'
 import { verifyArtifactGrant, type Task } from './store.mts'
 
 const start=z.strictObject({
-  ...request,runId:ref.optional(),taskId:ref.optional(),spec:body().optional(),
+  ...request,runId:ref.optional(),taskId:ref.optional(),itemId:ref.optional(),spec:body().optional(),
   name:z.string().regex(/^[\p{L}\p{N}_-]{1,48}$/u).optional(),title:body(160).optional(),acceptance:body(1200).optional(),
-  mode:z.enum(workerModes).optional(),agent:ref.optional(),repo:ref.optional(),worktree:ref.optional(),
+  requirements:requirementsSchema.optional(),mode:z.enum(workerModes).optional(),agent:ref.optional(),repo:ref.optional(),worktree:ref.optional(),
   artifactFrom:ref.optional(),allowChildren:z.boolean().optional(),for:ref.optional(),
-  retryOf:ref.optional(),changed:body(1000).optional(),
+  retryOf:ref.optional(),changed:body(1000).optional(),freshReason:body(500).optional(),
 })
 type Start=z.output<typeof start>
 
@@ -80,13 +81,15 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   const chain=authority(ctx,true)
   const policy=chain.policy.worker
   if (!policy || policy.disabled) throw new Error('本轮不允许创建 Worker。')
+  if (db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_followups f ON f.batchId=b.id
+      WHERE b.parentTaskId=?`,attempt.task.id)) throw new Error('本轮已登记跟进，请结束回合。')
   if (!!args.taskId===!!args.spec || !!args.changed!==!!args.retryOf || args.retryOf && !args.taskId)
     throw new Error('请提供 spec 或就绪的 taskId，二者只能选一。重试必须提供原任务和失败原因的变化。')
   const selected=args.taskId ? findTask(ctx,args.taskId,args.runId) : undefined
   if (selected) validateTask(ctx,selected,args)
   const expected=selected && criteria(db,selected.id)
   if (args.acceptance && expected && args.acceptance!==expected) throw new Error('派发不能覆盖原任务的验收标准。')
-  const acceptance=expected ?? args.acceptance
+  const acceptance=expectation(expected ?? args.acceptance,args.requirements)
   if (acceptance && ctx.question) throw new Error('咨询助手仅回报复核证据，不绑定额外验收任务。')
   const spec=selected?.spec ?? args.spec!
   const host=await project(ctx,args.repo,follow)
@@ -112,6 +115,28 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
       !helper && args.for) throw new Error('咨询助手只能按本次问题编号执行只读核验。')
   const selectedAgent=selectExecutor(ctx,prior ? prior.agent : args.agent,mode==='implement')
   const executor=selectedAgent.info.agent
+  // New request IDs, tasks and native sessions cannot reset the same root's
+  // duplicate guard. A different mode, source or artifact is independent.
+  if (!args.retryOf && !args.artifactFrom && (!args.worktree || args.worktree==='current') && !ctx.job && !helper) {
+    const [last,previous]=db.all<{result:string;artifact:string|null}>(`SELECT j.result,j.artifact
+      FROM worker_jobs j JOIN worker_batches b ON b.id=j.batchId
+      JOIN worker_session_jobs n ON n.id=j.id JOIN worker_sessions s ON s.id=n.nativeSessionId
+      JOIN accounts a ON a.id=s.accountId JOIN orchestration_dispatches d ON d.id=j.id
+      JOIN orchestration_tasks t ON t.id=d.taskId
+      WHERE j.rootId=? AND b.actorId=? AND b.binding=? AND j.depth=1 AND j.state='succeeded'
+        AND s.source=? AND a.provider=? AND json_extract(j.spec,'$.mode')=? AND t.spec=?
+        AND d.control IS NULL AND json_extract(j.spec,'$.reviewOf') IS NULL
+      ORDER BY j.rowid DESC LIMIT 2`,ctx.rootId,ctx.actorId,ctx.binding,host.source,executor,mode,spec)
+    if (last && previous && last.result===previous.result && last.artifact===previous.artifact)
+      throw new Error('两次相同工作已返回相同证据，请汇总或明确下一项不同的核验目标。')
+  }
+  if (!follow && !selected && !helper && !ctx.job && policy.workRef && !policy.fresh &&
+      (mode==='investigate' || mode==='implement')) {
+    const previous=workHistory(ctx,host.source,host.sourceIdentity).find(row=>
+      row.rootId!==ctx.rootId && row.canContinue && row.agent===executor && row.mode===mode)
+    if (previous && !args.freshReason)
+      throw new Error('同一工作已有可续办的 Worker，请向 dispatch:'+previous.dispatchId+' 发送续办要求。独立工作请说明 freshReason。')
+  }
   const selector=args.worktree?.startsWith('dispatch:') ? args.worktree.slice(9) : undefined
   if (selector && args.artifactFrom && selector!==args.artifactFrom || args.worktree && !selector &&
       !['current','new-child','new-top-level'].includes(args.worktree))
@@ -135,6 +160,7 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   const step={key:args.name || 'w-'+randomUUID().slice(0,8),task:spec,mode,allowChildren:args.allowChildren,
     acceptance,reviewOf:source,reuse:prior ? prior.sessionId : undefined}
   let assigned: Task
+  let implicitRun=false
   return submitPlan(ws,attempt,cwd,{steps:[step]},ctx.job,{
     writeApproved:mode==='implement',executor,
     folder:host.projectId && host.sourceIdentity ? {source:host.source,sourceIdentity:host.sourceIdentity} : undefined,
@@ -165,8 +191,12 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
         assigned=findTask(ctx,args.taskId,args.runId)
         if (assigned.spec!==spec) throw new Error('任务说明已更改。')
         validateTask(ctx,assigned,args)
-        requireReview(db,assigned.id,acceptance)
-      } else assigned=createTask(ctx,{runId:args.runId,spec,title:args.title,acceptance},true,scopeKey(ctx,primary,primaryIdentity))
+        requireReview(db,assigned.id,acceptance,args.requirements)
+      } else {
+        implicitRun=!args.runId && !currentRun(ctx)
+        assigned=createTask(ctx,{runId:args.runId,spec,title:args.title,acceptance,requirements:args.requirements},
+          true,scopeKey(ctx,primary,primaryIdentity))
+      }
       const scope=db.get<{projectKey:string}>('SELECT projectKey FROM orchestration_run_scopes WHERE runId=? AND rootId=?',
         assigned.runId,ctx.rootId)
       if (scope && scope.projectKey!==scopeKey(ctx,primary,primaryIdentity)) throw new Error('计划绑定的项目已变更。')
@@ -178,9 +208,13 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
       db.run('INSERT INTO orchestration_dispatch_sources(dispatchId,sourceId) VALUES(?,?)',dispatchId,attempt.task.id)
       if (host.projectId) db.run('INSERT INTO orchestration_folders(dispatchId,projectId,primaryPath) VALUES(?,?,?)',
         dispatchId,host.projectId,host.main.source)
-      if (args.changed) db.run('INSERT INTO orchestration_notes(taskId,sourceId,note,createdAt) VALUES(?,?,?,?)',
-        assigned.id,attempt.task.id,args.changed,Date.now())
-      return op.save({runId:assigned.runId,taskId:assigned.id,dispatchId,agent,worktree:placement,status:'queued',
+      for (const note of [args.changed,args.freshReason]) if (note)
+        db.run('INSERT INTO orchestration_notes(taskId,sourceId,note,createdAt) VALUES(?,?,?,?)',
+          assigned.id,attempt.task.id,note,Date.now())
+      const itemId=attachWork(ctx,dispatchId,args.itemId)
+      if (itemId && implicitRun)
+        db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',assigned.runId,itemId)
+      return op.save({runId:assigned.runId,taskId:assigned.id,dispatchId,agent,worktree:placement,status:'queued',itemId,
         ...(prior && {priorDispatchId:prior.dispatchId,delivery:terminalStates.has(prior.status)?'reopen':'queued'}),
         ...(args.for && {questionId:args.for}),next:'end_turn'})
     },

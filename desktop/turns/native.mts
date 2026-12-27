@@ -116,7 +116,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       verifyContact(db,task,adapter.permissionModes ?? [],ctx.currentBotAccount,bots.composer)
     const eligible=!tool && !session.side && !task.guest && !task.origin &&
       !slashCommand && !goalObjective && !item?.chatItemId && !task.channelInvitation
-    const manager=projectManager(ctx.workers,attempt,cwd,eligible,bindRequest=>{
+    const manager=await projectManager(ctx.workers,attempt,cwd,eligible,bindRequest=>{
       const scope={id,chatId,bot,account,cwd,permission,planMode,signal,bindRequest,
         baseCommit:session.baseCommit,leaseRoot:session.leaseRoot}
       return task.groupCutoff!=null || task.managed==='progress' && collaboration(db,id)?.policy.group ? ctx.reviews.tool(scope) : ctx.botDelegations.tool(scope)
@@ -125,7 +125,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     signal.throwIfAborted()
     // Recovery can safely replay an interrupted preflight until this point.
     db.run(turnMetadata.start,new Date().toISOString(),id)
-    const input = task.managed ? {prompt,ownServers:[]} : await prepareBot(bots, attempt, session, activity, {
+    const input = task.managed ? {prompt,ownServers:[],itemTool:manager?.itemTool} : await prepareBot(bots, attempt, session, activity, {
       item, prompt, quotaMemory, relay, recoverSession:history.recoverSession,
     })
     // Opening a Bot's service relay may have yielded to cancel or shutdown.
@@ -174,7 +174,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       }
     }
     signal.throwIfAborted()
-    const notice=manager?.verify()
+    const notice=await manager?.verify()
     requireReceipt(ctx.workers,attempt,cwd,!manager && managed.required)
     if (notice) emit({type:'text',value:'\n\n'+notice})
     return history.seeded

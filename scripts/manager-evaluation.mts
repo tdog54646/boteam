@@ -56,7 +56,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       else if (id==='red-check') await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
         verification:'failed',body:'检查进程已正常结束，12 项中 2 项失败。',evidence:['export.empty 和 export.retry 失败']})
       else if (id==='investigate' || id==='independent' || id==='rework' && f.jobs().length===2) await action(turn,'send',{
-        to:'coordinator',type:'worker_done',outcome:'succeeded',
+        to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
         body:'已复现多页星砂导出卡住。首批超过 100 条、需要翻页时，第二页后的 cursor 没有更新，反复请求同一页。小批量单页正常。只读检查，未改动文件。',
         evidence:['src/starsand/export.ts:27 循环使用 cursor 请求下一页，未将 response.nextCursor 写回。',
           '导出记录 export.log 第 18–20 行连续三次请求 cursor=page-42，响应均为 nextCursor=page-43。',

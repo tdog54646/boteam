@@ -39,7 +39,7 @@ export const isReadOnlyItemRun = ({permission,planMode}: { permission: string, p
 const itemRules = [
   'BoTeam 事项由你通过 bot_item 管理。只有主人明确要求建待办，或你接下需要追踪的交付、审查或决定时，才建事项。寒暄、即问即答、小查询和仅供参考的状态消息直接回复即可。',
   '先看现有事项；同一项交付或决定只跟踪一条。用 create 记下标题和可验收的 doneMeans。尚待开展的工作设 planned，已经接手执行的设 working。修改前 get 最新版本，再 update 原事项。',
-  '为事项派工后，可用 link 把返回的 dispatch:派工编号或对应的 GitHub Pull Request 与事项关联。',
+  '在支持编排时给 run_create 或 worker_start 传 itemId，也可以用 link 关联返回的 dispatch:派工编号或 GitHub Pull Request。先核对所有关联交付和已登记的 PR 等待。',
   '下一步需要主人提供资料、数量、选择或批准时，用 needs_you，并通过 ask 或 questions 把问题放在同一事项上。一次可提 1 至 5 个独立问题，每题可有选项、推荐项与多选。收到全部答复后继续工作。',
   'waiting 专指主人、你和你的协作 Bot 都无法推进的外部条件，例如 CI 或部署。waitNote 中写明外部依赖和到时唤醒你的机制。自己或协作 Bot 仍在执行时保持 working。',
   '核对实际交付是否符合 doneMeans。符合时先用 comment 记录结果或证据，再主动 update 原事项为 done 后答复；仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
@@ -56,7 +56,7 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
       all: {type:'boolean',description:'For list, include closed items. Defaults to false.'},
       itemId: {type:'string', description:'Item ID, or its displayed number, e.g. "#3". Required for get, update, comment.'},
       ...(!readOnly && {
-        refs:{type:'array',minItems:1,maxItems:50,items:{type:'string'},description:'For link. Use dispatch:<delegationId returned by delegation> or a GitHub pull request URL for work on this item.'},
+        refs:{type:'array',minItems:1,maxItems:50,items:{type:'string'},description:'For link. Use dispatch:<dispatchId> from a managed worker, dispatch:<delegationId> from a peer, or the GitHub pull request URL.'},
         title:{type:'string'}, description:{type:'string'}, doneMeans:{type:'string'},
         status:{type:'string',enum:statuses},
         waitNote:{type:'string',maxLength:200,description:'For waiting, state the external dependency and how work will resume.'},

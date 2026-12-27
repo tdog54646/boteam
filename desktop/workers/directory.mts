@@ -39,7 +39,7 @@ export async function verifyPath(path: string, expected: string) {
     throw new Error('Worker 工作目录已移动或替换。')
 }
 
-export async function sourceDirectory(db: Database, root: string, task: QueuedTurn, cwd: string, prepare=true) {
+export async function sourceDirectory(db: Database, root: string, task: Pick<QueuedTurn,'bot'|'chatId'>, cwd: string, prepare=true) {
   const path = await realpath(cwd)
   const canonicalRoot = await realpath(root)
   const home = await realpath(botHomesRoot(root)).catch(error=>{

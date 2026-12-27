@@ -164,7 +164,14 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
   const nativeThreadId = state.threadId ?? null
   if (dispatchIntent && !hasDispatch(db,id,groupCutoff!=null))
     throw new Error('派工未送达。这一轮没有创建接单任务。请查看发起者的回复，补充说明后可以重新派发。')
-  const { text, segments: savedSegments } = stream.finish()
+  let { text, segments: savedSegments } = stream.finish()
+  // A requested recheck is a hand-back to the same coordinator. Publish
+  // only its host status here so premature conclusions cannot relay @names.
+  if (task.managed==='summary' && db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_followups f ON f.batchId=b.id
+      WHERE b.parentTaskId=? AND b.state='waiting' AND f.kind='decision'`,id)) {
+    text='仍有可推进或待验收的任务，已请负责人继续核对。'
+    savedSegments=null
+  }
   if (task.managed==='summary' && !text.trim()) throw new Error('Worker 任务已结算，协调者没有返回汇总。')
   const publish = !channelInvitation && (groupCutoff != null || publishReview) && Boolean(text.trim())
   db.transaction(() => {

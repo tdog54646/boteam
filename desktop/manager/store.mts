@@ -10,6 +10,23 @@ export function initManagerTables(db: Database) {
   );
   CREATE UNIQUE INDEX IF NOT EXISTS orchestration_binding ON orchestration_runs(rootId,chatId,actorId) WHERE current=1;
   CREATE INDEX IF NOT EXISTS orchestration_owner ON orchestration_runs(chatId,actorId,binding);
+  CREATE TABLE IF NOT EXISTS orchestration_run_items(
+    runId TEXT PRIMARY KEY REFERENCES orchestration_runs(id) ON DELETE CASCADE,
+    itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS orchestration_item_runs ON orchestration_run_items(itemId);
+  CREATE TABLE IF NOT EXISTS orchestration_coordination(
+    runId TEXT PRIMARY KEY REFERENCES orchestration_runs(id) ON DELETE CASCADE,
+    rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
+    sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    steps TEXT NOT NULL, paused TEXT
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_followups(
+    batchId TEXT PRIMARY KEY REFERENCES worker_batches(id) ON DELETE CASCADE,
+    rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, eventKey TEXT NOT NULL, detail TEXT NOT NULL,
+    UNIQUE(rootId,kind,eventKey)
+  );
   CREATE TABLE IF NOT EXISTS orchestration_run_scopes(
     runId TEXT NOT NULL REFERENCES orchestration_runs(id) ON DELETE CASCADE,
     rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
@@ -39,6 +56,17 @@ export function initManagerTables(db: Database) {
     control TEXT, createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS orchestration_attempts ON orchestration_dispatches(taskId);
+  CREATE INDEX IF NOT EXISTS orchestration_prior ON orchestration_dispatches(priorId);
+  CREATE TABLE IF NOT EXISTS orchestration_pr_watches(
+    batchId TEXT PRIMARY KEY REFERENCES worker_batches(id) ON DELETE CASCADE,
+    itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+    dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    pr TEXT NOT NULL, revision TEXT NOT NULL, snapshot TEXT NOT NULL, itemVersion INTEGER NOT NULL,
+    expiresAt INTEGER NOT NULL, nextCheck INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
+    event TEXT, createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS orchestration_pr_due ON orchestration_pr_watches(nextCheck) WHERE event IS NULL;
+  CREATE INDEX IF NOT EXISTS orchestration_pr_work ON orchestration_pr_watches(itemId,pr);
   CREATE TABLE IF NOT EXISTS orchestration_folders(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     projectId TEXT NOT NULL, primaryPath TEXT NOT NULL
@@ -47,11 +75,26 @@ export function initManagerTables(db: Database) {
     taskId TEXT PRIMARY KEY REFERENCES orchestration_tasks(id) ON DELETE CASCADE,
     acceptance TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS orchestration_requirements(
+    taskId TEXT PRIMARY KEY REFERENCES orchestration_criteria(taskId) ON DELETE CASCADE,
+    requirements TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_report_reads(
+    dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
+    actorId TEXT NOT NULL, binding TEXT NOT NULL, digest TEXT NOT NULL,
+    PRIMARY KEY(dispatchId,sourceId)
+  );
   CREATE TABLE IF NOT EXISTS orchestration_reviews(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     verdict TEXT NOT NULL CHECK(verdict IN ('accept','rework')), reason TEXT NOT NULL,
     version TEXT, createdAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_evidence(
+    dispatchId TEXT PRIMARY KEY REFERENCES orchestration_reviews(dispatchId) ON DELETE CASCADE,
+    reader TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, digest TEXT NOT NULL, checks TEXT
   );
   CREATE TABLE IF NOT EXISTS orchestration_dispatch_sources(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,

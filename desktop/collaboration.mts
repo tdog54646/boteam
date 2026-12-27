@@ -17,10 +17,11 @@ import {readAgentSettings} from './agent-settings.mts'
 
 // Only a local user submission can create a root. Never infer lineage or
 // permissions from an agent's text, a restored transcript or an MCP argument.
+export const workReference=z.string().regex(/^(?:pr|issue|item):[1-9]\d{0,11}$/u)
 const workerPolicy = z.object({
   explicit:z.boolean(), disabled:z.boolean(), write:z.boolean(), fresh:z.boolean(), followUp:z.boolean(),
   reviewLast:z.boolean().optional(), provider:z.string().optional(), reviewerId:z.string().optional(),
-  workRef:z.string().regex(/^(?:pr|issue|item):[1-9]\d{0,11}$/u).optional(),
+  workRef:workReference.optional(),
   concurrency:z.number().int().min(1).max(maxParallel).optional(),
 })
 const policySchema = z.object({

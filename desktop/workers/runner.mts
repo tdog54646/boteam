@@ -4,6 +4,7 @@ import { collaboration } from '../collaboration.mts'
 import { errorMessage } from '../errors.mts'
 import { redact } from '../native.mts'
 import { dispatchRecord } from '../manager/store.mts'
+import { checkWatches } from '../manager/pr-watches.mts'
 import type { TaskRow } from '../rows.mts'
 import { recoverDispatch, reserveDispatch, results } from './dispatch.mts'
 import { maxParallel, maxSteps, parseAnswer, parseReport } from './plan.mts'
@@ -173,6 +174,14 @@ function transition(ws: WorkerContext, batch: Batch) {
   const {jobs,candidates,blocked} = ready(ws,batch)
   if (blocked) return true
   if (jobs.every(job=>terminalStates.has(job.state))) {
+    if (!jobs.length && db.get("SELECT 1 FROM orchestration_followups WHERE batchId=? AND kind='pr'",batch.id)) {
+      const watch=db.get<{event:string|null}>('SELECT event FROM orchestration_pr_watches WHERE batchId=?',batch.id)
+      if (!watch) {
+        db.run("UPDATE worker_batches SET state='cancelled' WHERE id=?",batch.id)
+        return true
+      }
+      if (!watch.event) return false
+    }
     const questions=questionStates(db,batch.parentTaskId)
     if (questions.some(q=>!q.settled)) return false
     // If a peer-only progress turn started no Workers, finish through the
@@ -201,6 +210,7 @@ export class ManagedWorkers {
   readonly ws: RunnerContext
   private timer?: ReturnType<typeof setTimeout>
   private readonly wakes: CoordinatorWakes
+  private checking?:Promise<void>
   private sessions=new Map<string,AbortController>()
 
   constructor(ws: RunnerContext) {
@@ -257,9 +267,23 @@ export class ManagedWorkers {
       }
     }
     for (const batch of db.all<Batch>("SELECT * FROM worker_batches WHERE state IN ('waiting','active') AND deadline<=?",now)) {
+      if (db.run("UPDATE orchestration_pr_watches SET event='expired' WHERE batchId=? AND event IS NULL",batch.id).changes) {
+        db.run("UPDATE worker_batches SET state='cancelled' WHERE id=?",batch.id)
+        continue
+      }
       if (batch.state==='waiting') ws.interruptTask(batch.parentTaskId)
       db.run("UPDATE worker_jobs SET state='failed',result='Worker 计划超时。',activeTaskId=NULL WHERE batchId=? AND "+outstanding,batch.id)
     }
+  }
+
+  checkPullRequests() {
+    const {ws}=this
+    if (ws.closed) return Promise.resolve()
+    if (!this.checking) this.checking=ws.accountOperation(checkWatches(ws)).finally(()=>{
+      this.checking=undefined
+      if (!ws.closed) this.advance()
+    })
+    return this.checking
   }
 
   scheduleDeadline() {
@@ -268,10 +292,15 @@ export class ManagedWorkers {
     if (ws.closed) return
     const {deadline} = ws.db.required<{deadline:number|null}>(`SELECT min(deadline) AS deadline FROM (
       SELECT deadline FROM worker_batches WHERE state IN ('waiting','active')
+      UNION ALL SELECT w.nextCheck FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+        WHERE w.event IS NULL AND b.state='active' AND ?=0
       UNION ALL SELECT d.deadline FROM worker_dispatches d JOIN tasks t ON t.id=d.taskId
       JOIN worker_batches b ON b.id=d.batchId WHERE b.state IN ('active','returning')
-      AND t.status IN ('queued','running','approval'))`)
-    if (deadline!=null) this.timer=setTimeout(()=>this.advance(),Math.max(1,deadline-Date.now())).unref()
+      AND t.status IN ('queued','running','approval'))`,Number(!!this.checking))
+    if (deadline!=null) this.timer=setTimeout(()=>{
+      this.advance()
+      if (!ws.closed) void this.checkPullRequests().catch(()=>{if (!ws.closed) this.scheduleDeadline()})
+    },Math.max(1,deadline-Date.now())).unref()
   }
 
   advance(id?: string) {

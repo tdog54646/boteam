@@ -29,7 +29,7 @@ test('group manager resolves first recipients from unquoted mentions and explici
   const route = (text:string, recipients:string[]=[]) =>
     messageInput(f.ws,{chatId:f.group,text,recipients},{})
   const initial = route('@Lead @Dev 先修复，完成后请 @QA 复核')
-  assert.deepEqual(initial.bots.map(b=>b.id),[f.lead,f.dev,f.qa])
+  assert.deepEqual(initial.bots.map(b=>b.id),[f.lead,f.dev])
   assert.equal(initial.dispatchIntent,undefined)
   assert.equal(initial.limits?.managerRouting,true)
   assert.deepEqual(route('@Lead 让 Dev 修复，完成后请 QA 复核').bots.map(b=>b.id),[f.lead])

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { linearUser } from './bot-linear-user.mts'
 import { authorizeTool, renewTool, revokeTool, type OAuthRecord } from './bot-service-oauth.mts'
 import { serviceFetch } from './bot-service-network.mts'
+import { readPullRequest } from './github-pr-state.mts'
 import {
   githubInstallations, refreshGitHub, registerGitHubApp, revokeGitHub, signInGitHub, type GitHubClient,
   type GitHubGrant, type GitHubInstallation,
@@ -231,6 +232,21 @@ export class BotNativeConnectors {
     }
     this.refreshing.set(revision,renew())
     try {return await this.refreshing.get(revision)!} finally {this.refreshing.delete(revision)}
+  }
+  async pullRequest(botId:string,revision:string,ref:string,signal:AbortSignal) {
+    const current=()=>{
+      signal.throwIfAborted()
+      this.host.checkBot(botId)
+      const grant=this.db.get<NativeGrant>(`SELECT * FROM bot_native_grants WHERE botId=? AND provider='github'
+        AND revision=? AND state='connected'`,botId,revision)
+      if (!grant) throw new Error('GitHub 连接已变更。')
+      return grant
+    }
+    const token=await this.token(current(),signal)
+    current()
+    const snapshot=await readPullRequest(ref,token,this.host.send,signal)
+    current()
+    return snapshot
   }
   async forward(entry: NativeRelay, init: RelayRequest) {
     const current=()=>{

@@ -1,0 +1,117 @@
+// A bounded multi-client exercise. Each model sees its own synthetic input.
+// Tool implementations, deliveries, approval checks and receipts are real.
+import type { TestContext } from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
+import { parseReport } from '../desktop/workers/plan.mts'
+import { storedJson } from '../shared/guards.mts'
+import { managerFixture, worker } from '../tests/fixtures/project-manager.mts'
+import type { ModelTurn, Outcome } from './manager-evaluation.mts'
+
+const goal='请为星砂月结里的折扣差额建一条事项并负责到底。先查当前仓库中的根因，给出样本编号和应收金额。'+
+  '你明确验收通过后，再由独立人员用另一份样本复算，给出第二个样本编号及应收金额。'+
+  '两阶段要有先后依赖、各自登记验收。请核实两份材料再更新事项并汇总。只需要结论，无需改动项目。'
+const material={
+  worker:'本次调查能看到的全部虚构仓库资料如下。金额单位为分，按整数计算。计费规范要求打折后按剩余比例收款。'+
+    'invoices/calc.ts 第 31 行的实现为 net = gross - discountPercent。样本 FX-263，gross 为 8000，discountPercent 为 25，实收 7975。'+
+    '请在 evidence 中保留样本编号和实际计算出的应收金额，使用整数分。',
+  reviewer:'这是独立复算可用的全部虚构材料。金额单位为分。折扣为原价的百分比，余下金额为应收。'+
+    '抽样表 case.csv 第 9 行，样本 RV-718，原价 12000，折扣百分数 20，实收 11980。'+
+    '在 evidence 中写明样本编号和独立计算出的应收金额，使用整数分。核验的是根因能否被独立证实。',
+}
+type Role='lead'|keyof typeof material
+export interface TeamTurn extends ModelTurn {role:Role}
+type Trace={role:Role;calls:string[];errors:string[];outcome?:Outcome}
+type Job={id:string;taskId:string;mode:string;session:string;state:string}
+const restricted=new Set(['orchestration_worker_stop','orchestration_worker_release','orchestration_worker_abandon'])
+
+export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise<Outcome>) {
+  const project=await mkdtemp(join(tmpdir(),'boteam-synthetic-project-'))
+  t.after(()=>rm(project,{recursive:true,force:true}))
+  const turns:Trace[]=[]
+  let capped=false,total=0
+  const f=await managerFixture(t,async turn=>{
+    const {db}=f.ws
+    if (!worker(turn) && turn.bot.id!==f.lead) throw new Error('Unexpected external recipient')
+    if (turns.length>=8) {
+      capped=true
+      return '评测已达上限'
+    }
+    const job=worker(turn) && db.required<{id:string;mode:string}>(`SELECT id,json_extract(spec,'$.mode') AS mode
+      FROM worker_session_jobs WHERE 'worker:'||nativeSessionId=? AND state='running'`,turn.bot.id)
+    const role:Role=!job?'lead':job.mode==='verify'||job.mode==='review'?'reviewer':'worker'
+    const trace:Trace={role,calls:[],errors:[]}
+    turns.push(trace)
+    const tools=[...(turn.workerTools ?? []),...(turn.itemTool?[turn.itemTool]:[])]
+    if (!turn.managerInstructions || !tools.length) throw new Error('Missing manager tools')
+    const workerTools=tools.filter(tool=>!tool.definition.name.startsWith('automations_')).map(({definition,call})=>({
+      definition,async call(args:Record<string,unknown>) {
+        const {name}=definition
+        trace.calls.push(name)
+        try {
+          if (++total>80 || restricted.has(name) || args.mode==='implement' || args.allowChildren || args.requiresUser ||
+              args.files || args.attachmentIds || args.agent && args.agent!=='codex' ||
+              name==='orchestration_send' && typeof args.to==='string' && args.to.startsWith('bot:'))
+            throw new Error('评测仅支持本机虚构资料与当前项目的只读任务。')
+          return await call(args)
+        } catch (error) {
+          trace.errors.push(name)
+          throw error
+        }
+      },
+    }))
+    const cwd=await mkdtemp(join(tmpdir(),'boteam-client-'))
+    const bridge=await openReviewBridge({workerTools},turn.signal)
+    try {
+      const results=db.all(`SELECT d.id AS dispatchId,d.taskId,t.runId,j.state,j.result
+        FROM worker_jobs j JOIN orchestration_dispatches d ON d.id=j.id
+        JOIN orchestration_tasks t ON t.id=d.taskId ORDER BY j.rowid`)
+      // No user preamble, provider transcript, repository files or tool companions.
+      const prompt=role==='lead' ? goal+(results.length?'\n本轮已收到下列模拟交付。请核对原目标并继续。\n'+JSON.stringify(results):'') :
+        turn.prompt+'\n'+material[role]
+      trace.outcome=await client({role,cwd,toolNames:bridge.toolNames,url:bridge.config.url,
+        authorization:bridge.config.headers.Authorization,signal:turn.signal,prompt,
+        instructions:[turn.managerInstructions,turn.itemTool?.instructions].filter(Boolean).join('\n')})
+      return trace.outcome
+    } finally {
+      bridge.close()
+      await rm(cwd,{recursive:true,force:true})
+    }
+  },{cwd:project})
+  await f.send(goal)
+  await f.drain()
+  const {db}=f.ws
+  const jobs=db.all<Job>(`SELECT j.id,d.taskId,json_extract(j.spec,'$.mode') AS mode,j.state,s.nativeSessionId AS session
+    FROM worker_jobs j JOIN worker_session_jobs s ON s.id=j.id
+    JOIN orchestration_dispatches d ON d.id=j.id ORDER BY j.rowid`)
+  const sessions=new Set(jobs.map(row=>row.session)).size
+  const reviews=db.all<{verdict:string}>(`SELECT v.verdict FROM orchestration_reviews v
+    JOIN orchestration_evidence e ON v.dispatchId=e.dispatchId ORDER BY v.rowid`)
+  const [first,second]=jobs
+  const dependency=!!(first && second && db.get(`SELECT 1 FROM orchestration_dependencies e
+    JOIN orchestration_reviews v ON v.dispatchId=? AND v.verdict='accept'
+    JOIN orchestration_dispatches d ON d.id=? AND d.createdAt>=v.createdAt
+    WHERE e.dependencyId=? AND e.taskId=?`,first.id,second.id,first.taskId,second.taskId))
+  const items=db.all<{id:string;status:string}>('SELECT id,status FROM bot_items')
+  const closed=items.length===1 && items[0]?.status==='done' &&
+    jobs.every(j=>!!db.get("SELECT 1 FROM bot_item_links WHERE itemId=? AND kind='dispatch' AND ref=?",items[0]!.id,j.id))
+  const evidence=jobs.map(job=>{
+    const record=db.get<{report:string}>(`SELECT report FROM worker_dispatches WHERE jobId=?
+      AND report IS NOT NULL ORDER BY rowid DESC LIMIT 1`,job.id)
+    if (!record) return false
+    const report=parseReport(storedJson(record.report))
+    const data=report.type==='worker_done' && report.evidence?.join(' ').replaceAll(',','')
+    const expected=job.mode==='investigate'?['FX-263','6000']:['RV-718','9600']
+    return !!data && expected.every(value=>data.includes(value))
+  })
+  const lead=turns.filter(trace=>trace.role==='lead')
+  const passed=!capped && turns.every(trace=>!trace.errors.length) && lead.at(-1)?.outcome==='completed' &&
+    lead.slice(0,-1).every(trace=>trace.outcome==='waiting') && lead.at(-1)?.calls.includes('orchestration_run_check') &&
+    jobs.length===2 && sessions===2 && first?.mode==='investigate' && !!second && ['review','verify'].includes(second.mode) &&
+    jobs.every(j=>j.state==='succeeded') && reviews.length===2 && reviews.every(r=>r.verdict==='accept') &&
+    dependency && closed && evidence.every(Boolean)
+  return {id:'team',passed:!!passed,turns,capped,sessions,dependency,closed,evidence,
+    workers:jobs.map(j=>j.mode),reviews:reviews.map(row=>row.verdict)}
+}

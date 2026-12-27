@@ -1,4 +1,4 @@
-import { addressableText, resolveMentions } from './member-addressing.mts'
+import { addressableText, constraintText, resolveMentions } from './member-addressing.mts'
 import type { NamedEntity } from './renderer-models.mts'
 
 // Manager turns only constrain execution. No task verbs, skills, target
@@ -32,9 +32,21 @@ function executorLock(text:string) {
 // Freshness only vetoes reuse. Ignore adjectives attached to inputs ("new
 // logs") and references to someone else's session ("logs from another thread").
 function managerRequiresIsolation(text:string) {
+  // A question leaves this choice with the lead. A separate clause can
+  // still require a new thread. Never apply this to contact/write vetoes.
+  return text.split(/[，。！？,!?;；\n]/u).some(clause=>{
+    if (['是否新开','是否需要新开','是否另开','是否需要另开','是否换','是否需要换'].some(s=>clause.includes(s))) return false
+    return isolatedSession(clause)
+  })
+}
+
+function isolatedSession(text:string) {
   if (['盲审','换个人','换一个人','找其他人','blind review','blind-review'].some(s=>text.includes(s))) return true
-  const simplified=text.replace(/\b(?:read[ -]?only|native|managed|independent|codex|claude(?: code)?|antigravity)\b|(?:只读|独立|原生|受管)的?/gu,' ')
-    .replace(/\s+/gu,' ')
+  let stripped=text.replaceAll('read only','readonly').replaceAll('claude code','claude')
+  for (const label of ['只读','独立','原生','受管'])
+    stripped=stripped.replaceAll(label+'的',' ').replaceAll(label,' ')
+  const qualifiers=['read-only','readonly','native','managed','independent',...executorNames]
+  const simplified=stripped.split(/\s+/u).filter(s=>!qualifiers.includes(s)).join(' ')
   for (const match of simplified.matchAll(/workers?\b|(?:sub-?)?agents?\b|executor\b|session\b|thread\b|conversation\b|context\b|子智能体|子代理|执行者|执行人|会话|线程|对话|上下文/gu)) {
     const prefix=simplified.slice(Math.max(0,match.index-60),match.index).trimEnd()
     const words=prefix.split(' ')
@@ -55,7 +67,7 @@ function managerRequiresIsolation(text:string) {
 }
 
 export function managerWorkerLimits(prose:string) {
-  const text=prose.toLowerCase()
+  const text=constraintText(prose).toLowerCase()
   const disabled=denied.test(text)
   return {disabled,provider:disabled?undefined:executorLock(text),workRef:references(prose).workRef,
     fresh:managerRequiresIsolation(text),concurrency:serial.test(text)?1:undefined,

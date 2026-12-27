@@ -291,7 +291,12 @@ test('manager preview names first recipients, respects exclusions, and keeps pri
   const room = {...group,members:bots.map(b=>b.id),replyMode:{kind:'bot' as const,botId:lead.id,proactiveDelegation:true}}
   const route = (text:string) => routeInput(partial(room),bots,partial({...state,bots}),{...editorInput(),text})
   const staged = route('@Owner @Fern 修复，完成后请 @QA 复核')
-  assert.deepEqual(staged.recipients,bots.map(b=>b.id))
+  assert.deepEqual(staged.recipients,[lead.id,fern.id])
+  assert.deepEqual(staged.mentionedBotIds,[lead.id,fern.id,qa.id])
+  const brief = {...editorInput(),text:'@Owner 先修复，再让 @QA 只读复核'}
+  const preview = messageInput(brief,route(brief.text))
+  assert.deepEqual(preview.expectedGroupRecipients,[lead.id])
+  assert.deepEqual(preview.mentionedBotIds,[lead.id,qa.id])
   assert.equal(staged.dispatch,null)
   assert.equal(staged.staged,undefined)
   assert.deepEqual(route('@everyone 不要联系 @QA').recipients,[lead.id,fern.id])

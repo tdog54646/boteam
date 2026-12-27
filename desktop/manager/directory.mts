@@ -1,7 +1,10 @@
 import { platforms, platformType } from '../../shared/channel-catalog.mts'
 import { z } from 'zod'
-import { answeredQuestion, botPolicy } from '../collaboration.mts'
-import { accountBinding } from '../workers/access.mts'
+import { pullRequest } from '../bot-item-links.mts'
+import { answeredQuestion, botPolicy, nativeDispatchProviders, workReference } from '../collaboration.mts'
+import { accountBinding, workerAccount } from '../workers/access.mts'
+import { workerModes } from '../workers/plan.mts'
+import { identity, sourceDirectory, verifyPath } from '../workers/directory.mts'
 import { terminalStates, type JobState } from '../workers/store.mts'
 import { active, hash, ref, tool, type Manager } from './context.mts'
 import { executors } from './executors.mts'
@@ -75,6 +78,11 @@ export function botAddress(ctx: Manager, address: string, action?: string, chatI
 }
 
 interface Work {
+  accountId:string
+  executorBinding:string
+  itemId: string | null
+  itemNumber: number | null
+  itemStatus: string | null
   dispatchId: string
   sessionId: string
   rootId: string
@@ -96,12 +104,64 @@ interface Work {
   started: number
 }
 
+const address=z.object({
+  dispatchId:z.uuid(),taskId:z.uuid(),runId:z.uuid(),workRef:workReference.nullable(),mode:z.enum(workerModes),
+  agent:z.enum(nativeDispatchProviders),status:z.enum(['pending','running','waiting','resuming','asking','answering','succeeded']),
+  itemId:z.uuid().nullable(),itemNumber:z.number().int().positive().nullable(),
+})
+
 // Read-only records of this coordinator in the same chat and project. Never
 // return a provider's native history, private working path or login handles.
 export function workHistory(ctx: Manager, source: string, sourceIdentity: string | null, dispatchId?: string) {
-  const chain=active(ctx)
+  return history(ctx,active(ctx),source,sourceIdentity,dispatchId)
+}
+
+// At prompt assembly the provider has not yet authenticated its native
+// session. Only supply host-generated addresses and state, never free text
+// from another turn. All actions still re-read the live grant and history.
+export async function currentWork(ctx:Manager, chain:ReturnType<typeof active>) {
+  const {ws,attempt:{task}}=ctx
+  if (chain.kind!=='initial' || ctx.role!=='coordinator' || chain.blocked || !chain.policy.worker ||
+      chain.policy.worker.fresh || !ws.db.get('SELECT 1 FROM worker_sessions WHERE ownerId=? AND chatId=?',
+        ctx.actorId,ctx.chatId)) return
+  const project=await sourceDirectory(ws.db,ws.root,task,ctx.cwd,false).then(async source=>{
+    const inode=await identity(source)
+    await verifyPath(source,inode)
+    return {source,inode}
+  }).catch(()=>undefined)
+  if (!project || ws.closed || !ctx.attempt.isActive()) return
+  const work=history(ctx,chain,project.source,project.inode)
+    .filter(row=>row.canContinue)
+    .slice(0,4).map(row=>({to:'dispatch:'+row.dispatchId,runId:row.runId,taskId:row.taskId,
+      workRef:row.workRef,mode:row.mode,agent:row.agent,state:row.status,
+      itemId:row.itemId,itemNumber:row.itemNumber,pullRequests:row.pullRequests}))
+  return work.length ? work : undefined
+}
+
+function matchesWork(row:Work,prs:string[],reference:string) {
+  return reference===row.workRef || !!row.itemNumber && reference==='item:'+row.itemNumber ||
+    reference.startsWith('pr:') && prs.some(pr=>pr.endsWith('#'+reference.slice(3)))
+}
+
+function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, sourceIdentity: string | null, dispatchId?: string) {
   const ref=chain.policy.worker?.workRef ?? null
+  const available=new Map<string,boolean>()
+  const links=new Map<string,string[]>()
+  function canContinue(row:Work,prs:string[]) {
+    if (!row.reusable || row.artifactBound || !row.latest || row.itemStatus==='done' || row.itemStatus==='canceled' ||
+        !chain.proactive || chain.blocked || chain.policy.worker?.fresh || ref && !matchesWork(row,prs,ref) ||
+        chain.policy.worker?.provider && row.agent!==chain.policy.worker.provider || !address.safeParse(row).success ||
+        !ctx.ws.adapters[row.agent]?.managerTools) return false
+    const key=JSON.stringify([row.accountId,row.executorBinding])
+    if (!available.has(key)) {
+      try {available.set(key,!!row.executorBinding && workerAccount(ctx.ws,row.accountId,row.executorBinding).provider===row.agent)}
+      catch {available.set(key,false)}
+    }
+    return available.get(key)===true
+  }
   return ctx.ws.db.all<Work>(`SELECT j.id AS dispatchId,s.id AS sessionId,j.rootId,coalesce(t.runId,j.rootId) AS runId,
+    s.accountId,s.binding AS executorBinding,
+    i.id AS itemId,i.number AS itemNumber,i.status AS itemStatus,
     coalesce(t.id,j.id) AS taskId,s.ownerId AS actorId,substr(json_extract(j.spec,'$.task'),1,500) AS task,
     json_extract(origin.policy,'$.worker.workRef') AS workRef,json_extract(j.spec,'$.mode') AS mode,
     j.state AS status,d.control,b.state AS batchState,j.artifact AS version,
@@ -121,16 +181,24 @@ export function workHistory(ctx: Manager, source: string, sourceIdentity: string
     JOIN accounts a ON a.id=s.accountId JOIN worker_batches b ON b.id=j.batchId
     JOIN collaboration_roots r ON r.id=j.rootId
     LEFT JOIN orchestration_dispatches d ON d.id=j.id LEFT JOIN orchestration_tasks t ON t.id=d.taskId
+    LEFT JOIN bot_item_links l ON l.kind='dispatch' AND l.ref=j.id
+    LEFT JOIN bot_items i ON i.id=l.itemId AND i.chatId=s.chatId AND i.botId=s.ownerId
     LEFT JOIN threads th ON th.chatId=s.chatId AND th.botId='worker:'||s.id AND th.accountId=s.accountId AND th.threadId=s.threadId
     WHERE s.ownerId=? AND s.chatId=? AND s.source=? AND s.sourceIdentity=? AND r.stopped=0 AND b.actorId=? AND b.binding=? AND j.depth=1
       AND json_valid(j.spec) AND json_valid(r.policy) AND (? IS NULL OR j.id=?)
     ORDER BY (SELECT rowid FROM worker_jobs WHERE id=j.id) DESC LIMIT 50`,
     sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,dispatchId ?? null,dispatchId ?? null)
-    .map(row=>({...row,canContinue:!!(row.reusable && !row.artifactBound && row.latest && !chain.policy.worker?.fresh && (!ref || ref===row.workRef) &&
-      ctx.ws.adapters[row.agent]?.managerTools && chain.proactive && !chain.blocked)}))
+    .map(row=>{
+      if (row.itemId && !links.has(row.itemId)) links.set(row.itemId,ctx.ws.db.all<{ref:string}>(
+        "SELECT ref FROM bot_item_links WHERE itemId=? AND kind='pr' ORDER BY rowid DESC LIMIT 20",row.itemId)
+        .flatMap(({ref})=>typeof ref==='string' && ref.length<=500 ? pullRequest(ref)?.ref ?? [] : []))
+      const pullRequests=row.itemId?links.get(row.itemId) ?? []:[]
+      return {...row,pullRequests,canContinue:canContinue(row,pullRequests)}
+    })
 }
 function publicWork(row: ReturnType<typeof workHistory>[number]) {
   return {dispatchId:row.dispatchId,taskId:row.taskId,runId:row.runId,workRef:row.workRef,task:row.task,
+    itemId:row.itemId,itemNumber:row.itemNumber,itemStatus:row.itemStatus,pullRequests:row.pullRequests,
     mode:row.mode,agent:row.agent,worktree:'dispatch:'+row.dispatchId,branch:row.branch,status:row.status,
     control:row.control,version:row.version,canContinue:row.canContinue}
 }
@@ -168,7 +236,7 @@ export function discoveryTools(ctx: Manager) {
       repo:ref.optional(),workRef:ref.optional(),active:z.boolean().optional(),
     }),async args=>{
       const {source,sourceIdentity}=await project(ctx,args.repo)
-      return {work:workHistory(ctx,source,sourceIdentity).filter(row=>(!args.workRef || args.workRef===row.workRef) &&
+      return {work:workHistory(ctx,source,sourceIdentity).filter(row=>(!args.workRef || matchesWork(row,row.pullRequests,args.workRef)) &&
         (!args.active || !terminalStates.has(row.status))).map(publicWork)}
     }),
   ]

@@ -213,7 +213,9 @@ test('a portable backup retains public history without restoring live orchestrat
   for (const table of ['worker_jobs','worker_sessions','orchestration_sessions','orchestration_runs','orchestration_tasks',
     'orchestration_dispatches','orchestration_messages','orchestration_requests','orchestration_artifacts',
     'orchestration_wakes','orchestration_dispatch_sources','orchestration_reviews','orchestration_criteria',
-    'orchestration_folders','orchestration_run_scopes'])
+    'orchestration_folders','orchestration_run_scopes','orchestration_run_items','orchestration_coordination',
+    'orchestration_pr_watches','orchestration_followups','orchestration_requirements','orchestration_report_reads',
+    'orchestration_evidence'])
     assert.equal(f.ws.db.required('SELECT count(*) AS n FROM '+table).n,0,table)
   assert.equal(f.ws.db.required("SELECT count(*) AS n FROM threads WHERE botId LIKE 'worker:%'").n,0)
 })

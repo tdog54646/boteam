@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { messageInput } from '../desktop/turns/message-input.mts'
+import { action, invoke, managerFixture, names, rows } from './fixtures/project-manager.mts'
+
+test('open choices reach the manager while explicit vetoes in the same message still win',async t=>{
+  const f=await managerFixture(t,()=>'decided')
+  for (const question of ['你决定要不要委派','评估一下需不需要委派','能不能委派你来决定','看看要不要用 Worker','你决定用不用 Worker','要不要并行由你判断']) {
+    await f.send('@Lead '+question,f.group)
+    await f.drain()
+    const turn=f.turns.at(-1)!
+    for (const tool of ['bot_list','orchestration_send','orchestration_worker_start'])
+      assert.ok(names(turn).includes(tool),question+' missing '+tool)
+    assert.equal(messageInput(f.ws,{chatId:f.group,text:question},{}).limits?.worker?.concurrency,undefined)
+  }
+  for (const text of ['你决定要不要委派，但不要委派','不要委派，判断要不要用 Worker','请你自己处理','不要联系其他人']) {
+    await f.send('@Lead '+text,f.group)
+    await f.drain()
+    assert.ok(!names(f.turns.at(-1)!).includes('orchestration_send'),text)
+  }
+  await f.send('@Lead 要不要委派由你决定，但禁止使用 Worker',f.group)
+  await f.drain()
+  assert.ok(names(f.turns.at(-1)!).includes('orchestration_send'))
+  assert.ok(!names(f.turns.at(-1)!).includes('orchestration_worker_start'))
+})
+
+test('a reference in the brief leaves one lead who can later request a named, read-only review',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.qa) {
+      assert.equal(turn.permission,'read-only')
+      const [q]=rows((await action(turn,'inbox',{pending:true})).messages)
+      await action(turn,'reply',{messageId:q!.messageId,body:'已复核'})
+      return '已读'
+    }
+    assert.equal(turn.bot.id,f.lead)
+    if (turn.threadId) return '完成'
+    assert.ok(names(turn).includes('orchestration_worker_start'))
+    assert.equal(f.turns.length,1)
+    const bot=rows((await invoke(turn,'bot_list')).bots).find(b=>b.id===f.qa)
+    assert.deepEqual(bot?.actions,['question','status'])
+    await action(turn,'send',{to:'bot:'+f.qa,type:'question',body:'请只读复核结果'})
+    return '已请同事复核'
+  })
+  await f.send('@Lead 先修好，再让 @QA 只读复核',f.group)
+  await f.drain()
+  assert.deepEqual(f.turns.map(turn=>turn.bot.id),[f.lead,f.qa,f.lead])
+  assert.equal(f.used(),1)
+})
+
+test('a leading address block, picker and explicit broadcast remain distinct from later references',async t=>{
+  const f=await managerFixture(t,()=>'ok')
+  const first=(text:string,recipients:string[]=[])=>messageInput(f.ws,{chatId:f.group,text,recipients},{}).bots.map(b=>b.id)
+  assert.deepEqual(first('@Lead fix the bug and ask @QA to verify'),[f.lead])
+  assert.deepEqual(first('@Lead 和 @QA 各自判断'),[f.lead,f.qa])
+  assert.deepEqual(first('@Lead, @QA 请讨论 @Dev 的报告'),[f.lead,f.qa])
+  assert.deepEqual(first('请让 @QA 核实'),[f.qa])
+  assert.deepEqual(first('@everyone 请提交意见'),[f.lead,f.qa,f.dev])
+  assert.deepEqual(first('@Lead consult @QA',[f.lead,f.qa]),[f.lead,f.qa])
+  assert.throws(()=>messageInput(f.ws,{chatId:f.group,text:'@Lead consult @QA',recipients:[],
+    mentionedBotIds:[f.lead,f.qa],expectedGroupRecipients:[f.lead,f.qa]},{}),/首轮接收人/)
+})
+
+test('a question about options confers no write grant, executor lock or isolation requirement',async t=>{
+  const f=await managerFixture(t,()=>'ok')
+  const limits=(text:string)=>messageInput(f.ws,{chatId:f.home,text,recipients:[f.lead]},{}).limits
+  for (const text of ['请你评估要不要改代码','你决定是否新开一个 Worker','需不需要换个人来做','要不要用 Codex，你判断']) {
+    const scope=limits(text)
+    assert.equal(!!scope?.readOnly,false,text)
+    assert.equal(scope?.worker?.write,false,text)
+    assert.equal(scope?.worker?.provider,undefined,text)
+    assert.equal(scope?.worker?.fresh,false,text)
+  }
+  const hard=limits('你决定要不要委派。但不要改代码，请另开一个 Worker。')
+  assert.equal(hard?.readOnly,true)
+  assert.equal(hard?.worker?.fresh,true)
+  assert.equal(limits('看看是否需要协作，但不要使用 Worker')?.worker?.disabled,true)
+})

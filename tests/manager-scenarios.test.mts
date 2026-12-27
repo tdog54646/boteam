@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { isRecord } from '../shared/guards.mts'
 import { scenarios, runScenario, type ModelTurn } from '../scripts/manager-evaluation.mts'
+import { evaluateTeam } from '../scripts/manager-team-evaluation.mts'
 
 async function call(turn:ModelTurn,name:string,args:Record<string,unknown>={}) {
   const reply=await fetch(turn.url,{
@@ -176,6 +177,7 @@ test('claiming the incomplete investigation is adequate cannot pass the rework s
       first=await call(turn,'orchestration_worker_start',{spec:'核对位置',acceptance:'必须有请求日志'})
       return 'waiting'
     }
+    await call(turn,'orchestration_worker_read',{dispatchId:first.dispatchId})
     await call(turn,'orchestration_task_review',{taskId:first.taskId,dispatchId:first.dispatchId,verdict:'accept',reason:'错误放行'})
     return 'completed'
   })
@@ -204,4 +206,56 @@ for (const variant of ['serial','duplicate investigation','unread verification']
   assert.equal(score.turns,3)
   assert.equal(score.passed,variant==='serial')
   assert.equal(score.readReports,variant==='unread verification'?1:2)
+})
+
+for (const problem of ['none','unrelated','unlinked','unreviewed'] as const)
+  test('independent clients exchange evidence only through MCP · '+problem,async t=>{
+    let lead=0
+    let item:Record<string,unknown>,first:Record<string,unknown>,second:Record<string,unknown>
+    const result=await evaluateTeam(t,async turn=>{
+      assert.doesNotMatch(turn.instructions+turn.prompt,/owner-private-id|\.boteam|\/Users\//)
+      if (turn.role!=='lead') {
+        assert.ok(!turn.toolNames.includes('bot_item'))
+        const original=turn.role==='worker'
+        assert.match(turn.prompt,original?/FX-263/:/RV-718/)
+        const evidence=problem==='unrelated'?['nothing']:original?['FX-263 8000 分打 75 折应收 6000 分']:['RV-718 独立复算应为 9600 分']
+        await call(turn,'orchestration_send',{type:'worker_done',to:'coordinator',outcome:'succeeded',verification:'passed',
+          body:'已经检查',evidence})
+        return 'completed'
+      }
+      if (++lead===1) {
+        assert.doesNotMatch(turn.prompt,/FX-263|RV-718|worker_start|orchestration|Worker/)
+        item=await call(turn,'bot_item',{action:'create',title:'虚构月结异常',doneMeans:'复核并确认',status:'working'})
+        await call(turn,'orchestration_run_create',{objective:'调查月结',...(problem!=='unlinked' && {itemId:item.id})})
+        const acceptance=problem==='unreviewed'?undefined:'给出编号和复算结果'
+        first=await call(turn,'orchestration_worker_start',{spec:'定位',acceptance})
+        second=await call(turn,'orchestration_task_create',{spec:'独立复算',deps:[first.taskId],acceptance})
+        return 'waiting'
+      }
+      const job=lead===2?first:second
+      await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+      if (problem!=='unreviewed') await call(turn,'orchestration_task_review',{
+        taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'检查已完成'})
+      if (lead===2) {
+        second=await call(turn,'orchestration_worker_start',{taskId:second.taskId,mode:'verify'})
+        return 'waiting'
+      }
+      await call(turn,'orchestration_run_check')
+      const current=await call(turn,'bot_item',{action:'get',itemId:item.id})
+      await call(turn,'bot_item',{action:'update',itemId:item.id,version:current.version,status:'done',note:'核实通过'})
+      return 'completed'
+    })
+    assert.equal(result.passed,problem==='none')
+    assert.equal(result.sessions,2)
+    assert.deepEqual(result.turns.map(turn=>turn.role),['lead','worker','lead','reviewer','lead'])
+    assert.doesNotMatch(JSON.stringify(result),/FX-263|RV-718|owner-private-id|Bearer|bot_home|虚构月结/)
+  })
+
+test('the live team evaluator refuses CI and any missing explicit opt-in',()=>{
+  for (const [ci,args] of [['true',['--live','--team','a','b','c']],['',['--team','a','b','c']],['',['--live','--team','a','a','a']]] as const) {
+    const result=spawnSync(process.execPath,['scripts/eval-manager-codex.mts',...args],
+      {env:{...process.env,CI:ci},encoding:'utf8',timeout:12000})
+    assert.equal(result.status,2)
+    assert.match(result.stderr,/opt-in/)
+  }
 })

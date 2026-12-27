@@ -4,16 +4,19 @@ import type { DelegationScope, DelegationTools, TurnAttempt } from '../workspace
 import { accountBinding } from '../workers/access.mts'
 import { maxDepth } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, specsFor, type WorkerContext } from '../workers/store.mts'
-import { boardTools, completionNotice, runCheck } from './board.mts'
+import { boardTools, runCheck } from './board.mts'
+import { coordinate, coordinatorTools } from './coordinator.mts'
 import { workerViews } from './controls.mts'
 import type { Manager } from './context.mts'
-import { discoveryTools, guideTool } from './directory.mts'
+import { currentWork, discoveryTools, guideTool } from './directory.mts'
 import { managerInstructions, type ManagerRole } from './instructions.mts'
 import { startTool } from './launch.mts'
+import { returnItems } from './items.mts'
+import { prTools } from './pr-watches.mts'
 import { inboxTools, incoming, replyTool, reportingTools, sendTool, verifyReply } from './messages.mts'
 import { questionFor } from './store.mts'
 
-export function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: string, eligible: boolean,
+export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: string, eligible: boolean,
     directory: (bind?: DelegationScope['bindRequest'])=>DelegationTools|undefined, approve: AgentApprove) {
   const {task}=attempt
   const {id,bot,account,chatId,managed}=task
@@ -57,10 +60,14 @@ export function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: str
     tools.push(...discoveryTools(ctx).filter(t=>['bot_list','bot_chats'].includes(t.definition.name)),sendTool(ctx))
   } else if (enabled && allowed && (role==='coordinator' || role==='handoff')) {
     tools.push(...discoveryTools(ctx),sendTool(ctx),...boardTools(ctx),...workerViews(ctx))
+    if (role==='coordinator' && worker && !chain.blocked && managed!=='progress') tools.push(...coordinatorTools(ctx))
+    if (role==='coordinator' && managed!=='progress' && chain.policy.initiator===bot.id && !chain.handoffs)
+      tools.push(...prTools(ctx))
     if (worker && !chain.blocked && !chain.policy.reviewers?.includes(bot.id)) tools.push(startTool(ctx))
   }
   if (tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
   const facts={role,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
+    currentWork:enabled && allowed ? await currentWork(ctx,chain) : undefined,
     readOnlyReviewers:chain.policy.reviewers,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
     messageId:delivery?.id,artifactFrom:question?.dispatchId ?? undefined,
@@ -68,11 +75,12 @@ export function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: str
       runCheck(ctx).unfinished.slice(0,16) : undefined,
     wake:managed || chain.kind}
   return {
+    itemTool:managed && role==='coordinator' && enabled && allowed ? returnItems(ctx,chain) : undefined,
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
     managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name))+'\n本轮主机上下文 '+JSON.stringify(facts),
     verify:()=>{
       verifyReply(ctx)
-      return enabled && allowed ? completionNotice(ctx) : undefined
+      return enabled && allowed ? coordinate(ctx) : undefined
     },
   }
 }

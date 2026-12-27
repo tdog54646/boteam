@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { storedJson } from '../../shared/guards.mts'
 import { identity, sourceDirectory, verifyPath } from '../workers/directory.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { active, authority, body, hash, once, ref, request, tool, type Manager } from './context.mts'
 import type { Run } from './store.mts'
+import { openItem, runItem } from './items.mts'
 
 export function currentRun(ctx: Manager) {
   return ctx.ws.db.get<Run>(`SELECT * FROM orchestration_runs
@@ -64,9 +66,13 @@ export function createRun(ctx: Manager, objective: string, key?: string) {
 }
 
 interface Candidate extends Run {idle?:number}
+export const plannedStep=z.strictObject({taskId:ref,mode:z.enum(['investigate','verify','review'])})
 function runView(ctx: Manager, row: Candidate) {
   const bound=row.rootId===ctx.rootId
-  return {runId:row.id,objective:row.objective,current:bound && !!row.current,createdAt:row.createdAt,
+  const plan=bound && ctx.ws.db.get<{steps:string;paused:string|null}>(
+    'SELECT steps,paused FROM orchestration_coordination WHERE runId=? AND rootId=?',row.id,ctx.rootId)
+  return {runId:row.id,itemId:runItem(ctx,row.id),objective:row.objective,current:bound && !!row.current,createdAt:row.createdAt,
+    ...(plan && {coordination:{steps:z.array(plannedStep).max(maxSteps).parse(storedJson(plan.steps)),paused:plan.paused}}),
     bound,resumable:!bound && !!row.idle && !ctx.attempt.task.managed}
 }
 
@@ -89,13 +95,15 @@ function visible(ctx: Manager, key?: string, id?: string) {
 export function runTools(ctx:Manager, tasks:(ctx:Manager,runId:string)=>unknown[]) {
   const {db}=ctx.ws
   return [
-    tool(ctx,'orchestration_run_create','登记一个目标并切换当前 Run，不会启动执行。',z.strictObject({objective:body(2000),...request}),
+    tool(ctx,'orchestration_run_create','登记一个目标并切换当前 Run，itemId 将后续派发关联到同一未关闭事项。',z.strictObject({objective:body(2000),itemId:ref.optional(),...request}),
       args=>once(ctx,'run_create',args,async op=>{
         authority(ctx)
         const key=await scope(ctx,true)
         return db.transaction(()=>{
           authority(ctx)
-          return op.save(runView(ctx,createRun(ctx,args.objective,key)))
+          const run=createRun(ctx,args.objective,key)
+          if (args.itemId) db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',run.id,openItem(ctx,args.itemId).id)
+          return op.save(runView(ctx,run))
         })
       })),
     tool(ctx,'orchestration_run_current','查看当前 Run。',z.strictObject({}),()=>{

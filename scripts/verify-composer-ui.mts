@@ -246,6 +246,8 @@ async function launchFixtureMain() {
             assert.ok(Array.isArray(report.tasks) && report.tasks.length===1)
             const delivery=report.tasks[0]
             assert.match(delivery.result,/本地验收记录/)
+            const evidence=await call('orchestration_worker_read',{dispatchId:delivery.dispatchId})
+            assert.ok(Array.isArray(evidence.reports) && evidence.reports.at(-1)?.evidence.includes('本地验收记录'))
             await call('orchestration_task_review',{taskId:delivery.taskId,dispatchId:delivery.dispatchId,
               verdict:'accept',reason:'已核实本地记录'})
             const ready=await call('orchestration_task_list',{ready:true})
@@ -1178,9 +1180,9 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   const reopened = await read()
   const noteId = reopened.messages.find(message => message.chatId === chatId && message.text === note)!.id
   assert.ok(!reopened.tasks.some(task => task.messageId === noteId))
-  await field.fill('@工程助手 请向 @文案')
+  await field.fill('@工程助手 和 @文案')
   await page.getByRole('button',{name:/文案助手.*编辑账号/}).click()
-  await expect(field).toHaveValue('@工程助手 请向 @文案助手 ')
+  await expect(field).toHaveValue('@工程助手 和 @文案助手 ')
   await field.pressSequentially('各自确认收到')
   await expect(page.locator('.slash-caption')).toContainText('首轮收件人 · 工程助手、文案助手 · 各自回复')
   await field.press('Enter')
@@ -1190,7 +1192,10 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   const both=direct.messages.find(m=>m.chatId===chatId && m.text.endsWith('各自确认收到'))
   assert.deepEqual(direct.tasks.filter(t=>t.messageId===both?.id).map(t=>t.botId).sort(),[first,second].sort())
   assert.equal(direct.groupReviews.filter(row=>row.chatId===chatId).length,0)
-  await field.fill('@工程助手 请向文案助手咨询：阈值应该写成什么格式？')
+  await field.fill('@工程助手 请向 @文案')
+  await page.getByRole('button',{name:/文案助手.*编辑账号/}).click()
+  await field.pressSequentially('咨询：阈值应该写成什么格式？')
+  await expect(field).toHaveValue('@工程助手 请向 @文案助手 咨询：阈值应该写成什么格式？')
   await expect(page.locator('.slash-caption')).toHaveText('首轮收件人 · 工程助手')
   await field.press('Enter')
   await expect(log).toContainText('已采纳文案助手的格式建议。')
