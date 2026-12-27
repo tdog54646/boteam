@@ -1,0 +1,143 @@
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import { isRecord, storedJson } from '../../shared/guards.mts'
+import type { AgentApprove, HostTool } from '../adapters/types.mts'
+import { collaboration } from '../collaboration.mts'
+import { redact } from '../native.mts'
+import type { DelegationScope, DelegationTools, TurnAttempt } from '../workspace-types.mts'
+import { assertActive, supervisor, verifyDispatch } from '../workers/access.mts'
+import { dispatchFor, type Job, type WorkerContext } from '../workers/store.mts'
+import type { Mail } from './store.mts'
+import type { ManagerRole } from './instructions.mts'
+
+export interface Manager {
+  ws: WorkerContext
+  attempt: TurnAttempt
+  cwd: string
+  rootId: string
+  actorId: string
+  chatId: string
+  binding: string
+  role: ManagerRole
+  observed: Map<string,string>
+  job?: Job
+  question?: Mail
+  approve: AgentApprove
+  directory(bind?: DelegationScope['bindRequest']): DelegationTools | undefined
+  pending: Map<string,{digest:string;result:Promise<unknown>}>
+}
+
+export const ref = z.string().trim().min(1).max(160).refine(v=>!v.includes('\0'))
+export const body = (max=6000) => z.string().trim().min(1).max(max).refine(v=>!v.includes('\0')).transform(v=>redact(v))
+export const request = {requestId:ref.optional()}
+export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+export function active(ctx: Manager) {
+  const {ws,attempt,cwd} = ctx
+  const {task}=attempt
+  assertActive(ws,attempt,cwd)
+  const chain=collaboration(ws.db,task.id)
+  if (!chain?.policy.manager || chain.rootId!==ctx.rootId || chain.actorId!==task.bot.id ||
+      chain.policy.manager.deadline<=Date.now()) throw new Error('编排请求已过期或身份已变更。')
+  if (task.managed) {
+    const dispatch=dispatchFor(ws.db,task.id)
+    if (!dispatch) throw new Error('执行回合已失效。')
+    verifyDispatch(ws,dispatch,task)
+  }
+  if (!task.bot.ordinary) supervisor(ws,task.chatId,task.bot.id,task.account)
+  return chain
+}
+
+// Even a valid MCP connection is only a handle to the live native turn.
+// Re-read ownership, scope and preferences at each write, after any await.
+export function authority(ctx: Manager, spend=false) {
+  const {ws,attempt:{task}}=ctx
+  const chain=active(ctx)
+  const principal = ctx.job && task.managed!=='answer' ?
+    collaboration(ws.db,ws.db.required<{coordinatorId:string}>('SELECT coordinatorId FROM worker_batches WHERE id=?',ctx.job.batchId).coordinatorId)
+    : chain
+  if (!principal?.proactive || chain.policy.blocked || spend && chain.blocked)
+    throw new Error('主动委派已关闭、禁止联系或本次协作预算不足。')
+  if (ctx.role==='worker') {
+    if (!ctx.job || task.managed==='answer' || !ws.db.get(`SELECT 1 FROM worker_jobs
+        WHERE id=? AND activeTaskId=? AND state='running' AND json_extract(spec,'$.allowChildren')=1`,ctx.job.id,task.id))
+      throw new Error('未授权此 Worker 继续分工。')
+  } else if (ctx.role==='question') {
+    if (!ctx.question || ctx.question.recipient!==ctx.actorId) throw new Error('咨询授权失效。')
+  } else if (!['coordinator','handoff'].includes(ctx.role) || chain.ownerId!==task.bot.id)
+    throw new Error('只有已核实的负责人可以继续调度。')
+  if (ws.db.get(`SELECT 1 FROM orchestration_messages WHERE sourceId=? AND type='handoff'`,task.id))
+    throw new Error('本轮已申请移交责任，请等待接管结果。')
+  return chain
+}
+
+export function tool<T extends z.ZodType>(ctx: Manager, name: string, description: string, schema: T,
+    call: (args: z.output<T>)=>unknown): HostTool {
+  const inputSchema=z.toJSONSchema(schema,{io:'input',target:'draft-7'})
+  delete inputSchema.$schema
+  return {
+    definition:{name,description,inputSchema},
+    call:args=>ctx.ws.accountOperation(Promise.resolve().then(()=>{
+      active(ctx)
+      const parsed=schema.safeParse(args)
+      if (!parsed.success) {
+        const issue=parsed.error.issues[0]
+        throw new Error('请核对 '+name+' 的参数 '+(issue?.path.join('.') || '及允许的字段')+'。')
+      }
+      return call(parsed.data)
+    })),
+  }
+}
+
+export function receipt(ctx: Manager, id: string, digest?: string) {
+  const hit=ctx.ws.db.get<{receipt:string;digest:string;operation:string;createdAt:number}>(`SELECT receipt,digest,operation,createdAt
+    FROM orchestration_requests WHERE rootId=? AND actorId=? AND requestId=? AND chatId=? AND binding=?`,
+    ctx.rootId,ctx.actorId,id,ctx.chatId,ctx.binding)
+  if (!hit) return
+  if (digest && digest!==hit.digest) throw new Error('该请求编号已用于不同的参数或操作。')
+  const value=storedJson(hit.receipt)
+  if (!isRecord(value)) throw new Error('回执损坏，请核实实际工作状态。')
+  return {requestId:id,operation:hit.operation,createdAt:hit.createdAt,receipt:value}
+}
+
+export interface Request {
+  id: string
+  save(result: object): Record<string,unknown>
+}
+
+// The transport id can change on reconnect. Zod's strict objects have already
+// canonicalized key order. Serialize concurrent replays as well as durable ones.
+// The caller must invoke save inside the transaction that makes work visible.
+export function once(ctx: Manager, operation: string, args: {requestId?:string}, execute: (op: Request)=>unknown) {
+  const {requestId,...params}=args
+  const digest=hash([operation,params])
+  const sourceId=ctx.attempt.task.id
+  const id=requestId ?? hash([sourceId,digest])
+  const saved=receipt(ctx,id,digest)
+  if (saved) return saved.receipt
+  const current=ctx.pending.get(id)
+  if (current) {
+    if (digest!==current.digest) throw new Error('该请求编号正在用于不同的操作。')
+    return current.result
+  }
+  const result=Promise.resolve().then(()=>{
+    active(ctx)
+    return execute({id,save:out=>{
+      active(ctx)
+      const response={...out,requestId:id}
+      ctx.ws.db.run(`INSERT INTO orchestration_requests(rootId,sourceId,actorId,chatId,binding,requestId,operation,digest,receipt,createdAt)
+        VALUES(?,?,?,?,?,?,?,?,?,?)`,ctx.rootId,sourceId,ctx.actorId,ctx.chatId,ctx.binding,id,operation,digest,
+        JSON.stringify(response),Date.now())
+      return response
+    }})
+  }).finally(()=>ctx.pending.delete(id))
+  ctx.pending.set(id,{digest,result})
+  return result
+}
+
+export function update(ctx: Manager, operation: string, args: {requestId?:string}, apply: ()=>object) {
+  return once(ctx,operation,args,op=>ctx.ws.db.transaction(()=>{
+    authority(ctx)
+    return op.save(apply())
+  }))
+}

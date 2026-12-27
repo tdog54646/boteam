@@ -33,7 +33,8 @@ function planner(ws: WorkerContext, attempt: TurnAttempt, cwd: string, parent?: 
   }
 }
 
-function receiptTool(ws: WorkerContext, attempt: TurnAttempt, cwd: string, job: Job): HostTool {
+export function receiptTool(ws: WorkerContext, attempt: TurnAttempt, cwd: string, job: Job,
+    persist?: ()=>object): HostTool {
   const {db} = ws
   const {task} = attempt
   const answering = task.managed==='answer'
@@ -70,7 +71,7 @@ function receiptTool(ws: WorkerContext, attempt: TurnAttempt, cwd: string, job: 
           value.taskId!==job.id || value.dispatchId!==task.id) throw new Error('Worker 的任务、执行或提问编号不匹配。')
       const serialized = JSON.stringify(value)
       if (dispatch.report) {
-        if (dispatch.report!==serialized) throw new Error('该 Worker 回合已经提交过最终报告。')
+        if (persist || dispatch.report!==serialized) throw new Error('该 Worker 回合已经提交过最终报告。')
         return {accepted:true}
       }
       if (db.get('SELECT 1 FROM worker_batches WHERE parentTaskId=?',task.id))
@@ -78,7 +79,7 @@ function receiptTool(ws: WorkerContext, attempt: TurnAttempt, cwd: string, job: 
       if (kind==='ask' && job.questions>=maxQuestions) throw new Error('已达到答疑次数上限，请报告阻塞。')
       if (kind!=='status') db.run('UPDATE worker_dispatches SET report=? WHERE taskId=? AND report IS NULL',serialized,task.id)
       workerEvent(db,task.id,kind,'answer' in value ? value.answer : value.body)
-      return {accepted:true}
+      return persist?.() ?? {accepted:true}
     })
   }}
 }

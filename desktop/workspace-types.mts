@@ -97,6 +97,8 @@ export type TurnSettings = TaskRunSettings & {model: string; effort: string; per
 export type DispatchActor = Pick<Actor,'id' | 'name' | 'ordinary'>
 export type DispatchSettings = Pick<TurnSettings,'permission' | 'planMode'>
 export interface DelegationScope extends DispatchSettings {
+  /** Persist the authenticated orchestration message and its receipt with the child. */
+  bindRequest?: (childId: string, delegationId: string) => void
   id: string
   chatId: string
   bot: DispatchActor

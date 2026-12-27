@@ -1,11 +1,12 @@
 import { storedJson } from '../../shared/guards.mts'
-import { collaboration } from '../collaboration.mts'
+import { collaboration, consultationReport } from '../collaboration.mts'
 import { errorMessage } from '../errors.mts'
 import { redact } from '../native.mts'
+import { dispatchRecord } from '../manager/store.mts'
 import type { TaskRow } from '../rows.mts'
 import { recoverDispatch, reserveDispatch, results } from './dispatch.mts'
 import { maxParallel, maxSteps, parseAnswer, parseReport } from './plan.mts'
-import { batchFor, checkedJobs, dispatchFor, jobFor, jobsFor, specsFor, terminalStates, workerEvent,
+import { batchFor, checkedJobs, dispatchFor, jobFor, jobsFor, sessionFor, specsFor, terminalStates, workerEvent,
   type Batch, type Dispatch, type Job, type JobState, type WorkerContext } from './store.mts'
 
 const settled = (status: string) => ['done','failed','interrupted'].includes(status)
@@ -37,6 +38,11 @@ function completeAttempt(ws: WorkerContext, job: Job, task: TaskRow) {
   const dispatch = dispatchFor(db,task.id)
   if (!dispatch || dispatch.jobId!==job.id || dispatch.batchId!==job.batchId)
     throw new Error('Worker 执行记录缺失。')
+  const control=dispatchRecord(db,job.id)?.control
+  if (control==='stopping' || control==='abandoned') {
+    if (control==='stopping') db.run("UPDATE orchestration_dispatches SET control='stopped' WHERE id=?",job.id)
+    return move(ws,job,'cancelled',control==='stopping'?'已停止。':'派发已撤销，不采纳迟到的回报。')
+  }
   if (task.status!=='done') {
     // A retry marker can only be produced by the native host before start.
     if (!task.startedAt && job.retries===0 && dispatch.role==='work' &&
@@ -86,8 +92,9 @@ function ready(ws: WorkerContext, batch: Batch) {
       if (spec.reuse) {
         const prior = db.get<{state:JobState;batchState:string}>(`SELECT j.state,b.state AS batchState
           FROM worker_jobs j JOIN worker_batches b ON b.id=j.batchId
-          WHERE j.sessionId=? AND j.rowid<(SELECT rowid FROM worker_jobs WHERE id=?)
-          ORDER BY j.rowid DESC LIMIT 1`,job.sessionId,job.id)
+          JOIN worker_session_jobs a ON a.id=j.id
+          WHERE a.nativeSessionId=? AND j.rowid<(SELECT rowid FROM worker_jobs WHERE id=?)
+          ORDER BY j.rowid DESC LIMIT 1`,sessionFor(db,job.sessionId).id,job.id)
         if (prior && !['closed','cancelled'].includes(prior.batchState)) continue
         if (prior?.state!=='succeeded' || prior.batchState!=='closed') {
           move(ws,job,'blocked','原 Worker 的交付未核实，无法继续。')
@@ -143,7 +150,7 @@ function transition(ws: WorkerContext, batch: Batch) {
   for (const job of jobsFor(db,batch.id)) {
     if (!job.activeTaskId) continue
     const task = db.required<TaskRow>('SELECT * FROM tasks WHERE id=?',job.activeTaskId)
-    if (!settled(task.status)) continue
+    if (!settled(task.status) || ws.running.has(task.id)) continue
     try { completeAttempt(ws,job,task) }
     catch (error) { move(ws,job,'failed',failure(error)) }
     changed=true
@@ -152,6 +159,12 @@ function transition(ws: WorkerContext, batch: Batch) {
   const {jobs,candidates,blocked} = ready(ws,batch)
   if (blocked) return true
   if (jobs.every(job=>terminalStates.has(job.state))) {
+    // Questions and workers started by the same decision have one join. The
+    // worker return owns the wake, regardless of the order results arrive.
+    const questions=db.all<{id:string;status:string}>(`SELECT t.id,t.status FROM orchestration_messages m
+      JOIN tasks t ON t.id=m.targetId WHERE m.sourceId=? AND m.type='question'`,batch.parentTaskId)
+    if (questions.some(q=>!settled(q.status) ||
+        q.status==='done' && !settled(consultationReport(db,q.id)?.status ?? ''))) return false
     if (batch.parentJobId) {
       const parent = jobFor(db,batch.parentJobId)
       if (parent.state==='running') return false
@@ -173,10 +186,26 @@ const openBatches = "state IN ('waiting','active','returning')"
 export class ManagedWorkers {
   readonly ws: RunnerContext
   private timer?: ReturnType<typeof setTimeout>
+  private sessions=new Map<string,AbortController>()
 
   constructor(ws: RunnerContext) {
     this.ws = ws
-    ws.lifetime.signal.addEventListener('abort',()=>clearTimeout(this.timer),{once:true})
+    ws.lifetime.signal.addEventListener('abort',()=>{
+      clearTimeout(this.timer)
+      for (const id of this.sessions.keys()) this.release(id)
+    },{once:true})
+  }
+
+  sessionSignal(id: string) {
+    this.ws.lifetime.signal.throwIfAborted()
+    const lifetime=this.sessions.get(id) ?? new AbortController()
+    this.sessions.set(id,lifetime)
+    return lifetime.signal
+  }
+
+  release(id: string) {
+    this.sessions.get(id)?.abort()
+    this.sessions.delete(id)
   }
 
   recover() {
@@ -233,7 +262,8 @@ export class ManagedWorkers {
     const {ws} = this
     const {db} = ws
     if (ws.closed || id && !db.get(`SELECT 1 FROM worker_batches WHERE parentTaskId=?
-        UNION ALL SELECT 1 FROM worker_dispatches WHERE taskId=?`,id,id)) return
+        UNION ALL SELECT 1 FROM worker_dispatches WHERE taskId=?
+        UNION ALL SELECT 1 FROM orchestration_messages WHERE targetId=? AND type='question'`,id,id,id)) return
     this.expire(Date.now())
     const finished = new Set<string>()
     // Re-evaluate after each set of writes so dependencies declared out of

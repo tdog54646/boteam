@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
+import { isRecord } from '../../shared/guards.mts'
 
 const args = process.argv.slice(2)
 const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1]
@@ -22,7 +23,7 @@ async function mcp(method: string, params: object) {
     headers: { ...server.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
     body: JSON.stringify({ jsonrpc: '2.0', id: nextId++, method, params }) })
   assert.equal(reply.status, 200)
-  const data: { error?: unknown; result?: { isError?: boolean; tools?: Tool[] } } = await reply.json()
+  const data: { error?: unknown; result?: { isError?: boolean; tools?: Tool[];content?:{text:string}[] } } = await reply.json()
   assert.ok(!data.error && !data.result?.isError, 'BoTeam rejected the fixture MCP request')
   return data.result
 }
@@ -31,6 +32,57 @@ async function managed(prompt: string) {
   const tool = (name: string)=>tools.find(t=>t.name===name)
   const field = (name: string,key: string)=>tool(name)?.inputSchema?.properties[key]?.enum?.[0]
   const call = (name: string,input: object)=>mcp('tools/call',{name,arguments:input})
+  if (tool('orchestration_inbox')) {
+    assert.ok(!tool('worker_plan') && !tool('worker_report') && !tool('delegate_to_member'))
+    const invoke=async(name:string,input:object={})=>{
+      const raw=(await call(name,input))?.content?.[0]?.text
+      assert.ok(raw)
+      const result: unknown=JSON.parse(raw)
+      assert.ok(isRecord(result))
+      return result
+    }
+    if (tool('orchestration_reply')) {
+      const {messages}=await invoke('orchestration_inbox',{pending:true})
+      assert.ok(Array.isArray(messages) && isRecord(messages[0]))
+      await invoke('orchestration_reply',{messageId:messages[0].messageId,body:'限本地测试'})
+      return '已作答'
+    }
+    if (tool('orchestration_ask')) {
+      assert.ok(!tool('bot_item') && !tool('bot_list'))
+      if (prompt.includes('检查输入及前置条件') && !args.includes('--resume')) {
+        await invoke('orchestration_worker_start',{spec:'检查本地输入',name:'inner'})
+        return '等待子项'
+      }
+      if (prompt.includes('检查本地输入') && !args.includes('--resume')) {
+        await invoke('orchestration_ask',{question:'本地范围是什么'})
+        return '等待上级'
+      }
+      const body=prompt.includes('限本地测试')?'内部检查成功':
+        prompt.includes('内部检查成功')?'父任务已就绪':'验收证据通过'
+      await invoke('orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',body,evidence:['离线核验']})
+      return '已回报'
+    }
+    assert.ok(tool('bot_list') && tool('repo_list') && tool('worktree_ps') && tool('bot_work_list'))
+    if (prompt.includes('MANAGED-MCP')) {
+      await invoke('bot_list')
+      await invoke('orchestration_run_create',{objective:'离线验收'})
+      const first=await invoke('orchestration_task_create',{spec:'检查输入及前置条件'})
+      await invoke('orchestration_task_create',{spec:'验证前置条件',deps:[first.taskId]})
+      const input={taskId:first.taskId,name:'outer',allowChildren:true,requestId:'launch-outer'}
+      const receipt=await invoke('orchestration_worker_start',input)
+      assert.deepEqual(await invoke('orchestration_worker_start',input),receipt)
+      return '开始检查'
+    }
+    assert.ok(args.includes('--resume'))
+    if (prompt.includes('父任务已就绪')) {
+      const {tasks}=await invoke('orchestration_task_list',{ready:true})
+      assert.ok(Array.isArray(tasks) && tasks.length===1 && isRecord(tasks[0]))
+      await invoke('orchestration_worker_start',{taskId:tasks[0].taskId,name:'verify',mode:'verify'})
+      return '启动复核'
+    }
+    assert.ok(prompt.includes('验收证据通过'))
+    return '离线串联验收通过'
+  }
   if (tool('worker_answer')) {
     assert.equal(tool('worker_plan'),undefined)
     assert.ok(args.includes('--resume') && prompt.includes('本地范围'))

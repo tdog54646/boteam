@@ -198,7 +198,10 @@ export function prepareMessage(ctx: SubmissionContext, input: Submission, option
   const {db, composer, adapters, botProfiles: {items}} = ctx
   const tasks = stored.bots.map((bot, position) =>
     storeTurn({db, composer, adapters, items}, stored, options, bot, position))
-  startCollaboration(db,tasks,stored.limits,stored.reference,stored.hasPeers)
+  const first=tasks[0]
+  const managerCapable=!!first && !first.account.gatewayUrl && !first.account.gateway &&
+    !!adapters[first.account.provider]?.managerTools
+  startCollaboration(db,tasks,stored.limits,stored.reference,stored.hasPeers,managerCapable)
   if (stored.requiresPlugin) ctx.pluginTurns.record(input,options,tasks)
   return {messageId:stored.messageId, tasks, delivery:options.delivery, orderedChatId:stored.orderedChatId}
 }

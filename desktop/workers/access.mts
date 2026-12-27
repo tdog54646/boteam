@@ -3,6 +3,7 @@ import { readAgentSettings } from '../agent-settings.mts'
 import { agentActor } from '../agent-sessions.mts'
 import { isReadOnlyItemRun } from '../bot-item-tool.mts'
 import { collaboration, nativeDispatchProviders, readOnlyMode } from '../collaboration.mts'
+import { dispatchRecord, questionFor } from '../manager/store.mts'
 import type { StoredAccount, TaskRow } from '../rows.mts'
 import { turnSettings } from '../turn-data.mts'
 import type { Actor, QueuedTurn, TurnAttempt, TurnSettings } from '../workspace-types.mts'
@@ -119,7 +120,9 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
       (summary ? batch.state!=='returning' || batch.resumeTaskId!==task.id : batch.state!=='active'))
     throw new Error('Worker 回合或所属任务已经失效。')
   const owner = sourceActor(ws,batch)
-  if (chain.ownerId!==owner.actor.id) throw new Error('Worker 所属的负责人已变更。')
+  const question=chain.policy.manager && questionFor(db,batch.coordinatorId)
+  if (chain.ownerId!==owner.actor.id && (!question || question.rootId!==chain.rootId || question.recipient!==owner.actor.id))
+    throw new Error('Worker 所属的负责人已变更。')
   const policy = ws.composer.read(owner.task.chatId,owner.actor)
   if (summary || dispatch.role==='answer') {
     const route = summary ? batch : answerRoute(ws,batch)
@@ -134,6 +137,9 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
       db.get('SELECT 1 FROM tasks WHERE id=? AND startedAt IS NULL',task.id))
     throw new Error('主动委派已关闭，不能启动后续 Worker。')
   const job = jobFor(db,dispatch.jobId)
+  const record=dispatchRecord(db,job.id)
+  if (!!record!==!!chain.policy.manager || record?.control || question && record?.questionId!==question.id)
+    throw new Error('Worker 派发记录已失效或停止。')
   if (job.activeTaskId!==task.id || job.batchId!==batch.id || job.rootId!==chain.rootId ||
       job.state!==(dispatch.role==='answer' ? 'answering' : 'running'))
     throw new Error('该步骤已由其他 Worker 回合接管。')
@@ -156,7 +162,8 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
     throw new Error('Worker 账号、权限或会话不匹配。')
   if (!session.writable) {
     if (!(task.permission==='read-only' || task.permission==='plan' && task.planMode)) throw new Error('此 Worker 仅可只读运行。')
-  } else if (isReadOnlyItemRun(owner.settings) || isReadOnlyItemRun(policy) || !chain.policy.worker?.write ||
+  } else if (question || isReadOnlyItemRun(policy) || (record ? !record.writeApproved :
+      isReadOnlyItemRun(owner.settings) || !chain.policy.worker?.write) ||
       chain.policy.readOnly || !['ask','default'].includes(task.permission))
     throw new Error('Worker 写入权限已收紧。')
   if (job.reviewerId && (ws.chatBot(job.reviewerId).accountId!==account.id ||
@@ -169,14 +176,17 @@ export function validateSupervisor(ws: WorkerContext, task: QueuedTurn, parent?:
   const {db} = ws
   const chain = collaboration(db,parent ? batchFor(db,parent.batchId).coordinatorId : task.id)
   const policy = chain?.policy.worker
+  const manager=chain?.policy.manager
+  const question=manager && !parent && questionFor(db,task.id)
   if (!chain || !policy || chain.policy.blocked || policy.disabled ||
       chain.policy.proactive && !chain.proactive || !chain.policy.proactive && !policy.explicit ||
-      chain.ownerId!==chain.actorId || !['initial','handoff'].includes(chain.kind))
+      manager && manager.deadline<=Date.now() || (!question && (chain.ownerId!==chain.actorId ||
+        !['initial','handoff'].includes(chain.kind) && !(manager && chain.kind==='return'))))
     throw new Error('本次 Worker 协作已关闭、停止或无授权。')
   if (parent) {
     const incoming = db.required<Dispatch>('SELECT * FROM worker_dispatches WHERE taskId=?',task.id)
     verifyDispatch(ws,incoming,task)
-    if (incoming.role!=='work' || incoming.report || parent.id!==incoming.jobId ||
+    if (incoming.role!=='work' && !(manager && incoming.role==='resume') || incoming.report || parent.id!==incoming.jobId ||
         parent.activeTaskId!==task.id || parent.rootId!==chain.rootId)
       throw new Error('该 Worker 不能继续派工。')
   } else supervisor(ws,task.chatId,task.bot.id,task.account)

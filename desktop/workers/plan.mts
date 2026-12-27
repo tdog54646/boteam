@@ -39,7 +39,7 @@ export function parsePlan(raw: unknown) {
     }
     if (s.reviewerId && s.mode!=='review') throw new Error('指定的复核人只能执行只读评审。')
     if (s.mode==='review' && (s.reuse || s.allowChildren)) throw new Error('独立评审需要全新上下文，不能再次派工。')
-    if (s.reviewOf && (s.mode!=='review' || s.dependsOn.length || s.artifactFrom))
+    if (s.reviewOf && (s.mode!=='review' && s.mode!=='verify' || s.allowChildren || s.reuse || s.dependsOn.length || s.artifactFrom))
       throw new Error('跨轮复核只能使用已交付产物和全新只读会话。')
     if (!s.artifactFrom && s.mode!=='implement') {
       const writers = s.dependsOn.filter(key=>{

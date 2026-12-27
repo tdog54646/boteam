@@ -7,7 +7,8 @@ import { storedJson } from '../../shared/guards.mts'
 
 export type WorkerContext = Pick<WorkspaceResources,'db'|'root'|'adapters'|'lifetime'|'notify'|'closed'|'threadEdits'|'taskRuns'> &
   Pick<ActorDirectory,'chatBot'> & AccountOperations & Pick<TaskControl,'event'|'interruptTask'|'queueTask'> & {
-    workers: {scheduleDeadline(): void}
+    running: ReadonlyMap<string,unknown>
+    workers: {scheduleDeadline(): void; advance(id?:string): void; sessionSignal(id:string): AbortSignal; release(id:string): void}
     composer: Pick<ComposerSettings,'read'>
     accounts: {updating: ReadonlySet<string>}
   }
@@ -128,7 +129,8 @@ export function jobFor(db: Database, id: string | null) {
   return db.required<Job>('SELECT * FROM worker_jobs WHERE id=?',id)
 }
 export function sessionFor(db: Database, id: string) {
-  return db.required<WorkerSession>('SELECT * FROM worker_sessions WHERE id=?',id)
+  return db.required<WorkerSession>(`SELECT * FROM worker_sessions
+    WHERE id=coalesce((SELECT originalId FROM orchestration_sessions WHERE sessionId=?),?)`,id,id)
 }
 export function dispatchFor(db: Database, id: string) {
   return db.get<Dispatch>('SELECT * FROM worker_dispatches WHERE taskId=?',id)

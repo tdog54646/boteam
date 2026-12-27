@@ -1,0 +1,312 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { action, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
+
+test('a private manager can discover live capabilities without delegation phrases or leaking account details',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    assert.equal(turn.bot.id,f.lead)
+    assert.ok(turn.managerInstructions)
+    assert.equal(turn.reviewDelegation,undefined)
+    assert.ok(!names(turn).includes('worker_plan'))
+    const {bots}=await invoke(turn,'bot_list')
+    assert.equal(rows(bots).find(b=>b.self)?.id,f.lead)
+    assert.equal(rows(bots).find(b=>b.id===f.qa)?.publicRole,'导出质量与回归')
+    assert.ok(!JSON.stringify(bots).includes('owner-private-id'))
+    const docs=await f.create('Docs')
+    assert.ok(rows((await invoke(turn,'bot_list')).bots).some(b=>b.id===docs))
+    const addresses=rows((await invoke(turn,'bot_chats',{bot:docs})).chats)
+    assert.equal(addresses[0]?.to,'bot:'+docs)
+    assert.ok(!JSON.stringify(addresses).includes(f.home))
+    await f.ws.handle('botConfigure',{id:docs,paused:true})
+    await assert.rejects(action(turn,'send',{to:'bot:'+docs,type:'question',body:'check'}))
+    assert.ok(rows((await invoke(turn,'bot_list')).bots).find(b=>b.id===docs)?.paused)
+    for (const name of ['repo_list','worktree_ps','bot_work_list','skills_get']) {
+      const result=await invoke(turn,name)
+      assert.ok(!JSON.stringify(result).includes(f.root))
+    }
+    return '只需解释'
+  })
+  await f.send('这个报错是什么意思')
+  await f.drain()
+  assert.equal(f.turns.length,1)
+  assert.equal(f.used(),0)
+  await assert.rejects(invoke(f.turns[0]!,'bot_list'))
+})
+
+test('runs, receipts, dependencies, gates and blind review advance only on explicit MCP decisions',async t=>{
+  let phase=0,runId='',a='',b='',c='',gate=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      assert.equal(turn.permission,'read-only')
+      assert.equal(turn.reviewDelegation,undefined)
+      assert.ok(!names(turn).includes('orchestration_worker_start'))
+      await done(turn,'步骤已完成 '+phase)
+      return '私人原始输出 @QA'
+    }
+    assert.ok(!turn.prompt.includes('私人原始输出'))
+    phase++
+    if (phase===1) {
+      const create={objective:'排查导出问题',requestId:'test-run'}
+      const run=await action(turn,'run_create',create)
+      runId=id(run.runId)
+      assert.deepEqual(await action(turn,'run_create',create),run)
+      await assert.rejects(action(turn,'run_create',{...create,objective:'其他任务'}))
+      assert.deepEqual((await action(turn,'request_show',{requestId:create.requestId})).receipt,run)
+      a=id((await action(turn,'task_create',{spec:'调查'})).taskId)
+      b=id((await action(turn,'task_create',{spec:'验证',deps:[a]})).taskId)
+      c=id((await action(turn,'task_create',{spec:'独立复核',deps:[b]})).taskId)
+      gate=id((await action(turn,'gate_create',{taskId:c,question:'验证已经通过？'})).gateId)
+      assert.deepEqual(rows((await action(turn,'task_list',{ready:true})).tasks).map(r=>r.taskId),[a])
+      assert.equal(f.jobs().length,0)
+      await assert.rejects(action(turn,'worker_start',{taskId:b}))
+      const start=await action(turn,'worker_start',{taskId:a,requestId:'start-a'})
+      assert.equal(start.runId,runId)
+      assert.deepEqual(await action(turn,'worker_start',{requestId:'start-a',taskId:a}),start)
+      await assert.rejects(action(turn,'worker_start',{taskId:a,requestId:'duplicate'}))
+      return '已安排调查'
+    }
+    assert.ok(turn.threadId)
+    assert.equal(f.jobs().length,phase-1)
+    assert.equal((await action(turn,'run_current')).runId,runId)
+    if (phase===2) {
+      assert.deepEqual(rows((await action(turn,'task_list',{ready:true})).tasks).map(r=>r.taskId),[b])
+      await action(turn,'worker_start',{taskId:b,mode:'verify'})
+      return '正在验证'
+    }
+    if (phase===3) {
+      assert.deepEqual(rows((await action(turn,'task_list',{ready:true})).tasks),[])
+      await assert.rejects(action(turn,'worker_start',{taskId:c}))
+      await action(turn,'gate_resolve',{gateId:gate,decision:'通过',evidence:'已检查测试报告'})
+      await action(turn,'worker_start',{taskId:c,mode:'review'})
+      return '正在复核'
+    }
+    assert.equal(phase,4)
+    return '完成验收'
+  })
+  await f.send('先调查，再测试，最后独立复核',f.group)
+  await f.drain()
+  assert.equal(phase,4)
+  assert.equal(f.used(),3)
+  assert.equal(f.turns.length,7)
+  assert.equal(new Set(f.jobs().map(r=>r.sessionId)).size,3)
+  await f.restart()
+  await f.drain()
+  assert.equal(f.turns.length,7)
+})
+
+test('a private mention can be semantic, paired questions use the original thread and status is passive',async t=>{
+  let asked=false,answered=0
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id!==f.lead) {
+      assert.equal(turn.permission,'read-only')
+      assert.ok(!names(turn).includes('bot_list'))
+      const mail=rows((await action(turn,'inbox',{pending:true})).messages)
+      assert.equal(mail.length,1)
+      await assert.rejects(action(turn,'reply',{messageId:'forged',body:'no'}))
+      const args={messageId:mail[0]!.messageId,body:turn.bot.name+' 正式答复'}
+      const reply=await action(turn,'reply',args)
+      assert.deepEqual(await action(turn,'reply',args),reply)
+      answered++
+      return '无关原生输出'
+    }
+    if (!asked) {
+      asked=true
+      assert.ok(!turn.prompt.includes('本轮由你直接回答'))
+      await invoke(turn,'bot_list')
+      const status=await action(turn,'send',{type:'status',to:'bot:QA',body:'已收到'})
+      assert.equal(status.woke,false)
+      assert.equal(f.used(),0)
+      const args={type:'question',to:'bot:QA',body:'请只给建议',requestId:'consult'}
+      const [a,b]=await Promise.all([action(turn,'send',args),action(turn,'send',args)])
+      assert.deepEqual(a,b)
+      await assert.rejects(action(turn,'send',{...args,body:'改问其他问题'}))
+      await assert.rejects(action(turn,'send',{...args,requestId:'another'}))
+      await action(turn,'send',{type:'question',to:'bot:Dev',body:'你认为呢？'})
+      return '已咨询'
+    }
+    assert.equal(answered,2)
+    assert.ok(turn.threadId)
+    const peek=rows((await action(turn,'check',{peek:true})).messages)
+    assert.deepEqual(peek.map(m=>m.body).sort(),['Dev 正式答复','QA 正式答复'])
+    const batch=await action(turn,'check',{requestId:'read-replies'})
+    assert.deepEqual(await action(turn,'check',{requestId:'read-replies'}),batch)
+    assert.deepEqual((await action(turn,'check')).messages,[])
+    assert.equal(rows((await action(turn,'inbox')).messages).length,2)
+    return '综合答复'
+  })
+  await f.send('@QA 和 Dev 怎么看？')
+  await f.drain()
+  assert.equal(f.turns.length,4)
+  assert.equal(f.used(),2)
+  assert.equal(f.ws.db.required('SELECT ownerId FROM collaboration_roots').ownerId,f.lead)
+})
+
+test('group handoff cannot return to an ancestor, old owners only relay, final @ only wakes fresh members',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.lead && !turn.threadId) {
+      await action(turn,'send',{to:'bot:'+f.dev,type:'handoff',body:'接管交付'})
+      await assert.rejects(action(turn,'worker_start',{spec:'不能并行执行'}))
+      return '已请 @Dev 接管'
+    }
+    if (turn.bot.id===f.dev) {
+      assert.equal(f.ws.db.required('SELECT ownerId FROM collaboration_roots').ownerId,f.dev)
+      await assert.rejects(action(turn,'send',{to:'bot:'+f.lead,type:'handoff',body:'不能返派'}))
+      return '做完了，请 @QA 补充'
+    }
+    assert.ok(!names(turn).includes('orchestration_worker_start'))
+    assert.equal(turn.permission,'read-only')
+    return turn.bot.id===f.qa?'好的 @Lead':'转达结果'
+  })
+  await f.send('@Lead 请让开发负责',f.group)
+  await f.drain()
+  assert.deepEqual(f.turns.map(t=>t.bot.name).sort(),['Dev','Lead','Lead','QA'])
+  assert.equal(f.used(),2)
+})
+
+test('independent starts, progress, asks and nested joins keep the same root with concurrency one',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    if (names(turn).includes('orchestration_reply')) {
+      const asks=rows((await action(turn,'inbox',{pending:true})).messages)
+      assert.equal(asks.length,1)
+      await action(turn,'reply',{messageId:asks[0]!.messageId,body:'仅离线'})
+      return '已回答'
+    }
+    if (worker(turn)) {
+      const name=turn.bot.name
+      if (name.includes('outer') && !turn.threadId) {
+        await assert.rejects(action(turn,'worker_start',{spec:'调查导出',allowChildren:true}))
+        await action(turn,'worker_start',{spec:'核对数据',name:'inner'})
+        await assert.rejects(done(turn,'不能提前结束'))
+        return '等下级'
+      }
+      if (name.includes('inner') && !turn.threadId) {
+        await action(turn,'task_update',{note:'收集输入'})
+        await action(turn,'ask',{question:'核验范围？',options:['仅离线','暂缓']})
+        return '等答复'
+      }
+      if (name.includes('inner')) assert.match(turn.prompt,/仅离线/)
+      if (name.includes('outer')) assert.match(turn.prompt,/inner 成功/)
+      await assert.rejects(action(turn,'send',{to:'coordinator',type:'worker_done',dispatchId:'forged',body:'x',outcome:'succeeded'}))
+      await done(turn,name+' 成功')
+      return '未授权信息'
+    }
+    if (!turn.threadId) {
+      await Promise.all([action(turn,'worker_start',{spec:'调查导出',allowChildren:true,name:'outer'}),
+        action(turn,'worker_start',{spec:'独立核验',name:'peer'})])
+      assert.equal(f.jobs().length,2)
+      return '两项已提交'
+    }
+    assert.match(turn.prompt,/outer 成功/)
+    assert.match(turn.prompt,/peer 成功/)
+    return '全部完成'
+  },{concurrency:1})
+  await f.send()
+  await f.drain()
+  assert.equal(f.used(),3)
+  assert.equal(f.turns.length,8)
+  assert.deepEqual(f.jobs().map(j=>j.state),['succeeded','succeeded','succeeded'])
+})
+
+test('same-root corrections and a later user follow-up queue on one real thread, blind reviews always start fresh',async t=>{
+  let phase=0,first='',second='',thread=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      if (thread && phase!==6) assert.equal(turn.threadId,thread)
+      if (phase===6) assert.equal(turn.threadId,null)
+      thread=f.ws.db.required<{threadId:string}>('SELECT threadId FROM threads WHERE botId=?',turn.bot.id).threadId
+      await done(turn)
+      return '完成'
+    }
+    phase++
+    if (phase===1) first=id((await action(turn,'worker_start',{spec:'查根因'})).dispatchId)
+    if (phase===2) {
+      const next=await action(turn,'send',{to:'dispatch:'+first,body:'也核对日志'})
+      second=id(next.dispatchId)
+      assert.equal(next.priorDispatchId,first)
+    }
+    if (phase===4) {
+      const work=rows((await invoke(turn,'bot_work_list')).work)
+      assert.equal(work.find(w=>w.dispatchId===second)?.canContinue,true)
+      await action(turn,'send',{to:'dispatch:'+second,body:'跟进新的证据'})
+    }
+    if (phase===6) {
+      await assert.rejects(action(turn,'send',{to:'dispatch:'+second,body:'不能复用'}))
+      await action(turn,'worker_start',{spec:'独立看一下',mode:'review'})
+    }
+    return '已核实'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(phase,3)
+  assert.equal(f.used(),2)
+  await f.restart()
+  await f.send('又卡住了')
+  await f.drain()
+  assert.equal(phase,5)
+  assert.equal(f.used(),1)
+  assert.equal(f.jobs().length,3)
+  await f.send('请做独立盲审')
+  await f.drain()
+  assert.equal(phase,7)
+})
+
+for (const group of [false,true]) test((group?'group':'private')+' consultations and workers in one turn only wake the owner once',async t=>{
+  let wakes=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn,'来自执行者的回执')
+      return '底层消息'
+    }
+    if (turn.bot.id===f.qa) {
+      const [question]=rows((await action(turn,'inbox',{pending:true})).messages)
+      await action(turn,'reply',{messageId:question?.messageId,body:'真正的咨询证据'})
+      return '无关说明'
+    }
+    if (!turn.threadId) {
+      await action(turn,'worker_start',{spec:'只读核对'})
+      await action(turn,'send',{to:'bot:'+f.qa,type:'question',body:'是否正常？'})
+      return '正在核验'
+    }
+    wakes++
+    assert.ok(turn.prompt.includes('来自执行者的回执'))
+    const inbox=rows((await action(turn,'inbox')).messages)
+    assert.ok(inbox.some(m=>m.body==='真正的咨询证据'))
+    return '汇总一次'
+  })
+  await f.send('查一下',group?f.group:f.home)
+  await f.drain()
+  assert.equal(wakes,1)
+  assert.equal(f.used(),2)
+  assert.equal(f.turns.length,4)
+})
+
+for (const group of [false,true]) test((group?'group':'private')+' handoff waits for the last verified result across multiple waves',async t=>{
+  let stage=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn)
+      return '内部'
+    }
+    if (turn.bot.id===f.lead) {
+      if (!turn.threadId) {
+        await action(turn,'send',{to:'bot:Dev',type:'handoff',body:'你负责交付'})
+        return '移交'
+      }
+      assert.equal(stage,3)
+      assert.match(turn.prompt,/最终核验/)
+      assert.ok(!names(turn).includes('orchestration_send'))
+      return '转达'
+    }
+    stage++
+    if (stage<3) {
+      await action(turn,'worker_start',{spec:'阶段'+stage})
+      return '阶段安排'+stage
+    }
+    return '最终核验'
+  })
+  await f.ws.handle('botConfigure',{id:f.dev,proactiveDelegation:true})
+  await f.send('帮忙跟进',group?f.group:f.home)
+  await f.drain()
+  assert.equal(f.turns.length,7)
+  assert.equal(f.used(),3)
+})

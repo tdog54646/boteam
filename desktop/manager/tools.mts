@@ -1,0 +1,63 @@
+import type { AgentApprove, HostTool } from '../adapters/types.mts'
+import { collaboration } from '../collaboration.mts'
+import type { DelegationScope, DelegationTools, TurnAttempt } from '../workspace-types.mts'
+import { accountBinding } from '../workers/access.mts'
+import { maxDepth } from '../workers/plan.mts'
+import { batchFor, dispatchFor, jobFor, jobsFor, specsFor, type WorkerContext } from '../workers/store.mts'
+import { boardTools } from './board.mts'
+import { workerViews } from './controls.mts'
+import type { Manager } from './context.mts'
+import { discoveryTools, guideTool } from './directory.mts'
+import { managerInstructions, type ManagerRole } from './instructions.mts'
+import { startTool } from './launch.mts'
+import { inboxTools, incoming, replyTool, reportingTools, sendTool, verifyReply } from './messages.mts'
+import { questionFor } from './store.mts'
+
+export function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: string, eligible: boolean,
+    directory: (bind?: DelegationScope['bindRequest'])=>DelegationTools|undefined, approve: AgentApprove) {
+  const {task}=attempt
+  const {id,bot,account,chatId,managed}=task
+  const chain=collaboration(ws.db,id)
+  if (!chain?.policy.manager) return
+  const {db}=ws
+  const dispatch=managed && dispatchFor(db,id)
+  const job=dispatch && dispatch.jobId ? jobFor(db,dispatch.jobId) : undefined
+  const question=questionFor(db,id)
+  const role: ManagerRole=managed==='answer' ? 'summary' : job ? 'worker' :
+    chain.kind==='relay' ? 'relay' : question ? 'question' : chain.kind==='handoff' ? 'handoff' :
+    chain.ownerId===bot.id && (chain.kind==='initial' || chain.kind==='return') ? 'coordinator' : 'summary'
+  const ctx: Manager={ws,attempt,cwd,actorId:bot.id,chatId,rootId:chain.rootId,binding:accountBinding(account),role,
+    job,question,directory,approve,pending:new Map(),observed:new Map()}
+  const tools: HostTool[]=[]
+  const enabled=eligible && ws.adapters[account.provider]?.managerTools && !account.gatewayUrl && !account.gateway
+  const allowed=chain.proactive && !chain.policy.blocked && chain.policy.manager.deadline>Date.now()
+  const worker=chain.policy.worker
+  if ((managed || question) && !enabled) throw new Error('本回合无法核验编排工具，请检查执行器和授权。')
+  if (managed==='answer') tools.push(replyTool(ctx))
+  else if (job) {
+    tools.push(...reportingTools(ctx))
+    const spec=specsFor(jobsFor(db,job.batchId)).get(job.key)
+    if (spec?.allowChildren && job.depth<maxDepth && chain.remaining &&
+        collaboration(db,batchFor(db,job.batchId).coordinatorId)?.proactive) {
+      tools.push(...boardTools(ctx).filter(t=>t.definition.name!=='orchestration_task_update'),
+        ...workerViews(ctx).filter(t=>['orchestration_worker_list','orchestration_worker_show','orchestration_worker_read'].includes(t.definition.name)),
+        startTool(ctx))
+    }
+  } else if (question) {
+    tools.push(replyTool(ctx))
+    if (allowed && !chain.blocked && worker && !managed && question.dispatchId) tools.push(startTool(ctx))
+  } else if (enabled && allowed && (role==='coordinator' || role==='handoff')) {
+    tools.push(...discoveryTools(ctx),sendTool(ctx),...boardTools(ctx),...workerViews(ctx))
+    if (worker && !chain.blocked) tools.push(startTool(ctx))
+  }
+  if (tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
+  const facts={role,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly,
+    excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
+    messageId:question?.id ?? incoming(ctx)?.id,artifactFrom:question?.dispatchId ?? undefined,
+    wake:managed || chain.kind}
+  return {
+    tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
+    managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name))+'\n本轮主机上下文 '+JSON.stringify(facts),
+    verify:()=>verifyReply(ctx),
+  }
+}

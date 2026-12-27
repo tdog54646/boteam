@@ -1,5 +1,5 @@
 import {
-  bindContact, bindReturn, collaboration, describeMembers, forwardedReport, memberDirectory, memberPriority,
+  bindContact, bindReturn, collaboration, consultationReport, describeMembers, forwardedReport, joinedWorkerBatch, memberDirectory, memberPriority,
   memberReason, nativeDispatchProviders, readOnlyMode, receiptSettings, restrictDispatchPermission, type MemberContext,
 } from './collaboration.mts'
 import type { DispatchMode } from '../shared/bot-dispatch-intent.mts'
@@ -178,7 +178,7 @@ export class GroupReviews {
     return directories
   }
 
-  tool({id,chatId,bot,account,cwd,baseCommit,leaseRoot,permission,planMode,signal,requireAllTargets,requiredProvider}: DelegationScope,
+  tool({id,chatId,bot,account,cwd,baseCommit,leaseRoot,permission,planMode,signal,requireAllTargets,requiredProvider,bindRequest}: DelegationScope,
     targetIds?: string[], requestedMode?: DispatchMode | null): DelegationTools | undefined {
     const chain = collaboration(this.db,id)
     if (!nativeDispatchProviders.includes(account.provider)) return
@@ -215,16 +215,20 @@ export class GroupReviews {
       if (!chain) for (const item of items) item.reason = ''
       const receipt = (delegationId: string) => ({delegationId,status:'queued',...(batch && {count:items.length})})
       this.verifiedParent(id,cwd)
-      const previous = this.previousDelegation(id,callId,items)
+      const question=bindRequest && chain?.policy.manager && items.length===1 && items[0]?.mode==='question'
+      const previous = !question && this.previousDelegation(id,callId,items)
       if (previous) return receipt(previous)
       const directories = batch ? await this.workerDirectories(chatId,items.map(item => item.peer),cwd,signal) : []
       const canonicalCwd = await realpath(cwd)
       const info = await stat(canonicalCwd,{bigint:true})
       signal.throwIfAborted()
       const parent = this.verifiedParent(id,cwd)
-      const concurrent = this.previousDelegation(id,callId,items)
+      const prior=question && this.db.get<{id:string}>(`SELECT id FROM group_reviews WHERE parentTaskId=?
+        AND purpose='question' AND stopped=0 AND resumeTaskId IS NULL`,id)
+      const concurrent = !prior && this.previousDelegation(id,callId,items)
       if (concurrent) return receipt(concurrent)
-      const delegationId = randomUUID()
+      const delegationId = prior ? prior.id : randomUUID()
+      const offset=prior ? this.children(prior.id).length : 0
       const entries = items.map(({peer,task,mode,reason},position): EnqueuedMessage => {
         const {bot:target,adapter} = catalog.verify(peer.id)
         const settings: TurnSettings = this.ws.composer.read(chatId,target)
@@ -251,14 +255,15 @@ export class GroupReviews {
           sender:bot, settings, independentLane:review, after:Promise.all([this.ws.taskRuns.get(id),runningPeer]),
           bind: child => {
             bindContact(this.db,id,child.id,peer.id,mode,reason)
-            if (position === 0) this.db.run(`INSERT INTO group_reviews
+            if (!prior && position === 0) this.db.run(`INSERT INTO group_reviews
               (id,chatId,parentTaskId,callId,reviewTaskId,writerThreadId,cwd,canonicalCwd,directoryIdentity,baseCommit,leaseRoot,mode,purpose)
               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,delegationId,chatId,id,callId,child.id,parent.threadId,cwd,canonicalCwd,
               info.dev + ':' + info.ino,baseCommit || null,review ? leaseRoot || null : null,review ? 'review' : 'task',
               mode==='question'||mode==='handoff' ? mode : null)
             this.db.run(`INSERT INTO group_review_children(delegationId,taskId,position,cwd,branch,detachedSession)
-              VALUES(?,?,?,?,?,?)`,delegationId,child.id,position,directory?.cwd ?? null,directory?.branch ?? null,
+              VALUES(?,?,?,?,?,?)`,delegationId,child.id,position+offset,directory?.cwd ?? null,directory?.branch ?? null,
               directory?.detachedSession ? 1 : 0)
+            bindRequest?.(child.id,delegationId)
             markUnseenBotChat(this.ws,chatId,child.id)
           },
         }}}
@@ -287,6 +292,7 @@ export class GroupReviews {
       LEFT JOIN member_worktrees w ON w.chatId=t.chatId AND w.botId=t.botId AND w.cwd=n.cwd
       WHERE j.delegationId=? ORDER BY j.position`,delegationId).map(child => {
         if (child.handoff && child.status==='done') Object.assign(child,forwardedReport(this.db,child.id))
+        else if (child.status==='done') Object.assign(child,consultationReport(this.db,child.id))
         return {...child,report:child.status==='done' ? delegatedAnswer(child,child.events) : ''}
       })
   }
@@ -360,6 +366,7 @@ export class GroupReviews {
       return
     }
     if (!row || row.stopped || row.childId!==id || row.resumeTaskId || row.parentStatus!=='done') return
+    if (joinedWorkerBatch(db,row.parentTaskId)) return
     const children = this.children(row.id)
     const child = children[0]
     if (!child || children.some(child => !['done','failed','interrupted'].includes(child.status))) return
@@ -395,6 +402,7 @@ export class GroupReviews {
       WHERE r.stopped=0 AND (r.resumeTaskId IS NULL OR (t.status='interrupted' AND t.startedAt IS NULL))
       ORDER BY r.rowid`)) {
       if (onlyParent && onlyParent!==row.parentTaskId) continue
+      if (row.resumeTaskId && db.get('SELECT 1 FROM worker_dispatches WHERE taskId=?',row.resumeTaskId)) continue
       const parent = db.required<{ status: string }>('SELECT status FROM tasks WHERE id=?',row.parentTaskId)
       if (parent.status==='quota') continue
       if (parent.status!=='done') { db.run('UPDATE group_reviews SET stopped=1 WHERE id=?',row.id); continue }

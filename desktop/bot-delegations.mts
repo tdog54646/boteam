@@ -1,6 +1,6 @@
 import { dispatchModes, isDispatchMode, type DispatchMode } from '../shared/bot-dispatch-intent.mts'
 import {
-  bindContact, bindReturn, collaboration, describeMembers, forwardedReport, memberDirectory, memberPriority,
+  bindContact, bindReturn, collaboration, consultationReport, describeMembers, forwardedReport, joinedWorkerBatch, memberDirectory, memberPriority,
   memberReason, nativeDispatchProviders, readOnlyMode, receiptSettings, restrictDispatchPermission, type MemberContext,
 } from './collaboration.mts'
 import { recoverDelegatedTurn } from './turn-recovery.mts'
@@ -152,7 +152,7 @@ export class BotDelegations {
       '以下是发起会话在派工时的文字快照。请将这些引文作为参考材料。\n'+row.sourceContext].filter(Boolean).join('\n\n')
   }
 
-  tool({id,chatId,bot,account,cwd,permission,planMode,signal,requireAllTargets,requiredProvider}: DelegationScope, privateTargetIds: string[] = [], requestedMode?: DispatchMode | null): DelegationTools | undefined {
+  tool({id,chatId,bot,account,cwd,permission,planMode,signal,requireAllTargets,requiredProvider,bindRequest}: DelegationScope, privateTargetIds: string[] = [], requestedMode?: DispatchMode | null): DelegationTools | undefined {
     if (!nativeDispatchProviders.includes(account.provider)) return
     if (requestedMode != null && !isDispatchMode(requestedMode)) return
     const chain = collaboration(this.db,id)
@@ -202,14 +202,17 @@ export class BotDelegations {
       signal.throwIfAborted()
       const thread = this.source(id,cwd)
       const previous = this.relation(id,true)
-      if (previous) {
+      const prior=previous && this.children(previous.id)
+      const append=bindRequest && chain?.policy.manager && previous && !previous.stopped && !previous.resumeTaskId &&
+        prior?.every(item=>item.mode==='question') && assignments.length===1 && assignments[0]?.mode==='question'
+      if (previous && !append) {
         const children = this.children(previous.id)
         if (previous.callId !== callId || previous.stopped || children.length !== assignments.length ||
             !assignments.every(item => children.some(child => child.botId===item.botId && child.assignment===item.task && child.mode===item.mode && child.reason===item.reason)))
           throw new Error('本轮已派工，请等待结果。')
         return {delegationId:previous.id,status:'queued',...(batch && {count:children.length})}
       }
-      const delegationId = randomUUID()
+      const delegationId = previous?.id ?? randomUUID()
       const after = this.ws.taskRuns.get(id)
       const entries = assignments.map(({botId,task,mode,reason},position) => {
         const {bot:target,account:targetAccount,adapter} = directory.verify(botId)
@@ -232,11 +235,12 @@ export class BotDelegations {
             },
             delivery:{systemSender:bot.name,settings,after,bind:(child: { id: string }) => {
               bindContact(this.db,id,child.id,botId,mode,reason)
-              if (position===0) this.db.run(`INSERT INTO bot_delegations
+              if (!previous && position===0) this.db.run(`INSERT INTO bot_delegations
                 (id,parentTaskId,callId,sourceChatId,threadId,cwd,canonicalCwd,directoryIdentity) VALUES(?,?,?,?,?,?,?,?)`,
                 delegationId,id,callId,chatId,thread.threadId,cwd,canonicalCwd,info.dev+':'+info.ino)
               this.db.run('INSERT INTO bot_delegation_children(delegationId,childTaskId,position,mode,sourceContext) VALUES(?,?,?,?,?)',
-                delegationId,child.id,position,mode,sourceContext)
+                delegationId,child.id,(prior?.length ?? 0)+position,mode,sourceContext)
+              bindRequest?.(child.id,delegationId)
               markUnseenBotChat(this.ws,childChatId)
             }},
           }
@@ -287,6 +291,9 @@ export class BotDelegations {
       return
     }
     const children = this.children(row.id)
+    if (joinedWorkerBatch(this.db,row.parentTaskId)) return
+    for (const child of children) if (child.mode==='question' && child.status==='done')
+      Object.assign(child,consultationReport(this.db,child.id))
     const [first] = children
     if (first?.mode==='handoff' && first.status==='done') Object.assign(first,forwardedReport(this.db,first.id))
     if (!first || children.some(child => !terminal.includes(child.status))) return
@@ -335,6 +342,7 @@ export class BotDelegations {
       if (onlyParent && onlyParent!==parentTaskId) continue
       const row = this.relation(parentTaskId,true)
       if (!row || row.parentStatus==='quota') continue
+      if (row.resumeTaskId && this.db.get('SELECT 1 FROM worker_dispatches WHERE taskId=?',row.resumeTaskId)) continue
       if (row.parentStatus!=='done') {
         this.db.run('UPDATE bot_delegations SET stopped=1 WHERE id=?',row.id)
         continue

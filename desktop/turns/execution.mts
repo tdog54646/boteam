@@ -4,6 +4,7 @@ import { beforeSwitch, rejectDestination } from '../account-switch.mts'
 import { readProviderAccounts, selectedAccount } from '../provider-accounts.mts'
 import type { ManagedWorkers } from '../workers/runner.mts'
 import { workerEvent } from '../workers/store.mts'
+import { resumeContact } from '../collaboration.mts'
 import { errorCode } from '../errors.mts'
 import { isRecord } from '../../shared/guards.mts'
 import type { Accounts } from '../accounts.mts'
@@ -144,6 +145,12 @@ function advance(ctx: LifecycleContext, {id, quotaResume, chatId}: QueuedTurn) {
   ctx.workers.advance(id)
   ctx.reviews.advance(id)
   ctx.botDelegations.advance(id)
+  const contact=resumeContact(db,id)
+  if (contact) {
+    ctx.workers.advance(contact)
+    ctx.reviews.advance(contact)
+    ctx.botDelegations.advance(contact)
+  }
   ctx.usageLimits.refresh()
   ctx.notify(undefined, chatId)
 }

@@ -52,7 +52,16 @@ function checkAncestry(ws: WorkerContext, steps: WorkerStep[], parent: Job) {
   if (ancestors.size!==parent.depth || parent.depth>=maxDepth) throw new Error('已达到 Worker 嵌套深度上限。')
 }
 
-export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: string, raw: unknown, parent?: Job) {
+// A manager submits one already selected task per tool call. All calls in the
+// same native turn append to a waiting batch. Unselected DAG nodes never enter
+// the legacy scheduler, even when a prerequisite has finished.
+export interface ManagerStart {
+  writeApproved: boolean
+  before(source: string, identity: string): void
+  accepted(dispatchId: string, agent: string): object
+}
+export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: string, raw: unknown, parent?: Job,
+    manager?: ManagerStart) {
   const {db} = ws
   const {task} = attempt
   const steps = parsePlan(raw)
@@ -64,6 +73,9 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
   return db.transaction(()=>{
     const threadId = assertActive(ws,attempt,cwd)
     const {chain,policy} = validateSupervisor(ws,task,parent)
+    if (Boolean(chain.policy.manager)!==Boolean(manager) || manager && steps.length!==1)
+      throw new Error('本轮 Worker 协议不匹配。')
+    manager?.before(source,sourceIdentity)
     const depth = parent ? parent.depth+1 : 1
     if (parent) checkAncestry(ws,steps,parent)
     if (!parent && policy.reviewerId) {
@@ -79,13 +91,21 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
       }
       review.reviewerId=policy.reviewerId
     }
-    const request = JSON.stringify(steps)
+    let request = JSON.stringify(steps)
     const previous = db.get<Batch>('SELECT * FROM worker_batches WHERE parentTaskId=?',task.id)
-    if (previous) {
+    if (previous && manager) {
+      if (previous.state!=='waiting' || previous.rootId!==chain.rootId || previous.threadId!==threadId ||
+          previous.binding!==accountBinding(task.account) || previous.identity!==originIdentity ||
+          previous.parentJobId!==(parent?.id ?? null)) throw new Error('Worker 批次已启动或原会话已变更。')
+      const saved=jobsFor(db,previous.id)
+      if ('['+saved.map(j=>j.spec).join(',')+']'!==previous.request) throw new Error('Worker 计划已变更。')
+      request='['+[...saved.map(j=>j.spec),...steps.map(step=>JSON.stringify(step))].join(',')+']'
+      if (saved.some(j=>j.key===steps[0]?.key)) throw new Error('本轮已有同名 Worker。')
+    } else if (previous) {
       if (previous.request!==request || previous.state!=='waiting') throw new Error('本轮已经提交 Worker 计划。')
       return receipt(ws,previous)
     }
-    if (hasDispatch(db,task.id,task.groupCutoff!=null)) throw new Error('本轮已派工，请等待结果。')
+    if (!manager && hasDispatch(db,task.id,task.groupCutoff!=null)) throw new Error('本轮已派工，请等待结果。')
     if (steps.length>chain.remaining) throw new Error('超出本轮自动协作预算，整个 Worker 计划未启动。')
     const parentBatch = parent && batchFor(db,parent.batchId)
     const origin = parentBatch ? batchFor(db,db.required<{id:string}>('SELECT id FROM worker_batches WHERE parentTaskId=?',
@@ -97,16 +117,17 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
     const seen = new Set<string>()
     const entries = steps.map(step=>{
       const writable = step.mode==='implement'
-      if (writable && (!policy.write || chain.policy.readOnly || isReadOnlyItemRun(task) ||
+      if (writable && (!(manager ? manager.writeApproved : policy.write) || chain.policy.readOnly ||
+          isReadOnlyItemRun(task) && !(manager && task.managed==='summary') ||
           parent && !sessionFor(db,parent.sessionId).writable))
         throw new Error('写入步骤需要用户授权，不能扩大上级的只读权限。')
       if (step.reviewerId && (parent || step.reviewerId!==policy.reviewerId || chain.visited.has(step.reviewerId)))
         throw new Error('不能更换指定的评审人或再次联系已参与成员。')
       const {account,settings} = chooseExecutor(ws,task,step,parent ? undefined : policy.provider)
       const binding = accountBinding(account)
-      if (step.reviewOf) {
+      if (step.reviewOf && !manager) {
         const prior = reusable.find(row=>row.taskId===step.reviewOf)
-        if (!policy.reviewLast || !prior?.version || prior.mode!=='implement' || prior.state!=='succeeded')
+        if (step.mode!=='review' || !policy.reviewLast || !prior?.version || prior.mode!=='implement' || prior.state!=='succeeded')
           throw new Error('该历史任务没有可核验的产物。')
         const original = sessionFor(db,prior.sessionId)
         workerAccount(ws,original.accountId,original.binding)
@@ -114,10 +135,10 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
       }
       if (step.reuse) {
         const prior = reusable.find(row=>row.sessionId===step.reuse)
-        if (!prior || seen.has(prior.sessionId) || policy.fresh || prior.mode!==step.mode)
+        if (!manager && (!prior || seen.has(prior.sessionId) || policy.fresh || prior.mode!==step.mode))
           throw new Error('请使用当前事项、项目与协调者匹配的历史 Worker 会话。')
-        seen.add(prior.sessionId)
-        const session = sessionFor(db,prior.sessionId)
+        seen.add(step.reuse)
+        const session = sessionFor(db,step.reuse)
         const saved = turnSettings(session.settings)
         if (session.binding!==binding || session.sourceIdentity!==sourceIdentity ||
             saved.permission!==settings.permission || saved.model!==settings.model || !!session.writable!==writable)
@@ -125,25 +146,39 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
       }
       return {step,sessionId:step.reuse ?? randomUUID(),account,settings,binding,writable}
     })
-    const id = randomUUID()
+    const id = previous?.id ?? randomUUID()
     if (!db.run('UPDATE collaboration_roots SET used=used+? WHERE id=? AND stopped=0 AND used+?<=?',
       steps.length,chain.rootId,steps.length,maxSteps).changes) throw new Error('Worker 预算不足或任务已停止。')
-    db.run(`INSERT INTO worker_batches(id,rootId,parentTaskId,coordinatorId,parentJobId,chatId,actorId,
+    if (previous) db.run("UPDATE worker_batches SET request=? WHERE id=? AND state='waiting'",request,id)
+    else db.run(`INSERT INTO worker_batches(id,rootId,parentTaskId,coordinatorId,parentJobId,chatId,actorId,
       threadId,binding,cwd,identity,request,state,deadline) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?)`,
       id,chain.rootId,task.id,parentBatch?.coordinatorId ?? task.id,parent?.id ?? null,task.chatId,task.bot.id,
-      threadId,accountBinding(task.account),cwd,originIdentity,request,origin?.deadline ?? Date.now()+batchTimeout)
+      threadId,accountBinding(task.account),cwd,originIdentity,request,origin?.deadline ?? chain.policy.manager?.deadline ?? Date.now()+batchTimeout)
+    let result: object | undefined
     for (const {step,sessionId,account,settings,binding,writable} of entries) {
+      const jobId=randomUUID()
+      // Keep the legacy (root,session) uniqueness constraint. Follow-ups get
+      // a distinct immutable reservation, but execute on the original thread.
+      let reservation=sessionId
+      if (manager && step.reuse && db.get('SELECT 1 FROM worker_session_jobs WHERE rootId=? AND nativeSessionId=?',chain.rootId,sessionId)) {
+        reservation=randomUUID()
+        db.run(`INSERT INTO worker_sessions(id,chatId,ownerId,source,sourceIdentity,accountId,binding,settings,writable,directory,threadId)
+          SELECT ?,chatId,ownerId,source,sourceIdentity,accountId,binding,settings,writable,directory,threadId
+          FROM worker_sessions WHERE id=?`,reservation,sessionId)
+        db.run('INSERT INTO orchestration_sessions(sessionId,originalId) VALUES(?,?)',reservation,sessionId)
+      }
       if (!step.reuse) db.run(`INSERT INTO worker_sessions(id,chatId,ownerId,source,sourceIdentity,
         accountId,binding,settings,writable) VALUES(?,?,?,?,?,?,?,?,?)`,
         sessionId,task.chatId,ownerId,source,sourceIdentity,account.id,binding,JSON.stringify(settings),+writable)
       db.run(`INSERT INTO worker_jobs(id,rootId,batchId,sessionId,key,spec,reviewerId,depth,state)
-        VALUES(?,?,?,?,?,?,?,?,'pending')`,randomUUID(),chain.rootId,id,sessionId,step.key,JSON.stringify(step),step.reviewerId ?? null,depth)
+        VALUES(?,?,?,?,?,?,?,?,'pending')`,jobId,chain.rootId,id,reservation,step.key,JSON.stringify(step),step.reviewerId ?? null,depth)
+      if (manager) result=manager.accepted(jobId,account.provider)
     }
     db.afterCommit(()=>{
       attempt.state.skipAccountSwitch = true
       ws.workers.scheduleDeadline()
-      ws.event(task.id,'Worker 计划已登记，共 '+steps.length+' 个步骤。',{kind:'meta'})
+      ws.event(task.id,manager ? 'Worker '+steps[0]?.key+' 已登记。' : 'Worker 计划已登记，共 '+steps.length+' 个步骤。',{kind:'meta'})
     })
-    return receipt(ws,batchFor(db,id))
+    return result ?? receipt(ws,batchFor(db,id))
   })
 }

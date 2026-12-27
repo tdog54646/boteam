@@ -8,6 +8,7 @@ import { botHomesRoot, legacyBotFolder } from '../bot-home-storage.mts'
 import { makeWorktreeParents, managedWorktreeRoot, worktreeGit } from '../chat-worktrees.mts'
 import { errorCode, errorStderr } from '../errors.mts'
 import { chatProjectCwd } from '../projects.mts'
+import { dispatchRecord } from '../manager/store.mts'
 import type { QueuedTurn } from '../workspace-types.mts'
 import type { Database } from '../database.mts'
 import { batchFor, checkedJobs, jobFor, sessionFor, specsFor, type Job, type WorkerSession } from './store.mts'
@@ -38,7 +39,7 @@ export async function verifyPath(path: string, expected: string) {
     throw new Error('Worker 工作目录已移动或替换。')
 }
 
-export async function sourceDirectory(db: Database, root: string, task: QueuedTurn, cwd: string) {
+export async function sourceDirectory(db: Database, root: string, task: QueuedTurn, cwd: string, prepare=true) {
   const path = await realpath(cwd)
   const canonicalRoot = await realpath(root)
   const home = await realpath(botHomesRoot(root)).catch(error=>{
@@ -57,12 +58,13 @@ export async function sourceDirectory(db: Database, root: string, task: QueuedTu
   }
   const sandbox = join(await realpath(root),'workspaces','worker-'+createHash('sha256')
     .update(JSON.stringify([task.chatId,task.bot.id])).digest('hex'))
+  if (!prepare) return sandbox
   await mkdir(sandbox,{recursive:true,mode:0o700})
   if (await realpath(sandbox)!==sandbox) throw new Error('Worker 临时工作目录已替换。')
   return sandbox
 }
 
-async function repository(cwd: string, signal: AbortSignal) {
+export async function repository(cwd: string, signal: AbortSignal) {
   try { return await realpath(clean(await worktreeGit(cwd,['rev-parse','--show-toplevel'],signal))) }
   catch (error) {
     if (errorStderr(error).includes('not a git repository')) return null
@@ -85,11 +87,13 @@ export async function verifyCheckout(row: Checkout, signal: AbortSignal) {
   }
 }
 
-async function allocate(db: Database, root: string, session: WorkerSession, signal: AbortSignal) {
+async function allocate(db: Database, root: string, session: WorkerSession, signal: AbortSignal, placement?: string) {
   const repo = await repository(session.source,signal)
   const direct = async (base: string): Promise<Checkout> => ({cwd:session.source,identity:session.sourceIdentity,
     root:base,rootIdentity:await identity(base)})
-  if (!session.writable || !repo) return direct(repo || session.source)
+  const isolated=placement==='new-child' || placement==='new-top-level'
+  if (isolated && !repo) throw new Error('只有 Git 项目能创建独立工作树。')
+  if (placement==='current' || !isolated && !session.writable || !repo) return direct(repo || session.source)
   const managed = await managedWorktreeRoot(root,[repo])
   const name = 'worker-'+session.id
   const target = join(managed,name)
@@ -145,14 +149,15 @@ export async function workerDirectory(db: Database, root: string, job: Job, sign
   if (original && (original.ownerId!==session.ownerId || original.chatId!==session.chatId ||
       original.source!==session.source || original.sourceIdentity!==session.sourceIdentity))
     throw new Error('历史产物与本轮项目或协调者不匹配。')
+  const placement=dispatchRecord(db,job.id)?.worktree
   const row = original ? checkout(original) :
-    session.directory ? checkout(session) : await allocate(db,root,session,signal)
+    session.directory ? checkout(session) : await allocate(db,root,session,signal,placement)
   if (original && session.directory && row.cwd!==checkout(session).cwd)
     throw new Error('复核目录与上次交付不符。')
   if (original || session.directory) {
     const source = original || session
     const repo = await repository(source.source,signal)
-    if (source.writable && repo) {
+    if (repo && db.get('SELECT 1 FROM worker_allocations WHERE sessionId=?',source.id)) {
       const name='worker-'+source.id
       const target=join(await realpath(root),'worktrees',name)
       const allocation = db.get<{base:string}>('SELECT base FROM worker_allocations WHERE sessionId=?',source.id)

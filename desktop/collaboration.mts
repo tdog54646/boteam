@@ -11,6 +11,7 @@ import type {DispatchSettings, QueuedTurn, TurnSettings} from './workspace-types
 import type {AgentAdapters} from './adapters/types.mts'
 import type {ActorDirectory, WorkspaceResources} from './workspace-resources.mts'
 import {initWorkerTables} from './workers/store.mts'
+import {initManagerTables} from './manager/store.mts'
 import {maxParallel, maxSteps} from './workers/plan.mts'
 import {readAgentSettings} from './agent-settings.mts'
 
@@ -23,11 +24,12 @@ const workerPolicy = z.object({
   concurrency:z.number().int().min(1).max(maxParallel).optional(),
 })
 const policySchema = z.object({
+  manager:z.object({version:z.literal(1),deadline:z.number().int().positive()}).optional(),
   worker:workerPolicy.optional(),
   initiator:z.string(), group:z.boolean(), blocked:z.boolean(), excluded:z.array(z.string()), readOnly:z.boolean(),
   proactive:z.boolean(), relay:z.boolean(), explicit:z.boolean(),
 })
-type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'>
+type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'> & {managerRouting?:boolean}
 type Contact = DispatchMode | 'relay'
 interface Link {
   rootId: string
@@ -66,6 +68,7 @@ export function initCollaboration(db: Database) {
   CREATE INDEX IF NOT EXISTS collaboration_by_root ON collaboration_turns(rootId);
   CREATE INDEX IF NOT EXISTS collaboration_message ON collaboration_roots(messageId);`)
   initWorkerTables(db)
+  initManagerTables(db)
 }
 
 export function hasDispatch(db: Database, taskId: string, group: boolean) {
@@ -83,7 +86,8 @@ function groupPolicy(db: Database, chatId: string) {
   return row && readGroupMode(row.replyMode)
 }
 
-export function startCollaboration(db: Database, turns: QueuedTurn[], limits: Limits | undefined, reference: boolean, hasPeers: boolean) {
+export function startCollaboration(db: Database, turns: QueuedTurn[], limits: Limits | undefined, reference: boolean, hasPeers: boolean,
+    managerCapable=false) {
   const first = turns.find(turn=>!turn.guest && !turn.channelInvitation)
   if (!first || !limits || first.requiresPlugin) return
   const {chatId,messageId,bot,dispatchIntent} = first
@@ -91,13 +95,15 @@ export function startCollaboration(db: Database, turns: QueuedTurn[], limits: Li
   const group = first.groupCutoff != null
   const settings = group ? groupPolicy(db,chatId) : undefined
   const proactive = group ? !!settings?.proactiveDelegation :
-    !bot.ordinary && !reference && !!botPolicy(db,bot.id)?.proactiveDelegation
+    !bot.ordinary && (managerCapable || !reference) && !!botPolicy(db,bot.id)?.proactiveDelegation
+  const manager = limits.managerRouting && proactive && !bot.ordinary && !dispatchIntent ?
+    {version:1,deadline:Date.now()+2*60*60*1000} : undefined
   const relay = !!settings?.autoRelay
   const workers = !limits.worker?.disabled && !limits.blocked && (proactive || bot.ordinary && limits.worker?.explicit)
   const worker = workers && limits.worker ? {...limits.worker,
     concurrency:(settings ?? botPolicy(db,bot.id))?.workerConcurrency ?? maxParallel} : undefined
   if (!workers && !proactive && !relay && !limits.blocked && !limits.readOnly && !limits.excluded.length) return
-  const policy = {...limits,worker,initiator:bot.id,group,proactive,relay,explicit:!!dispatchIntent && !dispatchIntent.chooseTargets}
+  const policy = {...limits,worker,manager,initiator:bot.id,group,proactive,relay,explicit:!!dispatchIntent && !dispatchIntent.chooseTargets}
   const id = randomUUID()
   db.run('INSERT INTO collaboration_roots(id,messageId,chatId,ownerId,policy) VALUES(?,?,?,?,?)',
     id,messageId,chatId,!hasPeers && turns.length===1 ? bot.id : null,JSON.stringify(policy))
@@ -114,11 +120,11 @@ export function collaboration(db: Database, id: string) {
   const parsed = policySchema.safeParse(storedJson(row.policy))
   if (!parsed.success || row.stopped) throw new Error('本次协作已停止或设置无效。')
   const policy = parsed.data
-  const blocked = policy.blocked || row.used>=maxActions
+  const blocked = policy.blocked || row.used>=maxActions || (policy.manager?.deadline ?? Infinity)<=Date.now()
   const settings = policy.group ? groupPolicy(db,row.chatId) : undefined
   const proactive = policy.proactive && (policy.group ? !!settings?.proactiveDelegation :
     !!botPolicy(db,row.actorId)?.proactiveDelegation &&
-      (row.kind!=='handoff' || !!botPolicy(db,policy.initiator)?.proactiveDelegation))
+      (!policy.manager && row.kind!=='handoff' || !!botPolicy(db,policy.initiator)?.proactiveDelegation))
   const relaySpeaker = policy.relay && (['initial','relay','handoff'].includes(row.kind) ||
     row.kind==='return' && row.ownerId===row.actorId)
   const relay = relaySpeaker && !blocked && !!settings?.autoRelay && row.hops<maxHops
@@ -255,10 +261,11 @@ export function receiptSettings(db: Database, adapters: AgentAdapters, parentId:
 export function bindContact(db: Database, parentId: string, taskId: string, actorId: string, kind: Contact, reason = '', mentionOffsets?: number[]) {
   const chain = collaboration(db,parentId)
   if (!chain) return
-  if (kind!=='relay' && db.get('SELECT 1 FROM worker_batches WHERE parentTaskId=?',parentId))
+  if (kind!=='relay' && !(chain.policy.manager && kind==='question') && db.get('SELECT 1 FROM worker_batches WHERE parentTaskId=?',parentId))
     throw new Error('本轮已提交 Worker 计划，请等待结果。')
   const manual = chain.kind==='initial' && chain.policy.explicit && kind!=='relay'
-  if (chain.policy.blocked || chain.visited.has(actorId)) throw new Error('本次协作已联系该成员或用户禁止联系。')
+  if (chain.policy.blocked || chain.visited.has(actorId) || (chain.policy.manager?.deadline ?? Infinity)<=Date.now())
+    throw new Error('本次协作已联系该成员、用户禁止联系或任务已过期。')
   if (kind==='relay') {
     if (!chain.relay) throw new Error('本次群接力已关闭或达到上限。')
   } else if (!manual && chain.policy.proactive && !chain.proactive) {
@@ -315,15 +322,51 @@ export function acceptHandoff(db: Database, taskId: string, verifiedKey: string)
 
 // In A → B → C, B's first answer is an acknowledgement. Only its settled
 // continuation after C has replied can be delivered to A.
-export function forwardedReport(db: Database, taskId: string) {
+interface Forwarded {
+  status: string
+  error?: string
+  text?: string
+  segments?: string | null
+}
+export function forwardedReport(db: Database, taskId: string, remaining=maxActions): Forwarded | undefined {
+  if (remaining<0) return {status:'failed',error:'交接链超过协作上限。',text:'',segments:null}
   const next = db.get<{stopped:number;resumeTaskId:string|null}>(`SELECT stopped,resumeTaskId FROM bot_delegations
     WHERE parentTaskId=? UNION ALL SELECT stopped,resumeTaskId FROM group_reviews WHERE parentTaskId=?
     UNION ALL SELECT state='cancelled',resumeTaskId FROM worker_batches WHERE parentTaskId=?`,taskId,taskId,taskId)
   if (!next) return
   if (next.stopped) return {status:'failed',error:'下一级交接未完成。',text:'',segments:null}
   if (!next.resumeTaskId) return {status:'waiting_parent'}
-  return db.required<{status:string;error:string;events:string;replyId:string;publishSeq:number|null;text:string;segments:string|null}>(
+  const reply=db.required<{status:string;error:string;events:string;replyId:string;publishSeq:number|null;text:string;segments:string|null}>(
     `SELECT CASE WHEN t.status='interrupted' AND t.startedAt IS NULL AND t.completedAt IS NULL THEN 'waiting_parent'
         ELSE t.status END AS status,t.error,t.events,m.id AS replyId,m.publishSeq,m.text,m.segments
       FROM tasks t JOIN messages m ON m.taskId=t.id WHERE t.id=?`,next.resumeTaskId)
+  if (reply.status==='done') return forwardedReport(db,next.resumeTaskId,remaining-1) ?? reply
+  return reply
+}
+
+// A question may be waiting for its authorized read-only helper. Only the
+// answer tied to the question (and a completed turn) can cross this boundary.
+export function consultationReport(db: Database, taskId: string) {
+  const question=db.get<{id:string}>("SELECT id FROM orchestration_messages WHERE targetId=? AND type='question'",taskId)
+  if (!question) return
+  const reply=db.get<{text:string;replyId:string;publishSeq:number|null}>(`SELECT a.body AS text,m.id AS replyId,m.publishSeq
+    FROM orchestration_messages a JOIN tasks t ON t.id=a.sourceId JOIN messages m ON m.taskId=t.id
+    WHERE a.replyTo=? AND a.type='reply' AND t.status='done' AND t.verifiedKey<>''`,question.id)
+  return reply ? {...reply,status:'done',segments:null} : forwardedReport(db,taskId) ??
+    {status:'failed',error:'咨询未收到有效回执。',text:'',segments:null}
+}
+
+export function joinedWorkerBatch(db: Database, parentId: string) {
+  return !!db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_messages m ON m.sourceId=b.parentTaskId
+    WHERE b.parentTaskId=? AND m.type='question' AND b.state<>'cancelled'`,parentId)
+}
+
+export function resumeContact(db: Database, id: string) {
+  // A coordinator wake may itself start another batch. Propagate the final
+  // settlement to the original consultation or handoff, across every wake.
+  return db.get<{taskId:string}>(`WITH RECURSIVE ancestors(taskId,rootId,kind,parentTaskId,depth) AS (
+    SELECT taskId,rootId,kind,parentTaskId,0 FROM collaboration_turns WHERE taskId=? AND kind='return'
+    UNION ALL SELECT c.taskId,c.rootId,c.kind,c.parentTaskId,a.depth+1 FROM ancestors a
+    JOIN collaboration_turns c ON c.rootId=a.rootId AND c.taskId=a.parentTaskId WHERE a.kind='return' AND a.depth<?)
+    SELECT taskId FROM ancestors WHERE kind IN ('handoff','question')`,id,maxActions)?.taskId
 }

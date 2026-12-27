@@ -5,6 +5,7 @@ import { legacyBotFolder } from '../bot-home-storage.mts'
 import type { TurnSelection } from '../bot-memory-types.mts'
 import type { PluginTurns } from '../plugins/turns.mts'
 import { collaboration, hasDispatch, verifyContact } from '../collaboration.mts'
+import { projectManager } from '../manager/tools.mts'
 import type { Database } from '../database.mts'
 import { turnMetadata } from '../turn-sql.mts'
 import type { GroupReviews } from '../group-reviews.mts'
@@ -53,7 +54,7 @@ function delegation(ctx: NativeContext, {task, state}: TurnAttempt, session: Tur
   const initial = !relation && !botDelegation && (!chain || chain.kind==='initial' && chain.ownerId===bot.id)
   const queued = quotaResume && hasDispatch(db,id,groupCutoff!=null)
   const workerOnly = !dispatchIntent && (chain?.policy.worker?.explicit || chain?.policy.worker?.reviewerId)
-  const enabled = !task.managed && !workerOnly && !queued && !chain?.blocked && (initial || transfer) && !side && !guest && !origin && !slashCommand &&
+  const enabled = !chain?.policy.manager && !task.managed && !workerOnly && !queued && !chain?.blocked && (initial || transfer) && !side && !guest && !origin && !slashCommand &&
     !goalObjective && !item?.chatItemId && !task.channelInvitation
   const mode = transfer ? 'handoff' : dispatchIntent?.mode
   const reviewDelegation = !enabled ? undefined : groupCutoff!=null
@@ -64,9 +65,9 @@ function delegation(ctx: NativeContext, {task, state}: TurnAttempt, session: Tur
     throw new Error('本次派工无法开始。请确认发起智能体支持派工，接单 Bot 已启用并支持所选操作。')
   if (botDelegation) {
     ctx.botDelegations.verifyActor(botDelegation,id,chatId,bot,account.id)
-    if (botDelegation.childMode) prompt = ctx.botDelegations.workerPrompt(botDelegation,prompt)
+    if (botDelegation.childMode && !chain?.policy.manager) prompt = ctx.botDelegations.workerPrompt(botDelegation,prompt)
   }
-  if (relation?.childId===id && relation.purpose) {
+  if (!chain?.policy.manager && relation?.childId===id && relation.purpose) {
     prompt = (relation.purpose==='question' ? '请只读回答本次咨询，交付责任仍由发起者承担。' :
       '你是本次交付的接管人，请完成任务，给出结果和未解决的问题。')+'\n请用最终回复回报，系统会自动转达。\n\n'+prompt
   }
@@ -113,8 +114,14 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     const adapter = ctx.accounts.adapter(account.provider)
     if (!task.managed || task.managed==='summary')
       verifyContact(db,task,adapter.permissionModes ?? [],ctx.currentBotAccount,bots.composer)
-    const managed = await workerTools(ctx.workers,attempt,cwd,!tool && !session.side && !task.guest && !task.origin &&
-      !slashCommand && !goalObjective && !item?.chatItemId && !task.channelInvitation)
+    const eligible=!tool && !session.side && !task.guest && !task.origin &&
+      !slashCommand && !goalObjective && !item?.chatItemId && !task.channelInvitation
+    const manager=projectManager(ctx.workers,attempt,cwd,eligible,bindRequest=>{
+      const scope={id,chatId,bot,account,cwd,permission,planMode,signal,bindRequest,
+        baseCommit:session.baseCommit,leaseRoot:session.leaseRoot}
+      return task.groupCutoff!=null ? ctx.reviews.tool(scope) : ctx.botDelegations.tool(scope)
+    },approve)
+    const managed=manager ?? await workerTools(ctx.workers,attempt,cwd,eligible)
     signal.throwIfAborted()
     // Recovery can safely replay an interrupted preflight until this point.
     db.run(turnMetadata.start,new Date().toISOString(),id)
@@ -128,6 +135,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     await adapter.run({
       ...input, reviewDelegation:tool ? undefined : reviewDelegation, account, bot, chatId, cwd,
       pluginTool:tool?.host, workerTools:managed.tools, requireWorkerTools:managed.required,
+      managerInstructions:manager?.managerInstructions,
       // Old Claude transcripts retain the project key derived from this Bot's original launch path.
       legacyBotCwd: account.provider === 'claude' && thread && !bot.ordinary &&
         thread.cwd === legacyBotFolder(ctx.root,bot.id) ? thread.cwd : undefined,
@@ -145,7 +153,8 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
           chatId, messageId, bot.id) && titleDescription : undefined,
       ...ctx.protections(account, permission),
       adoptFork: history.adoptFork,
-      sessionLifetime: separateSession ? undefined : ctx.lifetime,
+      sessionLifetime:separateSession ? undefined : manager && (task.managed==='work' || task.managed==='resume')
+        ? ctx.workers.workers.sessionSignal(bot.id.slice('worker:'.length)) : ctx.lifetime,
       signal:tool?.signal ?? signal,
       emit,
       approve,
@@ -165,7 +174,8 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       }
     }
     signal.throwIfAborted()
-    requireReceipt(ctx.workers,attempt,cwd,managed.required)
+    manager?.verify()
+    requireReceipt(ctx.workers,attempt,cwd,!manager && managed.required)
     return history.seeded
   } finally {
     tool?.close()
