@@ -70,7 +70,7 @@ npm start
 | `npm run package` | Standalone app at `release/BoTeam-darwin-arm64/BoTeam.app` |
 | `npm run dist:mac` | DMG, ZIP and `SHA256SUMS` in `release/v1.0.0/`, preserving existing releases |
 
-[Build a release](docs/releasing.md) · [Report an issue](https://github.com/tdog54646/boteam/issues)
+[Contributing (Chinese)](CONTRIBUTING.md) · [Build a release](docs/releasing.md) · [Report an issue](https://github.com/tdog54646/boteam/issues)
 
 Further reading in Chinese includes the [user guide](docs/guide.zh-CN.md), [architecture](docs/architecture.md), [TypeScript guide](docs/typescript.md), [acceptance results](docs/acceptance.md), [remote Claude gateway](services/claude-gateway/README.md) and [Slack host](services/README.md).
 
