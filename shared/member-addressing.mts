@@ -95,9 +95,10 @@ function containsContact(text: string, name: string) {
 
 const contactScope = /^(?:for now|(?:for|during) (?:this|the) (?:turn|task|request)|(?:until )?(?:today|tonight|tomorrow)|yet)$/iu
 const conjunction = /^(?:(?:and|or|nor)\b|以及|或者|还有|或|和|及|、)\s*/iu
+const clauseAfterAddress = /^(?:(?:please|can|could|may|might|must|shall|should|will|would|needs? to)\s+|(?:请|应该|应当|必须|需要|可以)\s*)\S/iu
 
-// A conjunction binds the following member to the prohibition even when a
-// topic follows the list. Return only its member spans, excluding that topic.
+// A conjunction can join members or clauses. A modal or request marker must
+// introduce more text to start a clause. A trailing "please" qualifies the list.
 function contactList(clause: string, names: string[]) {
   let rest = clause.trimStart()
   const contacts: string[] = []
@@ -113,11 +114,11 @@ function contactList(clause: string, names: string[]) {
     contacts.push(rest.slice(0,end))
     rest = rest.slice(end).trimStart()
     if (!rest) return {contacts,continues:true}
+    if (clauseAfterAddress.test(rest)) return
     join = rest.match(conjunction)
     if (!join) break
   }
-  // Without a list conjunction, "@Dev should investigate" starts its own
-  // addressed clause. A scope such as "for now" modifies the prohibition.
+  // Only the names belong to the list. Leave a trailing topic out of it.
   return contacts.length && (linked || contactScope.test(rest)) ? {contacts,continues:false} : undefined
 }
 

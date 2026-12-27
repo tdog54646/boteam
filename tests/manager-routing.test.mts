@@ -74,12 +74,16 @@ test('prohibited lists exclude overlapping names and every member after a comma'
     assert.ok(input.limits?.excluded.includes(devops))
   }
   for (const text of ['不要联系 @QA，但请 @Dev 帮忙','Do not contact @QA, @Dev should investigate instead.',
-    '不要联系 @QA，@Dev 请负责处理。']) {
+    '不要联系 @QA，@Dev 请负责处理。','Do not contact @QA, and @Dev should investigate instead.',
+    '不要联系 @QA，还有 @Dev 请负责调查。','不要联系 @QA，还有 @Dev 应该另行调查。',
+    'Do not contact @QA, and @Dev please investigate.']) {
     const independent = messageInput(f.ws,{chatId:group,text},{})
     assert.deepEqual(independent.bots.map(bot=>bot.id),[f.dev],text)
     assert.deepEqual(independent.limits?.excluded,[f.qa])
   }
-  for (const text of ['Do not contact @QA, or @Dev about this incident.', '不要联系 @QA，或 @Dev 讨论这件事。']) {
+  for (const text of ['Do not contact @QA, or @Dev about this incident.', '不要联系 @QA，或 @Dev 讨论这件事。',
+    'Do not contact @QA, and @Dev about this incident.', '不要联系 @QA，还有 @Dev 讨论这件事。',
+    'Do not contact @QA, or @Dev please.']) {
     const route = messageInput(f.ws,{chatId:group,text},{})
     assert.deepEqual(route.limits?.excluded,[f.qa,f.dev],text)
     assert.deepEqual(route.bots.map(bot=>bot.id),[f.lead,devops],text)
