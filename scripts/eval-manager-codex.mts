@@ -59,7 +59,7 @@ async function codex(turn:ModelTurn,modelId?:string) {
   }
   const parsed=result.safeParse(JSON.parse(await readFile(out,'utf8')) as unknown)
   if (!parsed.success) throw new Error('No structured model result')
-  return parsed.data.status
+  return parsed.data
 }
 
 if (team && models.success) test('Codex / independent clients',{timeout:1020000},async t=>{
@@ -70,7 +70,7 @@ if (team && models.success) test('Codex / independent clients',{timeout:1020000}
   if (!score.passed) throw new Error('Independent client evidence or orchestration is incomplete.')
 })
 else for (const scenario of selected) test('Codex / '+scenario.id,{timeout:520000},async t=>{
-  const score=await runScenario(t,scenario,codex)
+  const score=await runScenario(t,scenario,async turn=>(await codex(turn)).status)
   t.diagnostic(JSON.stringify(score))
   if (!score.passed) throw new Error('Model trace diverged from the expected scenario.')
 })

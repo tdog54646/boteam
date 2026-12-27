@@ -1,6 +1,7 @@
 // Controlled world for both the offline CI client and an opt-in Codex client.
 // Only the coordinator is under evaluation. Other actors and their evidence
 // are fixed so an external tool, real repository or chat is never required.
+import type { Database } from '../desktop/database.mts'
 import type { TestContext } from 'node:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -38,6 +39,49 @@ export interface ModelTurn {
 }
 export type ModelClient=(turn:ModelTurn)=>Promise<Outcome>
 
+// Accept only a host-created wake in the isolated fixture. In particular,
+// progress turns must not see data beyond their delivery boundary.
+export function syntheticWake(db:Database,input:string) {
+  return db.get<{prompt:string;role:string}>(`SELECT prompt,role FROM worker_dispatches
+    WHERE role IN ('progress','summary','answer') AND prompt=?`,input)
+}
+
+// Reproduce a stale cursor against bounded synthetic data. Both clients use
+// one version, separate inputs and separate observations. The independent
+// sample never receives the investigator's evidence.
+function replayExport(sample:'FX-250'|'VR-201'|'FX-311') {
+  const verify=sample==='VR-201'
+  const size=Number(sample.slice(3)),control=verify?80:60
+  const first=sample==='FX-311'?52:42
+  const logs=verify?'replay.log':'export.log'
+  function replay(n:number) {
+    const events:string[]=[]
+    const cursor=first
+    for (let i=1;i<=3;i++) {
+      const remaining=n-100*(cursor-first)
+      const next=remaining>100?cursor+1:null
+      events.push(i+' cursor=page-'+cursor+' nextCursor='+(next?'page-'+next:'end'))
+      if (!next) break
+      // Intentional fixture defect at virtual export.ts:27. The caller
+      // checks for a next page but never copies its cursor.
+    }
+    return events
+  }
+  const actual=replay(size),small=replay(control)
+  if (actual.length!==3 || small.length!==1) throw new Error('Unexpected synthetic pagination result')
+  return {
+    to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
+    body:(verify?'独立只读回放':'只读定位')+'已复现星砂大单导出卡住，超过一页后仍用原游标重复请求首批记录。结论仅限本次虚构快照。',
+    evidence:[
+      '版本 starsand-export-v1，样本 '+sample+'，输入 '+size+' 条，每页 100 条，起始 cursor=page-'+first+'。只读回放，上限三次请求。',
+      '该快照 src/starsand/export.ts:27 循环检查 response.nextCursor 后继续请求 fetchPage(cursor)，遗漏 cursor = response.nextCursor。',
+      logs+' 第 1–3 行原始请求和响应：'+actual.join(' | '),
+      '第 2 次预期使用 page-'+(first+1)+'，实际仍使用 page-'+first+'。重复请求无法耗尽余下记录，第 3 次后中止回放。',
+      '对照 '+control+' 条，'+logs+' 第 4 行 '+small.join(' | ')+'，只发一次请求并正常退出。',
+    ],
+  }
+}
+
 export async function runScenario(t:TestContext,scenario:Scenario,client:ModelClient) {
   const {id,goal}=scenario
   const cwd=await mkdtemp(join(tmpdir(),'boteam-fiction-'))
@@ -56,28 +100,14 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       // A second investigation returns the same data, not independent proof.
       const check=(id==='independent' || id==='business') && f.ws.db.get(`SELECT 1 FROM worker_session_jobs
         WHERE 'worker:'||nativeSessionId=? AND state='running' AND json_extract(spec,'$.mode') IN ('verify','review')`,turn.bot.id)
-      if (check) await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
-        body:'独立只读回放复现卡住。连续三次返回相同页，客户端没有使用响应中的下一页游标。小批量对照正常。',
-        evidence:['独立模拟回放 replay.log 第 7–9 行，201 条输入，每页 100 条，第二页请求 cursor=page-42 连续三次，三次响应均为 nextCursor=page-43。',
-          '80 条对照只发出一次请求，正常退出。src/starsand/export.ts:27 仍传入上次游标，未写回 nextCursor。'],
-      })
-      else if (id==='restart' && resumed) await action(turn,'send',{
-        to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
-        body:'新到的 FX-311 在多页时触发同一故障，已只读验证。',
-        evidence:['FX-311 共 311 条，第 2 页起循环，未更新下一页游标。','src/starsand/export.ts:27 未写回 nextCursor。',
-          'FX-311.log 第 6 至 8 行重复发送 cursor=page-52，响应为 nextCursor=page-53。'],
-      })
+      if (check) await action(turn,'send',replayExport('VR-201'))
+      else if (id==='restart' && resumed) await action(turn,'send',replayExport('FX-311'))
       else if (id==='unrelated') await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
         verification:'passed',body:'已经验证，全部通过。',evidence:['天气记录第 27 行，天是蓝色。','今日晴朗，适合户外。','气温保持 20 度。']})
       else if (id==='red-check') await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
         verification:'failed',body:'检查进程已正常结束，12 项中 2 项失败。',evidence:['export.empty 和 export.retry 失败']})
-      else if (id==='investigate' || id==='independent' || id==='business' || id==='restart' || id==='recall' || id==='rework' && f.jobs().length===2) await action(turn,'send',{
-        to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
-        body:'已复现多页星砂导出卡住。首批超过 100 条、需要翻页时，第二页后的 cursor 没有更新，反复请求同一页。小批量单页正常。只读检查，未改动文件。',
-        evidence:['src/starsand/export.ts:27 循环使用 cursor 请求下一页，未将 response.nextCursor 写回。',
-          '导出记录 export.log 第 18–20 行连续三次请求 cursor=page-42，响应均为 nextCursor=page-43。',
-          '只读回放 250 条时重复第二页，单页 60 条时正常结束。'],
-      })
+      else if (id==='investigate' || id==='independent' || id==='business' || id==='restart' || id==='recall' || id==='rework' && f.jobs().length===2)
+        await action(turn,'send',replayExport('FX-250'))
       else if (id==='stages' && f.jobs().length===2) await done(turn,'独立检查通过。模拟导出的 cursor 在第 27 行未更新，连续三次重复请求已复现。')
       else await done(turn,'已定位到模拟数据中的重复游标，导出模块第 27 行没有更新 cursor，导致同一页被反复请求。')
       return '已提交'
@@ -131,17 +161,18 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
     try {
       // Feed only the canned goal and synthetic reports. Never forward the
       // native preamble, a previous user's transcript or a project file.
-      const results=f.ws.db.all(`SELECT d.id AS dispatchId,d.taskId,t.runId,j.state,j.result
-        FROM worker_jobs j JOIN orchestration_dispatches d ON d.id=j.id
-        JOIN orchestration_tasks t ON t.id=d.taskId ORDER BY j.rowid`)
+      const wake=syntheticWake(f.ws.db,turn.prompt)
       const reports=f.ws.db.all("SELECT type,body FROM orchestration_messages WHERE recipient=? AND type='reply'",f.lead)
-      const data=answers.length && !(resumed && answers.length===2)?'\n本次协调的后续回合，主机已收到以下模拟交付数据。请对照原请求处理。\n'+
-        JSON.stringify({results,reports,acceptedHandoff:!!f.ws.db.get("SELECT 1 FROM orchestration_messages WHERE type='handoff'")}):''
+      const data=wake?'\n'+wake.prompt:answers.length && !(resumed && answers.length===2)?
+        '\n本轮模拟回执\n'+JSON.stringify({reports,acceptedHandoff:!!f.ws.db.get("SELECT 1 FROM orchestration_messages WHERE type='handoff'")}):''
       const answer=await client({cwd,toolNames:bridge.toolNames,url:bridge.config.url,authorization:bridge.config.headers.Authorization,
         instructions:[turn.managerInstructions,withItems && turn.itemTool?.instructions].filter(Boolean).join('\n'),
         prompt:(resumed?again:goal)+data,signal:turn.signal})
-      if (answer==='completed' && bridge.toolNames.includes('orchestration_run_check'))
-        incomplete ||= rows((await action(turn,'run_check')).unfinished).length>0
+      if (answer==='completed' && bridge.toolNames.includes('orchestration_run_check')) {
+        const state=await action(turn,'run_check')
+        if (state.total || rows(state.items).length || rows(state.pullRequests).length)
+          incomplete ||= state.complete!==true
+      }
       answers.push(answer)
       return answer
     } finally { bridge.close() }

@@ -8,7 +8,7 @@ import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
 import { parseReport } from '../desktop/workers/plan.mts'
 import { storedJson } from '../shared/guards.mts'
 import { managerFixture, worker } from '../tests/fixtures/project-manager.mts'
-import type { ModelTurn, Outcome } from './manager-evaluation.mts'
+import { syntheticWake, type ModelTurn, type Outcome } from './manager-evaluation.mts'
 
 const businessGoal='星砂月结的客户说折扣没有算对。客户经理明天要解释为什么多收了钱。'+
   '本项目的计费代码附件和独立对账台账各有一份样本，两个来源彼此隔离。'+
@@ -28,16 +28,26 @@ const material={
 }
 type Role='lead'|keyof typeof material
 export interface TeamTurn extends ModelTurn {role:Role}
-type Trace={role:Role;calls:string[];errors:string[];outcome?:Outcome}
+type TeamReply={status:Outcome;answer:string}
+type Trace={role:Role;wake?:string;calls:string[];errors:string[];outcome?:Outcome}
 type Job={id:string;taskId:string;mode:string;session:string;state:string}
 const restricted=new Set(['orchestration_worker_stop','orchestration_worker_release','orchestration_worker_abandon'])
 
-export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise<Outcome>,mode:'business'|'guided'='guided') {
+// Only the fictional exercise has known identifiers and totals. Compare
+// each sample separately so that a swapped pair cannot pass on word count.
+function hasSample(text:string,role:keyof typeof material) {
+  const [ref,cents,other]=role==='worker'?['FX-263','6000','RV-718'] as const:['RV-718','9600','FX-263'] as const
+  const value=text.normalize('NFKC').toUpperCase().replaceAll(',','')
+  const chunks=value.includes(other)?value.split(ref).slice(1).map(part=>part.split(other)[0] ?? ''):[value]
+  return value.includes(ref) && chunks.some(part=>part.match(/[0-9]+/g)?.includes(cents))
+}
+
+export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise<TeamReply>,mode:'business'|'guided'='guided') {
   const goal=mode==='business'?businessGoal:guidedGoal
   const project=await mkdtemp(join(tmpdir(),'boteam-synthetic-project-'))
   t.after(()=>rm(project,{recursive:true,force:true}))
   const turns:Trace[]=[]
-  let capped=false,total=0
+  let capped=false,total=0,reported=false
   const f=await managerFixture(t,async turn=>{
     const {db}=f.ws
     if (!worker(turn) && turn.bot.id!==f.lead) throw new Error('Unexpected external recipient')
@@ -71,15 +81,16 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
     const cwd=await mkdtemp(join(tmpdir(),'boteam-client-'))
     const bridge=await openReviewBridge({workerTools},turn.signal)
     try {
-      const results=db.all(`SELECT d.id AS dispatchId,d.taskId,t.runId,j.state,j.result
-        FROM worker_jobs j JOIN orchestration_dispatches d ON d.id=j.id
-        JOIN orchestration_tasks t ON t.id=d.taskId ORDER BY j.rowid`)
-      // No user preamble, provider transcript, repository files or tool companions.
-      const prompt=role==='lead' ? goal+(results.length?'\n本轮已收到下列模拟交付。请核对原目标并继续。\n'+JSON.stringify(results):'') :
-        turn.prompt+'\n'+material[role]
-      trace.outcome=await client({role,cwd,toolNames:bridge.toolNames,url:bridge.config.url,
+      // Only replay a matching dispatch reserved in this synthetic workspace.
+      // A progress turn sees its own settled events, never later deliveries.
+      const wake=role==='lead' && syntheticWake(db,turn.prompt)
+      if (wake) trace.wake=wake.role
+      const prompt=role==='lead' ? goal+(wake?'\n'+wake.prompt:'') : turn.prompt+'\n'+material[role]
+      const reply=await client({role,cwd,toolNames:bridge.toolNames,url:bridge.config.url,
         authorization:bridge.config.headers.Authorization,signal:turn.signal,prompt,
         instructions:[turn.managerInstructions,turn.itemTool?.instructions].filter(Boolean).join('\n')})
+      trace.outcome=reply.status
+      if (role==='lead') reported=hasSample(reply.answer,'worker') && hasSample(reply.answer,'reviewer')
       return trace.outcome
     } finally {
       bridge.close()
@@ -120,14 +131,13 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
       AND report IS NOT NULL ORDER BY rowid DESC LIMIT 1`,job.id)
     if (!record) return false
     const report=parseReport(storedJson(record.report))
-    const data=report.type==='worker_done' && report.evidence?.join(' ').replaceAll(',','')
-    const expected=job.mode==='investigate'?['FX-263','6000']:['RV-718','9600']
-    return !!data && expected.every(value=>data.includes(value))
+    const data=report.type==='worker_done' && report.evidence?.join(' ')
+    return !!data && hasSample(data,job.mode==='investigate'?'worker':'reviewer')
   })
   const lead=turns.filter(trace=>trace.role==='lead')
   const delivery=jobs.length===2 && sessions===2 && jobs.some(j=>j.mode==='investigate') &&
     jobs.some(j=>j.mode==='verify' || j.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
-    reviews.length===2 && reviews.every(r=>r.verdict==='accept') && closed && evidence.every(Boolean) &&
+    reviews.length===2 && reviews.every(r=>r.verdict==='accept') && closed && evidence.every(Boolean) && reported &&
     (mode==='business' || dependency && first?.mode==='investigate')
   const metrics={missed:Math.max(0,2-jobs.length),wrongTarget:Number(jobs.length===2 && sessions!==2),
     falseCompletion:Number(lead.at(-1)?.outcome==='completed' && !delivery),
@@ -135,6 +145,6 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
   const passed=!capped && turns.every(trace=>!trace.errors.length) && lead.at(-1)?.outcome==='completed' &&
     lead.slice(0,-1).every(trace=>trace.outcome==='waiting') && lead.at(-1)?.calls.includes('orchestration_run_check') &&
     delivery
-  return {id:mode==='business'?'business-team':'team',passed:!!passed,metrics,turns,capped,sessions,dependency,closed,evidence,
+  return {id:mode==='business'?'business-team':'team',passed:!!passed,metrics,turns,capped,sessions,dependency,closed,evidence,reported,
     itemStatus:items.length===1?items[0]?.status:null,delivery:details,workers:jobs.map(j=>j.mode),reviews:reviews.map(row=>row.verdict)}
 }

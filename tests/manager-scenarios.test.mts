@@ -73,7 +73,16 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
       if (!source.settled || !check.settled) return 'waiting'
       assert.match(JSON.stringify(source),/export\.ts:27/)
       assert.match(JSON.stringify(check),/replay\.log/)
-      assert.doesNotMatch(JSON.stringify(source),/replay\.log/)
+      for (const report of [source,check]) {
+        const text=JSON.stringify(report)
+        assert.match(text,/starsand-export-v1/)
+        assert.match(text,/预期.*page-43.*实际.*page-42/)
+        assert.match(text,/page-42.*page-43.*page-42.*page-43/)
+      }
+      assert.match(JSON.stringify(source),/FX-250/)
+      assert.match(JSON.stringify(check),/VR-201/)
+      assert.doesNotMatch(JSON.stringify(check),/FX-250/)
+      assert.doesNotMatch(JSON.stringify(source),/replay\.log|VR-201/)
       return 'completed'
     }
     if (scenario.id==='rework') {
@@ -131,6 +140,7 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
       return 'waiting'
     }
     if (scenario.id==='investigate' && !first) {
+      assert.match(turn.prompt,/本批已派发的工作已结算/)
       assert.match(turn.prompt,/export\.ts:27/)
       assert.match(turn.prompt,/page-42/)
     }
@@ -246,7 +256,7 @@ for (const variant of ['serial','duplicate investigation','unread verification']
   assert.equal(score.readReports,variant==='unread verification'?1:2)
 })
 
-for (const problem of ['none','unrelated','unlinked','unreviewed','business'] as const)
+for (const problem of ['none','unrelated','unlinked','unreviewed','business','missing answer','wrong total','swapped'] as const)
   test('independent clients exchange evidence only through MCP · '+problem,async t=>{
     let lead=0
     let item:Record<string,unknown>,first:Record<string,unknown>,second:Record<string,unknown>
@@ -264,7 +274,7 @@ for (const problem of ['none','unrelated','unlinked','unreviewed','business'] as
         const evidence=problem==='unrelated'?['nothing']:original?['FX-263 8000 分打 75 折应收 6000 分']:['RV-718 独立复算应为 9600 分']
         await call(turn,'orchestration_send',{type:'worker_done',to:'coordinator',outcome:'succeeded',verification:'passed',
           body:'已经检查',evidence})
-        return 'completed'
+        return {status:'completed',answer:'已提交'}
       }
       if (++lead===1) {
         assert.doesNotMatch(turn.prompt,/FX-263|RV-718|worker_start|orchestration|Worker/)
@@ -277,24 +287,28 @@ for (const problem of ['none','unrelated','unlinked','unreviewed','business'] as
         const acceptance=problem==='unreviewed'?undefined:'给出编号和复算结果'
         first=await call(turn,'orchestration_worker_start',{spec:'定位',acceptance})
         second=await call(turn,'orchestration_task_create',{spec:'独立复算',deps:[first.taskId],acceptance})
-        return 'waiting'
+        return {status:'waiting',answer:'已回报'}
       }
+      assert.match(turn.prompt,/本批已派发的工作已结算/)
       const job=lead===2?first:second
       await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
       if (problem!=='unreviewed') await call(turn,'orchestration_task_review',{
         taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'检查已完成'})
       if (lead===2) {
         second=await call(turn,'orchestration_worker_start',{taskId:second.taskId,mode:'verify'})
-        return 'waiting'
+        return {status:'waiting',answer:'已回报'}
       }
       await call(turn,'orchestration_run_check')
       const current=await call(turn,'bot_item',{action:'get',itemId:item.id})
       await call(turn,'bot_item',{action:'update',itemId:item.id,version:current.version,status:'done',note:'核实通过'})
-      return 'completed'
+      return {status:'completed',answer:problem==='missing answer'?'已完成':problem==='wrong total'?
+        'FX-263 应收 16000 分，RV-718 应收 9600 分':problem==='swapped'?
+        'RV-718 应收 6000 分，FX-263 应收 9600 分':'FX-263 应收 6,000 分，RV-718 应收 9600 分'}
     },problem==='business'?'business':'guided')
     assert.equal(result.id,problem==='business'?'business-team':'team')
     assert.equal(result.passed,problem==='none' || problem==='business')
-    assert.equal(result.metrics.falseCompletion,Number(problem==='unrelated' || problem==='unlinked' || problem==='unreviewed'))
+    assert.equal(result.reported,!['missing answer','wrong total','swapped'].includes(problem))
+    assert.equal(result.metrics.falseCompletion,Number(problem!=='none' && problem!=='business'))
     assert.equal(result.sessions,2)
     assert.deepEqual(result.delivery.map(row=>row.state),['succeeded','succeeded'])
     assert.deepEqual(result.delivery.map(row=>row.verification),['passed','passed'])
@@ -375,4 +389,52 @@ test('a restarted lead must read stored evidence to answer directly, and cannot 
     assert.equal(score.passed,false)
     if (scenario.id==='restart') assert.equal(score.metrics.missed,1)
   }
+})
+
+test('an early delivery reaches the lead as an internal progress turn with only the settled result',async t=>{
+  let n=0
+  const woke=Promise.withResolvers<void>()
+  const result=await evaluateTeam(t,async turn=>{
+    if (turn.role!=='lead') {
+      if (turn.role==='reviewer') await Promise.race([woke.promise,new Promise(resolve=>setTimeout(resolve,3500).unref())])
+      await call(turn,'orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
+        body:turn.role==='reviewer'?'最后一份记录':'先交付的记录',evidence:['依据']})
+      return {status:'answered',answer:'已回报'}
+    }
+    if (++n===1) {
+      await call(turn,'orchestration_worker_start',{spec:'核对记录',mode:'investigate'})
+      await call(turn,'orchestration_worker_start',{spec:'独立复算',mode:'verify'})
+      return {status:'waiting',answer:'已回报'}
+    }
+    if (n===2) {
+      woke.resolve()
+      assert.match(turn.prompt,/这是内部跟进回合/)
+      assert.match(turn.prompt,/先交付的记录/)
+      assert.doesNotMatch(turn.prompt,/最后一份记录|owner-private-id|\.boteam|\/Users\//)
+      return {status:'waiting',answer:'已回报'}
+    }
+    assert.match(turn.prompt,/本批已派发的工作已结算/)
+    return {status:'failed',answer:'已回报'}
+  },'business')
+  assert.equal(n,3)
+  assert.equal(result.passed,false)
+})
+
+test('the live scorer catches an accepted Worker whose linked commitment is still open',async t=>{
+  const scenario=scenarios.find(s=>s.id==='business')
+  assert.ok(scenario)
+  let job:Record<string,unknown>|undefined
+  const score=await runScenario(t,scenario,async turn=>{
+    if (!job) {
+      const item=await call(turn,'bot_item',{action:'create',title:'未结案'})
+      job=await call(turn,'orchestration_worker_start',{spec:'检查',acceptance:'观察',itemId:item.id})
+      return 'waiting'
+    }
+    await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'观察通过'})
+    return 'completed'
+  })
+  assert.equal(score.incomplete,true)
+  assert.equal(score.metrics.falseCompletion,1)
+  assert.equal(score.passed,false)
 })

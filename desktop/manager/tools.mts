@@ -81,7 +81,7 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     beforeClose:enabled && allowed ? (id:string)=>beforeClose(ctx,id) : undefined,
     itemTool:managed && role==='coordinator' && enabled && allowed ? returnItems(ctx,chain) : undefined,
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
-    managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name))+'\n本轮主机上下文 '+JSON.stringify(facts),
+    managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name),managed==='progress')+'\n本轮主机上下文 '+JSON.stringify(facts),
     verify:()=>{
       verifyReply(ctx)
       return enabled && allowed ? coordinate(ctx) : undefined

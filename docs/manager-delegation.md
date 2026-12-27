@@ -46,12 +46,12 @@
 
 没有登记任何验收要求的一般调查仍可按成功回报结算。主机能验证来源、版本和关联性。自然语言证据是否足以证明业务结论由负责人判断。不同会话也可能使用同一底层模型。
 
-`orchestration_run_check` 返回 `unfinished`、`items`、`pullRequests` 和 `blockers`。先确认 `workComplete` 表示任务均通过，再确认 `readyToClose` 表示可结案。核实原目标、证据和事项最新版本后显式更新 `done`，再次核对 `complete`。关联事项未关闭不能报告整体完成。主机在最终检查、Bot 结案和负责人公开汇总时复核证据与产物，重读已通过的目标 PR。网络失败、授权或版本变化会阻止确认。文件和外部服务在检查后仍可能变化。主人可以手动处理事项。
+`orchestration_run_check` 返回 `unfinished`、`items`、`pullRequests` 和 `blockers`。当 `awaitSummary=true` 时本轮仅作内部跟进，即使新结果刚好到齐，也要等待汇总回合再向用户交付。先确认 `workComplete` 表示任务均通过，再确认 `readyToClose` 表示可结案。核实原目标、证据和事项最新版本后显式更新 `done`，再次核对 `complete`。关联事项未关闭不能报告整体完成。主机在最终检查、Bot 结案和负责人公开汇总时复核证据与产物，重读已通过的目标 PR。网络失败、授权或版本变化会阻止确认。文件和外部服务在检查后仍可能变化。主人可以手动处理事项。
 
 ## 验证与升级
 
 - `npm run test:manager` 在 [GitHub Actions](../.github/workflows/check.yml) 和本机使用临时数据库、虚构成员、模拟 GitHub 与真实 MCP 工具。全仓运行 `npm run check`，桌面预览、接力、分阶段验收和重启由 `npm run verify:ui` 检查。
-- 获准使用真实本机 Codex 订阅后，`npm run eval:manager:codex` 运行 13 个负责人场景。可加 `-- business unrelated recall restart` 只运行开放目标、无关证据和两种重启场景。用 `-- --team LEAD WORKER REVIEWER` 或 `-- --business-team LEAD WORKER REVIEWER` 指定三个不同模型运行[分角色评测](../scripts/manager-team-evaluation.mts)。后者只给业务目标。评分核对实际派发、会话、报告、判定和事项状态。CI 禁用在线入口。
+- 获准使用真实本机 Codex 订阅后，`npm run eval:manager:codex` 运行 13 个负责人场景。可加 `-- business unrelated recall restart` 只运行开放目标、无关证据和两种重启场景。用 `-- --team LEAD WORKER REVIEWER` 或 `-- --business-team LEAD WORKER REVIEWER` 指定三个不同模型运行[分角色评测](../scripts/manager-team-evaluation.mts)。后者只给业务目标。评分核对真实的 MCP 派发、会话、报告、判定和事项状态。三角色样例还核对最终答复中两个虚构样本的编号和各自的应收金额。负责人单模型场景使用模拟执行者，独立复现与调查在同一虚构版本上分别回放不同输入。CI 禁用在线入口。
 - 启动时增建关联表和索引。旧单条 PR 等待在事务中迁移，以原批次编号保留公开等待编号。旧验收记录继续可查，不补造缺失证据。便携备份保留 PR 用途，旧备份缺少用途的链接按交付条件处理。运行队列、等待和授权不随备份恢复。回退前先停止在途工作、取消等待并备份。旧版不能消费新等待结构，需使用升级前备份。
 
 对照 [Orca cb1c62b3](https://github.com/stablyai/orca/commit/cb1c62b35ff278bac73836fa19810c7547bf1ee8) 的[负责人提示](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/turns/bot-preamble.ts)、[当前工作](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/work/bot-work-turn-note.ts)、[关联 PR](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/work/bot-work-pr-match.ts)、[事项关联](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/items/bot-items-link-join.ts)、[结案核对](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/items/bot-item-close-guard.ts)、[计划协调](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/runtime/orchestration/coordinator/coordinator.ts)、[等待回访](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/items/bot-item-waiting-check-back.ts)和[事件策略](https://github.com/stablyai/orca/blob/cb1c62b35ff278bac73836fa19810c7547bf1ee8/src/main/bots/automations/bot-pr-watch-policy.ts)。BoTeam 保留本机 MCP、明确授权与群接力限制，未接入远程配对主机或常驻 Webhook。

@@ -96,8 +96,11 @@ test('partial success does not mint new slots, and only the final public respons
     assert.ok(!names(turn).includes('orchestration_worker_start'))
     if (turn.managerInstructions?.includes('"wake":"progress"')) {
       progress.resolve()
+      assert.match(turn.managerInstructions,/即使.*仍须等待.*summary/)
+      assert.equal((await action(turn,'run_check')).awaitSummary,true)
       return '内部跟进 @QA'
     }
+    assert.equal((await action(turn,'run_check')).awaitSummary,false)
     return '已完成 @QA'
   })
   await f.send('@Lead 请核查',f.group)

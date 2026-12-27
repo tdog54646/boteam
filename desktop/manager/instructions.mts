@@ -43,11 +43,12 @@ const roles = {
 }
 export type ManagerRole = keyof typeof roles
 
-export function managerInstructions(role: ManagerRole, tools: readonly string[]): string {
+export function managerInstructions(role: ManagerRole, tools: readonly string[], progress=false): string {
   const names = [...new Set(tools)].sort()
   return [
     version + ' · ' + role,
     roles[role],
+    ...(progress ? ['这是内部进度回合，run_check 的 awaitSummary 为 true。仅核对新回报和处理就绪工作。即使查询时任务都已结算，仍须等待主机的 summary 回合做最终答复和事项结案。本轮保持等待状态，不宣告完成。'] : []),
     ...(role === 'question' ? [names.includes('orchestration_worker_start')
       ? '若本咨询需要查验已授权的产物，可启动只读助手，并在 for 中给出本问题编号。其工作限于本问题，禁止其他派工。'
       : '本咨询由你直接答复，禁止另行派工。'] : []),

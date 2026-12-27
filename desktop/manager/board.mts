@@ -155,7 +155,7 @@ async function checkedRun(ctx:Manager,runId?:string) {
       if (issue) { pr.passed=false; pr.event=issue.event ?? 'unverified' }
     }
   }
-  return {...current,blockers}
+  return {...current,blockers,awaitSummary:ctx.attempt.task.managed==='progress'}
 }
 
 export async function completionNotice(ctx: Manager) {
