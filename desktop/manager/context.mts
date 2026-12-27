@@ -128,6 +128,26 @@ export function once(ctx: Manager, operation: string, args: {requestId?:string},
   // A resumed worker keeps its thread and actor ID. An old report for the
   // same text must never acknowledge a new attempt on that thread.
   const digest=hash(ctx.job ? [operation,params,ctx.job.id,sourceId] : [operation,params])
+  // Repeating an identical plan on the host's decision reminder is a
+  // replay, not a second plan. Only reuse the immediately preceding
+  // creation receipt for this owner, current Run and still-pending step.
+  if (!requestId && ctx.attempt.task.managed==='summary' && (operation==='run_create' || operation==='task_create')) {
+    const existing=ctx.ws.db.get<{requestId:string}>(`SELECT q.requestId FROM worker_batches b
+      JOIN orchestration_followups f ON f.batchId=b.id AND f.kind='decision'
+      JOIN orchestration_requests q ON q.sourceId=b.parentTaskId AND q.rootId=b.rootId
+      JOIN orchestration_runs r ON r.rootId=q.rootId AND r.current=1 AND r.actorId=q.actorId
+        AND r.chatId=q.chatId AND r.binding=q.binding AND json_valid(q.receipt)
+        AND json_extract(q.receipt,'$.runId')=r.id
+      WHERE b.resumeTaskId=? AND b.rootId=? AND q.actorId=? AND q.chatId=? AND q.binding=?
+        AND q.operation=? AND q.digest=? AND (q.operation='run_create' OR EXISTS(
+          SELECT 1 FROM orchestration_tasks t WHERE t.runId=r.id AND t.id=json_extract(q.receipt,'$.taskId')
+            AND t.state='pending' AND NOT EXISTS(SELECT 1 FROM orchestration_dispatches d WHERE d.taskId=t.id)))`,
+      sourceId,ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding,operation,digest)
+    if (existing) {
+      authority(ctx)
+      return receipt(ctx,existing.requestId,digest)?.receipt
+    }
+  }
   const id=requestId ?? hash([sourceId,digest])
   const saved=receipt(ctx,id,digest)
   if (saved) return saved.receipt

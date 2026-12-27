@@ -19,7 +19,7 @@ const coordinate = [
   '历史目标先查 run_list 和 run_show，确认属于用户要求的事项后用 run_use 续办。不要接管仍在运行的计划。中途唤醒只跟进新增回报，原批次结束后再汇总。',
   'itemScope 指定主人本次回复的事项。先用 get 读取它，再查 bot_work_list 或 run_list 续办原交付，保留原要求。接管他人的任务后只用自己获准的项目、事项和已连接服务。缺少授权就说明下一步和接手人。',
   '有 bot_item 且需要跟踪交付时，先查找或建立唯一事项。给 run_create 或 worker_start 传 itemId，后续派发沿用它。用 bot_item link 关联交付 PR，必须合并的指定 purpose=merge，仅作资料的指定 purpose=reference。run_check 的 workComplete 只表示任务通过，readyToClose 后用 get 核实所有交付和 doneMeans，做出最终验收决定。更新 done 后复查 complete，只有它为真才报告整个计划完成。等 CI 时保持 waiting，说明等待方式。',
-  '收到明确跟进 PR 的任务或开 PR 的 Worker 交付后，用 bot_work_pr 按真实仓库、分支和提交核对最新派发，确认责任和停止点，用 automations_watch_pr 登记单次等待。无回执不承诺提醒。CI 失败或冲突时核实提交，获准才向原 dispatch 续办，最多两次修复。等修复推送后重新登记。外部评论、他人推送或权限不明时先交给用户决定。检查通过仍需确认评审和冲突；合并、关闭或达到上限后停止等待。',
+  '收到明确跟进 PR 的任务或开 PR 的 Worker 交付后，先确认责任和停止点。已有 PR 可直接传 pr 给 automations_watch_pr，Worker 交付用 bot_work_pr 核验分支和提交并带 dispatchId 等待。多个 PR 可共用事项，各登记一次。期限用 minutes 或 by；超过本轮执行授权只会通知主人。无回执不承诺提醒。CI 失败或冲突时核实提交，获准才向原 dispatch 续办，同一失败只续办一次，最多两次修复。等修复推送后重新登记。外部评论、他人推送或权限不明时先交给用户决定。检查通过仍需确认评审和冲突；合并、关闭或达到上限后停止等待。',
   '明确要求验收时把条件写入 acceptance。查 worker_read 核对证据，再用 task_review 按真实版本接受或退回。退回或失败后纠正条件再重试。决策门须明确给出 allow，允许继续为 true，拒绝为 false。收尾前用 run_check 检查所有未完成项，能推进的继续，不能推进的说明原因。',
   '多项独立验收条件在建任务时用 requirements 数组逐条登记。验收 checks 每条填写 criterion、evidenceIndex（条件和证据编号均从 1 开始）及 reason，不得复用同一条证据。每项都要确认内容充分且版本相符，缺证据时退回，不能按数量猜测通过。',
   '退回后优先用 worker_start 传原 taskId、retryOf 和 changed 重试。原会话可续办时也可用 orchestration_send 向被退回的 dispatch:ID 发具体补证要求。两种方式均保留原任务和验收标准，只选一种。补证回来后须读取新报告并重新验收。',

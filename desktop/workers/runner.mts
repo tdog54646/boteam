@@ -4,7 +4,7 @@ import { collaboration } from '../collaboration.mts'
 import { errorMessage } from '../errors.mts'
 import { redact } from '../native.mts'
 import { dispatchRecord } from '../manager/store.mts'
-import { checkWatches } from '../manager/pr-watches.mts'
+import { checkWatches, expireWatches } from '../manager/pr-watches.mts'
 import type { TaskRow } from '../rows.mts'
 import { recoverDispatch, reserveDispatch, results } from './dispatch.mts'
 import { maxParallel, maxSteps, parseAnswer, parseReport } from './plan.mts'
@@ -175,12 +175,13 @@ function transition(ws: WorkerContext, batch: Batch) {
   if (blocked) return true
   if (jobs.every(job=>terminalStates.has(job.state))) {
     if (!jobs.length && db.get("SELECT 1 FROM orchestration_followups WHERE batchId=? AND kind='pr'",batch.id)) {
-      const watch=db.get<{event:string|null}>('SELECT event FROM orchestration_pr_watches WHERE batchId=?',batch.id)
+      const watch=db.get<{detail:string}>(`SELECT detail FROM orchestration_followups f WHERE batchId=?
+        AND EXISTS(SELECT 1 FROM orchestration_pr_watches w WHERE w.batchId=f.batchId)`,batch.id)
       if (!watch) {
         db.run("UPDATE worker_batches SET state='cancelled' WHERE id=?",batch.id)
         return true
       }
-      if (!watch.event) return false
+      if (!watch.detail) return false
     }
     const questions=questionStates(db,batch.parentTaskId)
     if (questions.some(q=>!q.settled)) return false
@@ -267,10 +268,7 @@ export class ManagedWorkers {
       }
     }
     for (const batch of db.all<Batch>("SELECT * FROM worker_batches WHERE state IN ('waiting','active') AND deadline<=?",now)) {
-      if (db.run("UPDATE orchestration_pr_watches SET event='expired' WHERE batchId=? AND event IS NULL",batch.id).changes) {
-        db.run("UPDATE worker_batches SET state='cancelled' WHERE id=?",batch.id)
-        continue
-      }
+      if (expireWatches(ws,batch.id)) continue
       if (batch.state==='waiting') ws.interruptTask(batch.parentTaskId)
       db.run("UPDATE worker_jobs SET state='failed',result='Worker 计划超时。',activeTaskId=NULL WHERE batchId=? AND "+outstanding,batch.id)
     }
@@ -300,7 +298,7 @@ export class ManagedWorkers {
     if (deadline!=null) this.timer=setTimeout(()=>{
       this.advance()
       if (!ws.closed) void this.checkPullRequests().catch(()=>{if (!ws.closed) this.scheduleDeadline()})
-    },Math.max(1,deadline-Date.now())).unref()
+    },Math.max(1,Math.min(2_147_483_647,deadline-Date.now()))).unref()
   }
 
   advance(id?: string) {

@@ -5,6 +5,7 @@ import type { BotSuggestions } from './bot-suggestions.mts'
 import type { AccountOperations, WorkspaceResources } from './workspace-resources.mts'
 import type { PatrolSource } from './bot-service-types.mts'
 import type { BotConfig, BotProfileRow } from './bot-types.mts'
+import type { BotItems } from './bot-items.mts'
 import type { BotItem } from './bot-item-types.mts'
 import { TidyQueue, type MaintenanceTrigger, type TidyRequest } from './bot-background.mts'
 import { createHash } from 'node:crypto'
@@ -23,6 +24,7 @@ import { normalizeCandidate } from './bot-suggestions.mts'
 import { patrolHours } from './bot-config.mts'
 
 type MaintenanceOwner = TidyOwner & {
+  items:Pick<BotItems,'comment'>
   suggestions: Pick<BotSuggestions,'history'|'replace'>
   workspace: AccountOperations & Pick<WorkspaceResources,'notify'> & {botServices:PatrolSource}
 }
@@ -64,6 +66,7 @@ export class BotMaintenance {
   settledAt: number
   checkWake: typeof fullWake
   ticking?: Promise<void>
+  private checkedWaitingAt=0
 
   constructor(profiles: MaintenanceOwner) {
     this.profiles = profiles
@@ -92,9 +95,28 @@ export class BotMaintenance {
     if (!this.ticking) this.ticking = this.runDue(now).finally(()=>{this.ticking=undefined})
     return this.ticking
   }
+  // A local, one-time comment per waiting episode. No external
+  // message, model call, project access or repeated work is authorized.
+  private checkWaiting(botId:string,now:number) {
+    const rows=this.db.all<{id:string;episode:string}>(`SELECT i.id,e.id AS episode FROM bot_items i
+      JOIN bot_item_events e ON e.rowid=(SELECT max(entry.rowid) FROM bot_item_events entry
+        WHERE entry.itemId=i.id AND entry.kind='status' AND entry.status='waiting')
+      WHERE i.botId=? AND i.status='waiting' AND i.waitNote<>'' AND e.createdAt<=?
+        AND coalesce(i.snoozedUntil,0)<=?
+        AND NOT EXISTS(SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+          WHERE w.itemId=i.id AND w.event IS NULL AND b.state<>'cancelled')
+        AND NOT EXISTS(SELECT 1 FROM bot_item_requests q WHERE q.botId=? AND q.requestKey='check-back:'||e.id)
+      ORDER BY e.createdAt LIMIT 20`,botId,now-3*day,now,botId)
+    for (const row of rows) this.profiles.items.comment({botId,itemId:row.id,requestKey:'check-back:'+row.episode,
+      text:'这项工作已经等待三天，尚未设置自动跟进。外部条件有变化吗？可在这里回复以继续处理。'})
+    if (rows.length) this.profiles.workspace.notify()
+  }
+
   async runDue(now: number) {
     if (this.profiles.workspace.closed) return
     const pending=[]
+    const check=now-this.checkedWaitingAt>=15*60_000
+    if (check) this.checkedWaitingAt=now
     const bots = this.db.all<{ botId: string }>('SELECT botId FROM bot_profiles')
     for (const {botId} of bots) {
       if (this.profiles.workspace.closed) return
@@ -104,6 +126,7 @@ export class BotMaintenance {
       if (!row) continue
       const config = this.profiles.config(row)
       if (config.paused) continue
+      if (check && config.proactiveDelegation) this.checkWaiting(botId,now)
       const patrol = config.lookAround
       const nextPatrol = patrol.on && ['codex','claude'].includes(row.provider) &&
         latestSlot(now,patrolHours[patrol.every],patrol.weekdaysOnly,false)

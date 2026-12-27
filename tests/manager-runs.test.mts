@@ -59,6 +59,7 @@ for (const kind of ['replaced','stopped','other chat','different account']) test
     if (!runId) {
       runId=id((await action(turn,'run_create',{objective:'仅限此处'})).runId)
       await action(turn,'task_create',{spec:'等下一步'})
+      await action(turn,'run_pause',{runId,reason:'等待下一次用户指令'})
     } else {
       assert.deepEqual((await action(turn,'run_list')).runs,[])
       await assert.rejects(action(turn,'run_show',{runId}))

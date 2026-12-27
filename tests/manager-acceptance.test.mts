@@ -182,6 +182,8 @@ test('the accepted handoff owner cannot silently drop ready tasks',async t=>{
   })
   await f.send('@Lead 处理情况',f.group)
   await f.drain()
+  assert.equal(f.turns.filter(turn=>turn.bot.id===f.qa).length,2)
+  assert.equal(f.ws.db.required('SELECT count(*) AS n FROM orchestration_tasks').n,1)
   assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('接手处理完毕')))
   assert.ok(f.ws.snapshot().messages.some(m=>/BoTeam.*1 项.*未完成/.test(m.text)))
   assert.equal(f.jobs().length,0)

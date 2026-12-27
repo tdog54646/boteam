@@ -40,6 +40,21 @@ export function attachWork(ctx:Manager, dispatchId:string, requested?:string) {
   return item.id
 }
 
+// A new session or different wording does not refresh a spent repair.
+// An independently commissioned read-only verification cannot repair a PR.
+export function claimRepair(ctx:Manager,itemId:string,dispatchId:string,prior?:string) {
+  const {db}=ctx.ws
+  const failed=db.all<{watchId:string;dispatchId:string|null}>(`SELECT w.watchId,w.dispatchId
+    FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    WHERE b.rootId=? AND w.itemId=? AND w.event IN ('ci_failed','conflict','review')
+      AND w.rowid=(SELECT max(x.rowid) FROM orchestration_pr_watches x WHERE x.itemId=w.itemId AND x.pr=w.pr)`,
+    ctx.rootId,itemId)
+  if (!failed.length) return
+  const target=failed.length===1 ? failed[0] : failed.find(w=>w.dispatchId===prior)
+  if (!target || !db.run('INSERT OR IGNORE INTO orchestration_pr_repairs(watchId,dispatchId) VALUES(?,?)',
+      target.watchId,dispatchId).changes) throw new Error('请核实对应失败的原 Worker、新提交与跟进状态，不能重复派发。')
+}
+
 // A verified owner returns in a read-only native session. Restore only
 // chat-scoped item access, never service companions, owner memory or files.
 export function returnItems(ctx:Manager, chain:ReturnType<typeof authority>) {

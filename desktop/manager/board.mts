@@ -102,10 +102,17 @@ export function runCheck(ctx:Manager, runId?:string) {
     waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t),
   }))
   const itemIds=new Set(runs.flatMap(r=>runItems(db,r.id,ctx.actorId,ctx.chatId)))
+  if (!runId) {
+    if (ctx.itemScope) itemIds.add(ctx.itemScope)
+    for (const {id} of db.all<{id:string}>(`SELECT DISTINCT w.itemId AS id FROM orchestration_pr_watches w
+      JOIN worker_batches b ON b.id=w.batchId JOIN bot_items i ON i.id=w.itemId AND i.botId=b.actorId AND i.chatId=b.chatId
+      WHERE b.actorId=? AND b.chatId=? AND b.binding=? AND b.rootId=?`,ctx.actorId,ctx.chatId,ctx.binding,ctx.rootId))
+      itemIds.add(id)
+  }
   const records=[...itemIds].map(id=>itemDelivery(db,id))
   const pullRequests=records.flatMap(record=>record.pullRequests)
   const items=records.map(({itemId,status,workComplete,readyToClose,complete})=>({itemId,status,workComplete,readyToClose,complete}))
-  const workComplete=all.length>0 && !unfinished.length && items.every(i=>i.workComplete)
+  const workComplete=(all.length>0 || pullRequests.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=workComplete && items.every(i=>i.readyToClose)
   const complete=readyToClose && items.every(i=>i.complete)
   return {complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests}

@@ -65,10 +65,38 @@ function schedules(ctx:Manager) {
     ctx.rootId,ctx.binding,ctx.actorId,ctx.chatId,ctx.attempt.task.id)
 }
 
+// Each native turn can own one return lane. If a sibling PR is still
+// pending when another wakes the lead, carry only that pending observation
+// to the next authenticated lane. Never re-arm a delivered event.
+async function carryWatches(ctx:Manager) {
+  const {ws:{db},attempt:{task}}=ctx
+  if (task.managed!=='summary' || ctx.role!=='coordinator') return
+  const pending=()=>db.all<{watchId:string;expiresAt:number}>(`SELECT w.watchId,w.expiresAt
+    FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    WHERE b.rootId=? AND b.chatId=? AND b.actorId=? AND b.binding=? AND b.state IN ('returning','closed')
+      AND w.event IS NULL`,ctx.rootId,ctx.chatId,ctx.actorId,ctx.binding)
+  if (!pending().length) return
+  const inode=await identity(ctx.cwd)
+  db.transaction(()=>{
+    const live=authority(ctx)
+    const waiting=pending()
+    if (!waiting.length || !live.policy.manager) return
+    const existing=db.get<{id:string;kind:string|null}>(`SELECT b.id,f.kind FROM worker_batches b
+      LEFT JOIN orchestration_followups f ON f.batchId=b.id WHERE b.parentTaskId=?`,task.id)
+    if (existing && existing.kind!=='pr') return
+    const deadline=Math.max(...waiting.map(w=>w.expiresAt))+60_000
+    const batch=existing?.id ?? reserveFollowUp(db,{rootId:ctx.rootId,sourceId:task.id,actorId:ctx.actorId,chatId:ctx.chatId,
+      binding:ctx.binding,threadId:assertActive(ctx.ws,ctx.attempt,ctx.cwd),cwd:ctx.cwd,identity:inode,deadline},'pr',task.id,'')
+    db.run('UPDATE worker_batches SET deadline=max(deadline,?) WHERE id=?',deadline,batch)
+    for (const w of waiting) db.run('UPDATE orchestration_pr_watches SET batchId=? WHERE watchId=? AND event IS NULL',batch,w.watchId)
+  })
+}
+
 // Reconcile only after a verified decision or a real result. No timer polls
 // the model. A Run resumed by a new user request needs a new election.
 export async function coordinate(ctx:Manager) {
   const {ws:{db},attempt:{task}}=ctx
+  await carryWatches(ctx)
   if ((ctx.role==='coordinator' || ctx.role==='handoff') && db.get(
     "SELECT 1 FROM worker_batches WHERE parentTaskId=? AND state='waiting'",task.id)) {
     const waiting=runCheck(ctx).pullRequests.filter(p=>p.event==='waiting')
@@ -76,7 +104,7 @@ export async function coordinate(ctx:Manager) {
       '已安排执行，等待 Worker 回报后继续核对。'
   }
   const notice=completionNotice(ctx)
-  if (!notice || ctx.role!=='coordinator' || !ctx.attempt.state.verified) return notice
+  if (!notice || ctx.role!=='coordinator' && ctx.role!=='handoff' || !ctx.attempt.state.verified) return notice
   const chain=active(ctx)
   if (!chain.policy.manager || !chain.proactive || chain.blocked || chain.ownerId!==ctx.actorId) return notice
   const config=schedules(ctx)
@@ -100,8 +128,8 @@ export async function coordinate(ctx:Manager) {
     }
   }
   if (started) return '已按计划安排 '+started+' 项只读工作，等待回报。'
-  if (task.managed!=='summary') return notice
-  const missing=open.filter(t=>t.status==='awaiting_acceptance' || t.status==='ready' && chain.policy.worker)
+  if (task.managed && task.managed!=='summary') return notice
+  const missing=open.filter(t=>t.status==='awaiting_acceptance' || t.status==='ready' && chain.policy.worker && !chain.policy.worker.reuseOnly)
   if (!missing.length) return notice
   const key=hash(missing.map(t=>[t.taskId,t.status,t.dispatchId]))
   const inode=await identity(ctx.cwd)

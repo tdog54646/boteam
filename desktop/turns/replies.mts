@@ -167,7 +167,7 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
   let { text, segments: savedSegments } = stream.finish()
   // A requested recheck is a hand-back to the same coordinator. Publish
   // only its host status here so premature conclusions cannot relay @names.
-  if (task.managed==='summary' && db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_followups f ON f.batchId=b.id
+  if (state.deliveryNotice && db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_followups f ON f.batchId=b.id
       WHERE b.parentTaskId=? AND b.state='waiting' AND f.kind='decision'`,id)) {
     text='仍有可推进或待验收的任务，已请负责人继续核对。'
     savedSegments=null

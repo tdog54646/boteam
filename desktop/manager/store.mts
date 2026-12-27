@@ -2,7 +2,39 @@ import type { Database } from '../database.mts'
 
 // These tables only describe v1 orchestration. Legacy batches retain their
 // original scheduler. In particular, creating a Task cannot enqueue a turn.
+function watchTables(db:Database) {
+  const columns=db.all('PRAGMA table_info(orchestration_pr_watches)')
+  const upgrade=columns.length>0 && !columns.some(c=>c.name==='watchId')
+  const create=`
+  CREATE TABLE IF NOT EXISTS orchestration_pr_watches(
+    watchId TEXT PRIMARY KEY, batchId TEXT NOT NULL REFERENCES worker_batches(id) ON DELETE CASCADE,
+    itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+    dispatchId TEXT REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    pr TEXT NOT NULL, revision TEXT NOT NULL, snapshot TEXT NOT NULL, itemVersion INTEGER NOT NULL,
+    expiresAt INTEGER NOT NULL, nextCheck INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
+    event TEXT, createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS orchestration_pr_due ON orchestration_pr_watches(nextCheck) WHERE event IS NULL;
+  CREATE INDEX IF NOT EXISTS orchestration_pr_work ON orchestration_pr_watches(itemId,pr);
+  CREATE INDEX IF NOT EXISTS orchestration_pr_batches ON orchestration_pr_watches(batchId,event);`
+  if (!upgrade) {db.db.exec(create);return}
+  // P6 used the batch key as its public watch ID. Preserve those IDs,
+  // observations, deadlines and insertion order through an atomic rebuild.
+  db.transaction(()=>{
+    db.db.exec(`ALTER TABLE orchestration_pr_watches RENAME TO old_pr_watches;
+      DROP INDEX IF EXISTS orchestration_pr_due;
+      DROP INDEX IF EXISTS orchestration_pr_work;`)
+    db.db.exec(create)
+    db.db.exec(`INSERT INTO orchestration_pr_watches(watchId,batchId,itemId,dispatchId,pr,revision,snapshot,itemVersion,
+      expiresAt,nextCheck,failures,event,createdAt)
+      SELECT batchId,batchId,itemId,dispatchId,pr,revision,snapshot,itemVersion,expiresAt,nextCheck,failures,event,createdAt
+      FROM old_pr_watches ORDER BY rowid;
+      DROP TABLE old_pr_watches;`)
+  })
+}
+
 export function initManagerTables(db: Database) {
+  watchTables(db)
   db.db.exec(`CREATE TABLE IF NOT EXISTS orchestration_runs(
     id TEXT PRIMARY KEY, rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
     chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, actorId TEXT NOT NULL, binding TEXT NOT NULL,
@@ -60,20 +92,14 @@ export function initManagerTables(db: Database) {
   );
   CREATE INDEX IF NOT EXISTS orchestration_attempts ON orchestration_dispatches(taskId);
   CREATE INDEX IF NOT EXISTS orchestration_prior ON orchestration_dispatches(priorId);
+  CREATE TABLE IF NOT EXISTS orchestration_pr_repairs(
+    watchId TEXT PRIMARY KEY REFERENCES orchestration_pr_watches(watchId) ON DELETE CASCADE,
+    dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS orchestration_worker_prs(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     pr TEXT NOT NULL, repository TEXT NOT NULL, branch TEXT NOT NULL, head TEXT NOT NULL, version TEXT
   );
-  CREATE TABLE IF NOT EXISTS orchestration_pr_watches(
-    batchId TEXT PRIMARY KEY REFERENCES worker_batches(id) ON DELETE CASCADE,
-    itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
-    dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
-    pr TEXT NOT NULL, revision TEXT NOT NULL, snapshot TEXT NOT NULL, itemVersion INTEGER NOT NULL,
-    expiresAt INTEGER NOT NULL, nextCheck INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
-    event TEXT, createdAt INTEGER NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS orchestration_pr_due ON orchestration_pr_watches(nextCheck) WHERE event IS NULL;
-  CREATE INDEX IF NOT EXISTS orchestration_pr_work ON orchestration_pr_watches(itemId,pr);
   CREATE TABLE IF NOT EXISTS orchestration_folders(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     projectId TEXT NOT NULL, primaryPath TEXT NOT NULL

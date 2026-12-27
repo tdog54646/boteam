@@ -39,7 +39,14 @@ export function deliverItemCommentReply(workspace: ItemTurnContext, taskId: stri
   const segments: { phase: string, text: string }[] = task.segments ? JSON.parse(task.segments) : []
   const finalSegments = segments.filter(part => part.phase==='final_answer')
   const answer = (finalSegments?.length ? finalSegments.map(part => part.text).join('\n\n') : task.text)?.trim()
-  if (answer) workspace.botProfiles.items.comment({botId:task.botId,itemId:task.chatItemId,
+  if (!answer) return
+  const updated=workspace.botProfiles.items.comment({botId:task.botId,itemId:task.chatItemId,
     taskId,actor:'bot',messageId:task.replyId,
     text:answer.length>8000 ? answer.slice(0,7970)+'…（全文见来源聊天）' : answer,requestKey:'reply:'+taskId})
+  // This host acknowledgment is committed with the same turn that armed
+  // the wait. Never advance past an intervening owner edit or another turn.
+  if (updated.status==='waiting') workspace.db.run(`UPDATE orchestration_pr_watches SET itemVersion=?
+    WHERE itemId=? AND itemVersion=? AND event IS NULL AND batchId IN (
+      SELECT id FROM worker_batches WHERE parentTaskId=? AND actorId=? AND state='waiting')`,
+    updated.version,updated.id,updated.version-1,taskId,task.botId)
 }

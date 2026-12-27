@@ -221,6 +221,13 @@ for (const stale of [false,true]) test('group consultation binds a fresh QA work
 
 test('a malformed continuation never becomes a new dispatch and blocked tasks reserve their slots across runs',async t=>{
   const f=await managerFixture(t,async turn=>{
+    if (turn.prompt.includes('当前计划仍有就绪')) {
+      const open=rows((await action(turn,'run_check')).unfinished)
+      assert.equal(open.length,8)
+      assert.ok(open.every(task=>task.status==='ready'))
+      await assert.rejects(action(turn,'task_create',{spec:'不能借提醒绕过额度'}),/额度/)
+      return '待处理'
+    }
     for (const to of ['dispatch:','dispatch:  ','dispatch:x'])
       await assert.rejects(action(turn,'send',{to,body:'不可新建'}))
     const tasks=[]
