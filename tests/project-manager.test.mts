@@ -397,3 +397,37 @@ test('same-root aliases and later roots keep the original work reference through
   assert.equal(new Set(f.turns.filter(worker).map(turn=>turn.bot.id)).size,1)
   assert.equal(f.jobs().length,4)
 })
+
+test('manager enforces fresh read-only sessions without blocking inspection of logs from another thread',async t=>{
+  let dispatch='',expected:boolean|undefined,checks=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn)
+    } else if (!dispatch) dispatch=id((await action(turn,'worker_start',{spec:'检查日志',mode:'investigate'})).dispatchId)
+    else if (expected!==undefined) {
+      const canContinue=expected
+      expected=undefined
+      const work=rows((await invoke(turn,'bot_work_list',{})).work)
+      assert.equal(work[0]?.canContinue,canContinue)
+      const follow=()=>action(turn,'send',{to:'dispatch:'+dispatch,body:'继续'})
+      if (canContinue) await follow()
+      else await assert.rejects(follow(),/续办/)
+      checks++
+    }
+    return '已检查'
+  })
+  await f.send('检查日志')
+  await f.drain()
+  expected=false
+  await f.send('新开一个只读 Worker 复核')
+  await f.drain()
+  expected=true
+  await f.send('继续这个 Worker，检查其他线程的日志')
+  await f.drain()
+  assert.equal(checks,2)
+  assert.equal(f.jobs().length,2)
+  const attempts=f.turns.filter(worker)
+  assert.equal(attempts.length,2)
+  assert.ok(attempts[1]?.threadId)
+  assert.equal(attempts[0]?.bot.id,attempts[1].bot.id)
+})

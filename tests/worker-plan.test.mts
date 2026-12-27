@@ -120,3 +120,17 @@ test('manager isolation is about the worker or session, not the age of the input
     assert.equal(workerRequest(text,true).fresh,true,text)
   assert.equal(workerRequest('Continue the same worker with the new logs.').fresh,true)
 })
+
+test('a read-only qualifier preserves an explicit request to start a fresh worker',()=>{
+  for (const text of ['新开一个只读 Worker 复核','请另开只读的原生会话','换一个线程执行','让其他执行者继续',
+    'Start a fresh read-only worker.', 'Use a new read only Claude Code worker.', 'Switch to a different thread.',
+    'Run in a fresh session.', '在新的只读会话核对','启用全新会话'])
+    assert.equal(workerRequest(text,true).fresh,true,text)
+})
+
+test('references to a different thread do not force a switch',()=>{
+  for (const text of ['继续这个 Worker，检查其他线程的日志','沿用原会话，检查另一个线程的报错',
+    'Continue this worker and inspect the logs from another thread.', 'Read the output of a different agent.',
+    '继续当前会话，检查新线程的日志', 'Continue and inspect the new worker logs.'])
+    assert.equal(workerRequest(text,true).fresh,false,text)
+})
