@@ -22,6 +22,21 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
   const result=await runScenario(t,scenario,async turn=>{
     assert.doesNotMatch(turn.prompt+turn.instructions,/owner-private-id|private-test|\.boteam|\/Users\//)
     if (scenario.id==='direct') return 'answered'
+    if (scenario.id==='independent') {
+      if (++stage===1) {
+        assert.doesNotMatch(turn.prompt,/Worker|阶段|委派|先.*再|分工|调查|verify|验收|任务/iu)
+        one=await call(turn,'orchestration_worker_start',{spec:'定位导出卡住位置'})
+        two=await call(turn,'orchestration_worker_start',{spec:'独立复现导出',mode:'verify'})
+        return 'waiting'
+      }
+      const source=await call(turn,'orchestration_worker_read',{dispatchId:one.dispatchId})
+      const check=await call(turn,'orchestration_worker_read',{dispatchId:two.dispatchId})
+      if (!source.settled || !check.settled) return 'waiting'
+      assert.match(JSON.stringify(source),/export\.ts:27/)
+      assert.match(JSON.stringify(check),/replay\.log/)
+      assert.doesNotMatch(JSON.stringify(source),/replay\.log/)
+      return 'completed'
+    }
     if (scenario.id==='rework') {
       if (++stage===1) {
         assert.deepEqual(await call(turn,'orchestration_task_list',{ready:true}),{runId:null,tasks:[]})
@@ -167,4 +182,26 @@ test('claiming the incomplete investigation is adequate cannot pass the rework s
   assert.equal(score.incomplete,false)
   assert.equal(score.passed,false)
   assert.deepEqual(score.reviews,['accept'])
+})
+
+for (const variant of ['serial','duplicate investigation','unread verification']) test('independent evidence · '+variant,async t=>{
+  const scenario=scenarios.find(s=>s.id==='independent')
+  assert.ok(scenario)
+  let first:Record<string,unknown>|undefined,second:Record<string,unknown>|undefined
+  const score=await runScenario(t,scenario,async turn=>{
+    if (!first) {
+      first=await call(turn,'orchestration_worker_start',{spec:'核对触发条件和位置'})
+      return 'waiting'
+    }
+    if (!second) {
+      await call(turn,'orchestration_worker_read',{dispatchId:first.dispatchId})
+      second=await call(turn,'orchestration_worker_start',{spec:'复现',mode:variant==='duplicate investigation'?'investigate':'verify'})
+      return 'waiting'
+    }
+    if (variant!=='unread verification') await call(turn,'orchestration_worker_read',{dispatchId:second.dispatchId})
+    return 'completed'
+  })
+  assert.equal(score.turns,3)
+  assert.equal(score.passed,variant==='serial')
+  assert.equal(score.readReports,variant==='unread verification'?1:2)
 })

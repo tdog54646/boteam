@@ -28,6 +28,12 @@ test('coordinators get actionable discovery, dispatch and wake guidance without 
   assert.match(prompt,/taskId.*spec/)
   assert.match(prompt,/dispatched.*等待/)
   assert.match(prompt,/artifactFrom.*写入/)
+  for (const role of ['coordinator','handoff'] as const) {
+    const instructions=managerInstructions(role,['orchestration_worker_start'])
+    assert.match(instructions,/investigate.*定位/)
+    assert.match(instructions,/独立复现.*verify/)
+    assert.match(instructions,/分别.*worker_read/)
+  }
   assert.match(managerInstructions('answer',['orchestration_reply']),/直属.*问题/)
   assert.match(managerInstructions('participant',[]),/直接回答/)
 })
