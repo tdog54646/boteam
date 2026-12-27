@@ -40,7 +40,7 @@ Of the 44 entries in the [agent catalog](shared/agent-catalog.mts), 22 support b
 | Task | How it works |
 | --- | --- |
 | Extend the workspace | Open **Plugins**, second in the left rail. Install Excalidraw or Image Markup and pin it below Channels. The workspace previews DOCX and XLSX files without any plugins. [User guide](docs/plugins.md) · [Plugin development](docs/plugin-development.md) (Chinese) |
-| Run work in stages | Enable proactive delegation for a project group and ask “@Lead fix the export, then ask @QA to review.” [Managed workers](docs/guide.zh-CN.md#受管-worker-和分阶段任务) (Chinese) run in dependency order. QA checks the actual patch before the coordinator summarizes the results. |
+| Run work in stages | Enable proactive delegation and ask “@Lead investigate the export, fix it and ask QA to review once tests pass.” Mention just the coordinator. It can choose teammates, start [managed workers](docs/guide.zh-CN.md#受管-worker-和分阶段任务) (Chinese) and check results. Using both `@Lead` and `@QA` asks both to reply immediately. |
 | Let a Bot involve a teammate | In **Bot settings → Collaboration**, describe each Bot’s public role and enable proactive delegation for the coordinator. Groups have separate switches for delegation and [automatic replies to mentions](docs/guide.zh-CN.md#主动委派和群内自动接力) (Chinese). |
 | Work on code in parallel | Give development Bots separate assignments in a Git project group. Each gets a worktree from the current `HEAD`. Uncommitted edits stay in the original folder. Review file diffs in the chat overview. |
 | Leave precise feedback | Preview HTML, Markdown, spreadsheets, images and PDFs alongside the chat. Select text or mark a region in an image and send it back with a comment. |
