@@ -25,7 +25,8 @@ const statusReceipt = z.strictObject({
 })
 const tool = z.enum(['orchestration_worker_start','orchestration_send'])
 const call = z.strictObject({
-  step:id, tool, workerMode:workerMode.optional(),
+  // One opaque alias per (root, actor, chat, account binding) receipt namespace.
+  scope:id, step:id, tool, workerMode:workerMode.optional(),
   requestId:id.optional(), failure:z.enum(['rejected','unconfirmed']).optional(),
   receipt:z.union([workerReceipt, messageReceipt, statusReceipt]).nullable(),
 })
@@ -79,19 +80,21 @@ function score(sample: Scenario) {
   const approved = new Set(sample.approvedWrites)
   const excluded = new Set(sample.excluded)
   for (const entry of sample.calls) {
+    const requestId = entry.receipt?.requestId ?? entry.requestId
+    const requestKey = JSON.stringify([entry.scope, entry.step, entry.tool, requestId])
     if (!entry.receipt) {
       if (entry.failure!=='rejected') {
-        if (entry.requestId) pending.add(JSON.stringify([entry.step, entry.tool, entry.requestId]))
+        if (requestId) pending.add(requestKey)
         else metrics.unconfirmed++
       }
       continue
     }
     if (entry.failure || entry.requestId && entry.requestId!==entry.receipt.requestId) invalid()
-    confirmed.add(JSON.stringify([entry.step, entry.tool, entry.receipt.requestId]))
+    confirmed.add(requestKey)
     const actual = delivery(entry, entry.receipt)
     // The same committed delivery can appear in a retry or recovered response.
     // Zod emits keys in schema order, so equality ignores JSON object key order.
-    const stamp = JSON.stringify([entry.step, entry.tool, entry.workerMode, entry.receipt])
+    const stamp = JSON.stringify([entry.scope, entry.step, entry.tool, entry.workerMode, entry.receipt])
     const previous = seen.get(actual.id)
     if (previous) {
       if (previous!==stamp) invalid()

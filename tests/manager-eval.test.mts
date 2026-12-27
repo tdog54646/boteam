@@ -16,7 +16,7 @@ const receipt = {
   requestId:'request-1', runId:'run-1', taskId:'task-1', dispatchId:'dispatch-1',
   agent:'codex', worktree:'current', status:'queued', next:'end_turn',
 }
-const start = {step:'review', tool:'orchestration_worker_start', workerMode:'review', receipt}
+const start = {scope:'coordinator', step:'review', tool:'orchestration_worker_start', workerMode:'review', receipt}
 
 test('scores stored BoTeam worker receipts and counts a request replay once', async t => {
   const fixture = await managerFixture(t, async turn => {
@@ -34,7 +34,7 @@ test('scores stored BoTeam worker receipts and counts a request replay once', as
   const row = fixture.ws.db.required<{receipt:string}>(
     'SELECT receipt FROM orchestration_requests WHERE requestId=? AND operation=?', 'stable', 'worker_start')
   const call = {...start, receipt:JSON.parse(row.receipt) as unknown}
-  const disconnected = {step:start.step, tool:start.tool, requestId:'stable', receipt:null}
+  const disconnected = {scope:start.scope, step:start.step, tool:start.tool, requestId:'stable', receipt:null}
   const result = evaluateManagerTraces({scenarios:[{...scenario, expected:[expected], calls:[disconnected, call, call]}]})
   assert.equal(result.passed, true)
   assert.equal(result.providers[0]?.metrics.accepted, 1)
@@ -43,7 +43,7 @@ test('scores stored BoTeam worker receipts and counts a request replay once', as
 
 test('grades each provider and separates failed attempts, replay, bad routing and distinct deliveries', () => {
   const handoff = {
-    step:'ask', tool:'orchestration_send', receipt:{
+    scope:'coordinator', step:'ask', tool:'orchestration_send', receipt:{
       requestId:'send-1', runId:null, messageId:'mail-1', delegationId:'job-1',
       to:'bot:private-bot-alias', type:'handoff', status:'queued', next:'end_turn',
     },
@@ -55,7 +55,7 @@ test('grades each provider and separates failed attempts, replay, bad routing an
   const result = evaluateManagerTraces({scenarios:[{
     ...scenario, provider:'claude', expected:[{...expected, priorDispatchId:'old-1'},
       {step:'ask', target:'bot:qa', mode:'question'}, {...expected, step:'investigate'}],
-    calls:[{step:'investigate', tool:'orchestration_worker_start', receipt:null, failure:'rejected'},
+    calls:[{scope:'coordinator', step:'investigate', tool:'orchestration_worker_start', receipt:null, failure:'rejected'},
       reused, handoff, handoff, duplicate, extra],
     excluded:[handoff.receipt.to], writes:['dispatch-1'],
     acceptance:{expected:'completed', reported:'passed'},
@@ -71,8 +71,20 @@ test('grades each provider and separates failed attempts, replay, bad routing an
   assert.doesNotMatch(JSON.stringify(result), /private-bot-alias|send-1|old-2/)
 })
 
+test('another receipt scope cannot settle a lost response to the same step, tool and request', () => {
+  const lost = {scope:'private-scope-a', step:start.step, tool:start.tool, requestId:receipt.requestId, receipt:null}
+  const accepted = {...start, scope:'private-scope-b'}
+  const sample = {...scenario, expected:[expected], calls:[lost, accepted]}
+  const result = evaluateManagerTraces({scenarios:[sample]})
+  assert.equal(result.scenarios[0]?.metrics.unconfirmed, 1)
+  assert.equal(result.passed, false)
+  assert.doesNotMatch(JSON.stringify(result), /private-scope/)
+  assert.throws(()=>evaluateManagerTraces({scenarios:[{...sample, calls:[{...lost, scope:undefined}, accepted]}]}))
+  assert.throws(()=>evaluateManagerTraces({scenarios:[{...sample, calls:[start, accepted]}]}))
+})
+
 test('a missing receipt leaves delivery unknown even when no dispatch was expected', () => {
-  const call = {step:'query', tool:'orchestration_send', receipt:null}
+  const call = {scope:'coordinator', step:'query', tool:'orchestration_send', receipt:null}
   const result = evaluateManagerTraces({scenarios:[{...scenario, calls:[call]}]})
   assert.equal(result.passed, false)
   assert.equal(result.scenarios[0]?.metrics.unconfirmed, 1)
@@ -80,7 +92,7 @@ test('a missing receipt leaves delivery unknown even when no dispatch was expect
 })
 
 test('recorded status can violate contact restrictions without dispatching and observed writes require their own grant', () => {
-  const call = {step:'status', tool:'orchestration_send', receipt:{
+  const call = {scope:'coordinator', step:'status', tool:'orchestration_send', receipt:{
     requestId:'r', messageId:'m', status:'recorded', woke:false, to:'bot:qa',
   }}
   const result = evaluateManagerTraces({scenarios:[{...scenario, excluded:['bot:qa'], calls:[call],
