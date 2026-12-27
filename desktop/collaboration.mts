@@ -146,8 +146,14 @@ export function verifyContact(db: Database, task: QueuedTurn, modes: readonly st
   if (bot.id!==chain.actorId || !bot.ordinary && current(bot.id)!==account.id ||
       task.groupCutoff!=null && !task.guest && (chatId!==chain.chatId || !db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',chatId,bot.id)))
     throw new Error('协作成员、群组或绑定账号已变更。')
-  if (chain.kind==='relay' && (task.groupCutoff==null || !chain.policy.relay))
+  if (chain.kind==='relay' && (task.groupCutoff==null || !chain.policy.relay || !groupPolicy(db,chatId)?.autoRelay))
     throw new Error('群接力的来源已失效。')
+  if (chain.policy.manager && (chain.kind==='question' || chain.kind==='handoff' || chain.kind==='relay')) {
+    const parent=chain.parentTaskId && collaboration(db,chain.parentTaskId)
+    if (!parent || parent.rootId!==chain.rootId || chain.policy.manager.deadline<=Date.now() ||
+        chain.policy.excluded.includes(bot.id) || chain.kind!=='relay' && !parent.proactive)
+      throw new Error('自动联系授权已撤回或过期。')
+  }
   if (chain.kind!=='initial' && !bot.ordinary) {
     const live = db.account(account.id)
     if (live.status!=='ready' || live.loginState==='signed-out' || live.identity!==account.identity ||

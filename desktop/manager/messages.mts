@@ -29,17 +29,19 @@ export function incoming(ctx: Manager) {
 }
 function mailbox(ctx: Manager, options: {all?:boolean;runId?:string;pending?:boolean;limit?:number}, consume=false) {
   const {db}=ctx.ws
+  const answer=ctx.job && ctx.attempt.task.managed==='answer' ? parseReport(storedJson(ctx.job.result)) : undefined
+  if (answer && answer.type!=='ask') throw new Error('本次答疑的问题已失效。')
+  const only=answer?.dispatchId ?? ctx.question?.id ?? null
   const records=db.all<Mail & {answered:number}>(`SELECT m.*,EXISTS(
       SELECT 1 FROM orchestration_messages a JOIN tasks reply ON reply.id=a.sourceId
       WHERE a.replyTo=m.id AND reply.status='done') AS answered
     FROM orchestration_messages m JOIN tasks t ON t.id=m.sourceId JOIN collaboration_roots r ON r.id=m.rootId
-    WHERE m.recipient=? AND (m.rootId=? OR (m.type='status' AND m.targetBinding=? AND
+    WHERE m.recipient=? AND (? IS NULL OR m.id=?) AND (m.rootId=? OR (m.type='status' AND m.targetBinding=? AND
       (r.chatId=? OR (json_extract(r.policy,'$.group')=0 AND EXISTS(
-        SELECT 1 FROM chats c JOIN members b ON b.chatId=c.id WHERE c.id=? AND c.kind='direct' AND b.botId=m.recipient
-        AND NOT EXISTS(SELECT 1 FROM bot_side_chats WHERE chatId=c.id))))))
+        SELECT 1 FROM bot_profiles p WHERE p.homeChatId=? AND p.botId=m.recipient)))))
     AND (m.targetBinding IS NULL OR m.targetBinding=?) AND t.status='done' AND r.stopped=0 AND (? OR m.consumedBy IS NULL)
     AND (? IS NULL OR m.runId=?) AND (?=0 OR (m.type IN ('question','ask') AND NOT answered))
-    ORDER BY m.rowid DESC LIMIT ?`,ctx.actorId,ctx.rootId,ctx.binding,ctx.chatId,ctx.chatId,ctx.binding,
+    ORDER BY m.rowid DESC LIMIT ?`,ctx.actorId,only,only,ctx.rootId,ctx.binding,ctx.chatId,ctx.chatId,ctx.binding,
     Number(!!options.all),options.runId ?? null,options.runId ?? null,Number(!!options.pending),options.limit ?? 30)
   if (consume) for (const item of records)
     db.run('UPDATE orchestration_messages SET consumedBy=? WHERE id=? AND consumedBy IS NULL',ctx.attempt.task.id,item.id)

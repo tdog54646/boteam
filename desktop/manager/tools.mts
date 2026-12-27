@@ -28,6 +28,12 @@ export function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: str
     chain.ownerId===bot.id && (chain.kind==='initial' || chain.kind==='return') ? 'coordinator' : 'summary'
   const ctx: Manager={ws,attempt,cwd,actorId:bot.id,chatId,rootId:chain.rootId,binding:accountBinding(account),role,
     job,question,directory,approve,pending:new Map(),observed:new Map()}
+  const delivery=question ?? incoming(ctx)
+  if (question || chain.kind==='question' || chain.kind==='handoff') {
+    if (!delivery || delivery.rootId!==chain.rootId || delivery.recipient!==bot.id ||
+        delivery.targetBinding!==ctx.binding || !managed && delivery.type!==chain.kind)
+      throw new Error('当前消息与受邀成员或绑定账号不匹配。')
+  }
   const tools: HostTool[]=[]
   const enabled=eligible && ws.adapters[account.provider]?.managerTools && !account.gatewayUrl && !account.gateway
   const allowed=chain.proactive && !chain.policy.blocked && chain.policy.manager.deadline>Date.now()
@@ -53,7 +59,7 @@ export function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: str
   if (tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
   const facts={role,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
-    messageId:question?.id ?? incoming(ctx)?.id,artifactFrom:question?.dispatchId ?? undefined,
+    messageId:delivery?.id,artifactFrom:question?.dispatchId ?? undefined,
     wake:managed || chain.kind}
   return {
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',

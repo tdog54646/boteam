@@ -95,7 +95,8 @@ export function taskView(ctx: Manager, task: Task) {
   const dispatch=latest(ctx,task.id)
   return {taskId:task.id,runId:task.runId,parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
     deps:deps.map(d=>d.id),waitingFor:waiting.map(d=>d.id),pendingGates:gates.map(g=>g.id),
-    dispatchId:dispatch?.id ?? null,result:(dispatch ? jobFor(db,dispatch.id).result : task.result).slice(0,2000)}
+    dispatchId:dispatch?.id ?? null,result:(dispatch ?
+      (state==='failed' || state==='succeeded' ? jobFor(db,dispatch.id).result : '') : task.result).slice(0,2000)}
 }
 function tasks(ctx: Manager, runId: string) {
   return ctx.ws.db.all<Task>('SELECT * FROM orchestration_tasks WHERE runId=? ORDER BY rowid',runId).map(task=>taskView(ctx,task))

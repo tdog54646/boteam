@@ -121,6 +121,7 @@ export interface Mail {
   body: string
   sourceId: string
   targetId: string | null
+  targetBinding: string | null
   replyTo: string | null
   consumedBy: string | null
   createdAt: number

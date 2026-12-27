@@ -90,10 +90,14 @@ export function tool<T extends z.ZodType>(ctx: Manager, name: string, descriptio
 }
 
 export function receipt(ctx: Manager, id: string, digest?: string) {
-  const hit=ctx.ws.db.get<{receipt:string;digest:string;operation:string;createdAt:number}>(`SELECT receipt,digest,operation,createdAt
+  const hit=ctx.ws.db.get<{sourceId:string;receipt:string;digest:string;operation:string;createdAt:number}>(`SELECT sourceId,receipt,digest,operation,createdAt
     FROM orchestration_requests WHERE rootId=? AND actorId=? AND requestId=? AND chatId=? AND binding=?`,
     ctx.rootId,ctx.actorId,id,ctx.chatId,ctx.binding)
   if (!hit) return
+  if ((ctx.attempt.task.managed==='answer' || ctx.question) && hit.sourceId!==ctx.attempt.task.id) {
+    if (digest) throw new Error('该请求编号已用于其他回合。')
+    return
+  }
   if (digest && digest!==hit.digest) throw new Error('该请求编号已用于不同的参数或操作。')
   const value=storedJson(hit.receipt)
   if (!isRecord(value)) throw new Error('回执损坏，请核实实际工作状态。')

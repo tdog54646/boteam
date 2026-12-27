@@ -4,22 +4,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
-import type { Workspace } from '../desktop/workspace.mts'
-import { action, done, id, invoke, managerFixture, names, rows, worker, type Turn } from './fixtures/project-manager.mts'
-
-async function decide(ws: Workspace, turn: Turn, operation: Promise<unknown>, allow: boolean) {
-  const until=Date.now()+5000
-  for (;;) {
-    const task=ws.snapshot().tasks.find(t=>t.status==='approval' && t.botId===turn.bot.id)
-    if (task?.approval) {
-      await ws.handle('approve',{taskId:task.id,approvalId:task.approval.id,allow})
-      return operation
-    }
-    if (Date.now()>=until) throw new Error('Missing user approval')
-    await Promise.race([delay(5),operation.then(()=>{throw new Error('operation bypassed user approval')})])
-  }
-}
+import { action, decide, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
 
 test('stopping a pending dispatch requires consent, preserves its sibling, and release preserves the archived report',async t=>{
   let stopped='',kept=''
@@ -42,6 +27,10 @@ test('stopping a pending dispatch requires consent, preserves its sibling, and r
     }
     assert.equal((await action(turn,'worker_show',{dispatchId:stopped})).state,'cancelled')
     const read=await action(turn,'worker_read',{dispatchId:kept})
+    const [report]=rows(read.reports)
+    assert.equal(report?.taskId,read.taskId)
+    assert.equal(report?.dispatchId,kept)
+    assert.notEqual(id(report?.attemptId),kept)
     assert.match(JSON.stringify(read),/进度 1/)
     assert.match(JSON.stringify(read),/核验通过/)
     assert.ok(!JSON.stringify(read).includes('原生聊天不能泄露'))
@@ -115,7 +104,7 @@ test('workers and runs are not addressable by an unrelated chat or a changed acc
       const started=await action(turn,'worker_start',{spec:'私聊任务',requestId:'private'})
       runId=id(started.runId)
       dispatchId=id(started.dispatchId)
-    } else if (turn.chatId===f.group) {
+    } else if (turn.chatId===f.group || turn.account.identity==='different-user') {
       await assert.rejects(action(turn,'run_show',{runId}))
       await assert.rejects(action(turn,'worker_read',{dispatchId}))
       await assert.rejects(action(turn,'send',{to:'dispatch:'+dispatchId,body:'换聊天'}))
@@ -128,6 +117,10 @@ test('workers and runs are not addressable by an unrelated chat or a changed acc
   await f.drain()
   await f.send('查一下进度',f.group)
   await f.drain()
+  f.ws.db.run("UPDATE accounts SET identity='different-user' WHERE id='local'")
+  await f.send('同一个账户记录被换绑后检查')
+  await f.drain()
+  assert.equal(f.turns.at(-1)?.account.identity,'different-user')
   assert.equal(f.jobs().length,1)
 })
 

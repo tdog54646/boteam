@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { TestContext } from 'node:test'
 import { Workspace } from '../../desktop/workspace.mts'
 import { isRecord } from '../../shared/guards.mts'
@@ -31,6 +32,19 @@ export function id(value: unknown) {
 }
 export const done = (turn: Turn, body='完成', outcome='succeeded') =>
   action(turn,'send',{to:'coordinator',type:'worker_done',body,outcome,evidence:['line 27']})
+
+export async function decide(ws: Workspace, turn: Turn, operation: Promise<unknown>, allow: boolean) {
+  const until=Date.now()+5000
+  for (;;) {
+    const task=ws.snapshot().tasks.find(t=>t.status==='approval' && t.botId===turn.bot.id)
+    if (task?.approval) {
+      await ws.handle('approve',{taskId:task.id,approvalId:task.approval.id,allow})
+      return operation
+    }
+    if (Date.now()>=until) throw new Error('Missing user approval')
+    await Promise.race([delay(5),operation.then(()=>{throw new Error('operation bypassed user approval')})])
+  }
+}
 
 export async function managerFixture(t: TestContext, respond: (turn: Turn)=>string|Promise<string>,
     options: {cwd?:string; concurrency?:number; disabled?:boolean}={}) {
