@@ -261,7 +261,13 @@ if (process.versions.electron) {
     await tail(second).locator('code').evaluate(element => getSelection()!.selectAllChildren(element))
     await chunk(' 结束')
     if (intent === '--history') {
-      await checkQuestion(page, driver, expect)
+      await checkQuestion(page, second, driver, expect)
+      // The adapter receives the answer before both windows apply the new
+      // history version. A jump using the previous cursor would be cancelled.
+      for (const view of [page, second]) {
+        await expect(view.locator('.native-questions')).toHaveCount(0)
+        await expect(tail(view)).toBeInViewport()
+      }
       await checkWindowFlags(page, second, expect)
     }
     await chunk(null)
@@ -404,7 +410,7 @@ async function checkWindowFlags(page: Page, second: Page, expect: typeof import(
   await page.getByRole('button', { name: '回到底部' }).click()
 }
 
-async function checkQuestion(page: Page, driver: ElectronApplication, expect: typeof import('@playwright/test').expect) {
+async function checkQuestion(page: Page, second: Page, driver: ElectronApplication, expect: typeof import('@playwright/test').expect) {
   await page.evaluate(() => getSelection()!.removeAllRanges())
   await driver.evaluate(({ app }) => app.ask())
   const other = page.getByRole('radio', {name:'其他'})
@@ -417,6 +423,7 @@ async function checkQuestion(page: Page, driver: ElectronApplication, expect: ty
   await page.getByRole('button', {name:'回到底部'}).click()
   await expect(other).toBeChecked()
   await expect(input).toHaveValue('先核对数据库')
+  await expect(second.getByRole('button', {name:'提交回答'})).toBeVisible()
   await page.getByRole('button', {name:'提交回答'}).click()
   await expect.poll(() => driver.evaluate(({app}) => app.answer)).toBe('先核对数据库')
 }

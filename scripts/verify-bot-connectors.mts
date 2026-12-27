@@ -224,6 +224,17 @@ try {
   await page.getByRole('tab', {name:/^(连接器|Connectors)$/}).click()
   const surface = page.locator('.bot-connector-surface')
   const dialog = page.getByRole('dialog')
+  async function expectClosed(timeout = 5_000) {
+    // Closing the catalog can uncover the composer's speed gauge directly
+    // under the pointer. Its hover preview is also exposed as a dialog.
+    await page.mouse.move(0, 0)
+    try {
+      await expect(dialog).toHaveCount(0, {timeout})
+    } catch (error) {
+      console.error('Remaining dialogs:', await dialog.evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))))
+      throw error
+    }
+  }
   const empty = surface.locator('.connector-empty')
   const rows = surface.locator('.connector-list .connector-row')
   const search = dialog.getByRole('searchbox')
@@ -412,7 +423,7 @@ try {
   await expect(dialog.getByRole('region',{name:/^(自定义|Custom)$/})).toContainText(/URL/)
   await all.click()
   await page.keyboard.press('Escape')
-  await expect(dialog).toHaveCount(0)
+  await expectClosed()
 
   // The first five recreate the screenshot's added counter and badge states.
   const first = ['vercel','cloudflare','context7','posthog','granola']
@@ -458,7 +469,7 @@ try {
   await search.fill('Datadog')
   await expect(dialog.getByRole('region',{name:/^(已添加|Added)$/})).toContainText('EU')
   await dialog.getByRole('button',{name:/^(管理|Manage) Datadog$/}).click()
-  await expect(dialog).toHaveCount(0)
+  await expectClosed()
   await rows.filter({hasText:'Datadog'}).click()
   await expect(surface.locator('code')).toHaveText(addresses.datadog!)
   await expect(surface.getByRole('button',{name:/退出登录|Sign out/})).toBeVisible()
@@ -476,7 +487,7 @@ try {
   await dialog.getByRole('button',{name:/^(添加应用|Add app)$/}).click()
   await expect(dialog.getByRole('heading',{name:/在浏览器中完成|Finish in your browser/})).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(dialog).toHaveCount(0)
+  await expectClosed()
   await consent('Allow',custom)
   await hasApps(20)
   await expect.poll(async()=>(await invoke('botServices',{id:bot,action:'status'})).tools.find(tool=>tool.name==='books-cache')?.state).toBe('connected')
@@ -501,7 +512,7 @@ try {
   await expect.poll(()=>app.evaluate(()=>globalThis.fixtureComposio.opens)).toBe(2)
   assert.equal(await app.evaluate(()=>globalThis.fixtureComposio.links),1)
   await app.evaluate(()=>{globalThis.fixtureComposio.status='ACTIVE'})
-  await expect(dialog).toHaveCount(0,{timeout:10000})
+  await expectClosed(10_000)
   await rows.filter({hasText:'Outlook'}).click()
   await expect(surface).toContainText('QA inbox')
   page.once('dialog', confirm => confirm.accept())
@@ -526,21 +537,10 @@ try {
   await expect(search).toBeFocused()
   await add('Anonymous Tool')
   // The anonymous app must create a fresh session after Outlook was removed.
-  // When a CI assertion fails show only the step and fixture calls, never
-  // dialog content, credentials or callback URLs.
-  await expect.poll(async () => ({
-    requests: await app.evaluate(() => globalThis.fixtureTrace.filter(p =>
-      p === 'GET /toolkits/anonymoustool' || p === 'POST /tool_router/session')),
-    hasSession: (await invoke('botServices',{id:bot,action:'status'})).hasSession,
-    dialogs: await dialog.evaluateAll(nodes => nodes.map(node => ({
-      title:node.getAttribute('aria-label'), phase:node.querySelector('h3')?.textContent,
-      alert:!!node.querySelector('[role="alert"]'),
-    }))),
-  })).toEqual({
-    requests:['POST /tool_router/session','GET /toolkits/anonymoustool','POST /tool_router/session'],
-    hasSession:true, dialogs:[],
-  })
-  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => app.evaluate(() => globalThis.fixtureTrace.filter(p =>
+    p === 'GET /toolkits/anonymoustool' || p === 'POST /tool_router/session'
+  ))).toEqual(['POST /tool_router/session','GET /toolkits/anonymoustool','POST /tool_router/session'])
+  await expectClosed()
   assert.equal((await invoke('botServices',{id:bot,action:'status'})).hasSession,true)
   assert.equal(await app.evaluate(()=>globalThis.fixtureComposio.links),1)
   // Seed an owner-created rule in the disposable profile, then manage it through the
@@ -574,7 +574,7 @@ try {
   await sender.selectOption('stripe')
   await dialog.locator('input[type=password]').fill('fixture-stripe-secret')
   await dialog.getByRole('button',{name:/^(保存|Save)$/}).click()
-  await expect(dialog).toHaveCount(0)
+  await expectClosed()
   assert.equal((await invoke('botServices',{id:bot,action:'webhooks',operation:'list'}))[0]!.adapter,'stripe')
   await surface.getByRole('button',{name:/^(暂停|Pause)$/}).click()
   await expect(surface.getByRole('button',{name:/^(启用|Enable)$/})).toBeVisible()
@@ -585,7 +585,7 @@ try {
   await chooseCategory(/^(自定义|Custom)$/)
   await dialog.getByRole('button',{name:/^(设置|Set up) Webhooks?$/}).click()
   await dialog.getByRole('button',{name:/在聊天中设置|Set up in chat/}).click()
-  await expect(dialog).toHaveCount(0)
+  await expectClosed()
   await expect(page.getByRole('textbox',{name:/^(消息内容|Message)$/})).toHaveValue(/Webhook/i)
   assert.deepEqual(fixtureErrors,[])
   console.log('PASS Electron catalog, 23 direct apps, keyboard and two-column layout, 16 curated Composio apps, 19 MCP setups, 18 MCP OAuth grants, native browser hand-offs, Google first-time setup, one-click consent and account reuse, Composio managed/owner/anonymous paths, deny/retry, remote callback in the catalog and reopened settings, background callback, Webhook signing, management and chat draft')
