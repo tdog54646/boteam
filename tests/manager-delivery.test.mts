@@ -175,3 +175,46 @@ test('when merging is required, successful CI on an open PR is insufficient',asy
   await f.drain()
   assert.equal(stage,3)
 })
+
+test('a standalone PR linked in this request gates the public answer without a Worker or a watch',async t=>{
+  let phase=0
+  const f=await managerFixture(t,async turn=>{
+    if (++phase===1) {
+      const itemId=id((await item(turn,{action:'create',title:'交付单独的 PR'})).id)
+      await item(turn,{action:'link',itemId,refs:['example/demo#17'],purpose:'merge'})
+      const state=await action(turn,'run_check')
+      assert.equal(state.readyToClose,false)
+      assert.deepEqual(rows(state.pullRequests).map(p=>[p.pr,p.purpose,p.event]),[['example/demo#17','merge','unverified']])
+      return '我宣布已经合并 @QA'
+    }
+    assert.equal(rows((await action(turn,'run_check')).items).length,0)
+    return '独立的后续答复'
+  })
+  await f.send('@Lead 核实发布',f.group)
+  await f.drain()
+  const messages=f.ws.snapshot().messages
+  assert.ok(!messages.some(m=>m.text.includes('我宣布')))
+  assert.ok(messages.some(m=>m.text.includes('example/demo#17') && m.text.includes('未核实')))
+  assert.ok(!f.turns.some(turn=>turn.bot.id===f.qa))
+  await f.send('@Lead 说明术语',f.group)
+  await f.drain()
+  assert.equal(phase,2)
+  assert.ok(f.ws.snapshot().messages.some(m=>m.text.includes('独立的后续答复')))
+})
+
+test('a scoped item with no Run can be checked before and after the owner asks to close it',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    const before=await action(turn,'run_check')
+    assert.equal(before.workComplete,true)
+    assert.equal(before.readyToClose,true)
+    assert.equal(before.complete,false)
+    const current=await item(turn,{action:'get',itemId:created.id})
+    await item(turn,{action:'update',itemId:created.id,version:current.version,status:'done',note:'原要求已核对'})
+    assert.equal((await action(turn,'run_check')).complete,true)
+    return '已核实结案'
+  })
+  const created=f.ws.botProfiles.items.create({botId:f.lead,chatId:f.home,title:'核对手工登记的事项'})
+  await f.ws.handle('botItemComment',{id:f.lead,itemId:created.id,text:'请核对这个事项，符合要求就结案。'})
+  await f.drain()
+  assert.equal(f.ws.botProfiles.items.get(f.lead,created.id).status,'done')
+})

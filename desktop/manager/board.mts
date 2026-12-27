@@ -107,6 +107,15 @@ export function runCheck(ctx:Manager, runId?:string) {
   const itemIds=new Set(runs.flatMap(r=>runItems(db,r.id,ctx.actorId,ctx.chatId)))
   if (!runId) {
     if (ctx.itemScope) itemIds.add(ctx.itemScope)
+    // bot_item.link can commit to a PR before a Run or a watch exists.
+    // Include only commitments made in the current conversation and root.
+    for (const {id} of db.all<{id:string}>(`SELECT DISTINCT i.id FROM collaboration_turns c
+      JOIN bot_item_events e ON e.taskId=c.taskId AND e.actor='bot' AND e.kind='linked'
+      JOIN bot_items i ON i.id=e.itemId AND i.botId=c.actorId
+      JOIN bot_item_links l ON l.itemId=i.id AND l.kind='pr'
+      LEFT JOIN bot_item_pr_purposes p ON p.itemId=l.itemId AND p.ref=l.ref
+      WHERE c.rootId=? AND c.actorId=? AND i.chatId=? AND p.purpose IS NOT 'reference'`,ctx.rootId,ctx.actorId,ctx.chatId))
+      itemIds.add(id)
     for (const {id} of db.all<{id:string}>(`SELECT DISTINCT w.itemId AS id FROM orchestration_pr_watches w
       JOIN worker_batches b ON b.id=w.batchId JOIN bot_items i ON i.id=w.itemId AND i.botId=b.actorId AND i.chatId=b.chatId
       WHERE b.actorId=? AND b.chatId=? AND b.binding=? AND b.rootId=?`,ctx.actorId,ctx.chatId,ctx.binding,ctx.rootId))
@@ -121,7 +130,7 @@ export function runCheck(ctx:Manager, runId?:string) {
     ...p,itemId:null,purpose:'delivery',event:'unverified',passed:false,
   }))]
   const items=records.map(({itemId,status,workComplete,readyToClose,complete})=>({itemId,status,workComplete,readyToClose,complete}))
-  const workComplete=(all.length>0 || pullRequests.length>0) && !unfinished.length && items.every(i=>i.workComplete)
+  const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=workComplete && !unlinked.length && items.every(i=>i.readyToClose)
   const complete=readyToClose && items.every(i=>i.complete)
   return {complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,runIds:runs.map(r=>r.id)}

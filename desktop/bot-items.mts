@@ -114,6 +114,7 @@ export class BotItems {
           title TEXT NOT NULL,status TEXT NOT NULL,taskId TEXT NOT NULL DEFAULT '',messageId TEXT,
           changes TEXT NOT NULL DEFAULT '[]',attachmentIds TEXT NOT NULL DEFAULT '[]',createdAt INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS bot_item_history ON bot_item_events(itemId,createdAt);
+        CREATE INDEX IF NOT EXISTS bot_item_link_events ON bot_item_events(taskId,itemId) WHERE actor='bot' AND kind='linked';
         CREATE TABLE IF NOT EXISTS bot_item_requests(
           botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,requestKey TEXT NOT NULL,
           itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,operation TEXT NOT NULL,
