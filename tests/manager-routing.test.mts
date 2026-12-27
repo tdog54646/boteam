@@ -73,8 +73,14 @@ test('prohibited lists exclude overlapping names and every member after a comma'
     assert.ok(input.limits?.excluded.includes(f.dev))
     assert.ok(input.limits?.excluded.includes(devops))
   }
-  const independent = messageInput(f.ws,{chatId:group,text:'不要联系 @QA，但请 @Dev 帮忙'},{})
-  assert.deepEqual(independent.bots.map(bot=>bot.id),[f.dev])
+  for (const text of ['不要联系 @QA，但请 @Dev 帮忙','Do not contact @QA, @Dev should investigate instead.',
+    '不要联系 @QA，@Dev 请负责处理。']) {
+    const independent = messageInput(f.ws,{chatId:group,text},{})
+    assert.deepEqual(independent.bots.map(bot=>bot.id),[f.dev],text)
+    assert.deepEqual(independent.limits?.excluded,[f.qa])
+  }
+  const defaults = messageInput(f.ws,{chatId:group,text:'Do not contact @QA, @Dev or @DevOps.'},{})
+  assert.deepEqual(defaults.bots.map(bot=>bot.id),[f.lead])
 })
 
 test('the host rejects a changed default preview before the message or any turns are stored',async t=>{

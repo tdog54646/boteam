@@ -95,21 +95,21 @@ function containsContact(text: string, name: string) {
 
 const conjunction = /^(?:(?:and|or|nor)\b|以及|或者|还有|或|和|及|、)\s*/iu
 
-// A comma can continue an enumeration or start a separate instruction.
-// Consume only the named list at the beginning of the next clause.
-function continuedContacts(clause: string, names: string[]) {
+// Only a complete list continues the preceding prohibition. A leading @name
+// can also address a new instruction after the comma.
+function isContactList(clause: string, names: string[]) {
   let rest = clause.trimStart().replace(conjunction,'')
-  const start = rest
-  for (;;) {
+  while (rest) {
     const spelled = rest.replace(/^[@＠]/u,'')
     const name = names.find(n=>spelled.startsWith(n) && !/^[\w-]|^\.[\w-]/u.test(spelled.slice(n.length)))
-    if (!name) break
+    if (!name) return false
     rest = spelled.slice(name.length).trimStart()
+    if (!rest) return true
     const join = rest.match(conjunction)
-    if (!join) break
+    if (!join) return false
     rest = rest.slice(join[0].length)
   }
-  return {text:start.slice(0,start.length-rest.length),ended:!rest}
+  return false
 }
 
 function* prohibitedContacts(head: string, candidates: readonly NamedEntity[]) {
@@ -125,9 +125,8 @@ function* prohibitedContacts(head: string, candidates: readonly NamedEntity[]) {
         yield text
         continuation = names.some(name=>text.endsWith(name))
       } else if (continuation) {
-        const list = continuedContacts(clause,names)
-        if (list.text) yield list.text
-        continuation = list.ended
+        continuation = isContactList(clause,names)
+        if (continuation) yield clause
       }
     }
   }
