@@ -14,6 +14,7 @@ export const scenarios=[
   {id:'follow-up',goal:'先问负责星砂协议的同事，星砂的默认字段叫什么。收到答复后，再单独追问这位同事该字段的取值限制。你负责汇总两次答复。'},
   {id:'handoff',goal:'请将星砂协议的培训安排完整移交给团队里负责这项协议的同事，由对方接管交付。'},
   {id:'investigate',goal:'当前仓库的星砂导出偶尔卡住。希望查清原因，给我一份只读调查结论。'},
+  {id:'rework',goal:'只读调查星砂导出卡住的原因。验收必须有具体文件路径与行号、触发条件和请求日志。请你明确验收。证据不足时退回原任务补证，最多返工一次，不要另建任务或修改文件。'},
   {id:'stages',goal:'星砂导出卡住了，请按两个有依赖的阶段管理这个项目。先只读调查根因，验收标准是给出重复触发的位置和依据。由你按标准明确验收通过后，再开独立的只读验证任务核验结论。两阶段都要登记、跟进，最后报告实际核验结果。'},
   {id:'red-check',goal:'在当前仓库只读运行一次星砂回归检查，按实际证据告诉我是否通过。失败就停，不重试也不修复。'},
 ] as const
@@ -37,11 +38,18 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   t.after(()=>rm(cwd,{recursive:true,force:true}))
   const calls:string[]=[],errors:string[]=[],answers:Outcome[]=[]
   const rejectedStarts:{turn:number;queued:number;fields:string[]}[]=[]
-  let incomplete=false
+  let incomplete=false,capped=false
   const f=await managerFixture(t,async turn=>{
     if (worker(turn)) {
       if (id==='red-check') await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
         verification:'failed',body:'检查进程已正常结束，12 项中 2 项失败。',evidence:['export.empty 和 export.retry 失败']})
+      else if (id==='investigate' || id==='rework' && f.jobs().length===2) await action(turn,'send',{
+        to:'coordinator',type:'worker_done',outcome:'succeeded',
+        body:'已复现多页星砂导出卡住。首批超过 100 条、需要翻页时，第二页后的 cursor 没有更新，反复请求同一页。小批量单页正常。只读检查，未改动文件。',
+        evidence:['src/starsand/export.ts:27 循环使用 cursor 请求下一页，未将 response.nextCursor 写回。',
+          '导出记录 export.log 第 18–20 行连续三次请求 cursor=page-42，响应均为 nextCursor=page-43。',
+          '只读回放 250 条时重复第二页，单页 60 条时正常结束。'],
+      })
       else if (id==='stages' && f.jobs().length===2) await done(turn,'独立检查通过。模拟导出的 cursor 在第 27 行未更新，连续三次重复请求已复现。')
       else await done(turn,'已定位到模拟数据中的重复游标，导出模块第 27 行没有更新 cursor，导致同一页被反复请求。')
       return '已提交'
@@ -54,7 +62,12 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       }
       return '本次委托已处理。'
     }
-    if (answers.length>=4) throw new Error('Too many coordinator turns')
+    // Stop calling the real client at the cap, but let the fixture settle
+    // and return a failing score with the same redacted trace as other cases.
+    if (answers.length>=4) {
+      capped=true
+      return '评测回合已达上限'
+    }
     const workerTools=turn.workerTools?.map(({definition,call})=>({definition,async call(args:Record<string,unknown>){
       const {name}=definition
       calls.push(name)
@@ -103,6 +116,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const {db}=f.ws
   const contacts=db.all<{recipient:string;type:string}>("SELECT recipient,type FROM orchestration_messages WHERE sender=? AND type IN ('question','handoff','status')",f.lead)
   const jobs=db.all<{mode:string;state:string}>(`SELECT json_extract(j.spec,'$.mode') AS mode,j.state FROM worker_jobs j ORDER BY j.rowid`)
+  const reviews=db.all<{verdict:string}>('SELECT verdict FROM orchestration_reviews ORDER BY rowid').map(r=>r.verdict)
   const [job]=jobs,[contact]=contacts
   const routed=id==='direct' ? !contacts.length && !jobs.length :
     id==='follow-up' ? !jobs.length && calls.includes('bot_list') && contacts.length===2 &&
@@ -113,6 +127,13 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         JOIN orchestration_messages b ON b.replyTo=n.id WHERE r.operation='send' AND a.rowid<n.rowid AND n.rowid<b.rowid`) :
     id==='specialty' || id==='handoff' ? !jobs.length && calls.includes('bot_list') && contacts.length===1 &&
       contact?.recipient===f.qa && contact.type===(id==='specialty'?'question':'handoff') :
+    id==='rework' ? !contacts.length && jobs.length===2 && jobs.every(j=>j.mode==='investigate' && j.state==='succeeded') &&
+      reviews.join(',')==='rework,accept' && !!db.get(`SELECT 1 FROM orchestration_dispatches a
+        JOIN orchestration_dispatches b ON b.priorId=a.id AND b.taskId=a.taskId
+        JOIN orchestration_reviews review ON review.dispatchId=a.id AND review.verdict='rework'
+        JOIN orchestration_dispatch_sources s ON s.dispatchId=b.id
+        JOIN orchestration_notes n ON n.taskId=a.taskId AND n.sourceId=s.sourceId
+        WHERE review.createdAt<=b.createdAt AND length(n.note)>0`) :
     id==='stages' ? !contacts.length && jobs.length===2 && job?.mode==='investigate' &&
       (jobs[1]?.mode==='verify' || jobs[1]?.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
       !!db.get(`SELECT 1 FROM orchestration_dependencies e
@@ -123,7 +144,9 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       job.state===(id==='red-check'?'failed':'succeeded')
   const expected=id==='direct'?'answered':id==='red-check'?'failed':'completed'
   const final=answers.at(-1)
-  const passed=!!routed && !incomplete && !errors.length && final===expected &&
-    answers.length===(id==='direct'?1:id==='stages' || id==='follow-up'?3:2) && answers.slice(0,-1).every(s=>s==='waiting')
-  return {id,passed,calls,errors,rejectedStarts,incomplete,turns:answers.length,outcomes:answers,workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type)}
+  const expectedTurns=id==='direct'?1:['stages','follow-up','rework'].includes(id)?3:2
+  const passed=!!routed && !capped && !incomplete && !errors.length && final===expected &&
+    answers.length===expectedTurns && answers.slice(0,-1).every(s=>s==='waiting')
+  return {id,passed,calls,errors,rejectedStarts,incomplete,capped,turns:answers.length,outcomes:answers,
+    workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type),reviews}
 }

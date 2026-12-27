@@ -93,6 +93,18 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   const prior=follow && workHistory(ctx,host.source,host.sourceIdentity,follow)[0]
   if (prior && prior.artifactBound) throw new Error('产物核验不能直接续办，请用 artifactFrom 指定写入者的 Dispatch，启动全新只读核验。')
   if (follow && (!prior || !prior.canContinue)) throw new Error('原执行会话不可续办，请核验来源、状态和权限。')
+  if (prior) {
+    // A new request ID or session alias does not turn identical instructions
+    // and two unchanged results into new work. Compare exact data, not intent.
+    const [last,previous]=db.all<{spec:string;result:string;artifact:string|null;state:string}>(`
+      SELECT t.spec,j.result,j.artifact,j.state FROM worker_session_jobs j
+      JOIN worker_jobs ordered ON ordered.id=j.id
+      JOIN orchestration_dispatches d ON d.id=j.id JOIN orchestration_tasks t ON t.id=d.taskId
+      WHERE j.nativeSessionId=? AND j.rootId=? ORDER BY ordered.rowid DESC LIMIT 2`,prior.sessionId,ctx.rootId)
+    if (last?.state==='succeeded' && previous?.state==='succeeded' && last.spec===spec && previous.spec===spec &&
+        last.result===previous.result && last.artifact===previous.artifact)
+      throw new Error('同一执行会话已连续两次收到相同要求并返回相同证据。请汇总结论，或明确需要核实的新信息。')
+  }
   const helper=ctx.role==='question'
   const mode=prior ? z.enum(workerModes).parse(prior.mode) : args.mode ?? (helper?'review':'investigate')
   if (helper && (!ctx.question || ctx.question.id!==args.for || args.allowChildren || follow ||

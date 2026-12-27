@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { action, id, invoke, managerFixture, names, rows, type Turn } from './fixtures/project-manager.mts'
+import { action, id, invoke, managerFixture, names, rows, worker, type Turn } from './fixtures/project-manager.mts'
 
 async function reply(turn: Turn) {
   const [mail]=rows((await action(turn,'inbox',{pending:true})).messages)
@@ -84,4 +84,48 @@ test('public relay can consult a fresh peer read-only without granting access to
   await f.drain()
   assert.equal(f.used(),2)
   assert.deepEqual(f.turns.map(t=>t.bot.name),['Lead','QA','Dev','QA'])
+})
+
+test('identical follow-ups with unchanged evidence cannot spin on a Worker alias, distinct work and later requests remain possible',async t=>{
+  let phase=0,latest=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await action(turn,'send',{type:'worker_done',to:'coordinator',body:'重复游标',outcome:'succeeded',evidence:['export:27']})
+      return '已回报'
+    }
+    phase++
+    const ask=(body:string)=>action(turn,'send',{to:'dispatch:'+latest,body,requestId:'request-'+phase+'-'+body})
+    if (phase===1) latest=id((await action(turn,'worker_start',{spec:'调查'})).dispatchId)
+    if (phase===2 || phase===3 || phase===6) latest=id((await ask('补查游标')).dispatchId)
+    if (phase===4) {
+      assert.match(turn.managerInstructions ?? '',/相同证据/)
+      await assert.rejects(ask('补查游标'),/连续.*相同/)
+      latest=id((await ask('补查游标在旧版本的变化')).dispatchId)
+    }
+    return 'ok'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(f.used(),4)
+  await f.send('新输入，继续')
+  await f.drain()
+  assert.equal(f.used(),1)
+  assert.equal(phase,7)
+})
+
+test('changed evidence in the same thread permits another check without resetting the root budget',async t=>{
+  let latest='',count=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await action(turn,'send',{type:'worker_done',to:'coordinator',body:'进度已更新',outcome:'succeeded',
+        evidence:['第 '+(++count)+' 批记录']})
+    } else if (!latest) latest=id((await action(turn,'worker_start',{spec:'核对下一批'})).dispatchId)
+    else if (count<3) latest=id((await action(turn,'send',{to:'dispatch:'+latest,body:'核对下一批'})).dispatchId)
+    return 'ok'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(count,3)
+  assert.equal(f.used(),3)
+  assert.equal(new Set(f.turns.filter(worker).map(turn=>turn.bot.id)).size,1)
 })

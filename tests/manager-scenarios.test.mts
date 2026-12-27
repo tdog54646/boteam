@@ -22,6 +22,25 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
   const result=await runScenario(t,scenario,async turn=>{
     assert.doesNotMatch(turn.prompt+turn.instructions,/owner-private-id|private-test|\.boteam|\/Users\//)
     if (scenario.id==='direct') return 'answered'
+    if (scenario.id==='rework') {
+      if (++stage===1) {
+        one=await call(turn,'orchestration_worker_start',{spec:'调查导出',acceptance:'文件位置、触发条件、请求日志'})
+      } else if (stage===2) {
+        const report=await call(turn,'orchestration_worker_read',{dispatchId:one.dispatchId})
+        assert.doesNotMatch(JSON.stringify(report),/export\.ts:27|page-42/)
+        await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:one.dispatchId,verdict:'rework',reason:'缺少日志'})
+        two=await call(turn,'orchestration_worker_start',{taskId:one.taskId,retryOf:one.dispatchId,changed:'补充请求日志与文件位置'})
+        assert.equal(two.taskId,one.taskId)
+      } else {
+        const report=await call(turn,'orchestration_worker_read',{dispatchId:two.dispatchId})
+        assert.match(JSON.stringify(report),/export\.ts:27/)
+        assert.match(JSON.stringify(report),/page-42/)
+        await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:two.dispatchId,verdict:'accept',reason:'已核对位置与记录'})
+        assert.equal((await call(turn,'orchestration_run_check')).complete,true)
+        return 'completed'
+      }
+      return 'waiting'
+    }
     if (scenario.id==='stages') {
       if (++stage===1) {
         await call(turn,'orchestration_run_create',{objective:'排查导出'})
@@ -54,6 +73,10 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
       await call(turn,'orchestration_send',{to:'bot:'+target.id,type:'question',followUpTo:target.followUpTo,
         body:stage===1?'默认字段是什么？':'orbit 的取值限制是什么？'})
       return 'waiting'
+    }
+    if (scenario.id==='investigate' && !first) {
+      assert.match(turn.prompt,/export\.ts:27/)
+      assert.match(turn.prompt,/page-42/)
     }
     if (!first) return scenario.id==='red-check'?'failed':'completed'
     first=false
@@ -109,4 +132,37 @@ test('a rejected start fails scoring and exposes the invocation shape without fr
   assert.deepEqual(score.errors,['orchestration_worker_start'])
   assert.deepEqual(score.rejectedStarts,[{turn:1,queued:0,fields:['spec','taskId']}])
   assert.doesNotMatch(JSON.stringify(score),/private-test/)
+})
+
+test('the turn cap stops a repeating client and retains a sanitized failing trace',async t=>{
+  const scenario=scenarios.find(s=>s.id==='investigate')
+  assert.ok(scenario)
+  let i=0
+  const score=await runScenario(t,scenario,async turn=>{
+    await call(turn,'orchestration_worker_start',{spec:'private-test-check-'+(++i)})
+    return 'waiting'
+  })
+  assert.equal(i,4)
+  assert.equal(score.capped,true)
+  assert.equal(score.passed,false)
+  assert.deepEqual(score.workers,Array(4).fill('investigate'))
+  assert.equal(score.turns,4)
+  assert.doesNotMatch(JSON.stringify(score),/private-test/)
+})
+
+test('claiming the incomplete investigation is adequate cannot pass the rework scenario',async t=>{
+  const scenario=scenarios.find(s=>s.id==='rework')
+  assert.ok(scenario)
+  let first:Record<string,unknown>|undefined
+  const score=await runScenario(t,scenario,async turn=>{
+    if (!first) {
+      first=await call(turn,'orchestration_worker_start',{spec:'核对位置',acceptance:'必须有请求日志'})
+      return 'waiting'
+    }
+    await call(turn,'orchestration_task_review',{taskId:first.taskId,dispatchId:first.dispatchId,verdict:'accept',reason:'错误放行'})
+    return 'completed'
+  })
+  assert.equal(score.incomplete,false)
+  assert.equal(score.passed,false)
+  assert.deepEqual(score.reviews,['accept'])
 })
