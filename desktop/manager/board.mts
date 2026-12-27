@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
+import { workReference } from '../collaboration.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { jobFor, terminalStates } from '../workers/store.mts'
 import { criteria, decision, evidenceChecks, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
@@ -9,7 +10,7 @@ import { createRun, currentRun, findRun, runTools } from './runs.mts'
 import type { Gate, OrchestrationDispatch, Task } from './store.mts'
 
 const runArgs={runId:ref.optional()}
-const taskFields={...runArgs,spec:body(),acceptance:body(1200).optional(),title:body(160).optional(),parentId:ref.optional(),
+const taskFields={...runArgs,spec:body(),workRef:workReference.optional(),acceptance:body(1200).optional(),title:body(160).optional(),parentId:ref.optional(),
   requirements:requirementsSchema.optional(),deps:z.array(ref).max(maxSteps-1).optional()}
 const taskSchema=z.strictObject({...taskFields,...request})
 type NewTask = z.output<typeof taskSchema>
@@ -19,6 +20,10 @@ export function findTask(ctx: Manager, taskId: string, runId?: string) {
   if (!row || runId && row.runId!==runId) throw new Error('任务不存在或不属于所选 Run。')
   findRun(ctx,row.runId)
   return row
+}
+export function taskWork(ctx:Manager,taskId:string) {
+  const row=ctx.ws.db.get<{ref:string}>('SELECT ref FROM orchestration_task_work WHERE taskId=?',taskId)
+  return row && workReference.parse(row.ref)
 }
 export function createTask(ctx: Manager, input: NewTask, quick=false, key?:string) {
   const {db}=ctx.ws
@@ -37,6 +42,7 @@ export function createTask(ctx: Manager, input: NewTask, quick=false, key?:strin
   const id=randomUUID()
   db.run(`INSERT INTO orchestration_tasks(id,runId,title,spec,parentId,createdAt) VALUES(?,?,?,?,?,?)`,
     id,run.id,input.title || input.spec.slice(0,80),input.spec,input.parentId ?? null,Date.now())
+  if (input.workRef) db.run('INSERT INTO orchestration_task_work(taskId,ref) VALUES(?,?)',id,input.workRef)
   requireReview(db,id,input.acceptance,input.requirements)
   for (const dep of deps) db.run('INSERT INTO orchestration_dependencies(taskId,dependencyId) VALUES(?,?)',id,dep)
   return findTask(ctx,id)
@@ -71,7 +77,7 @@ export function taskView(ctx: Manager, task: Task) {
   const status=ready ? 'ready' : state==='pending' && waiting.some(dep=>['failed','blocked','cancelled'].includes(taskState(ctx,dep))) ?
     'blocked' : state==='succeeded' ? 'completed' : state
   const dispatch=latest(ctx,task.id)
-  return {taskId:task.id,runId:task.runId,parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
+  return {taskId:task.id,runId:task.runId,workRef:taskWork(ctx,task.id),parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
     deps:deps.map(d=>d.id),waitingFor:waiting.map(d=>d.id),pendingGates:gates.map(g=>g.id),
     acceptance:criteria(db,task.id),requirements:requirements(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
     version:dispatch ? jobFor(db,dispatch.id).artifact : undefined,

@@ -1,4 +1,5 @@
 import { addressableText, constraintText, resolveMentions } from './member-addressing.mts'
+import { managerWorkReference } from './work-references.mts'
 import type { NamedEntity } from './renderer-models.mts'
 
 // Manager turns only constrain execution. No task verbs, skills, target
@@ -21,7 +22,7 @@ function executorLock(text:string) {
   if (providers.length!==1) return
   const commands=['使用','用','启动','调用','让','交给','use ','start ','ask ','run ','delegate to ']
   for (const clause of text.split(/[，。,:：;\n]/u)) {
-    const instruction=clause.trim().replace(/^(?:[@＠]\S+\s+)?(?:请|please )?\s*/u,'')
+    const instruction=clause.trim().replace(/^(?:[@＠]\S+\s+)?(?:请你|请|please )?\s*/u,'')
     if (instruction.endsWith('?') || instruction.endsWith('？')) continue
     const command=commands.find(c=>instruction.startsWith(c))
     if (command && instruction.slice(command.length).trimStart().split(/[^\w-]/u,1)[0]===providers[0]) return providers[0]
@@ -35,7 +36,7 @@ function managerRequiresIsolation(text:string) {
   // A question leaves this choice with the lead. A separate clause can
   // still require a new thread. Never apply this to contact/write vetoes.
   return text.split(/[，。！？,!?;；\n]/u).some(clause=>{
-    if (['是否新开','是否需要新开','是否另开','是否需要另开','是否换','是否需要换'].some(s=>clause.includes(s))) return false
+    if (clause.includes('是否') || ['should we ','should i ','can we ','would you '].some(q=>clause.trimStart().startsWith(q))) return false
     return isolatedSession(clause)
   })
 }
@@ -66,11 +67,14 @@ function isolatedSession(text:string) {
   return false
 }
 
-export function managerWorkerLimits(prose:string) {
+export function managerWorkerLimits(prose:string,original=prose) {
   const text=constraintText(prose).toLowerCase()
-  const disabled=denied.test(text)
-  return {disabled,provider:disabled?undefined:executorLock(text),workRef:references(prose).workRef,
-    fresh:managerRequiresIsolation(text),concurrency:serial.test(text)?1:undefined,
+  const vetoes=text.replaceAll('’',"'").replaceAll('另开','新开').replaceAll('新建','新开').replaceAll('fresh ','new ')
+  const restrictions=Array.from(vetoes.matchAll(new RegExp(denied,'giu')),match=>match[0])
+  const disabled=restrictions.some(rule=>!rule.includes('新') && !rule.includes('new '))
+  const reuseOnly=restrictions.length>0 && !disabled
+  return {disabled,...(reuseOnly && {reuseOnly}),provider:disabled?undefined:executorLock(text),workRef:managerWorkReference(original),
+    fresh:!reuseOnly && managerRequiresIsolation(text),concurrency:serial.test(text)?1:undefined,
     explicit:false,write:false,followUp:false,reviewLast:false}
 }
 
@@ -78,7 +82,7 @@ export function managerWorkerLimits(prose:string) {
 // planner on unambiguous owner turns, without a second model classification.
 export function workerRequest(text: string, manager = false): Omit<ReturnType<typeof managerWorkerLimits>,'concurrency'> & {concurrency?:number} {
   const prose = addressableText(text)
-  if (manager) return managerWorkerLimits(prose)
+  if (manager) return managerWorkerLimits(prose,text)
   const howTo = /(?:如何|怎么|怎样|能否|是否可以)\s*(?:使用|用|启动|开|调用|创建|并行|分阶段)|\bhow (?:to|(?:do|can|would|should) (?:i|we|you)) (?:use|create|spawn|launch|run|start|delegate to)\b/iu.test(prose)
   const requestedProvider = /(?:^|[\s，。,：:]|请)(?:让|用|使用|启动|派|交给|调用|use|start|ask|launch|have|run|delegate to)\s*(?:(?:a|an|new|fresh)\s+)*(codex|claude(?: code)?|antigravity)(?=[^\w-]|$)/iu.exec(prose)?.[1]?.toLowerCase().split(' ')[0]
   const disabled = howTo || serial.test(prose) || denied.test(prose)

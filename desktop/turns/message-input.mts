@@ -105,7 +105,7 @@ function managerRecipients(ctx: RecipientContext, input: Submission, {privateOwn
   if (limits.solo && targets.length>1) throw new Error('本轮要求单独处理，请只选择一位接收人。')
   const references = privateOwner && mentions.size ?
     [...mentions].map(id=>({id,name:ctx.chatBot(id,settings).name})) : undefined
-  return {bots,peerTargets,mentions,references,limits:{...limits,managerRouting:true,worker:managerWorkerLimits(prose)},
+  return {bots,peerTargets,mentions,references,limits:{...limits,managerRouting:true,worker:managerWorkerLimits(prose,input.text)},
     reference:!!references,dispatchIntent:undefined}
 }
 

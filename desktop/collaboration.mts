@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {z} from 'zod'
 import {validSelectionReason, type DispatchMode} from '../shared/bot-dispatch-intent.mts'
+import {workAddress} from '../shared/work-references.mts'
 import {storedJson} from '../shared/guards.mts'
 import {readBotConfig, readGroupMode} from './bot-config.mts'
 import {isReadOnlyItemRun} from './bot-item-tool.mts'
@@ -17,11 +18,11 @@ import {readAgentSettings} from './agent-settings.mts'
 
 // Only a local user submission can create a root. Never infer lineage or
 // permissions from an agent's text, a restored transcript or an MCP argument.
-export const workReference=z.string().regex(/^(?:pr|issue|item):[1-9]\d{0,11}$/u)
+export const workReference=z.string().regex(workAddress)
 const workerPolicy = z.object({
   explicit:z.boolean(), disabled:z.boolean(), write:z.boolean(), fresh:z.boolean(), followUp:z.boolean(),
   reviewLast:z.boolean().optional(), provider:z.string().optional(), reviewerId:z.string().optional(),
-  workRef:workReference.optional(),
+  workRef:workReference.optional(),reuseOnly:z.boolean().optional(),
   concurrency:z.number().int().min(1).max(maxParallel).optional(),
 })
 const policySchema = z.object({

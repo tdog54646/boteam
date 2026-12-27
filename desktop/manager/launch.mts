@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { workReference } from '../collaboration.mts'
 import { submitPlan } from '../workers/admission.mts'
 import { workerModes } from '../workers/plan.mts'
 import { jobFor, jobsFor, sessionFor, specsFor, terminalStates } from '../workers/store.mts'
 import { criteria, expectation, requirementsSchema, requireReview } from './acceptance.mts'
-import { createTask, findTask, latest, taskView } from './board.mts'
+import { createTask, findTask, latest, taskView, taskWork } from './board.mts'
 import { authority, body, once, ref, request, tool, type Manager, type Request } from './context.mts'
 import { workHistory } from './directory.mts'
 import { project } from './projects.mts'
@@ -14,7 +15,7 @@ import { currentRun, scopeKey } from './runs.mts'
 import { verifyArtifactGrant, type Task } from './store.mts'
 
 const start=z.strictObject({
-  ...request,runId:ref.optional(),taskId:ref.optional(),itemId:ref.optional(),spec:body().optional(),
+  ...request,runId:ref.optional(),workRef:workReference.optional(),taskId:ref.optional(),itemId:ref.optional(),spec:body().optional(),
   name:z.string().regex(/^[\p{L}\p{N}_-]{1,48}$/u).optional(),title:body(160).optional(),acceptance:body(1200).optional(),
   requirements:requirementsSchema.optional(),mode:z.enum(workerModes).optional(),agent:ref.optional(),repo:ref.optional(),worktree:ref.optional(),
   artifactFrom:ref.optional(),allowChildren:z.boolean().optional(),for:ref.optional(),
@@ -81,12 +82,16 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   const chain=authority(ctx,true)
   const policy=chain.policy.worker
   if (!policy || policy.disabled) throw new Error('本轮不允许创建 Worker。')
+  if (policy.reuseOnly && !follow) throw new Error('本轮只允许续办原 Worker，不能创建新会话。')
   if (db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_followups f ON f.batchId=b.id
       WHERE b.parentTaskId=?`,attempt.task.id)) throw new Error('本轮已登记跟进，请结束回合。')
   if (!!args.taskId===!!args.spec || !!args.changed!==!!args.retryOf || args.retryOf && !args.taskId)
     throw new Error('请提供 spec 或就绪的 taskId，二者只能选一。重试必须提供原任务和失败原因的变化。')
   const selected=args.taskId ? findTask(ctx,args.taskId,args.runId) : undefined
   if (selected) validateTask(ctx,selected,args)
+  const declared=selected && taskWork(ctx,selected.id)
+  if (selected && args.workRef && args.workRef!==declared) throw new Error('请沿用已登记任务的工作标识。')
+  const reference=declared ?? args.workRef ?? policy.workRef
   const expected=selected && criteria(db,selected.id)
   if (args.acceptance && expected && args.acceptance!==expected) throw new Error('派发不能覆盖原任务的验收标准。')
   const acceptance=expectation(expected ?? args.acceptance,args.requirements)
@@ -130,9 +135,9 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
     if (last && previous && last.result===previous.result && last.artifact===previous.artifact)
       throw new Error('两次相同工作已返回相同证据，请汇总或明确下一项不同的核验目标。')
   }
-  if (!follow && !selected && !helper && !ctx.job && policy.workRef && !policy.fresh &&
+  if (!follow && !args.retryOf && !helper && !ctx.job && reference && !policy.fresh &&
       (mode==='investigate' || mode==='implement')) {
-    const previous=workHistory(ctx,host.source,host.sourceIdentity).find(row=>
+    const previous=workHistory(ctx,host.source,host.sourceIdentity,undefined,reference).find(row=>
       row.rootId!==ctx.rootId && row.canContinue && row.agent===executor && row.mode===mode)
     if (previous && !args.freshReason)
       throw new Error('同一工作已有可续办的 Worker，请向 dispatch:'+previous.dispatchId+' 发送续办要求。独立工作请说明 freshReason。')
@@ -194,7 +199,7 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
         requireReview(db,assigned.id,acceptance,args.requirements)
       } else {
         implicitRun=!args.runId && !currentRun(ctx)
-        assigned=createTask(ctx,{runId:args.runId,spec,title:args.title,acceptance,requirements:args.requirements},
+        assigned=createTask(ctx,{runId:args.runId,workRef:args.workRef,spec,title:args.title,acceptance,requirements:args.requirements},
           true,scopeKey(ctx,primary,primaryIdentity))
       }
       const scope=db.get<{projectKey:string}>('SELECT projectKey FROM orchestration_run_scopes WHERE runId=? AND rootId=?',

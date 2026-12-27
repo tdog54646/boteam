@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { messageInput } from '../desktop/turns/message-input.mts'
-import { action, invoke, managerFixture, names, rows } from './fixtures/project-manager.mts'
+import { action, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
 
 test('open choices reach the manager while explicit vetoes in the same message still win',async t=>{
   const f=await managerFixture(t,()=>'decided')
@@ -74,4 +74,70 @@ test('a question about options confers no write grant, executor lock or isolatio
   assert.equal(hard?.readOnly,true)
   assert.equal(hard?.worker?.fresh,true)
   assert.equal(limits('看看是否需要协作，但不要使用 Worker')?.worker?.disabled,true)
+})
+
+test('a polite address keeps one lead and a separate read-only reviewer without relying on punctuation',async t=>{
+  const f=await managerFixture(t,()=>'ok')
+  for (const text of ['请 @Lead 先修复，再让 @QA 只读复核','@Lead 先修复再让 @QA 只读复核',
+    '请 @Lead 修复，完事请 @QA 只读复核','Please @Lead fix it, then ask @QA for a read only review.']) {
+    const route=messageInput(f.ws,{chatId:f.group,text},{})
+    assert.deepEqual(route.bots.map(x=>x.id),[f.lead],text)
+    assert.equal(route.limits?.readOnly,false,text)
+    assert.deepEqual(route.limits?.reviewers,[f.qa],text)
+  }
+  assert.throws(()=>messageInput(f.ws,{chatId:f.group,text:'请 @Missing，稍后 @QA 复核'},{}),/点名/)
+})
+
+test('plain prohibitions cap both the manager and the list of writable executors',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    assert.equal(turn.permission,'read-only')
+    assert.equal(rows((await invoke(turn,'agent_list')).agents)[0]?.writeWithApproval,false)
+    return 'ok'
+  })
+  for (const text of ['先给出分析，不修改代码','请勿修改代码','先别动源码','不要改仓库，再请 QA 只读复核']) {
+    await f.send(text)
+    await f.drain()
+  }
+  assert.equal(f.turns.length,4)
+})
+
+test('declining new workers keeps the original thread reachable without authorizing a new launch',async t=>{
+  let stage=0,dispatch=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      if (dispatch && stage>1) assert.ok(turn.threadId)
+      await done(turn)
+    } else if (++stage===1) dispatch=id((await action(turn,'worker_start',{spec:'调查旧记录'})).dispatchId)
+    else if (stage===3 || stage===5) {
+      assert.ok(!names(turn).includes('orchestration_worker_start'))
+      assert.ok(!names(turn).includes('orchestration_run_start'))
+      assert.equal(rows((await invoke(turn,'bot_work_list')).work)[0]?.canContinue,true)
+      const next=await action(turn,'send',{to:'dispatch:'+dispatch,body:'核实第 '+stage+' 份材料'})
+      assert.equal(next.priorDispatchId,dispatch)
+      dispatch=id(next.dispatchId)
+    }
+    return '已处理'
+  })
+  for (const input of ['调查 issue #79','不要新开 Worker，继续原会话 issue #79',
+    'Do not start a new worker. Continue on issue #79.']) {
+    await f.send(input)
+    await f.drain()
+  }
+  assert.equal(f.jobs().length,3)
+  assert.equal(new Set(f.turns.filter(worker).map(turn=>turn.bot.id)).size,1)
+})
+
+test('open questions about a new session do not force one or hide a separate veto',async t=>{
+  const f=await managerFixture(t,()=>'ok')
+  const policy=(text:string)=>messageInput(f.ws,{chatId:f.group,text},{}).limits?.worker
+  for (const choice of ['是否要新开 Worker？','要不要新开 Worker','Should we open a fresh session?']) {
+    assert.equal(policy(choice)?.fresh,false)
+    assert.equal(policy(choice+' 但不要使用 Worker')?.disabled,true)
+  }
+  for (const choice of ['不要另开 Worker','不要新建 Worker','Don’t start a fresh worker']) {
+    assert.equal(policy(choice)?.reuseOnly,true,choice)
+    assert.equal(policy(choice)?.fresh,false,choice)
+  }
+  assert.equal(policy('请你用 Claude 检查')?.provider,'claude')
+  assert.equal(policy('不要新开 Worker，禁止使用任何 Worker')?.disabled,true)
 })

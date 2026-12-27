@@ -1,5 +1,6 @@
 import { platforms, platformType } from '../../shared/channel-catalog.mts'
 import { z } from 'zod'
+import { sameWork } from '../../shared/work-references.mts'
 import { pullRequest } from '../bot-item-links.mts'
 import { answeredQuestion, botPolicy, nativeDispatchProviders, workReference } from '../collaboration.mts'
 import { accountBinding, workerAccount } from '../workers/access.mts'
@@ -112,8 +113,8 @@ const address=z.object({
 
 // Read-only records of this coordinator in the same chat and project. Never
 // return a provider's native history, private working path or login handles.
-export function workHistory(ctx: Manager, source: string, sourceIdentity: string | null, dispatchId?: string) {
-  return history(ctx,active(ctx),source,sourceIdentity,dispatchId)
+export function workHistory(ctx: Manager, source: string, sourceIdentity: string | null, dispatchId?: string, reference?:string) {
+  return history(ctx,active(ctx),source,sourceIdentity,dispatchId,reference)
 }
 
 // At prompt assembly the provider has not yet authenticated its native
@@ -132,24 +133,26 @@ export async function currentWork(ctx:Manager, chain:ReturnType<typeof active>) 
   if (!project || ws.closed || !ctx.attempt.isActive()) return
   const work=history(ctx,chain,project.source,project.inode)
     .filter(row=>row.canContinue)
-    .slice(0,4).map(row=>({to:'dispatch:'+row.dispatchId,runId:row.runId,taskId:row.taskId,
+    .slice(0,4).map((row,i)=>({mostRecent:i===0,to:'dispatch:'+row.dispatchId,runId:row.runId,taskId:row.taskId,
       workRef:row.workRef,mode:row.mode,agent:row.agent,state:row.status,
       itemId:row.itemId,itemNumber:row.itemNumber,pullRequests:row.pullRequests}))
   return work.length ? work : undefined
 }
 
 function matchesWork(row:Work,prs:string[],reference:string) {
-  return reference===row.workRef || !!row.itemNumber && reference==='item:'+row.itemNumber ||
-    reference.startsWith('pr:') && prs.some(pr=>pr.endsWith('#'+reference.slice(3)))
+  return !!row.workRef && sameWork(row.workRef,reference) || !!row.itemNumber && reference==='item:'+row.itemNumber ||
+    prs.some(pr=>sameWork('pr:'+pr,reference))
 }
 
-function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, sourceIdentity: string | null, dispatchId?: string) {
-  const ref=chain.policy.worker?.workRef ?? null
+function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, sourceIdentity: string | null, dispatchId?: string, reference?:string) {
+  const ref=reference ?? chain.policy.worker?.workRef
+  const unqualified=!!ref && !ref.includes('#') && !ref.startsWith('item:')
+  const requested=unqualified ? null : dispatchId ?? null
   const available=new Map<string,boolean>()
   const links=new Map<string,string[]>()
   function canContinue(row:Work,prs:string[]) {
     if (!row.reusable || row.artifactBound || !row.latest || row.itemStatus==='done' || row.itemStatus==='canceled' ||
-        !chain.proactive || chain.blocked || chain.policy.worker?.fresh || ref && !matchesWork(row,prs,ref) ||
+        !chain.proactive || chain.blocked || !chain.policy.worker || chain.policy.worker.fresh || ref && !matchesWork(row,prs,ref) ||
         chain.policy.worker?.provider && row.agent!==chain.policy.worker.provider || !address.safeParse(row).success ||
         !ctx.ws.adapters[row.agent]?.managerTools) return false
     const key=JSON.stringify([row.accountId,row.executorBinding])
@@ -159,11 +162,11 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     }
     return available.get(key)===true
   }
-  return ctx.ws.db.all<Work>(`SELECT j.id AS dispatchId,s.id AS sessionId,j.rootId,coalesce(t.runId,j.rootId) AS runId,
+  const rows=ctx.ws.db.all<Work>(`SELECT j.id AS dispatchId,s.id AS sessionId,j.rootId,coalesce(t.runId,j.rootId) AS runId,
     s.accountId,s.binding AS executorBinding,
     i.id AS itemId,i.number AS itemNumber,i.status AS itemStatus,
     coalesce(t.id,j.id) AS taskId,s.ownerId AS actorId,substr(json_extract(j.spec,'$.task'),1,500) AS task,
-    json_extract(origin.policy,'$.worker.workRef') AS workRef,json_extract(j.spec,'$.mode') AS mode,
+    coalesce(work.ref,json_extract(origin.policy,'$.worker.workRef')) AS workRef,json_extract(j.spec,'$.mode') AS mode,
     j.state AS status,d.control,b.state AS batchState,j.artifact AS version,
     CASE WHEN json_valid(s.directory) THEN json_extract(s.directory,'$.branch') END AS branch,a.provider AS agent,
     (json_extract(first.spec,'$.reviewOf') IS NOT NULL OR json_extract(first.spec,'$.artifactFrom') IS NOT NULL) AS artifactBound,
@@ -178,6 +181,8 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     -- Aliases reserve later attempts. The original job owns the thread's work reference and artifact binding.
     JOIN worker_jobs first ON first.rowid=(SELECT min(rowid) FROM worker_jobs WHERE sessionId=s.id)
     JOIN collaboration_roots origin ON origin.id=first.rootId AND json_valid(origin.policy) AND json_valid(first.spec)
+    LEFT JOIN orchestration_dispatches original ON original.id=first.id
+    LEFT JOIN orchestration_task_work work ON work.taskId=original.taskId
     JOIN accounts a ON a.id=s.accountId JOIN worker_batches b ON b.id=j.batchId
     JOIN collaboration_roots r ON r.id=j.rootId
     LEFT JOIN orchestration_dispatches d ON d.id=j.id LEFT JOIN orchestration_tasks t ON t.id=d.taskId
@@ -187,7 +192,7 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     WHERE s.ownerId=? AND s.chatId=? AND s.source=? AND s.sourceIdentity=? AND r.stopped=0 AND b.actorId=? AND b.binding=? AND j.depth=1
       AND json_valid(j.spec) AND json_valid(r.policy) AND (? IS NULL OR j.id=?)
     ORDER BY (SELECT rowid FROM worker_jobs WHERE id=j.id) DESC LIMIT 50`,
-    sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,dispatchId ?? null,dispatchId ?? null)
+    sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,requested,requested)
     .map(row=>{
       if (row.itemId && !links.has(row.itemId)) links.set(row.itemId,ctx.ws.db.all<{ref:string}>(
         "SELECT ref FROM bot_item_links WHERE itemId=? AND kind='pr' ORDER BY rowid DESC LIMIT 20",row.itemId)
@@ -195,6 +200,15 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
       const pullRequests=row.itemId?links.get(row.itemId) ?? []:[]
       return {...row,pullRequests,canContinue:canContinue(row,pullRequests)}
     })
+  // Do not let a direct dispatch address bypass a collision in the same
+  // project. An unqualified number is only useful if it identifies one repo.
+  if (ref && unqualified) {
+    const targets=new Set(rows.filter(row=>row.canContinue).flatMap(row=>
+      [row.workRef,...row.pullRequests.map(pr=>'pr:'+pr)]
+        .filter((key):key is string=>!!key && sameWork(key,ref)).map(key=>key.split(':')[1])))
+    if (targets.size>1) for (const row of rows) row.canContinue=false
+  }
+  return dispatchId ? rows.filter(row=>row.dispatchId===dispatchId) : rows
 }
 function publicWork(row: ReturnType<typeof workHistory>[number]) {
   return {dispatchId:row.dispatchId,taskId:row.taskId,runId:row.runId,workRef:row.workRef,task:row.task,

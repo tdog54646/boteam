@@ -38,6 +38,9 @@ export function initManagerTables(db: Database) {
     state TEXT NOT NULL DEFAULT 'pending', result TEXT NOT NULL DEFAULT '', createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS orchestration_run_tasks ON orchestration_tasks(runId);
+  CREATE TABLE IF NOT EXISTS orchestration_task_work(
+    taskId TEXT PRIMARY KEY REFERENCES orchestration_tasks(id) ON DELETE CASCADE, ref TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS orchestration_dependencies(
     taskId TEXT NOT NULL REFERENCES orchestration_tasks(id) ON DELETE CASCADE,
     dependencyId TEXT NOT NULL REFERENCES orchestration_tasks(id) ON DELETE CASCADE,

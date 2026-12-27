@@ -42,12 +42,13 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
   const enabled=eligible && ws.adapters[account.provider]?.managerTools && !account.gatewayUrl && !account.gateway
   const allowed=chain.proactive && !chain.policy.blocked && chain.policy.manager.deadline>Date.now()
   const worker=chain.policy.worker
+  const launch=worker && !worker.reuseOnly && !chain.blocked
   if ((managed || question) && !enabled) throw new Error('本回合无法核验编排工具，请检查执行器和授权。')
   if (managed==='answer') tools.push(replyTool(ctx))
   else if (job) {
     tools.push(...reportingTools(ctx))
     const spec=specsFor(jobsFor(db,job.batchId)).get(job.key)
-    if (spec?.allowChildren && job.depth<maxDepth && chain.remaining &&
+    if (launch && spec?.allowChildren && job.depth<maxDepth && chain.remaining &&
         collaboration(db,batchFor(db,job.batchId).coordinatorId)?.proactive) {
       tools.push(...boardTools(ctx).filter(t=>t.definition.name!=='orchestration_task_update'),
         ...workerViews(ctx).filter(t=>['orchestration_worker_list','orchestration_worker_show','orchestration_worker_read'].includes(t.definition.name)),
@@ -55,20 +56,20 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     }
   } else if (question) {
     tools.push(replyTool(ctx))
-    if (allowed && !chain.blocked && worker && !managed && question.dispatchId) tools.push(startTool(ctx))
+    if (allowed && launch && !managed && question.dispatchId) tools.push(startTool(ctx))
   } else if (enabled && allowed && chain.peer && (role==='participant' || role==='relay')) {
     tools.push(...discoveryTools(ctx).filter(t=>['bot_list','bot_chats'].includes(t.definition.name)),sendTool(ctx))
   } else if (enabled && allowed && (role==='coordinator' || role==='handoff')) {
     tools.push(...discoveryTools(ctx),sendTool(ctx),...boardTools(ctx),...workerViews(ctx))
-    if (role==='coordinator' && worker && !chain.blocked && managed!=='progress') tools.push(...coordinatorTools(ctx))
+    if (role==='coordinator' && launch && managed!=='progress') tools.push(...coordinatorTools(ctx))
     if (role==='coordinator' && managed!=='progress' && chain.policy.initiator===bot.id && !chain.handoffs)
       tools.push(...prTools(ctx))
-    if (worker && !chain.blocked && !chain.policy.reviewers?.includes(bot.id)) tools.push(startTool(ctx))
+    if (launch && !chain.policy.reviewers?.includes(bot.id)) tools.push(startTool(ctx))
   }
   if (tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
   const facts={role,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
     currentWork:enabled && allowed ? await currentWork(ctx,chain) : undefined,
-    readOnlyReviewers:chain.policy.reviewers,concurrency:worker?.concurrency,
+    readOnlyReviewers:chain.policy.reviewers,reuseOnly:worker?.reuseOnly,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
     messageId:delivery?.id,artifactFrom:question?.dispatchId ?? undefined,
     unfinished:enabled && allowed && (role==='coordinator' || role==='handoff') && chain.kind!=='initial' ?

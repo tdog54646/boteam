@@ -55,8 +55,8 @@ export function resolveMentions(text: string, members: NamedEntity[], explicit: 
 
 // A misspelled addressee at the start must not fan out to a default
 // responder or the whole room. Later unknown @words remain ordinary text.
-export function unknownLeadingMention(prose: string, tokens: ReturnType<typeof resolveMentions>) {
-  let end = 0
+export function unknownLeadingMention(prose: string, tokens: ReturnType<typeof resolveMentions>, start = 0) {
+  let end = start
   for (const token of tokens) {
     if (!/^[\s,，、:：!?！？]*$/u.test(prose.slice(end,token.start))) break
     end = token.end
@@ -67,7 +67,7 @@ export function unknownLeadingMention(prose: string, tokens: ReturnType<typeof r
 // Keep UTF-16 offsets intact for picker bindings and excerpts. Quoted data,
 // links and code are never instructions to contact another member.
 const blank = (value: string) => ' '.repeat(value.length)
-export function addressableText(text: string) {
+export function addressableText(text: string, link?: (url:string)=>void) {
   let fence = ''
   const lines = text.replace(/<quoted_room_history>[\s\S]*?(?:<\/quoted_room_history>|$)/giu,blank)
     .replace(/「[^」]*(?:」|$)|『[^』]*(?:』|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)/gu,blank).split('\n')
@@ -82,13 +82,16 @@ export function addressableText(text: string) {
       return blank(line)
     }
     if (/^(?:\s*>| {4}|\t)/u.test(line)) return blank(line)
-    return line.replace(/`+[^`]*(?:`+|$)|"[^"]*(?:"|$)|(?<!\w)'[^']*(?:'|$)|(?:https?:\/\/|@(?:[\\/~]|[a-z]:[\\/]))\S*|\[[^\]]{0,512}\]\([^)]*\)/giu,blank)
+    return line.replace(/`+[^`]*(?:`+|$)|"[^"]*(?:"|$)|(?<!\w)'[^']*(?:'|$)|(?:https?:\/\/|@(?:[\\/~]|[a-z]:[\\/]))\S*|\[[^\]]{0,512}\]\([^)]*\)/giu,value=>{
+      link?.(value)
+      return blank(value)
+    })
   }).join('\n')
 }
 
 const alone = /(?:[只仅](?:能|许|要|需|让|由)?你(?:自己|独自|本人|处理|执行|来|做|回答)|(?:请|你)(?:自己|独自|本人)(?:完成|处理|回答|解决|做|来)|\b(?:(?:do|handle|complete) (?:it|this) yourself|only you (?:should|may)|work alone)\b)/iu
 const forbid = /(?:不想惊动|不要惊动|别惊动|(?:不要|不必|不用|无需|禁止|不许|不能|不得|(?<!分)别|暂缓|取消|暂不|不再|不)\s*(?:再|去|向)?\s*(?:打扰|联系|通知|叫人|找|问|咨询|转交|转派|派给|委派|分派|派工|派发|分配给|交给|指派|委托|邀请|接力|唤醒|[@＠]|(?:让|请|给|叫)\s*[@＠]|(?:把|将|让|给|请|叫).{0,60}(?:委派|派给|派活|派工|派发|接手|接管|协助|审查|评审|复核|转交|参与|联系|分配给|交给))|\b(?:do not|don['’]t|never|without|no)\s+(?:delegat(?:e|ion|ing)|assign|dispatch|ask|hand\s*off|contact|mention|invite|notify|involve|ping)\b)/iu
-const noWrite = /(?:不要|禁止|不许|不得|别)\s*(?:再|直接)?(?:修改|更改|写入|改动|改|写)\s*(?:任何|源)?(?:代码|文件|仓库|磁盘)|(?:只读|仅供分析)|\b(?:read-only|read only(?=\s*(?:$|[,.!;]|mode\b|(?:independent )?review\b))|do not (?:edit|modify|write)|don['’]t (?:edit|modify|write))\b/iu
+const noWrite = /(?:不要|禁止|不许|不得|别|勿|不)\s*(?:再|直接)?(?:修改|更改|写入|改动|改|写|动)\s*(?:任何)?(?:源代码|代码|源码|文件|仓库|磁盘)|(?:只读|仅供分析)|\b(?:read-only|read only(?=\s*(?:$|[,.!;]|mode\b|(?:independent )?review\b))|do not (?:edit|modify|write)|don['’]t (?:edit|modify|write))\b/iu
 
 function containsContact(text: string, name: string) {
   for (let start=text.indexOf(name);start>=0;start=text.indexOf(name,start+1)) {
@@ -157,11 +160,17 @@ function reviewScope(prose: string, members: readonly NamedEntity[]) {
   for (const [i,clause] of clauses.entries()) {
     if (!noWrite.test(clause)) continue
     const review=/(?:只读\s*(?:独立)?(?:复核|评审|审核|审查)|\bread[ -]only (?:independent )?review\b)/iu.exec(clause)
-    if (!i || !review || noWrite.test(clause.replace(review[0],''))) return
+    if (!review || noWrite.test(clause.replace(review[0],''))) return
     const lead=clause.slice(0,review.index).toLowerCase().trim()
-    if (!/^(?:再|然后|之后|最后|完成后|then\b|afterwards\b)/u.test(lead)) return
-    const targets=members.filter(m=>m.name && containsContact(lead,m.name.toLowerCase()))
+    // Prefer an adjacent explicit address. A mention at the start of the
+    // entire request (or after punctuation alone) is not a later reviewer.
+    const at=Math.max(lead.lastIndexOf('@'),lead.lastIndexOf('＠'))
+    const address=at<0 ? lead : lead.slice(at)
+    const earlier=clauses.slice(0,i).some(c=>c.trim()) || at>0 && !!lead.slice(0,at).trim()
+    if (!earlier || at<0 && !['再','然后','之后','最后','完成后','then ','afterwards '].some(s=>lead.startsWith(s))) return
+    const targets=members.filter(m=>m.name && containsContact(address,m.name.toLowerCase()))
     if (targets.length!==1) return
+    if (at>=0 && !['','for a','for an','to do a'].includes(address.slice(1+targets[0]!.name.length).trim())) return
     scoped.add(targets[0]!.id)
   }
   return scoped.size ? [...scoped] : undefined

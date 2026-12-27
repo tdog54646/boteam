@@ -29,14 +29,17 @@ export function managerInitialRoute(prose: string, {owner, mode, directory, rost
   // starts, later names are context for the lead, never a scheduling rule.
   // Explicit picker recipients remain independent of textual references.
   const leading: string[] = []
-  let end = 0
+  const prefix = prose.trimStart().toLowerCase()
+  const courtesy = ['请','please '].find(word=>prefix.startsWith(word) && ['@','＠'].includes(prefix.slice(word.length).trimStart().charAt(0)))
+  const start = courtesy ? prose.length-prose.trimStart().length+courtesy.length : 0
+  let end = start
   for (const token of tokens) {
     const between = prose.slice(end,token.start).trim().toLowerCase()
-    if (end ? !['',',','，','、','和','与','及','以及','and','&',', and'].includes(between) : between) break
+    if (leading.length ? !['',',','，','、','和','与','及','以及','and','&',', and'].includes(between) : between) break
     leading.push(...token.ids)
     end = token.end
   }
   const first = leading.length ? [...new Set([...selected,...leading])].filter(allowed) : addressed
   const recipients = owner ? [owner] : addressed.length || leading.length ? first : defaults.map(member=>member.id).filter(allowed)
-  return {tokens,addressed,recipients,unknown:!!mode && unknownLeadingMention(prose,tokens)}
+  return {tokens,addressed,recipients,unknown:!!mode && unknownLeadingMention(prose,tokens,start)}
 }
