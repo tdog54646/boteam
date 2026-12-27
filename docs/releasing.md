@@ -6,6 +6,28 @@
 
 Build on an Apple silicon Mac with arm64 Node.js 24, npm and the Xcode Command Line Tools. The examples use a clean checkout. Agent subscriptions are unnecessary for building and for the default offline checks.
 
+## GitHub Actions
+
+在 [BoTeam checks](https://github.com/tdog54646/boteam/actions/workflows/check.yml) 里按分支和提交查看结果。工作流随包含它的分支生效。`check` 运行 `npm run check`，`desktop` 在另一台 Apple 芯片 Mac 上执行 `npm run verify:ui`。两项都使用 Node.js 24.16.0 和 `npm ci`。桌面用例按照[离线清单](../scripts/verify-ui.mts)串行运行，无需真实订阅。
+
+| 触发方式 | 通过两项验收后的交付 |
+| --- | --- |
+| 推送普通分支、手动运行 | `installers` 构建 DMG、ZIP 和 `SHA256SUMS`，可从本次运行的摘要或 Artifacts 下载，保留 7 天。 |
+| 拉取请求 | 只运行离线检查。合并前确认 PR 所指的提交已通过。 |
+| 首次推送 `v*` 标签 | 校验标签与 `package.json`、锁文件中的版本一致，且提交已在默认分支历史中。安装包通过验收后，`draft` 仅为这个新标签创建未发布的 GitHub Release 草稿，已有版本不会被覆盖。 |
+
+[安装包验收](../scripts/ci-mac.mts)只允许这三个文件进入制品。它重算校验值，挂载只读 DMG、解压 ZIP，再对两份应用分别核对版本、验证签名并启动离线桌面验收。每台临时运行器生成自己的自签名身份。测试包没有 Apple 公证，流水线不需要 Apple 凭据。写入权限仅授予创建草稿的任务，该任务只下载当前运行已核验的制品，不检出或执行项目代码。
+
+查看最新提交对应的实际运行，或在 Actions 页面选择 **Run workflow** 并指定分支。只有已推送的提交才能在云端测试。
+
+```sh
+gh run list --workflow check.yml --commit "$(git rev-parse HEAD)"
+gh run watch RUN_ID --exit-status
+gh run download RUN_ID --dir /path/to/new-folder
+```
+
+**Before publishing**, review the self-signed test installers, complete the source and demo assets below, and replace the installers and checksums if using Apple notarization. The workflow leaves the release in draft until a maintainer publishes it.
+
 ## 版本与测试 · Version and checks
 
 Update `package.json` and `package-lock.json` together. Keep the release tag, installer filenames, both READMEs, demo links and [third-party notices](../THIRD_PARTY_NOTICES.md) on the same version. Review changed dependencies, their licenses and the source archives for any shipped native libraries.

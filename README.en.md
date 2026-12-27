@@ -66,6 +66,8 @@ npm start
 
 `npm start` builds and opens the development app. A fresh clone has no `release/` directory. Packaging creates it when you need a standalone app or installers.
 
+[GitHub Actions](https://github.com/tdog54646/boteam/actions/workflows/check.yml) runs code checks and the offline desktop suite on branch pushes and pull requests. Successful branch builds provide [verified macOS test installers](docs/releasing.md#github-actions).
+
 | Command | Result |
 | --- | --- |
 | `npm run check` | Type and architecture checks, production build, renderer dependency checks and automated tests |

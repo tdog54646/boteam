@@ -65,6 +65,8 @@ npm start
 
 `npm start` 会构建并启动开发版。仓库不包含 `release/`，只有需要独立应用或安装包时才需要打包。
 
+推送分支或打开 PR 后，可在 [GitHub Actions](https://github.com/tdog54646/boteam/actions/workflows/check.yml) 查看代码检查和离线桌面验收。分支构建通过后可下载经过启动验证的 Mac 测试包。详见[持续交付与发布](docs/releasing.md#github-actions)。
+
 | 命令 | 用途 |
 | --- | --- |
 | `npm run check` | 类型检查、架构检查、生产构建、渲染依赖检查和自动化测试 |

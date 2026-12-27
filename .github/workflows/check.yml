@@ -1,6 +1,9 @@
 name: BoTeam checks
 
 on:
+  push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -9,12 +12,13 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
   check:
+    if: github.event.deleted != true
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -25,3 +29,100 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+
+  desktop:
+    if: github.event.deleted != true
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24.16.0
+          cache: npm
+      - run: npm ci
+      # The offline suite owns this runner's focus and clipboard, one case at a time.
+      - run: npm run verify:ui
+
+  installers:
+    needs: [check, desktop]
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 40
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24.16.0
+          cache: npm
+      - name: Check the version and tag ancestry
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          node scripts/ci-mac.mts version
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+          fi
+      - run: npm ci
+      - name: Build with a temporary self-signed identity
+        run: npm run dist:mac -- "$RUNNER_TEMP/installers"
+      - name: Verify checksums, signatures and startup of both copies
+        run: node scripts/ci-mac.mts verify "$RUNNER_TEMP/installers"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BoTeam-macOS-arm64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installers/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Link the verified installers
+        env:
+          DOWNLOAD: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          echo "[Download macOS arm64 installers and SHA256SUMS]($DOWNLOAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Self-signed test build. No Apple notarization." >> "$GITHUB_STEP_SUMMARY"
+
+  draft:
+    needs: installers
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # No checkout, npm lifecycle scripts or application code in the write job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.installers.outputs.artifact-id }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: installers
+      - name: Create an unpublished draft for this exact tag
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-][0-9A-Za-z.-]+)?$ ]]
+          [[ "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" == "$GITHUB_SHA" ]]
+          base="BoTeam-${GITHUB_REF_NAME#v}-macOS-arm64"
+          sha256sum "$base.dmg" "$base.zip" | diff -u SHA256SUMS -
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fxq "$GITHUB_REF_NAME" "$RUNNER_TEMP/releases"; then
+            echo "A release or draft for this tag already exists. It was left untouched." >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
+            --title "BoTeam $GITHUB_REF_NAME" \
+            --notes "Self-signed macOS arm64 build. Apple notarization has not been submitted. Complete the release checklist before publishing." \
+            "$base.dmg" "$base.zip" SHA256SUMS

@@ -129,7 +129,7 @@ SQLite 可能保留上一次绑定的值。写入时只复用[五条固定语句
 
 ## 复验
 
-在 Node.js 24 环境中先执行 `npm ci`。`npm run check` 依次运行生产构建、渲染依赖检查和离线测试。[GitHub Actions 工作流](../.github/workflows/check.yml) 在拉取请求和手动触发时运行同一条命令，只申请读取仓库内容的权限。桌面用例使用临时工作区，需要可用的图形会话，逐组串行运行。
+在 Node.js 24 环境中先执行 `npm ci`。`npm run check` 依次运行生产构建、渲染依赖检查和离线测试。[GitHub Actions 工作流](../.github/workflows/check.yml) 在分支推送、拉取请求、版本标签和手动触发时，用两台 macOS 运行器并行执行代码检查和离线桌面验收。桌面用例在独立图形会话中逐个运行。安装包的构建和验收只需读取权限，写入权限仅限于创建[发布草稿](releasing.md#github-actions)的独立任务。
 
 ```sh
 npm run check
