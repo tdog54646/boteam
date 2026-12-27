@@ -50,7 +50,7 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 一条用户消息对应一个 `collaboration_roots` 记录。新的项目经理协议将版本与期限记录在根策略中。[编排表](../desktop/manager/store.mts)和[原生执行表](../desktop/workers/store.mts)分工如下。
 
 - 根下可创建多个 Run。每个 Run 可登记多个 Task。一个 Task 可在有依据的重试中对应多次 Dispatch。公开的 `dispatchId` 对应 `worker_jobs.id`，`attemptId` 对应实际执行回合的 `tasks.id`。向原 Dispatch 续办会创建关联的新 Task 和 Dispatch，原记录保留。
-- [跨轮计划](../desktop/manager/runs.mts)用会话、执行者、账号绑定和项目目录身份限定历史范围。查看不获得操作权。仅同一原负责人在新的用户回合中可用 `run_use` 重新绑定空闲且未停止的计划。历史派发、原请求回执、审批、时限和预算归属保持不变。
+- [跨轮计划](../desktop/manager/runs.mts)用会话、执行者、账号绑定和项目目录身份限定历史范围。查看不获得操作权。未绑定 Run 时，省略编号的任务、决策门和 Worker 清单查询返回空列表。显式指定编号仍需校验权限。仅同一原负责人在新的用户回合中可用 `run_use` 重新绑定空闲且未停止的计划。历史派发、原请求回执、审批、时限和预算归属保持不变。
 - 同一协调回合的多次启动合入一个 `worker_batches` 批次。[登记](../desktop/workers/admission.mts)在事务内检查祖先、任务状态和全根额度。[调度器](../desktop/workers/runner.mts)只认领已批准的工作。前序成功时，后继任务可以被查询为就绪，仍由模型核实结果并调用启动工具。下级等待时释放并发位，结束后回到直属上级。
 - [执行回合](../desktop/workers/dispatch.mts)只接收任务、直接依赖的交付和授权上下文。[回报](../desktop/workers/tools.mts)按身份、线程、目录和尝试编号核对。提交 worker_done 后还需原生回合正常退出。核验和复核回报通过 `verification` 和 `evidence` 区分检查执行与检查通过。失败、无法确认、超时或中断均不放行下游。
 - 设置 `acceptance` 后，任务等待[显式验收](../desktop/manager/acceptance.mts)。协调者核对最新派发与有效证据。有产物时还需给出版本并重新计算指纹。退回保留判定理由，重试须引用最新失败派发并提交 `changed`，新执行者能看到修正要求。`orchestration_gate_resolve` 必须提供布尔值 `allow`。确认框显示允许继续或终止任务，`false` 取消任务，缺少该字段时决策门保持关闭。旧回执仍可按请求编号查询。

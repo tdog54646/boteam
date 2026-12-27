@@ -24,6 +24,8 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
     if (scenario.id==='direct') return 'answered'
     if (scenario.id==='rework') {
       if (++stage===1) {
+        assert.deepEqual(await call(turn,'orchestration_task_list',{ready:true}),{runId:null,tasks:[]})
+        assert.deepEqual(await call(turn,'orchestration_gate_list'),{runId:null,gates:[]})
         one=await call(turn,'orchestration_worker_start',{spec:'调查导出',acceptance:'文件位置、触发条件、请求日志'})
       } else if (stage===2) {
         const report=await call(turn,'orchestration_worker_read',{dispatchId:one.dispatchId})

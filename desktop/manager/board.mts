@@ -132,6 +132,7 @@ function gateView(gate: Gate) {
 
 export function boardTools(ctx: Manager) {
   const {db}=ctx.ws
+  const listRunId=(id?:string)=>id ? findRun(ctx,id).id : currentRun(ctx)?.id
   return [
     ...runTools(ctx,tasks),
     tool(ctx,'orchestration_run_check','收尾前核对所有已绑定计划中的未完成、待验收、失败和受阻任务。',z.strictObject(runArgs),args=>{
@@ -143,8 +144,9 @@ export function boardTools(ctx: Manager) {
     tool(ctx,'orchestration_task_list','查看任务与阻塞原因。ready=true 仅列出可启动任务。',z.strictObject({
       ...runArgs,ready:z.boolean().optional(),status:ref.optional(),
     }),args=>{
-      const run=findRun(ctx,args.runId)
-      return {runId:run.id,tasks:tasks(ctx,run.id).filter(t=>(!args.ready || t.ready) && (!args.status || t.status===args.status))}
+      const runId=listRunId(args.runId)
+      if (!runId) return {runId:null,tasks:[]}
+      return {runId,tasks:tasks(ctx,runId).filter(t=>(!args.ready || t.ready) && (!args.status || t.status===args.status))}
     }),
     tool(ctx,'orchestration_task_update','更新尚未派出的任务。不能覆盖 Worker 回报或跳过依赖。',z.strictObject({
       taskId:ref,...runArgs,status:z.enum(['pending','blocked','ready','completed','failed','cancelled']),result:body(2000).optional(),...request,
@@ -197,7 +199,8 @@ export function boardTools(ctx: Manager) {
     tool(ctx,'orchestration_gate_list','查看指定 Run 或任务上的决策门。',z.strictObject({
       ...runArgs,taskId:ref.optional(),status:z.enum(['pending','resolved']).optional(),
     }),args=>{
-      const runId=args.taskId ? findTask(ctx,args.taskId,args.runId).runId : findRun(ctx,args.runId).id
+      const runId=args.taskId ? findTask(ctx,args.taskId,args.runId).runId : listRunId(args.runId)
+      if (!runId) return {runId:null,gates:[]}
       return {runId,gates:db.all<Gate>(`SELECT g.* FROM orchestration_gates g JOIN orchestration_tasks t ON t.id=g.taskId
         WHERE t.runId=? AND (? IS NULL OR t.id=?) ORDER BY g.rowid`,runId,args.taskId ?? null,args.taskId ?? null)
         .filter(g=>!args.status || (g.decision===null)===(args.status==='pending')).map(gateView)}

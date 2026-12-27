@@ -102,3 +102,23 @@ test('a running batch cannot be rebound to a second root',async t=>{
   await f.drain()
   assert.equal(checked,true)
 })
+
+test('discovery before a run is selected returns empty lists without creating or granting a plan',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    assert.deepEqual(await action(turn,'run_current'),{runId:null})
+    assert.deepEqual(await action(turn,'task_list',{ready:true}),{runId:null,tasks:[]})
+    assert.deepEqual(await action(turn,'gate_list',{status:'pending'}),{runId:null,gates:[]})
+    assert.deepEqual(await action(turn,'worker_list'),{runId:null,workers:[]})
+    for (const name of ['task_list','gate_list','worker_list']) {
+      await assert.rejects(action(turn,name,{runId:'foreign'}))
+    }
+    await assert.rejects(action(turn,'gate_list',{taskId:'unknown'}))
+    await assert.rejects(action(turn,'task_create',{spec:'没有绑定计划'}))
+    assert.deepEqual((await action(turn,'run_list')).runs,[])
+    return '无需派工'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(f.ws.db.required('SELECT count(*) AS n FROM orchestration_runs').n,0)
+  assert.equal(f.used(),0)
+})
