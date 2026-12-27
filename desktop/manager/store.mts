@@ -44,6 +44,11 @@ export function initManagerTables(db: Database) {
   );
   CREATE INDEX IF NOT EXISTS orchestration_mailbox ON orchestration_messages(rootId,recipient,consumedBy);
   CREATE INDEX IF NOT EXISTS orchestration_deliveries ON orchestration_messages(targetId);
+  CREATE TABLE IF NOT EXISTS orchestration_artifacts(
+    messageId TEXT PRIMARY KEY REFERENCES orchestration_messages(id) ON DELETE CASCADE,
+    dispatchId TEXT NOT NULL REFERENCES worker_jobs(id) ON DELETE CASCADE,
+    version TEXT NOT NULL, origin TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS orchestration_requests(
     rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
     sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, actorId TEXT NOT NULL, chatId TEXT NOT NULL,
@@ -128,4 +133,26 @@ export function questionFor(db: Database, id: string) {
   return db.get<Mail>(`SELECT m.* FROM orchestration_messages m WHERE m.type='question' AND (m.targetId=?
     OR m.id=(SELECT d.questionId FROM worker_batches b JOIN worker_jobs j ON j.batchId=b.id
       JOIN orchestration_dispatches d ON d.id=j.id WHERE b.resumeTaskId=? AND d.questionId IS NOT NULL LIMIT 1))`,id,id)
+}
+
+// Only a real group consultation can issue a one-question read grant. The
+// recipient cannot exchange it for a different chat, author or artifact.
+export function verifyArtifactGrant(db: Database, messageId: string, dispatchId: string, rootId: string,
+    chatId: string, recipient: string) {
+  const grant=db.get<{version:string}>(`SELECT g.version FROM orchestration_artifacts g
+    JOIN orchestration_messages m ON m.id=g.messageId AND m.dispatchId=g.dispatchId
+    JOIN collaboration_roots r ON r.id=m.rootId AND r.stopped=0 AND r.chatId=? AND r.ownerId=m.sender
+    JOIN worker_session_jobs j ON j.id=g.dispatchId AND j.rootId=r.id
+    JOIN worker_sessions s ON s.id=j.nativeSessionId AND s.ownerId=m.sender AND s.chatId=r.chatId
+    JOIN tasks t ON t.id=m.targetId AND t.botId=m.recipient AND t.chatId=r.chatId
+    JOIN members a ON a.chatId=r.chatId AND a.botId=m.sender
+    JOIN members b ON b.chatId=r.chatId AND b.botId=m.recipient
+    JOIN chats c ON c.id=r.chatId AND c.kind='group'
+    WHERE g.messageId=? AND g.dispatchId=? AND m.rootId=? AND m.type='question' AND m.recipient=?
+      AND j.state='succeeded' AND s.writable=1 AND g.version=j.artifact AND g.origin=s.sourceIdentity
+      AND NOT EXISTS(SELECT 1 FROM worker_session_jobs x JOIN worker_jobs xj ON xj.id=x.id
+        WHERE x.nativeSessionId=s.id AND xj.rowid>(SELECT rowid FROM worker_jobs WHERE id=j.id))`,
+    chatId,messageId,dispatchId,rootId,recipient)
+  if (!grant || !/^[0-9a-f]{64}$/u.test(grant.version)) throw new Error('本群咨询的产物授权或交付版本已失效。')
+  return grant.version
 }

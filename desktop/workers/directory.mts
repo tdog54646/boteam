@@ -8,7 +8,7 @@ import { botHomesRoot, legacyBotFolder } from '../bot-home-storage.mts'
 import { makeWorktreeParents, managedWorktreeRoot, worktreeGit } from '../chat-worktrees.mts'
 import { errorCode, errorStderr } from '../errors.mts'
 import { chatProjectCwd } from '../projects.mts'
-import { dispatchRecord } from '../manager/store.mts'
+import { dispatchRecord, verifyArtifactGrant } from '../manager/store.mts'
 import type { QueuedTurn } from '../workspace-types.mts'
 import type { Database } from '../database.mts'
 import { batchFor, checkedJobs, jobFor, sessionFor, specsFor, type Job, type WorkerSession } from './store.mts'
@@ -146,10 +146,17 @@ export async function workerDirectory(db: Database, root: string, job: Job, sign
     owner=jobs.find(j=>j.key===from.artifactFrom)
   }
   const original = owner && sessionFor(db,owner.sessionId)
-  if (original && (original.ownerId!==session.ownerId || original.chatId!==session.chatId ||
+  const delivery=dispatchRecord(db,job.id)
+  if (delivery?.questionId) {
+    if (!original || !writer || !spec.reviewOf || session.writable || spec.mode!=='review' || spec.allowChildren ||
+        delivery.worktree!=='dispatch:'+writer.id || writer.rootId!==job.rootId || job.depth!==1 ||
+        writer.artifact!==verifyArtifactGrant(db,delivery.questionId,writer.id,job.rootId,session.chatId,session.ownerId))
+      throw new Error('本次咨询的只读产物授权失效。')
+    await verifyPath(original.source,original.sourceIdentity)
+  } else if (original && (original.ownerId!==session.ownerId || original.chatId!==session.chatId ||
       original.source!==session.source || original.sourceIdentity!==session.sourceIdentity))
     throw new Error('历史产物与本轮项目或协调者不匹配。')
-  const placement=dispatchRecord(db,job.id)?.worktree
+  const placement=delivery?.worktree
   const row = original ? checkout(original) :
     session.directory ? checkout(session) : await allocate(db,root,session,signal,placement)
   if (original && session.directory && row.cwd!==checkout(session).cwd)

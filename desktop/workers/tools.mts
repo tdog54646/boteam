@@ -76,7 +76,12 @@ export function receiptTool(ws: WorkerContext, attempt: TurnAttempt, cwd: string
       }
       if (db.get('SELECT 1 FROM worker_batches WHERE parentTaskId=?',task.id))
         throw new Error('请先结束本轮并等待下级 Worker 的报告。')
-      if (kind==='ask' && job.questions>=maxQuestions) throw new Error('已达到答疑次数上限，请报告阻塞。')
+      if (kind==='ask') {
+        const questions=persist ? db.required<{n:number}>(`SELECT coalesce(sum(j.questions),0) AS n
+          FROM orchestration_dispatches d JOIN worker_jobs j ON j.id=d.id
+          WHERE d.taskId=(SELECT taskId FROM orchestration_dispatches WHERE id=?)`,job.id).n : job.questions
+        if (questions>=maxQuestions) throw new Error('已达到答疑次数上限，请报告阻塞。')
+      }
       if (kind!=='status') db.run('UPDATE worker_dispatches SET report=? WHERE taskId=? AND report IS NULL',serialized,task.id)
       workerEvent(db,task.id,kind,'answer' in value ? value.answer : value.body)
       return persist?.() ?? {accepted:true}

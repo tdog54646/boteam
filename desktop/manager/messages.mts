@@ -9,7 +9,7 @@ import { currentRun, findRun } from './board.mts'
 import { authority, body, once, receipt, ref, request, tool, type Manager, type Request } from './context.mts'
 import { botAddress, project, workHistory } from './directory.mts'
 import { launch } from './launch.mts'
-import { dispatchRecord, type Mail } from './store.mts'
+import { dispatchRecord, verifyArtifactGrant, type Mail } from './store.mts'
 
 type Delivery=Pick<Mail,'recipient'|'type'|'body'> & Partial<Pick<Mail,'id'|'runId'|'dispatchId'|'replyTo'|'targetId'|'subject'>> & {
   targetBinding?: string
@@ -79,9 +79,11 @@ export function sendTool(ctx: Manager) {
       const chain=authority(ctx,args.type!=='status')
       const runId=args.runId ? findRun(ctx,args.runId).id : currentRun(ctx)?.id
       if (args.to.startsWith('dispatch:')) {
-        if (args.chatId || args.artifactFrom || args.type && !['message','followup'].includes(args.type))
+        const dispatchId=args.to.slice('dispatch:'.length)
+        if (!z.uuid().safeParse(dispatchId).success || args.chatId || args.artifactFrom ||
+            args.type && !['message','followup'].includes(args.type))
           throw new Error('续办只能投递给原 Dispatch。')
-        return launch(ctx,{spec:args.body,runId,title:args.subject},op,args.to.slice(9))
+        return launch(ctx,{spec:args.body,runId,title:args.subject},op,dispatchId)
       }
       const mode=args.type
       if (!args.to.startsWith('bot:') || !mode || mode==='message' || mode==='followup') throw new Error('请指定 Bot 地址和投递类型。')
@@ -106,6 +108,12 @@ export function sendTool(ctx: Manager) {
         if (accountBinding(db.account(ctx.ws.chatBot(bot.id).accountId))!==targetBinding)
           throw new Error('目标 Bot 的账号已变更。')
         const messageId=deliver(ctx,{...mail,targetId:childId})
+        if (args.artifactFrom) {
+          db.run(`INSERT INTO orchestration_artifacts(messageId,dispatchId,version,origin)
+            SELECT ?,j.id,j.artifact,s.sourceIdentity FROM worker_session_jobs j
+            JOIN worker_sessions s ON s.id=j.nativeSessionId WHERE j.id=? AND j.artifact IS NOT NULL`,messageId,args.artifactFrom)
+          verifyArtifactGrant(db,messageId,args.artifactFrom,ctx.rootId,ctx.chatId,bot.id)
+        }
         saved=op.save({messageId,delegationId,runId:runId ?? null,status:'queued',to:'bot:'+bot.id,type:mode,next:'end_turn'})
       })
       if (!target) throw new Error('目标不可用，请重新查询 bot_list。')

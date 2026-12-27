@@ -53,7 +53,7 @@ export function createTask(ctx: Manager, input: NewTask, quick=false) {
   const {remaining}=authority(ctx,true)
   const run=quick && !input.runId && !currentRun(ctx) ? createRun(ctx,input.spec.slice(0,500)) : findRun(ctx,input.runId)
   const available=db.required<{n:number}>(`SELECT count(*) AS n FROM orchestration_tasks t
-    JOIN orchestration_runs r ON r.id=t.runId WHERE r.rootId=? AND t.state='pending'
+    JOIN orchestration_runs r ON r.id=t.runId WHERE r.rootId=? AND t.state IN ('pending','blocked')
     AND NOT EXISTS(SELECT 1 FROM orchestration_dispatches d WHERE d.taskId=t.id)`,ctx.rootId).n
   if (available>=remaining) throw new Error('待启动任务已达到本次协作的剩余额度。')
   const deps=input.deps ?? []

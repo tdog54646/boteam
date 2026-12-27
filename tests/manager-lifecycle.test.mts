@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Workspace } from '../desktop/workspace.mts'
@@ -125,4 +129,148 @@ test('workers and runs are not addressable by an unrelated chat or a changed acc
   await f.send('查一下进度',f.group)
   await f.drain()
   assert.equal(f.jobs().length,1)
+})
+
+for (const stale of [false,true]) test('group consultation binds a fresh QA worker to the submitted Git artifact · stale='+stale,async t=>{
+  const cwd=await realpath(await mkdtemp(join(tmpdir(),'boteam-manager-git-')))
+  t.after(()=>rm(cwd,{force:true,recursive:true}))
+  const git=(...args:string[])=>execFileSync('git',['-C',cwd,...args],{stdio:'pipe'})
+  git('init','-q')
+  await writeFile(join(cwd,'export.txt'),'original')
+  git('add','export.txt')
+  git('-c','user.name=Tests','-c','user.email=fixture@example.test','-c','commit.gpgSign=false','commit','-qm','base')
+  let dispatchId='',writer='',questionId='',leadTurns=0,qaTurns=0,checked=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      if (turn.bot.name.includes('edit')) {
+        writer=turn.cwd
+        assert.notEqual(writer,cwd)
+        assert.equal(turn.permission,'ask')
+        await writeFile(join(writer,'export.txt'),'modified')
+        await writeFile(join(writer,'dirty.txt'),'untracked')
+        await done(turn,'交付未提交补丁')
+      } else {
+        assert.equal(turn.cwd,writer)
+        assert.equal(await readFile(join(turn.cwd,'dirty.txt'),'utf8'),'untracked')
+        assert.equal(turn.threadId,null)
+        assert.equal(turn.permission,'read-only')
+        assert.ok(!names(turn).includes('orchestration_worker_start'))
+        checked++
+        await done(turn,'已核对完整补丁')
+      }
+      return '完成'
+    }
+    if (turn.bot.id===f.qa) {
+      qaTurns++
+      assert.equal(turn.permission,'read-only')
+      assert.ok(!names(turn).includes('bot_list'))
+      if (qaTurns===1) {
+        await assert.rejects(action(turn,'worker_start',{spec:'不相关',for:'forged'}))
+        await assert.rejects(action(turn,'worker_start',{spec:'扩大权限',for:questionId,mode:'implement'}))
+        await assert.rejects(action(turn,'worker_start',{spec:'无效引用',for:questionId,mode:'review',artifactFrom:'forged'}))
+        const start=await action(turn,'worker_start',{name:'inspect',spec:'核实补丁',for:questionId,mode:'review'})
+        assert.equal(start.questionId,questionId)
+        assert.equal(start.worktree,'dispatch:'+dispatchId)
+        if (stale) await writeFile(join(writer,'dirty.txt'),'changed after grant')
+        return '正在核对'
+      }
+      assert.ok(!names(turn).includes('orchestration_worker_start'))
+      assert.match(turn.prompt,stale?/版本已经变化|失效/:/已核对完整补丁/)
+      await action(turn,'reply',{messageId:questionId,body:stale?'必须重验':'共同版本核验通过'})
+      return '已答复'
+    }
+    leadTurns++
+    if (leadTurns===1) {
+      await decide(f.ws,turn,action(turn,'worker_start',{name:'edit',spec:'修复导出',mode:'implement'}),true)
+      dispatchId=f.jobs()[0]!.id
+      return '已派出'
+    }
+    if (leadTurns===2) {
+      const mail=await action(turn,'send',{to:'bot:QA',type:'question',body:'核验补丁，提供证据',artifactFrom:dispatchId})
+      questionId=id(mail.messageId)
+      return '已请 QA 验证'
+    }
+    assert.equal(qaTurns,2)
+    assert.match(JSON.stringify(await action(turn,'inbox')),stale?/必须重验/:/共同版本核验通过/)
+    return '已汇总'
+  },{cwd})
+  await f.send('@Lead 修好后由 QA 复核',f.group)
+  await f.drain(!stale)
+  assert.equal(leadTurns,3)
+  assert.equal(checked,stale?0:1)
+  assert.equal(f.used(),3)
+  assert.deepEqual(f.jobs().map(j=>j.state),['succeeded',stale?'failed':'succeeded'])
+  assert.equal(await readFile(join(cwd,'export.txt'),'utf8'),'original')
+})
+
+test('a malformed continuation never becomes a new dispatch and blocked tasks reserve their slots across runs',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    for (const to of ['dispatch:','dispatch:  ','dispatch:x'])
+      await assert.rejects(action(turn,'send',{to,body:'不可新建'}))
+    const tasks=[]
+    for (let i=0;i<8;i++) {
+      if (i%4===0) await action(turn,'run_create',{objective:'项目 '+i})
+      const taskId=id((await action(turn,'task_create',{spec:'检查 '+i})).taskId)
+      await action(turn,'task_update',{taskId,status:'blocked'})
+      tasks.push(taskId)
+    }
+    await assert.rejects(action(turn,'task_create',{spec:'第九项'}),/额度/)
+    for (const taskId of tasks) assert.equal((await action(turn,'task_update',{taskId,status:'ready'})).ready,true)
+    return '待处理'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(f.used(),0)
+  assert.equal(f.jobs().length,0)
+})
+
+test('a worker reusing its actual thread cannot recycle an earlier delivery receipt',async t=>{
+  let first='',second='',attempts=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      const report={to:'coordinator',type:'worker_done',body:'已检查',outcome:'succeeded',requestId:'done'}
+      if (++attempts===2) {
+        assert.ok(turn.threadId)
+        await assert.rejects(action(turn,'send',report),/编号/)
+        report.requestId='followup-done'
+      }
+      const accepted=await action(turn,'send',report)
+      assert.equal(accepted.dispatchId,second || first)
+      assert.deepEqual(await action(turn,'send',report),accepted)
+    } else if (!first) first=id((await action(turn,'worker_start',{spec:'核对结果'})).dispatchId)
+    else if (!second) second=id((await action(turn,'send',{to:'dispatch:'+first,body:'复查同一项'})).dispatchId)
+    return '完成'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(attempts,2)
+  assert.deepEqual(f.jobs().map(j=>j.state),['succeeded','succeeded'])
+})
+
+test('the two worker questions are shared by every dispatch for the logical task',async t=>{
+  let asks=0,taskId='',dispatchId='',retried=false
+  const f=await managerFixture(t,async turn=>{
+    if (names(turn).includes('orchestration_reply')) {
+      const [question]=rows((await action(turn,'inbox',{pending:true})).messages)
+      await action(turn,'reply',{messageId:question?.messageId,body:'答复'})
+    } else if (worker(turn)) {
+      if (retried) {
+        await assert.rejects(action(turn,'ask',{question:'第三问'}),/上限/)
+        await done(turn,'按已有答复复查完毕')
+      } else if (asks<2) await action(turn,'ask',{question:'范围 '+(++asks)})
+      else await done(turn,'前置条件不满足','failed')
+    } else if (!dispatchId) {
+      const initial=await action(turn,'worker_start',{spec:'检查范围'})
+      taskId=id(initial.taskId)
+      dispatchId=id(initial.dispatchId)
+    } else if (!retried) {
+      retried=true
+      await action(turn,'worker_start',{taskId,retryOf:dispatchId,changed:'补齐了条件'})
+    }
+    return '本轮结束'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(asks,2)
+  assert.deepEqual(f.jobs().map(j=>j.state),['failed','succeeded'])
 })

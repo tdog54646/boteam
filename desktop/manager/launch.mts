@@ -8,7 +8,7 @@ import { jobFor, jobsFor, sessionFor, specsFor, terminalStates } from '../worker
 import { createTask, findTask, latest, taskView } from './board.mts'
 import { authority, body, once, ref, request, tool, type Manager, type Request } from './context.mts'
 import { project, workHistory } from './directory.mts'
-import { dispatchRecord, type Task } from './store.mts'
+import { dispatchRecord, verifyArtifactGrant, type Task } from './store.mts'
 
 const start=z.strictObject({
   ...request,runId:ref.optional(),taskId:ref.optional(),spec:body().optional(),
@@ -91,10 +91,10 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   if (args.repo && args.repo!==host.repoId) throw new Error('当前项目未授权该仓库。')
   const prior=follow && workHistory(ctx,host.source,host.sourceIdentity,follow)[0]
   if (follow && (!prior || !prior.canContinue)) throw new Error('原执行会话不可续办，请核验来源、状态和权限。')
-  const mode=prior ? z.enum(workerModes).parse(prior.mode) : args.mode ?? 'investigate'
   const helper=ctx.role==='question'
+  const mode=prior ? z.enum(workerModes).parse(prior.mode) : args.mode ?? (helper?'review':'investigate')
   if (helper && (!ctx.question || ctx.question.id!==args.for || args.allowChildren || follow ||
-      args.taskId || args.runId || mode==='implement' || ctx.question.type!=='question') ||
+      args.taskId || args.runId || mode!=='review' || !ctx.question.dispatchId || ctx.question.type!=='question') ||
       !helper && args.for) throw new Error('咨询助手只能按本次问题编号执行只读核验。')
   const executor=ctx.job ? attempt.task.account.provider : policy.provider ?? attempt.task.account.provider
   if (args.agent && args.agent!==executor || prior && prior.agent!==executor || !ws.adapters[executor]?.managerTools)
@@ -104,7 +104,8 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
       !['current','new-child','new-top-level'].includes(args.worktree))
     throw new Error('未知的工作区，请通过 worktree_ps 查看允许的选项。')
   if (!host.repo && args.worktree?.startsWith('new-')) throw new Error('目录项目只能使用已授权的当前工作区。')
-  const requested=selector ?? args.artifactFrom
+  const requested=selector ?? args.artifactFrom ?? ctx.question?.dispatchId ?? undefined
+  if (helper && requested!==ctx.question?.dispatchId) throw new Error('只能核验本次咨询授权的产物。')
   if (requested && mode!=='verify' && mode!=='review') throw new Error('引用已有产物仅供只读验证或独立复核。')
   const source=mode==='verify' || mode==='review' ? artifact(ctx,selected,requested) : undefined
   if (source && (args.allowChildren || args.worktree && !selector))
@@ -132,7 +133,9 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
       if (prior && (!workHistory(ctx,live,identity,prior.dispatchId)[0]?.canContinue ||
           db.get('SELECT 1 FROM worker_session_jobs j JOIN worker_batches b ON j.batchId=b.id WHERE b.parentTaskId=? AND j.nativeSessionId=?',
             attempt.task.id,prior.sessionId))) throw new Error('原执行会话已更新，请查看最新派发。')
-      if (source) {
+      if (source && ctx.question) {
+        verifyArtifactGrant(db,ctx.question.id,source,ctx.rootId,ctx.chatId,ctx.actorId)
+      } else if (source) {
         const record=workHistory(ctx,live,identity,source)[0]
         if (!record?.version || !record.latest || record.status!=='succeeded' || record.control ||
             record.mode!=='implement' || record.batchState==='cancelled') throw new Error('产物无权访问或版本已更改。')

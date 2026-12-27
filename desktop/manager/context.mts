@@ -110,8 +110,10 @@ export interface Request {
 // The caller must invoke save inside the transaction that makes work visible.
 export function once(ctx: Manager, operation: string, args: {requestId?:string}, execute: (op: Request)=>unknown) {
   const {requestId,...params}=args
-  const digest=hash([operation,params])
   const sourceId=ctx.attempt.task.id
+  // A resumed worker keeps its thread and actor ID. An old report for the
+  // same text must never acknowledge a new attempt on that thread.
+  const digest=hash(ctx.job ? [operation,params,ctx.job.id,sourceId] : [operation,params])
   const id=requestId ?? hash([sourceId,digest])
   const saved=receipt(ctx,id,digest)
   if (saved) return saved.receipt
