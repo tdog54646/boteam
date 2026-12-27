@@ -75,7 +75,7 @@ npm start
 | `npm run package` | 生成 `release/BoTeam-darwin-arm64/BoTeam.app` |
 | `npm run dist:mac` | 在 `release/v1.0.0/` 生成 DMG、ZIP 和 `SHA256SUMS`，保留已有版本 |
 
-[架构](docs/architecture.md) · [TypeScript 开发](docs/typescript.md) · [验收记录](docs/acceptance.md) · [打包与发布](docs/releasing.md) · [远程 Claude 网关](services/claude-gateway/README.md) · [Slack 托管](services/README.md) · [反馈问题](https://github.com/tdog54646/boteam/issues)
+[贡献指南](CONTRIBUTING.md) · [架构](docs/architecture.md) · [TypeScript 开发](docs/typescript.md) · [验收记录](docs/acceptance.md) · [打包与发布](docs/releasing.md) · [远程 Claude 网关](services/claude-gateway/README.md) · [Slack 托管](services/README.md) · [反馈问题](https://github.com/tdog54646/boteam/issues)
 
 ## 开源许可
 
