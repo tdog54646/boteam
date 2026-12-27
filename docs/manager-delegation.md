@@ -25,7 +25,7 @@
 
 ## 单次与并行 PR 等待
 
-已有 PR 可直接用 `automations_watch_pr({pr: "org/api#79"})` 登记，复用唯一匹配的事项或创建跟进事项。多个事项匹配时须指定 `itemId`。不必为等待虚构 Worker。同一事项可登记多个 PR，每条有独立的 `watchId`。用 `automations_watch_list` 查看，`automations_watch_cancel` 取消指定等待。获得回执后结束本回合。
+已有 PR 可直接用 `automations_watch_pr({pr: "org/api#79"})` 登记，复用唯一有该交付条件的在办事项，找不到时创建跟进事项。自动匹配会排除仅供参考的 PR。多个事项匹配时须指定 `itemId`。不必为等待虚构 Worker。同一事项可登记多个 PR，每条有独立的 `watchId`。用 `automations_watch_list` 查看，`automations_watch_cancel` 取消指定等待。获得回执后结束本回合。
 
 - 对真实 Worker，先用 `bot_work_pr({dispatchId})` 核实交付，再给 `automations_watch_pr` 传 `dispatchId`。省略 `pr` 时查当前仓库下同分支的最多 30 条候选，要求来源仓库、分支和 HEAD 一致且结果唯一完整。不能证明跨仓库 fork、脏工作树或多个匹配中的任意一个。普通目录可明确跟踪外部 PR，不能证明 Worker 交付了该提交。
 - `bot_item` 的 `link` 默认使用 `purpose=delivery`，要求检查成功、无冲突、无待处理评审或未解决讨论，且可合并或已合并。使用 `purpose=merge` 时还必须已合并。纯资料用 `purpose=reference`，不参与续办匹配或结案判定。已有交付不能降级为参考。已绑定提交不能用独立观察覆盖。

@@ -212,3 +212,35 @@ test('a standalone observation cannot silently supersede a verified Worker commi
   await f.drain()
   assert.equal(stage,2)
 })
+
+test('a discovered PR reuses its existing commitment even when the Worker had no item yet',async t=>{
+  const cwd=await repository(t)
+  const head=git(cwd,'rev-parse','HEAD')
+  let phase=0,dispatchId='',itemId=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++phase===1) {
+      itemId=id((await item(turn,{action:'create',title:'核实交付'})).id)
+      await item(turn,{action:'link',itemId,refs:['example/demo#79'],purpose:'merge'})
+      dispatchId=id((await action(turn,'worker_start',{spec:'核对原提交'})).dispatchId)
+    } else {
+      connectGitHub(f)
+      const receipt=await invoke(turn,'automations_watch_pr',{dispatchId})
+      assert.equal(receipt.itemId,itemId)
+      assert.equal(receipt.pr,'example/demo#79')
+      assert.equal(receipt.identity,'worker')
+      const state=await action(turn,'run_check')
+      assert.equal(rows(state.items).length,1)
+      assert.equal(rows(state.pullRequests)[0]?.purpose,'merge')
+    }
+    return 'ok'
+  },{cwd,serviceRequest:async(_url,init)=>{
+    const {variables}=JSON.parse(String(init?.body))
+    if (variables.number) return githubState({head,branch:'feature'})
+    const match={headRefName:'feature',headRefOid:head,number:79,state:'OPEN',headRepository:{nameWithOwner:'Example/Demo'}}
+    return Response.json({data:{repository:{nameWithOwner:'Example/Demo',pullRequests:{pageInfo:{hasNextPage:false},nodes:[match]}}}})
+  }})
+  await f.send()
+  await f.drain()
+  assert.equal(phase,2)
+})

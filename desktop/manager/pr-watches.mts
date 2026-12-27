@@ -69,7 +69,9 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     checkWorkPr(work?.workRef,pr)
     const selected=args.itemId ?? ctx.itemScope ?? work?.itemId
     const linked=!selected && pr ? db.all<{id:string}>(`SELECT i.id FROM bot_item_links l JOIN bot_items i ON i.id=l.itemId
-      WHERE l.kind='pr' AND l.ref=? AND i.chatId=? AND i.botId=? AND i.status NOT IN ('done','canceled') LIMIT 2`,
+      LEFT JOIN bot_item_pr_purposes p ON p.itemId=i.id AND p.ref=l.ref
+      WHERE l.kind='pr' AND l.ref=? AND i.chatId=? AND i.botId=? AND i.status NOT IN ('done','canceled')
+        AND p.purpose IS NOT 'reference' LIMIT 2`,
       pr,chatId,actorId) : []
     if (linked.length>1) throw new Error('找到多个关联事项，请明确指定 itemId。')
     const target=selected ?? linked[0]?.id
@@ -94,10 +96,14 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
       throw new Error('已达到本次请求的 PR 跟进上限。')
     return {item,deadline:live.policy.manager.deadline,current}
   }
-  const before=validate(requested).item
+  const selected=validate(requested).item
   const signal=attempt.state.controller.signal
   const {pr,snapshot,local}=dispatchId ? await resolveDelivery(ws,actorId,revision,signal,dispatchId,requested) :
     {pr:requested!,snapshot:await ws.botServices.nativeConnectors.pullRequest(actorId,revision,requested!,signal),local:undefined}
+  // The PR may only become known after looking up the Worker branch.
+  // Pin a newly identified item before further async checks. Never
+  // replace a version we already knew before the GitHub request.
+  const before=selected ?? (requested ? undefined : validate(pr).item)
   if (!sourceIdentity) throw new Error('无法核对原工作区。')
   await verifyOrigin(ctx.cwd,inode)
   if (dispatchId) await verifyPath(source,sourceIdentity)

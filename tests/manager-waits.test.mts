@@ -276,3 +276,27 @@ for (const enabled of [true,false]) test('local waiting check-backs follow the g
   assert.equal(current.activity.filter(e=>e.kind==='comment' && e.actor==='bot').length,Number(enabled))
   assert.equal(f.turns.length,0)
 })
+
+for (const actual of [false,true]) test('a standalone watch ignores supporting links when choosing its item · existing='+actual,async t=>{
+  const pr='example/demo#79'
+  const f=await managerFixture(t,async turn=>{
+    const note=id((await item(turn,{action:'create',title:'阅读材料'})).id)
+    await item(turn,{action:'link',itemId:note,refs:[pr],purpose:'reference'})
+    if (actual) {
+      const target=id((await item(turn,{action:'create',title:'跟进合并'})).id)
+      await item(turn,{action:'link',itemId:target,refs:[pr],purpose:'merge'})
+      assert.equal((await invoke(turn,'automations_watch_pr',{pr})).itemId,target)
+    } else {
+      const wait=await invoke(turn,'automations_watch_pr',{pr})
+      assert.notEqual(wait.itemId,note)
+    }
+    const reference=await item(turn,{action:'get',itemId:note})
+    assert.equal(rows(reference.links)[0]?.purpose,'reference')
+    assert.equal(reference.status,'planned')
+    return '等待'
+  },{serviceRequest:async()=>githubState()})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  assert.equal(f.turns.length,1)
+})
