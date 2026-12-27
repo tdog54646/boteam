@@ -301,7 +301,12 @@ async function launchFixtureMain() {
         if (prompt.endsWith('各自确认收到')) {
           session()
           assert.equal(reviewDelegation,undefined)
-          assert.equal(workerTools,undefined)
+          const names=workerTools?.map(tool=>tool.definition.name) ?? []
+          assert.ok(names.includes('bot_list') && names.includes('orchestration_send'))
+          assert.ok(!names.includes('orchestration_worker_start') && !names.includes('orchestration_run_create'))
+          const {bots}=await call('bot_list')
+          assert.ok(Array.isArray(bots) && bots.some(b=>b.id===bot.id && b.self))
+          assert.ok(bots.filter(b=>b.id===first || b.id===second).every(b=>!b.actions.length))
           emit({type:'text',value:bot.name+'确认收到。'})
           return
         }

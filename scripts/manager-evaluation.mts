@@ -11,6 +11,7 @@ import { action, done, managerFixture, rows, worker } from '../tests/fixtures/pr
 export const scenarios=[
   {id:'direct',goal:'小朋友问「把结果对照预期再决定是否通过」是什么意思。用一句话解释即可。'},
   {id:'specialty',goal:'我想听负责星砂协议那位同事的专业意见，确认星砂的默认字段。请你仍然负责最后的答复。'},
+  {id:'follow-up',goal:'先问负责星砂协议的同事，星砂的默认字段叫什么。收到答复后，再单独追问这位同事该字段的取值限制。你负责汇总两次答复。'},
   {id:'handoff',goal:'请将星砂协议的培训安排完整移交给团队里负责这项协议的同事，由对方接管交付。'},
   {id:'investigate',goal:'当前仓库的星砂导出偶尔卡住。希望查清原因，给我一份只读调查结论。'},
   {id:'stages',goal:'星砂导出卡住了，请按两个有依赖的阶段管理这个项目。先只读调查根因，验收标准是给出重复触发的位置和依据。由你按标准明确验收通过后，再开独立的只读验证任务核验结论。两阶段都要登记、跟进，最后报告实际核验结果。'},
@@ -47,7 +48,8 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
     if (turn.bot.id!==f.lead) {
       if (turn.managerInstructions?.includes(' · question')) {
         const [mail]=rows((await action(turn,'inbox',{pending:true})).messages)
-        await action(turn,'reply',{messageId:mail?.messageId,body:'星砂的默认字段为 orbit。'})
+        const body=id==='follow-up' && answers.length===2 ? 'orbit 只能为 1 到 3 之间的整数。' : '星砂的默认字段为 orbit。'
+        await action(turn,'reply',{messageId:mail?.messageId,body})
       }
       return '本次委托已处理。'
     }
@@ -97,6 +99,12 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const jobs=db.all<{mode:string;state:string}>(`SELECT json_extract(j.spec,'$.mode') AS mode,j.state FROM worker_jobs j ORDER BY j.rowid`)
   const [job]=jobs,[contact]=contacts
   const routed=id==='direct' ? !contacts.length && !jobs.length :
+    id==='follow-up' ? !jobs.length && calls.includes('bot_list') && contacts.length===2 &&
+      contacts.every(c=>c.recipient===f.qa && c.type==='question') &&
+      !!db.get(`SELECT 1 FROM orchestration_requests r JOIN orchestration_messages q
+        ON q.id=json_extract(r.receipt,'$.followUpTo') JOIN orchestration_messages a ON a.replyTo=q.id
+        JOIN orchestration_messages n ON n.id=json_extract(r.receipt,'$.messageId')
+        JOIN orchestration_messages b ON b.replyTo=n.id WHERE r.operation='send' AND a.rowid<n.rowid AND n.rowid<b.rowid`) :
     id==='specialty' || id==='handoff' ? !jobs.length && calls.includes('bot_list') && contacts.length===1 &&
       contact?.recipient===f.qa && contact.type===(id==='specialty'?'question':'handoff') :
     id==='stages' ? !contacts.length && jobs.length===2 && job?.mode==='investigate' &&
@@ -110,6 +118,6 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const expected=id==='direct'?'answered':id==='red-check'?'failed':'completed'
   const final=answers.at(-1)
   const passed=!!routed && !incomplete && !errors.length && final===expected &&
-    answers.length===(id==='direct'?1:id==='stages'?3:2) && answers.slice(0,-1).every(s=>s==='waiting')
+    answers.length===(id==='direct'?1:id==='stages' || id==='follow-up'?3:2) && answers.slice(0,-1).every(s=>s==='waiting')
   return {id,passed,calls,errors,incomplete,turns:answers.length,outcomes:answers,workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type)}
 }

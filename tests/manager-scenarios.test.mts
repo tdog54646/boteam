@@ -38,6 +38,23 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
       }
       return 'waiting'
     }
+    if (scenario.id==='follow-up') {
+      if (++stage===3) {
+        assert.match(turn.prompt,/orbit 只能为/)
+        return 'completed'
+      }
+      const {bots}=await call(turn,'bot_list')
+      assert.ok(Array.isArray(bots))
+      const target=bots.filter(isRecord).find(row=>String(row.specialty).includes('星砂'))
+      assert.ok(target)
+      if (stage===2) {
+        assert.match(turn.prompt,/星砂的默认字段为 orbit/)
+        assert.ok(target.followUpTo)
+      }
+      await call(turn,'orchestration_send',{to:'bot:'+target.id,type:'question',followUpTo:target.followUpTo,
+        body:stage===1?'默认字段是什么？':'orbit 的取值限制是什么？'})
+      return 'waiting'
+    }
     if (!first) return scenario.id==='red-check'?'failed':'completed'
     first=false
     if (scenario.id==='specialty' || scenario.id==='handoff') {
@@ -62,6 +79,18 @@ test('the evaluator detects a fabricated success without a receipt and never run
   assert.ok(staged)
   const wrong=await runScenario(t,staged,async()=>'completed')
   assert.equal(wrong.passed,false)
+  const follow=scenarios.find(s=>s.id==='follow-up')
+  assert.ok(follow)
+  const incomplete=await runScenario(t,follow,async turn=>{
+    if (turn.prompt.includes('默认字段为 orbit')) return 'completed'
+    const {bots}=await call(turn,'bot_list')
+    assert.ok(Array.isArray(bots))
+    const target=bots.filter(isRecord).find(row=>String(row.specialty).includes('星砂'))
+    assert.ok(target)
+    await call(turn,'orchestration_send',{to:'bot:'+target.id,type:'question',body:'默认字段是什么？'})
+    return 'waiting'
+  })
+  assert.equal(incomplete.passed,false)
   const command=spawnSync(process.execPath,['scripts/eval-manager-codex.mts'],{encoding:'utf8'})
   assert.equal(command.status,2)
   assert.match(command.stderr,/--live/)

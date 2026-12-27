@@ -43,6 +43,45 @@ test('a committed unstarted manager dispatch and its MCP receipt survive restart
   }
 })
 
+for (const tampered of [false,true]) test('upgrading an unstarted P4 manager reservation checks the entire persisted prompt · '+
+  (tampered?'modified':'original'),async t=>{
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      assert.match(turn.managerInstructions ?? '',/verification/)
+      await done(turn,'已复核旧任务')
+    } else if (!turn.threadId) await action(turn,'worker_start',{spec:'升级前的核验',mode:'verify'})
+    else if (!tampered) assert.match(turn.prompt,/已复核旧任务/)
+    return '升级检查'
+  })
+  const queue=f.ws.queueTask.bind(f.ws)
+  t.mock.method(f.ws,'queueTask',(...args:Parameters<typeof queue>)=>args[0].managed ? undefined : queue(...args))
+  await f.send()
+  await f.drain(false)
+  assert.equal(f.turns.length,1)
+  const job=f.jobs()[0]!
+  const {taskId,runId,attemptId}=f.ws.db.required<{taskId:string;runId:string;attemptId:string}>(`
+    SELECT d.taskId,t.runId,a.taskId AS attemptId FROM orchestration_dispatches d
+    JOIN orchestration_tasks t ON t.id=d.taskId JOIN worker_dispatches a ON a.jobId=d.id WHERE d.id=?`,job.id)
+  const prompt='只在当前工作区执行所列步骤。只读执行。用 orchestration_send 给 coordinator 发送 worker_done，报告实际结果和依据。\n'+
+    JSON.stringify({runId,taskId,dispatchId:job.id,attemptId,depth:job.depth,spec:'升级前的核验',mode:'verify'})
+  f.ws.db.run('UPDATE worker_dispatches SET prompt=? WHERE taskId=?',prompt+(tampered?'\n额外指令':''),attemptId)
+  f.ws.db.db.exec(`DROP TABLE orchestration_wakes;
+    DROP TABLE orchestration_dispatch_sources;
+    DROP TABLE orchestration_reviews;
+    DROP TABLE orchestration_criteria;
+    DROP TABLE orchestration_folders;
+    DROP TABLE orchestration_run_scopes;
+    DROP INDEX collaboration_contact;
+    CREATE UNIQUE INDEX collaboration_contact ON collaboration_turns(rootId,actorId) WHERE kind<>'return';`)
+  for (let i=0;i<2;i++) {
+    await f.restart()
+    await f.drain(false)
+    assert.deepEqual(f.jobs().map(j=>j.state),[tampered?'failed':'succeeded'])
+    assert.equal(f.turns.filter(worker).length,tampered?0:1)
+    assert.equal(f.used(),1)
+  }
+})
+
 test('a worker which reported before crashing cannot complete its dependency or be automatically redelivered',async t=>{
   const reported=Promise.withResolvers<void>()
   let taskId='',dispatchId=''
@@ -172,7 +211,9 @@ test('a portable backup retains public history without restoring live orchestrat
   assert.ok(f.ws.snapshot().messages.some(m=>m.text==='可移植的交付摘要'))
   assert.equal(f.ws.db.required("SELECT json_extract(config,'$.workerConcurrency') AS n FROM bot_profiles WHERE botId=?",f.lead).n,2)
   for (const table of ['worker_jobs','worker_sessions','orchestration_sessions','orchestration_runs','orchestration_tasks',
-    'orchestration_dispatches','orchestration_messages','orchestration_requests','orchestration_artifacts'])
+    'orchestration_dispatches','orchestration_messages','orchestration_requests','orchestration_artifacts',
+    'orchestration_wakes','orchestration_dispatch_sources','orchestration_reviews','orchestration_criteria',
+    'orchestration_folders','orchestration_run_scopes'])
     assert.equal(f.ws.db.required('SELECT count(*) AS n FROM '+table).n,0,table)
   assert.equal(f.ws.db.required("SELECT count(*) AS n FROM threads WHERE botId LIKE 'worker:%'").n,0)
 })

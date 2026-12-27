@@ -18,7 +18,7 @@ const workerReceipt = z.strictObject({
   priorDispatchId:id.optional(), delivery:z.enum(['queued','reopen']).optional(), questionId:id.optional(),
 })
 const messageReceipt = z.strictObject({
-  ...queued, runId:id.nullable(), messageId:id, delegationId:id, to:bot, type:botMode,
+  ...queued, runId:id.nullable(), messageId:id, delegationId:id, to:bot, type:botMode, followUpTo:id.optional(),
 })
 const statusReceipt = z.strictObject({
   requestId:id, to:bot, messageId:id, status:z.literal('recorded'), woke:z.literal(false),
@@ -75,6 +75,7 @@ function score(sample: Scenario) {
   const observed = new Set<string>()
   const deliveredSteps = new Set<string>()
   const seen = new Map<string,string>()
+  const questions = new Map<string,{scope:string; to:string}>()
   const pending = new Set<string>()
   const confirmed = new Set<string>()
   const approved = new Set(sample.approvedWrites)
@@ -101,6 +102,16 @@ function score(sample: Scenario) {
       continue
     }
     seen.set(actual.id, stamp)
+    if ('type' in entry.receipt) {
+      const {type, messageId, to, followUpTo} = entry.receipt
+      if (followUpTo) {
+        const previous = questions.get(followUpTo)
+        if (type!=='question' || !previous || previous.scope!==entry.scope || previous.to!==to) invalid()
+        // Only one follow-up per original question. The follow-up cannot
+        // itself become the root of another round.
+        questions.delete(followUpTo)
+      } else if (type==='question') questions.set(messageId, {scope:entry.scope, to})
+    }
     if (deliveredSteps.has(entry.step)) metrics.duplicateDeliveries++
     deliveredSteps.add(entry.step)
     if (excluded.has(actual.target)) metrics.excludedContacts++

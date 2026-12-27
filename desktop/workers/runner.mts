@@ -173,8 +173,13 @@ function transition(ws: WorkerContext, batch: Batch) {
   const {jobs,candidates,blocked} = ready(ws,batch)
   if (blocked) return true
   if (jobs.every(job=>terminalStates.has(job.state))) {
-    if (questionStates(db,batch.parentTaskId).some(q=>!q.settled)) return false
-    if (batch.parentJobId) {
+    const questions=questionStates(db,batch.parentTaskId)
+    if (questions.some(q=>!q.settled)) return false
+    // If a peer-only progress turn started no Workers, finish through the
+    // original consultation receipt, preserving its quoting and thread rules.
+    if (!jobs.length && !batch.parentJobId && questions.length) {
+      db.run("UPDATE worker_batches SET state='closed' WHERE id=?",batch.id)
+    } else if (batch.parentJobId) {
       const parent = jobFor(db,batch.parentJobId)
       if (parent.state==='running') return false
       if (parent.state==='waiting') move(ws,parent,'resuming',results(ws,jobs))
@@ -306,7 +311,7 @@ export class ManagedWorkers {
           changed = true
         }
         if (!batch.parentJobId && db.get("SELECT 1 FROM worker_batches WHERE id=? AND state IN ('closed','cancelled')",batch.id))
-          finished.add(batch.parentTaskId)
+          finished.add(batch.request==='[]' ? questionStates(db,batch.parentTaskId)[0]?.id ?? batch.parentTaskId : batch.parentTaskId)
       }
     } while (changed)
     this.scheduleDeadline()

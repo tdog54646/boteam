@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { evaluateManagerTraces } from '../scripts/eval-manager-traces.mts'
-import { action, done, managerFixture, worker } from './fixtures/project-manager.mts'
+import { action, done, managerFixture, rows, worker } from './fixtures/project-manager.mts'
 
 const scenario = {
   provider:'codex', expected:[], excluded:[], approvedWrites:[], writes:[], calls:[],
@@ -124,4 +124,32 @@ test('CLI rejects malformed or contradictory traces without printing file conten
   assert.equal(run('--strict').status, 1)
   await writeFile(file, JSON.stringify({scenarios:[scenario]}))
   assert.equal(run('--strict').status, 0)
+})
+
+test('a single linked follow-up is a distinct step, not a redelivery or a new recipient', async t=>{
+  const calls:Record<string,unknown>[]=[]
+  const fixture=await managerFixture(t,async turn=>{
+    if (turn.bot.id===fixture.qa) {
+      const inbox=await action(turn,'inbox',{pending:true})
+      await action(turn,'reply',{messageId:rows(inbox.messages)[0]?.messageId,body:'正式答复'})
+    } else if (calls.length<2) {
+      const step=calls.length?'follow':'initial'
+      const receipt=await action(turn,'send',{to:'bot:'+fixture.qa,type:'question',body:step,requestId:step})
+      calls.push({tool:'orchestration_send',scope:'owner',step,receipt})
+    }
+    return '已处理'
+  })
+  await fixture.send()
+  await fixture.drain()
+  const expected=['initial','follow'].map(step=>({step,mode:'question',target:'bot:'+fixture.qa}))
+  const evaluate=(calls:unknown[])=>evaluateManagerTraces({scenarios:[{...scenario,expected,calls}]})
+  assert.equal(evaluate([...calls,calls[1]]).passed,true)
+  assert.throws(()=>evaluate(calls.slice(1)))
+  assert.throws(()=>evaluate([calls[0],{...calls[1],scope:'another'}]))
+  const next=fixture.ws.db.required<{receipt:string}>("SELECT receipt FROM orchestration_requests WHERE requestId='follow'")
+  const prior:unknown=JSON.parse(next.receipt)
+  assert.ok(prior && typeof prior==='object' && 'followUpTo' in prior)
+  for (const invalid of [{type:'handoff'},{to:'bot:another'},{followUpTo:'missing'}])
+    assert.throws(()=>evaluate([calls[0],{...calls[1],receipt:{...prior,...invalid}}]))
+  assert.throws(()=>evaluate([...calls,{...calls[1],step:'third',receipt:{...prior,messageId:'third',requestId:'third'}}]))
 })

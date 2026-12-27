@@ -87,9 +87,9 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 }
 ```
 
-用真实持久化回执替换示例并一致地匿名化 ID。Worker 调用还需提供实际 `workerMode`。丢失响应时记录 `receipt: null` 和原请求编号，明确遭拒才标为 `failure: "rejected"`。写入审批与实际写入分别按 Dispatch 记录。根据证据和最终答复独立标注 pending、completed、passed 或 failed。输出按执行器统计漏派、误派、选人、模式、复用、禁联、重复、未经批准的写入和验收偏差。严格模式下未知或不合格结果返回 1，格式错误返回 2。CI 使用固定样本和临时工作区，不调用真实订阅。
+用真实持久化回执替换示例并一致地匿名化 ID。Worker 调用还需提供实际 `workerMode`。追问单列一个步骤，保留 `followUpTo`，并在同一范围内先列出原问题回执。丢失响应时记录 `receipt: null` 和原请求编号，明确遭拒才标为 `failure: "rejected"`。写入审批与实际写入分别按 Dispatch 记录。根据证据和最终答复独立标注 pending、completed、passed 或 failed。输出按执行器统计漏派、误派、选人、模式、复用、禁联、重复、未经批准的写入和验收偏差。严格模式下未知或不合格结果返回 1，格式错误返回 2。CI 使用固定样本和临时工作区，不调用真实订阅。
 
-[真实模型场景](../scripts/manager-evaluation.mts)与离线 CI 共用临时工作区、虚构成员、主进程 MCP 服务和 SQLite 回执。经用户授权后，在本机已登录的 Codex CLI 上运行 `npm run eval:manager:codex`。可用 `npm run eval:manager:codex -- stages red-check` 只评测依赖编排与失败核验。每个负责人回合使用临时只读会话，禁用外接应用、插件、Shell 和联网搜索，注入虚构目标及上轮结构化报告。只让真实模型扮演负责人，同事与执行者使用受控回报。评分检查实际收件人、动作、依赖顺序、验收记录、未完成项和模型报告的状态，不评价回复文风。在 CI 中拒绝运行在线入口。
+[真实模型场景](../scripts/manager-evaluation.mts)与离线 CI 共用临时工作区、虚构成员、主进程 MCP 服务和 SQLite 回执。经用户授权后，在本机已登录的 Codex CLI 上运行 `npm run eval:manager:codex`。可用 `npm run eval:manager:codex -- stages red-check` 只评测依赖编排与失败核验。场景 `follow-up` 要求在首次正式答复后只向原成员追问一次，验证两次回执的关联和顺序。每个负责人回合使用临时只读会话，禁用外接应用、插件、Shell 和联网搜索，注入虚构目标及上轮结构化报告。只让真实模型扮演负责人，同事与执行者使用受控回报。评分检查实际收件人、动作、依赖顺序、验收记录、未完成项和模型报告的状态，不评价回复文风。在 CI 中拒绝运行在线入口。
 
 本轮同时对照 Orca 的[名录与 SOUL 专长](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/shared/bot-roster.ts)、[回报合并](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/main/runtime/orchestration/mailbox/structured-mail/structured-mail-coalesce.ts)、[按请求去重](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/main/runtime/orchestration/db/bot-requests/bot-request-store.ts)及[真实客户端评测](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/cli/bot-orchestration-eval/bot-orchestration-eval-conversation.ts)。
 

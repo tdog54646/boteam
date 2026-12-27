@@ -71,7 +71,7 @@ function instructions(ws: WorkerContext, batch: Batch, role: Dispatch['role'], d
     }
     if (!job) {
       const replies=ws.db.all<{sender:string;body:string}>(`SELECT q.recipient AS sender,
-        CASE WHEN t.status='done' THEN a.body ELSE '未取得有效答复' END AS body
+        CASE WHEN t.status='done' AND t.verifiedKey<>'' AND a.type='reply' THEN a.body ELSE '未取得有效答复' END AS body
         FROM orchestration_messages q LEFT JOIN orchestration_messages a ON a.replyTo=q.id
         LEFT JOIN tasks t ON t.id=a.sourceId WHERE q.sourceId=? AND q.type='question' ORDER BY q.rowid`,batch.parentTaskId)
       return '本批已派发的工作已结算。处理回报并逐项核验证据，检查各自 Run 的就绪工作。'+
@@ -94,9 +94,11 @@ function instructions(ws: WorkerContext, batch: Batch, role: Dispatch['role'], d
     const changed=delivery.priorId ? ws.db.get<{note:string}>(`SELECT n.note FROM orchestration_notes n
       JOIN orchestration_dispatch_sources s ON s.sourceId=n.sourceId
       WHERE s.dispatchId=? AND n.taskId=? ORDER BY n.rowid DESC LIMIT 1`,job.id,delivery.taskId)?.note : undefined
+    // Unstarted reservations are rederived byte-for-byte on restart. Keep
+    // evolving reporting guidance in the Worker system instructions.
     return '只在当前工作区执行所列步骤。'+(spec.mode==='implement'?'仅修改已授权范围，遵守原生审批。':'只读执行。')+
       (spec.reviewOf?'检查当前交付版本，含已提交、暂存、未暂存和未跟踪的改动。':'')+
-      '用 orchestration_send 给 coordinator 发送 worker_done，报告实际结果和依据。核验和复核任务须另给 verification 与 evidence。\n'+
+      '用 orchestration_send 给 coordinator 发送 worker_done，报告实际结果和依据。\n'+
       JSON.stringify({runId:task.runId,taskId:delivery.taskId,dispatchId:job.id,attemptId:dispatchId,depth:job.depth,
         spec:spec.task,mode:spec.mode,acceptance:spec.acceptance,changed})+
       (deps.length?'\n直接依赖的交付。'+data+'\n'+JSON.stringify(deps.map(({key,taskId,result})=>({key,taskId,result}))):'')+

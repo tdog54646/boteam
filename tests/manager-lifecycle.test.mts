@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { action, decide, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
 
@@ -69,14 +70,18 @@ test('a user-owned gate requires the real approval path and a newly closed prefe
 })
 
 test('partial success does not mint new slots, and only the final public response can relay',async t=>{
+  // Force an intermediate wake even on fast machines. The last delivery
+  // waits for that wake rather than relying on scheduler timing.
+  const progress=Promise.withResolvers<void>()
   const f=await managerFixture(t,async turn=>{
     if (worker(turn)) {
+      if (turn.bot.name.endsWith('job7')) await Promise.race([progress.promise,delay(5000,undefined,{ref:false})])
       await done(turn,'报告 @Dev')
       return '报告 @QA'
     }
     if (turn.bot.name==='Lead' && !turn.threadId) {
       const run=await action(turn,'run_create',{objective:'上限'})
-      for (let i=0;i<8;i++) await action(turn,'worker_start',{spec:'检查 '+i,requestId:'w'+i})
+      for (let i=0;i<8;i++) await action(turn,'worker_start',{name:'job'+i,spec:'检查 '+i,requestId:'w'+i})
       await assert.rejects(action(turn,'worker_start',{spec:'超限'}))
       const result=await action(turn,'request_show',{requestId:'w0'})
       assert.ok(result.receipt)
@@ -84,12 +89,23 @@ test('partial success does not mint new slots, and only the final public respons
       return '已发出 @QA'
     }
     assert.ok(!names(turn).includes('orchestration_worker_start'))
+    if (turn.managerInstructions?.includes('"wake":"progress"')) {
+      progress.resolve()
+      return '内部跟进 @QA'
+    }
     return '已完成 @QA'
   })
   await f.send('@Lead 请核查',f.group)
   await f.drain()
   assert.equal(f.used(),8)
-  assert.equal(f.turns.length,10)
+  const wakes=f.turns.filter(t=>t.managerInstructions?.includes('"wake":"progress"'))
+  assert.ok(wakes.length>0 && wakes.length<8)
+  assert.equal(f.turns.filter(worker).length,8)
+  assert.equal(f.turns.length-wakes.length,10)
+  assert.equal(f.ws.db.required("SELECT count(DISTINCT taskId) AS n FROM orchestration_wakes").n,wakes.length)
+  assert.equal(f.ws.db.required("SELECT count(*) AS n FROM worker_dispatches WHERE role='summary'").n,1)
+  assert.equal(f.ws.db.required("SELECT count(*) AS n FROM messages WHERE text='内部跟进 @QA'").n,0)
+  assert.equal(f.ws.db.required("SELECT count(*) AS n FROM messages WHERE text='已完成 @QA'").n,1)
   assert.ok(!f.turns.some(t=>t.bot.id===f.qa || t.bot.id===f.dev))
 })
 

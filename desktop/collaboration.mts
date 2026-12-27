@@ -389,7 +389,8 @@ export function consultationReport(db: Database, taskId: string) {
 
 export function joinedWorkerBatch(db: Database, parentId: string) {
   return !!db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_messages m ON m.sourceId=b.parentTaskId
-    WHERE b.parentTaskId=? AND m.type='question' AND b.state<>'cancelled'`,parentId)
+    WHERE b.parentTaskId=? AND m.type='question' AND b.state<>'cancelled'
+      AND NOT (b.state='closed' AND b.request='[]' AND b.resumeTaskId IS NULL)`,parentId)
 }
 
 export function resumeContact(db: Database, id: string) {

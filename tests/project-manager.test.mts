@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { action, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
 
@@ -102,6 +103,7 @@ test('runs, receipts, dependencies, gates and blind review advance only on expli
 })
 
 test('a private mention can be semantic, paired questions use the original thread and status is passive',async t=>{
+  const resume=Promise.withResolvers<void>()
   let asked=false,answered=0
   const f=await managerFixture(t,async turn=>{
     if (turn.bot.id!==f.lead) {
@@ -110,6 +112,7 @@ test('a private mention can be semantic, paired questions use the original threa
       const mail=rows((await action(turn,'inbox',{pending:true})).messages)
       assert.equal(mail.length,1)
       await assert.rejects(action(turn,'reply',{messageId:'forged',body:'no'}))
+      if (turn.bot.id===f.dev) await Promise.race([resume.promise,delay(5000,undefined,{ref:false})])
       const args={messageId:mail[0]!.messageId,body:turn.bot.name+' 正式答复'}
       const reply=await action(turn,'reply',args)
       assert.deepEqual(await action(turn,'reply',args),reply)
@@ -131,6 +134,12 @@ test('a private mention can be semantic, paired questions use the original threa
       await action(turn,'send',{type:'question',to:'bot:Dev',body:'你认为呢？'})
       return '已咨询'
     }
+    if (turn.managerInstructions?.includes('"wake":"progress"')) {
+      resume.resolve()
+      assert.match(turn.prompt,/QA 正式答复/)
+      assert.doesNotMatch(turn.prompt,/无关原生输出|Dev 正式答复/)
+      return '只在内部跟进'
+    }
     assert.equal(answered,2)
     assert.ok(turn.threadId)
     const peek=rows((await action(turn,'check',{peek:true})).messages)
@@ -143,7 +152,9 @@ test('a private mention can be semantic, paired questions use the original threa
   })
   await f.send('@QA 和 Dev 怎么看？')
   await f.drain()
-  assert.equal(f.turns.length,4)
+  assert.equal(f.turns.length,5)
+  assert.equal(f.turns.filter(t=>t.managerInstructions?.includes('"wake":"progress"')).length,1)
+  assert.equal(f.ws.db.required("SELECT count(*) AS n FROM worker_dispatches WHERE role='summary'").n,0)
   assert.equal(f.used(),2)
   assert.equal(f.ws.db.required('SELECT ownerId FROM collaboration_roots').ownerId,f.lead)
 })
@@ -264,7 +275,7 @@ test('same-root corrections and a later user follow-up queue on one real thread,
   assert.equal(phase,7)
 })
 
-for (const group of [false,true]) test((group?'group':'private')+' consultations and workers in one turn only wake the owner once',async t=>{
+for (const group of [false,true]) test((group?'group':'private')+' consultations and workers in one turn produce one summary with each report once',async t=>{
   let wakes=0
   const f=await managerFixture(t,async turn=>{
     if (worker(turn)) {
@@ -281,8 +292,14 @@ for (const group of [false,true]) test((group?'group':'private')+' consultations
       await action(turn,'send',{to:'bot:'+f.qa,type:'question',body:'是否正常？'})
       return '正在核验'
     }
+    if (turn.managerInstructions?.includes('"wake":"progress"')) {
+      assert.doesNotMatch(turn.prompt,/无关说明|底层消息/)
+      return '内部跟进'
+    }
     wakes++
-    assert.ok(turn.prompt.includes('来自执行者的回执'))
+    assert.equal(turn.prompt.match(/真正的咨询证据/g)?.length,1)
+    assert.equal(turn.prompt.match(/来自执行者的回执/g)?.length,1)
+    assert.doesNotMatch(turn.prompt,/无关说明|底层消息/)
     const inbox=rows((await action(turn,'inbox')).messages)
     assert.ok(inbox.some(m=>m.body==='真正的咨询证据'))
     return '汇总一次'
@@ -291,7 +308,9 @@ for (const group of [false,true]) test((group?'group':'private')+' consultations
   await f.drain()
   assert.equal(wakes,1)
   assert.equal(f.used(),2)
-  assert.equal(f.turns.length,4)
+  const progress=f.turns.filter(t=>t.managerInstructions?.includes('"wake":"progress"'))
+  assert.ok(progress.length<=1)
+  assert.equal(f.turns.length-progress.length,4)
 })
 
 for (const group of [false,true]) test((group?'group':'private')+' handoff waits for the last verified result across multiple waves',async t=>{
@@ -346,9 +365,11 @@ test('multiple public addressees answer directly without a manager and only invi
 })
 
 for (const scenario of ['single','parallel','partial']) test('group consultations deliver each typed answer once without a public quote · '+scenario,async t=>{
+  const resume=Promise.withResolvers<void>()
   const f=await managerFixture(t,async turn=>{
     if (turn.bot.id!==f.lead) {
       const [question]=rows((await action(turn,'inbox',{pending:true})).messages)
+      if (turn.bot.id===f.dev) await Promise.race([resume.promise,delay(5000,undefined,{ref:false})])
       if (turn.bot.id!==f.dev || scenario!=='partial')
         await action(turn,'reply',{messageId:question?.messageId,body:turn.bot.name+' 正式答复 @Dev'})
       return turn.bot.id===f.qa?'':'无关原生输出'
@@ -358,6 +379,12 @@ for (const scenario of ['single','parallel','partial']) test('group consultation
       if (scenario!=='single') await action(turn,'send',{to:'bot:Dev',type:'question',body:'核查实现'})
       return '等候顾问意见'
     }
+    if (turn.managerInstructions?.includes('"wake":"progress"')) {
+      resume.resolve()
+      assert.match(turn.prompt,/QA 正式答复 @Dev/)
+      assert.doesNotMatch(turn.prompt,/无关原生输出|Dev 正式答复/)
+      return '只在内部跟进'
+    }
     assert.equal(turn.prompt.match(/QA 正式答复 @Dev/g)?.length,1)
     assert.equal(turn.prompt.match(/Dev 正式答复 @Dev/g)?.length ?? 0,scenario==='parallel'?1:0)
     assert.doesNotMatch(turn.prompt,/无关原生输出|咨询未完成/)
@@ -366,7 +393,9 @@ for (const scenario of ['single','parallel','partial']) test('group consultation
   })
   await f.send('请给出建议',f.group)
   await f.drain(scenario!=='partial')
-  assert.equal(f.turns.length,scenario==='single'?3:4)
+  assert.equal(f.turns.length,scenario==='single'?3:5)
+  assert.equal(f.turns.filter(t=>t.managerInstructions?.includes('"wake":"progress"')).length,scenario==='single'?0:1)
+  assert.equal(f.ws.db.required("SELECT count(*) AS n FROM messages WHERE text='只在内部跟进'").n,0)
   const summary=f.ws.db.required<{author:string;text:string;replyToMessageId:string|null}>(`SELECT m.* FROM group_reviews r
     JOIN tasks t ON t.id=r.resumeTaskId JOIN messages m ON m.id=t.messageId`)
   assert.equal(summary.author,'system')
