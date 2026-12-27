@@ -425,6 +425,8 @@ async function verifyAccountRail(page: Page) {
     await expect(rail).toHaveCount(0)
     for (const full of [false, true]) {
       await toggleFullscreen(full)
+      await page.bringToFront()
+      await expect.poll(()=>page.evaluate(()=>document.hasFocus())).toBe(true)
       await page.emulateMedia({ reducedMotion: full ? 'reduce' : 'no-preference' })
       await expect(nav.locator('.account-rail-slot')).toHaveCSS('visibility', 'hidden')
       const collapsed = (await settings.boundingBox())!.y
@@ -438,6 +440,11 @@ async function verifyAccountRail(page: Page) {
       if (!full) {
         await heading.hover()
         await avatar.hover()
+      } else {
+        // The macOS Space transition can move the pointer again after the
+        // first hover. Keep keyboard focus in the rail during the CSS checks.
+        await avatar.press('ArrowUp')
+        await expect(icons.first()).toBeFocused()
       }
       await agy.hover()
       await expectAccountColumn(icons, avatar, settings, collapsed)
