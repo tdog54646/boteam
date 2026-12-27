@@ -321,6 +321,8 @@ test('manager submits default previews separately from deliberate picker choices
   assert.deepEqual(payload('Status?',[dev.id]).recipients,[dev.id])
   assert.deepEqual(payload('@Owner 不要联系 @DevOps 和 @Dev。').expectedGroupRecipients,[owner.id])
   assert.deepEqual(payload('@Owner do not contact @Dev, @DevOps').expectedGroupRecipients,[owner.id])
+  assert.deepEqual(payload('Do not contact @Owner, or @Dev about this incident.').expectedGroupRecipients,[devops.id])
+  assert.deepEqual(payload('不要联系 @Owner，或 @Dev 讨论这件事。').expectedGroupRecipients,[devops.id])
   assert.deepEqual(payload('Do not contact @Owner, @Dev should investigate instead.').expectedGroupRecipients,[dev.id])
   assert.deepEqual(payload('不要联系 @Owner，@Dev 请负责处理。').expectedGroupRecipients,[dev.id])
 })

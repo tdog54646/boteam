@@ -79,6 +79,16 @@ test('prohibited lists exclude overlapping names and every member after a comma'
     assert.deepEqual(independent.bots.map(bot=>bot.id),[f.dev],text)
     assert.deepEqual(independent.limits?.excluded,[f.qa])
   }
+  for (const text of ['Do not contact @QA, or @Dev about this incident.', '不要联系 @QA，或 @Dev 讨论这件事。']) {
+    const route = messageInput(f.ws,{chatId:group,text},{})
+    assert.deepEqual(route.limits?.excluded,[f.qa,f.dev],text)
+    assert.deepEqual(route.bots.map(bot=>bot.id),[f.lead,devops],text)
+  }
+  const topic = messageInput(f.ws,{chatId:group,text:'Do not contact @QA, or @Dev about @DevOps.'},{})
+  assert.deepEqual(topic.limits?.excluded,[f.qa,f.dev])
+  assert.deepEqual(topic.bots.map(bot=>bot.id),[devops])
+  const nested = messageInput(f.ws,{chatId:group,text:'Do not contact @QA, or @Dev about why we do not contact @DevOps.'},{})
+  assert.deepEqual(nested.limits?.excluded,[f.qa,f.dev,devops])
   const defaults = messageInput(f.ws,{chatId:group,text:'Do not contact @QA, @Dev or @DevOps.'},{})
   assert.deepEqual(defaults.bots.map(bot=>bot.id),[f.lead])
 })

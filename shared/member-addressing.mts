@@ -96,21 +96,29 @@ function containsContact(text: string, name: string) {
 const contactScope = /^(?:for now|(?:for|during) (?:this|the) (?:turn|task|request)|(?:until )?(?:today|tonight|tomorrow)|yet)$/iu
 const conjunction = /^(?:(?:and|or|nor)\b|以及|或者|还有|或|和|及|、)\s*/iu
 
-// Only a complete list continues the preceding prohibition. A leading @name
-// can also address a new instruction after the comma.
-function isContactList(clause: string, names: string[]) {
-  let rest = clause.trimStart().replace(conjunction,'')
+// A conjunction binds the following member to the prohibition even when a
+// topic follows the list. Return only its member spans, excluding that topic.
+function contactList(clause: string, names: string[]) {
+  let rest = clause.trimStart()
+  const contacts: string[] = []
+  let linked = false
+  let join = rest.match(conjunction)
   while (rest) {
+    if (join) rest = rest.slice(join[0].length)
     const spelled = rest.replace(/^[@＠]/u,'')
     const name = names.find(n=>spelled.startsWith(n) && !/^[\w-]|^\.[\w-]/u.test(spelled.slice(n.length)))
-    if (!name) return false
-    rest = spelled.slice(name.length).trimStart()
-    if (!rest || contactScope.test(rest)) return true
-    const join = rest.match(conjunction)
-    if (!join) return false
-    rest = rest.slice(join[0].length)
+    if (!name) break
+    linked ||= !!join
+    const end = rest.length-spelled.length+name.length
+    contacts.push(rest.slice(0,end))
+    rest = rest.slice(end).trimStart()
+    if (!rest) return {contacts,continues:true}
+    join = rest.match(conjunction)
+    if (!join) break
   }
-  return false
+  // Without a list conjunction, "@Dev should investigate" starts its own
+  // addressed clause. A scope such as "for now" modifies the prohibition.
+  return contacts.length && (linked || contactScope.test(rest)) ? {contacts,continues:false} : undefined
 }
 
 function* prohibitedContacts(head: string, candidates: readonly NamedEntity[]) {
@@ -120,14 +128,16 @@ function* prohibitedContacts(head: string, candidates: readonly NamedEntity[]) {
   for (const sentence of head.toLowerCase().split(/[。!?！？;；\n]|\.(?=\s|$)/u)) {
     let continuation = false
     for (const clause of sentence.split(/[，,]/u)) {
+      if (continuation) {
+        const list = contactList(clause,names)
+        if (list) yield* list.contacts
+        continuation = list?.continues ?? false
+      }
       const at = clause.search(forbid)
       if (at>=0) {
         const text = clause.slice(at).trimEnd()
         yield text
         continuation = names.some(name=>text.endsWith(name))
-      } else if (continuation) {
-        continuation = isContactList(clause,names)
-        if (continuation) yield clause
       }
     }
   }
