@@ -122,7 +122,7 @@ try {
       if (resource || url.origin===oauth) trace.push((init.method || 'GET')+' '+url.pathname)
       if (url.origin === 'https://backend.composio.dev') {
         const path = url.pathname.replace('/api/v3.1','')
-        if (path.startsWith('/toolkits/')) trace.push((init.method || 'GET')+' '+path)
+        if (path.startsWith('/toolkits/') || path === '/tool_router/session') trace.push((init.method || 'GET')+' '+path)
         if (new Headers(init.headers).get('x-api-key') !== 'local-test-key') return json({},401)
         const toolkits = [
           {slug:'outlook',name:'Outlook',composio_managed_auth_schemes:['OAUTH2']},
@@ -525,7 +525,21 @@ try {
   await back()
   await expect(search).toBeFocused()
   await add('Anonymous Tool')
-  await expect.poll(()=>app.evaluate(()=>globalThis.fixtureTrace.filter(p=>p==='GET /toolkits/anonymoustool').length)).toBe(1)
+  // The anonymous app must create a fresh session after Outlook was removed.
+  // When a CI assertion fails show only the step and fixture calls, never
+  // dialog content, credentials or callback URLs.
+  await expect.poll(async () => ({
+    requests: await app.evaluate(() => globalThis.fixtureTrace.filter(p =>
+      p === 'GET /toolkits/anonymoustool' || p === 'POST /tool_router/session')),
+    hasSession: (await invoke('botServices',{id:bot,action:'status'})).hasSession,
+    dialogs: await dialog.evaluateAll(nodes => nodes.map(node => ({
+      title:node.getAttribute('aria-label'), phase:node.querySelector('h3')?.textContent,
+      alert:!!node.querySelector('[role="alert"]'),
+    }))),
+  })).toEqual({
+    requests:['POST /tool_router/session','GET /toolkits/anonymoustool','POST /tool_router/session'],
+    hasSession:true, dialogs:[],
+  })
   await expect(dialog).toHaveCount(0)
   assert.equal((await invoke('botServices',{id:bot,action:'status'})).hasSession,true)
   assert.equal(await app.evaluate(()=>globalThis.fixtureComposio.links),1)
