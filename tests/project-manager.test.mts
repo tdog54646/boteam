@@ -82,7 +82,7 @@ test('runs, receipts, dependencies, gates and blind review advance only on expli
     if (phase===3) {
       assert.deepEqual(rows((await action(turn,'task_list',{ready:true})).tasks),[])
       await assert.rejects(action(turn,'worker_start',{taskId:c}))
-      await action(turn,'gate_resolve',{gateId:gate,decision:'通过',evidence:'已检查测试报告'})
+      await action(turn,'gate_resolve',{gateId:gate,decision:'通过',allow:true,evidence:'已检查测试报告'})
       await action(turn,'worker_start',{taskId:c,mode:'review'})
       return '正在复核'
     }

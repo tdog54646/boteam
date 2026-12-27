@@ -12,6 +12,9 @@ test('stopping a pending dispatch requires consent, preserves its sibling, and r
   const f=await managerFixture(t,async turn=>{
     if (worker(turn)) {
       assert.match(turn.bot.name,/kept/)
+      // Let the event coalescing window elapse while the retained job runs.
+      // The caller already received the pending sibling's cancellation.
+      await delay(180)
       await action(turn,'task_update',{note:'进度 1'})
       await done(turn,'核验通过')
       return '原生聊天不能泄露'
@@ -26,6 +29,7 @@ test('stopping a pending dispatch requires consent, preserves its sibling, and r
       await assert.rejects(action(turn,'worker_release',{dispatchId:kept}))
       return '等待保留项'
     }
+    assert.doesNotMatch(turn.managerInstructions ?? '',/"wake":"progress"/)
     assert.equal((await action(turn,'worker_show',{dispatchId:stopped})).state,'cancelled')
     const read=await action(turn,'worker_read',{dispatchId:kept})
     const [report]=rows(read.reports)
@@ -42,6 +46,7 @@ test('stopping a pending dispatch requires consent, preserves its sibling, and r
   await f.send()
   await f.drain()
   assert.deepEqual(f.jobs().map(j=>j.state),['cancelled','succeeded'])
+  assert.equal(f.ws.db.required('SELECT count(*) AS n FROM orchestration_wakes').n,0)
   assert.equal(f.used(),2)
 })
 
@@ -50,8 +55,8 @@ test('a user-owned gate requires the real approval path and a newly closed prefe
     const run=await action(turn,'run_create',{objective:'产品决策'})
     const {taskId}=await action(turn,'task_create',{spec:'执行选项'})
     const {gateId}=await action(turn,'gate_create',{taskId,question:'是否授权？',requiresUser:true,options:['允许']})
-    const resolve=()=>action(turn,'gate_resolve',{gateId,decision:'允许',evidence:'提议'})
-    await assert.rejects(action(turn,'gate_resolve',{gateId,decision:'允许',evidence:'伪造',approvedBy:'user'}))
+    const resolve=()=>action(turn,'gate_resolve',{gateId,decision:'允许',allow:true,evidence:'提议'})
+    await assert.rejects(action(turn,'gate_resolve',{gateId,decision:'允许',allow:true,evidence:'伪造',approvedBy:'user'}))
     await assert.rejects(decide(f.ws,turn,resolve(),false))
     assert.equal(rows((await action(turn,'task_list',{ready:true})).tasks).length,0)
     await decide(f.ws,turn,resolve(),true)

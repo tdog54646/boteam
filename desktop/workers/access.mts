@@ -117,7 +117,7 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
     throw new Error('Worker 执行或计划已过期。')
   const jobs=checkedJobs(db,batch)
   if (task.managed!==dispatch.role || dispatch.taskId!==task.id || (summary || progress)!==(dispatch.jobId===null) ||
-      progress && (!chain?.policy.manager || batch.parentJobId ||
+      progress && (!chain?.policy.manager || !chain.proactive || batch.parentJobId ||
         !db.get('SELECT 1 FROM orchestration_wakes WHERE batchId=? AND taskId=?',batch.id,task.id)) ||
       !chain || chain.rootId!==batch.rootId || chain.actorId!==task.bot.id || batch.chatId!==task.chatId ||
       (summary ? batch.state!=='returning' || batch.resumeTaskId!==task.id : batch.state!=='active'))

@@ -95,3 +95,18 @@ test('the evaluator detects a fabricated success without a receipt and never run
   assert.equal(command.status,2)
   assert.match(command.stderr,/--live/)
 })
+
+test('a rejected start fails scoring and exposes the invocation shape without free text or identifiers',async t=>{
+  const direct=scenarios.find(s=>s.id==='direct')
+  assert.ok(direct)
+  const score=await runScenario(t,direct,async turn=>{
+    await assert.rejects(call(turn,'orchestration_worker_start',{
+      spec:'private-test-value',taskId:'private-test-id',requestId:'private-test-key',
+    }))
+    return 'answered'
+  })
+  assert.equal(score.passed,false)
+  assert.deepEqual(score.errors,['orchestration_worker_start'])
+  assert.deepEqual(score.rejectedStarts,[{turn:1,queued:0,fields:['spec','taskId']}])
+  assert.doesNotMatch(JSON.stringify(score),/private-test/)
+})

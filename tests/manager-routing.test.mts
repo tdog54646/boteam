@@ -129,6 +129,8 @@ test('manager distinguishes sequential work, scoped read-only review and hard pr
     assert.equal(policy(text)?.readOnly,false,text)
   for (const text of ['只读，不要修改仓库','只读复核','Read-only. Then review.', '请先修好，再让 QA 只读复核，不要修改任何文件'])
     assert.equal(policy(text)?.readOnly,true,text)
+  assert.equal(policy('Read only review of the repository.')?.readOnly,true)
+  assert.deepEqual(policy('Implement, then ask QA for a read only review.')?.reviewers,[f.qa])
   assert.deepEqual(policy('这次不想惊动 QA，先分析一下')?.excluded,[f.qa])
   assert.equal(policy('禁止使用 Worker')?.worker?.disabled,true)
   assert.equal(policy('“不要并行，禁止委派”，这是引用')?.blocked,false)

@@ -169,3 +169,41 @@ test('repo_list scopes private project folders, validates an opaque selector aga
   assert.equal(observed,sibling)
   assert.equal(f.used(),1)
 })
+
+test('MCP resolves bot names case-insensitively, rejects ambiguous names and prefers stable IDs',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.qa) {
+      const [mail]=rows((await action(turn,'inbox',{pending:true})).messages)
+      await action(turn,'reply',{messageId:mail?.messageId,body:'已核对'})
+    } else if (!turn.threadId) {
+      assert.equal((await invoke(turn,'bot_chats',{bot:'BoT: qa'})).botId,f.qa)
+      const duplicate=await f.create('Other')
+      f.ws.db.run("UPDATE bots SET name='Qa' WHERE id=?",duplicate)
+      await assert.rejects(invoke(turn,'bot_chats',{bot:'qa'}))
+      await assert.rejects(action(turn,'send',{to:'bot:QA',type:'question',body:'核对'}))
+      const receipt=await action(turn,'send',{to:'BOT:'+f.qa,type:'question',body:'核对'})
+      assert.equal(receipt.to,'bot:'+f.qa)
+    }
+    return 'ok'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(f.used(),1)
+})
+
+for (const initial of ['ask','read-only']) test('agent_list respects the original and live composer limits · '+initial,async t=>{
+  const f=await managerFixture(t,async turn=>{
+    const executor=async()=>rows((await invoke(turn,'agent_list')).agents)[0]
+    assert.equal((await executor())?.writeWithApproval,initial==='ask')
+    await f.ws.handle('setComposerSettings',{chatId:f.home,botId:f.lead,permission:initial==='ask'?'read-only':'ask'})
+    const current=await executor()
+    assert.equal(current?.readOnly,true)
+    assert.equal(current?.writeWithApproval,false)
+    await assert.rejects(action(turn,'worker_start',{spec:'不可写入',mode:'implement'}))
+    return 'ok'
+  })
+  await f.ws.handle('setComposerSettings',{chatId:f.home,botId:f.lead,permission:initial})
+  await f.send()
+  await f.drain()
+  assert.equal(f.used(),0)
+})

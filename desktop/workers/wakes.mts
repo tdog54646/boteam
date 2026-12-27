@@ -7,6 +7,13 @@ import { jobsFor, terminalStates, type Batch, type WorkerContext } from './store
 
 const settled=(state:string)=>['done','failed','interrupted'].includes(state)
 
+// Cancelling an unstarted reservation already gave its caller a receipt.
+// Only a cancellation after dispatch can add news about an actual execution.
+export const unseenWorkerReports=`SELECT j.batchId,j.id FROM worker_jobs j
+  WHERE (j.state IN ('succeeded','failed','blocked') OR j.state='cancelled' AND EXISTS(
+    SELECT 1 FROM worker_dispatches d WHERE d.jobId=j.id))
+  AND NOT EXISTS(SELECT 1 FROM orchestration_wakes w WHERE w.batchId=j.batchId AND w.eventId=j.id)`
+
 export function questionStates(db: Database, parentId: string) {
   return db.all<{id:string;status:string}>(`SELECT t.id,t.status FROM orchestration_messages m
     JOIN tasks t ON t.id=m.targetId WHERE m.sourceId=? AND m.type='question'`,parentId).map(q=>({
@@ -54,8 +61,8 @@ function wake(ws: WorkerContext, parentId: string) {
   if (jobs.every(j=>terminalStates.has(j.state)) && questions.every(q=>q.settled)) return
   const delivered=new Set(db.all<{eventId:string}>('SELECT eventId FROM orchestration_wakes WHERE batchId=?',existing?.id ?? null)
     .map(r=>r.eventId))
-  const events=[...jobs.filter(j=>terminalStates.has(j.state)).map(j=>j.id),...questions.filter(q=>q.settled).map(q=>q.id)]
-    .filter(id=>!delivered.has(id))
+  const reports=existing ? db.all<{id:string}>(`SELECT id FROM (${unseenWorkerReports}) WHERE batchId=?`,existing.id) : []
+  const events=[...reports,...questions.filter(q=>q.settled && !delivered.has(q.id))].map(row=>row.id)
   if (!events.length) return
   const batch=existing ?? consultationBatch(ws,parentId)
   if (batch) reserveDispatch(ws,batch,'progress',undefined,events)

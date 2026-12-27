@@ -60,9 +60,10 @@ function roster(ctx: Manager, details=false) {
 
 export function botAddress(ctx: Manager, address: string, action?: string, chatId?: string) {
   const {bots,bindings}=roster(ctx)
-  const key=address.replace(/^bot:/u,'')
+  const key=address.replace(/^bot:/iu,'').trim()
   const exact=bots.find(b=>b.id===key)
-  const choices=exact ? [exact] : bots.filter(b=>b.name===key)
+  const folded=key.toLowerCase()
+  const choices=exact ? [exact] : bots.filter(b=>b.name.toLowerCase()===folded)
   const bot=choices[0]
   if (!bot || choices.length!==1 || bot.self || bot.paused || !bot.actions.length ||
       action && !bot.actions.includes(action) || chatId && !bot.chats.some(c=>c.chatId===chatId))

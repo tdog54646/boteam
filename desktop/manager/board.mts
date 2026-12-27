@@ -81,6 +81,17 @@ export function taskView(ctx: Manager, task: Task) {
 function tasks(ctx: Manager, runId: string) {
   return ctx.ws.db.all<Task>('SELECT * FROM orchestration_tasks WHERE runId=? ORDER BY rowid',runId).map(task=>taskView(ctx,task))
 }
+function nextAction(task:ReturnType<typeof taskView>) {
+  switch (task.status) {
+    case 'awaiting_acceptance': return 'review'
+    case 'ready': return 'decide'
+    case 'dispatched':
+    case 'stopping': return 'wait'
+    case 'pending': return task.pendingGates.length ? 'resolve_gate' : 'wait'
+    default: return 'inspect'
+  }
+}
+
 // Supply identifiers and observed state, not instructions copied from earlier
 // tasks. New work still needs an explicit decision and a fresh tool receipt.
 export function runCheck(ctx:Manager, runId?:string) {
@@ -91,14 +102,14 @@ export function runCheck(ctx:Manager, runId?:string) {
   const all=runs.flatMap(r=>tasks(ctx,r.id))
   const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
     runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
-    waitingFor:t.waitingFor,pendingGates:t.pendingGates,
+    waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t),
   }))
   return {complete:all.length>0 && !unfinished.length,total:all.length,unfinished}
 }
 
 export function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
-  if (ctx.role!=='coordinator' || task.managed==='progress' ||
+  if ((ctx.role!=='coordinator' && ctx.role!=='handoff') || task.managed==='progress' ||
       db.get(`SELECT 1 FROM worker_batches WHERE parentTaskId=? AND state='waiting'
         UNION ALL SELECT 1 FROM orchestration_messages WHERE sourceId=? AND type IN ('question','handoff')`,task.id,task.id)) return
   const {unfinished}=runCheck(ctx)
@@ -192,13 +203,13 @@ export function boardTools(ctx: Manager) {
         .filter(g=>!args.status || (g.decision===null)===(args.status==='pending')).map(gateView)}
     }),
     tool(ctx,'orchestration_gate_resolve','根据证据作决定。允许继续用 allow=true，拒绝用 allow=false 终止该任务。用户专属决定将逐次请求确认。',z.strictObject({
-      gateId:ref,decision:body(1000),evidence:body(2000),allow:z.boolean().optional(),...request,
+      gateId:ref,decision:body(1000),evidence:body(2000),allow:z.boolean(),...request,
     }),args=>once(ctx,'gate_resolve',args,async op=>{
       authority(ctx)
       const gate=readGate(ctx,args.gateId)
       const options=z.array(z.string()).parse(storedJson(gate.options))
       if (gate.decision || options.length && !options.includes(args.decision)) throw new Error('决策已生效或选项无效。')
-      if (gate.requiresUser && !await ctx.approve({title:'确认任务决策',detail:gate.question+'\n'+args.decision+'\n'+args.evidence}))
+      if (gate.requiresUser && !await ctx.approve({title:'确认任务决策',detail:gate.question+'\n'+(args.allow?'允许继续':'终止任务')+' · '+args.decision+'\n'+args.evidence}))
         throw new Error('用户未确认，决策门仍然关闭。')
       return db.transaction(()=>{
         authority(ctx)
@@ -207,10 +218,10 @@ export function boardTools(ctx: Manager) {
             !db.run(`UPDATE orchestration_gates SET decision=?,evidence=?,resolvedBy=?,resolvedAt=? WHERE id=? AND decision IS NULL`,
               args.decision,args.evidence,gate.requiresUser?'user':ctx.actorId,Date.now(),gate.id).changes)
           throw new Error('决策门已更新，请重新查看。')
-        if (args.allow===false)
+        if (!args.allow)
           db.run("UPDATE orchestration_tasks SET state='cancelled',result=? WHERE id=? AND state IN ('pending','blocked')",
             args.decision,gate.taskId)
-        return op.save({...gateView(readGate(ctx,gate.id)),allow:args.allow ?? true})
+        return op.save({...gateView(readGate(ctx,gate.id)),allow:args.allow})
       })
     })),
   ]

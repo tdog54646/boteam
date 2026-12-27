@@ -71,7 +71,7 @@ export function inboxTools(ctx: Manager) {
 }
 
 const send=z.strictObject({
-  to:ref,type:z.enum(['question','handoff','status','dispatch','message','followup']).optional(),
+  to:ref.transform(v=>v.replace(/^bot:\s*/iu,'bot:')),type:z.enum(['question','handoff','status','dispatch','message','followup']).optional(),
   subject:body(240).optional(),body:body(),reason:body(240).optional(),
   runId:ref.optional(),chatId:ref.optional(),artifactFrom:ref.optional(),followUpTo:ref.optional(),...request,
 })

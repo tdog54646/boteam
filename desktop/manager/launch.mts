@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { isReadOnlyItemRun } from '../bot-item-tool.mts'
-import { turnSettings } from '../turn-data.mts'
 import { submitPlan } from '../workers/admission.mts'
 import { workerModes } from '../workers/plan.mts'
 import { jobFor, jobsFor, sessionFor, specsFor, terminalStates } from '../workers/store.mts'
@@ -12,7 +10,7 @@ import { workHistory } from './directory.mts'
 import { project } from './projects.mts'
 import { selectExecutor } from './executors.mts'
 import { scopeKey } from './runs.mts'
-import { dispatchRecord, verifyArtifactGrant, type Task } from './store.mts'
+import { verifyArtifactGrant, type Task } from './store.mts'
 
 const start=z.strictObject({
   ...request,runId:ref.optional(),taskId:ref.optional(),spec:body().optional(),
@@ -69,12 +67,8 @@ function artifact(ctx: Manager, task: Task | undefined, explicit: string | undef
 }
 
 async function permitWrite(ctx: Manager, spec: string, placement: string, executor: string) {
-  const {ws,attempt:{task}}=ctx
-  const chain=authority(ctx,true)
-  const origin=ws.db.get<{runSettings:string}>(`SELECT t.runSettings FROM collaboration_turns c JOIN tasks t ON t.id=c.taskId
-    WHERE c.rootId=? AND c.actorId=? AND c.kind IN ('initial','handoff')`,chain.rootId,ctx.actorId)
-  if (chain.policy.readOnly || ctx.question || !origin || isReadOnlyItemRun(turnSettings(origin.runSettings)) ||
-      isReadOnlyItemRun(ws.composer.read(ctx.chatId,task.bot))) throw new Error('本轮只读范围不能扩展为写入。')
+  authority(ctx,true)
+  selectExecutor(ctx,executor,true)
   // No word in the user's prompt or in a model tool call is a write grant.
   if (!await ctx.approve({title:'允许 Worker 修改项目',detail:executor+' · '+placement+'\n'+spec.slice(0,4600)}))
     throw new Error('没有获得本次写入授权，请先安排只读检查。')
@@ -125,12 +119,7 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   if (selectedAgent.info.requiresApproval && !await ctx.approve({
     title:'允许改用其他本机执行器',detail:executor+' · '+mode+'\n'+spec.slice(0,4600),
   })) throw new Error('切换执行器未获批准。')
-  if (mode==='implement') {
-    if (ctx.job) {
-      if (!sessionFor(db,ctx.job.sessionId).writable || !dispatchRecord(db,ctx.job.id)?.writeApproved)
-        throw new Error('上级没有写入授权。')
-    } else await permitWrite(ctx,spec,placement,executor)
-  }
+  if (mode==='implement' && !ctx.job) await permitWrite(ctx,spec,placement,executor)
   const step={key:args.name || 'w-'+randomUUID().slice(0,8),task:spec,mode,allowChildren:args.allowChildren,
     acceptance,reviewOf:source,reuse:prior ? prior.sessionId : undefined}
   let assigned: Task
@@ -188,6 +177,6 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
 
 export function startTool(ctx: Manager) {
   return tool(ctx,'orchestration_worker_start',
-    '启动单个 Worker。spec 或就绪 taskId 二选一。默认只读调查，写入用 implement，核验用 verify 或 review。artifactFrom 指向原交付 Dispatch。独立任务可多次调用。',
+    '启动单个 Worker。新任务用 spec，已有就绪任务只传 taskId 和所需执行选项。默认只读调查，写入用 implement，核验用 verify 或 review。仅复核带版本的写入产物时传 artifactFrom。queued 后请结束回合等待唤醒。',
     start,args=>once(ctx,'worker_start',args,op=>launch(ctx,args,op)))
 }

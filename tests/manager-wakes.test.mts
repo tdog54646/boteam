@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import { action, done, id, managerFixture, rows, worker } from './fixtures/project-manager.mts'
+import { action, decide, done, id, managerFixture, rows, worker } from './fixtures/project-manager.mts'
 
 for (const source of ['workers','mixed','consultants']) test('partial '+source+' wake can start new work before the straggler, without duplicating final delivery',async t=>{
   const release=Promise.withResolvers<void>()
@@ -95,4 +95,81 @@ test('a failed partial wake cannot leak queued work into an otherwise successful
   assert.ok(!ran.some(name=>name.endsWith('revoked')))
   assert.deepEqual(f.jobs().map(j=>j.state),['succeeded','succeeded','cancelled'])
   assert.equal(f.ws.db.required("SELECT count(*) AS n FROM worker_dispatches WHERE role='summary'").n,1)
+})
+
+test('switching off proactive delegation retracts a reserved intermediate wake before native execution',async t=>{
+  const held=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      if (turn.bot.name.endsWith('slow')) await Promise.race([release.promise,delay(4500,undefined,{ref:false})])
+      await done(turn)
+    } else if (!turn.threadId) {
+      for (const name of ['fast','slow']) await action(turn,'worker_start',{name,spec:'读取 '+name})
+    }
+    return '收到'
+  })
+  const queue=f.ws.queueTask.bind(f.ws)
+  let queued:Parameters<typeof queue>|undefined
+  t.mock.method(f.ws,'queueTask',(...args:Parameters<typeof queue>)=>{
+    if (args[0].managed!=='progress') return queue(...args)
+    queued=args
+    held.resolve()
+    return undefined
+  })
+  await f.send()
+  try {
+    await Promise.race([held.promise,f.drain(false)])
+    assert.ok(queued)
+    await f.ws.handle('botConfigure',{id:f.lead,proactiveDelegation:false})
+    queue(...queued)
+  } finally {release.resolve()}
+  await f.drain(false)
+  assert.equal(f.turns.filter(turn=>turn.managerInstructions?.includes('"wake":"progress"')).length,0)
+  assert.equal(f.ws.db.required('SELECT status FROM tasks WHERE id=?',queued[0].id).status,'failed')
+  assert.equal(f.ws.db.required("SELECT count(*) AS n FROM worker_dispatches WHERE role='summary'").n,1)
+  assert.equal(f.used(),2)
+})
+
+test('a consultant returning from a helper must still submit a verified reply before a partial wake',async t=>{
+  const release=Promise.withResolvers<void>()
+  let writer='',question='',partial='',summary=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn,'内部检查完成')
+      return '仅执行者可见'
+    }
+    if (turn.bot.id===f.dev) {
+      const [mail]=rows((await action(turn,'inbox',{pending:true})).messages)
+      await Promise.race([release.promise,delay(4000,undefined,{ref:false})])
+      await action(turn,'reply',{messageId:mail?.messageId,body:'正式结论'})
+      return '已答复'
+    }
+    if (turn.bot.id===f.qa) {
+      if (!turn.threadId) {
+        await action(turn,'worker_start',{name:'helper',spec:'只读检查',for:question,mode:'review'})
+        return '已开始检查'
+      }
+      // The native text is not an answer to the original question.
+      return '未投递的内部文字'
+    }
+    if (!writer) {
+      const operation=action(turn,'worker_start',{spec:'创建交付',mode:'implement'})
+      writer=id((await decide(f.ws,turn,operation,true)).dispatchId)
+    } else if (!question) {
+      const mail=await action(turn,'send',{type:'question',to:'bot:QA',body:'核对交付',artifactFrom:writer})
+      question=id(mail.messageId)
+      await action(turn,'send',{type:'question',to:'bot:Dev',body:'再次核对'})
+    } else if (turn.managerInstructions?.includes('"wake":"progress"')) {
+      partial=turn.prompt
+      release.resolve()
+    } else summary=turn.prompt
+    return 'ok'
+  })
+  await f.send('@Lead 核对',f.group)
+  await f.drain(false)
+  assert.equal(f.jobs().length,2)
+  assert.doesNotMatch(partial+summary,/未投递的内部文字|仅执行者可见/)
+  assert.match(partial,/未取得有效答复/)
+  assert.match(summary,/正式结论/)
+  assert.equal(f.used(),4)
 })

@@ -1,5 +1,5 @@
 import { storedJson } from '../../shared/guards.mts'
-import { CoordinatorWakes, handlingProgress, questionStates } from './wakes.mts'
+import { CoordinatorWakes, handlingProgress, questionStates, unseenWorkerReports } from './wakes.mts'
 import { collaboration } from '../collaboration.mts'
 import { errorMessage } from '../errors.mts'
 import { redact } from '../native.mts'
@@ -317,8 +317,7 @@ export class ManagedWorkers {
     this.scheduleDeadline()
     for (const {parent} of db.all<{parent:string}>(`SELECT parentTaskId AS parent FROM worker_batches b
       WHERE state='active' AND parentJobId IS NULL AND (EXISTS(
-        SELECT 1 FROM worker_jobs j WHERE j.batchId=b.id AND j.state IN ('succeeded','failed','blocked','cancelled')
-          AND NOT EXISTS(SELECT 1 FROM orchestration_wakes w WHERE w.batchId=b.id AND w.eventId=j.id))
+        SELECT 1 FROM (${unseenWorkerReports}) WHERE batchId=b.id)
         OR EXISTS(SELECT 1 FROM orchestration_messages m JOIN tasks t ON t.id=m.targetId
           WHERE m.sourceId=b.parentTaskId AND m.type='question' AND t.status IN ('done','failed','interrupted')
           AND NOT EXISTS(SELECT 1 FROM orchestration_wakes w WHERE w.batchId=b.id AND w.eventId=t.id)))

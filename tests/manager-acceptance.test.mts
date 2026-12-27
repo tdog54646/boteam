@@ -100,6 +100,8 @@ test('acceptance checks the delivered bytes again and a negative gate cannot be 
       assert.equal((await action(turn,'task_review',review)).status,'completed')
       const dependent=await action(turn,'task_create',{spec:'后续任务',deps:[taskId]})
       const gate=await action(turn,'gate_create',{taskId:dependent.taskId,question:'允许继续？'})
+      await assert.rejects(action(turn,'gate_resolve',{gateId:gate.gateId,decision:'拒绝',evidence:'未通过'}),/allow/)
+      assert.equal(rows((await action(turn,'gate_list',{status:'pending'})).gates).length,1)
       await action(turn,'gate_resolve',{gateId:gate.gateId,decision:'拒绝',allow:false,evidence:'未通过'})
       await assert.rejects(action(turn,'worker_start',{taskId:dependent.taskId}))
       await assert.rejects(action(turn,'task_update',{taskId:dependent.taskId,status:'ready'}))
@@ -133,4 +135,48 @@ test('wake and completion expose unfinished tasks without auto-starting them or 
   const last=f.ws.snapshot().messages.find(m=>m.text.includes('我认为全部办完'))
   assert.match(last?.text || '',/BoTeam.*1 项.*未完成/)
   assert.equal(f.turns.length,3)
+})
+
+test('run_check separates a queued dispatch from a ready task, an acceptance and a blocked dependency',async t=>{
+  let taskId='',next='',dispatchId=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn)
+    } else if (!taskId) {
+      const started=await action(turn,'worker_start',{spec:'调查',acceptance:'位置与证据'})
+      taskId=id(started.taskId)
+      dispatchId=id(started.dispatchId)
+      next=id((await action(turn,'task_create',{spec:'验证',deps:[taskId]})).taskId)
+      const items=rows((await action(turn,'run_check')).unfinished)
+      assert.deepEqual(items.map(i=>[i.taskId,i.status,i.next]),[[taskId,'dispatched','wait'],[next,'pending','wait']])
+      await assert.rejects(action(turn,'worker_start',{taskId,requestId:'duplicate'}))
+    } else {
+      const pending=rows((await action(turn,'run_check')).unfinished)
+      assert.equal(pending[0]?.next,'review')
+      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'证据有效'})
+      const ready=rows((await action(turn,'run_check')).unfinished)
+      assert.deepEqual(ready.map(i=>[i.taskId,i.status,i.next]),[[next,'ready','decide']])
+    }
+    return 'ok'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(f.jobs().length,1)
+})
+
+test('the accepted handoff owner cannot silently drop ready tasks',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.qa) {
+      await action(turn,'run_create',{objective:'接手调查'})
+      await action(turn,'task_create',{spec:'仍待调查'})
+      return '接手处理完毕'
+    }
+    if (!turn.threadId) await action(turn,'send',{to:'bot:QA',type:'handoff',body:'负责调查'})
+    return '已安排'
+  })
+  await f.send('@Lead 处理情况',f.group)
+  await f.drain()
+  const receiver=f.ws.snapshot().messages.find(m=>m.text.includes('接手处理完毕'))
+  assert.match(receiver?.text ?? '',/BoTeam.*1 项.*未完成/)
+  assert.equal(f.jobs().length,0)
 })

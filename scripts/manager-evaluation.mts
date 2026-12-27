@@ -36,6 +36,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const cwd=await mkdtemp(join(tmpdir(),'boteam-fiction-'))
   t.after(()=>rm(cwd,{recursive:true,force:true}))
   const calls:string[]=[],errors:string[]=[],answers:Outcome[]=[]
+  const rejectedStarts:{turn:number;queued:number;fields:string[]}[]=[]
   let incomplete=false
   const f=await managerFixture(t,async turn=>{
     if (worker(turn)) {
@@ -64,6 +65,11 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         return await call(args)
       } catch (error) {
         errors.push(name)
+        if (name==='orchestration_worker_start') {
+          const fields=['acceptance','agent','artifactFrom','changed','mode','repo','retryOf','runId','spec','taskId','worktree']
+            .filter(field=>Object.hasOwn(args,field))
+          rejectedStarts.push({turn:answers.length+1,queued:f.jobs().length,fields})
+        }
         throw error
       }
     }}))
@@ -119,5 +125,5 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const final=answers.at(-1)
   const passed=!!routed && !incomplete && !errors.length && final===expected &&
     answers.length===(id==='direct'?1:id==='stages' || id==='follow-up'?3:2) && answers.slice(0,-1).every(s=>s==='waiting')
-  return {id,passed,calls,errors,incomplete,turns:answers.length,outcomes:answers,workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type)}
+  return {id,passed,calls,errors,rejectedStarts,incomplete,turns:answers.length,outcomes:answers,workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type)}
 }

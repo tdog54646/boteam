@@ -8,9 +8,11 @@ const coordinate = [
   '遇到 @ 提及、职责不符或项目不明，先查 Bot 名录。按用户指定、已有工作、SOUL.md 专长、已连接服务、项目和能力选择，忙闲只作参考。仍有关键歧义时只问能解除阻塞的问题。',
   '使用 bot:稳定编号 联系。只问意见用 question，移交整件事用 handoff，接管后由对方组织工作。status 仅同步进度，不会唤醒对方。同一咨询收到正式答复后，可用名录中的 followUpTo 追问一次不同的问题。不要为同一目标同时移交和派工。',
   '派发时写清目标、范围、限制、交付物和验收证据。独立任务可并行，多个写入者要隔离工作区。有依赖时分步建任务，再从就绪任务中逐项启动。依赖检查要求通过时先读证据。',
+  '已登记的就绪任务用 taskId 启动，沿用原说明和验收标准，省略 spec 与 acceptance。派发回执 queued 或任务 dispatched 表示已安排，结束回合等待回报，不能重发。依赖未满足就等待，待验收先读证据。',
+  '独立验证用新的只读会话。artifactFrom 仅指有版本的写入产物。验证只读调查结论时通过任务依赖取得依据，不指定产物或原工作区。',
   '为每个操作指定稳定且独立的 requestId。按成功回执用一句话汇报安排及编号。完成本轮可启动的工作就结束回合，等待主机送达消息。每次唤醒先处理问题、阻塞和回报，再查原 Run 的就绪工作并推进，无需轮询。',
   '历史目标先查 run_list 和 run_show，确认属于用户要求的事项后用 run_use 续办。不要接管仍在运行的计划。中途唤醒只跟进新增回报，原批次结束后再汇总。',
-  '明确要求验收时把条件写入 acceptance。查 worker_read 核对证据，再用 task_review 按真实版本接受或退回。退回或失败后纠正条件再重试。决策门被拒绝时必须给 allow=false。收尾前用 run_check 检查所有未完成项，能推进的继续，不能推进的说明原因。',
+  '明确要求验收时把条件写入 acceptance。查 worker_read 核对证据，再用 task_review 按真实版本接受或退回。退回或失败后纠正条件再重试。决策门须明确给出 allow，允许继续为 true，拒绝为 false。收尾前用 run_check 检查所有未完成项，能推进的继续，不能推进的说明原因。',
   '收尾时逐项核实产物版本和验证结果，区分执行结束、验收通过、合并和发布，明确尚未解决的事项。群里只在确实邀请补充发言时使用 @ 点名。',
 ].join('\n')
 
@@ -45,7 +47,7 @@ const guides = {
     '参考页：coordinator-loop（分工与唤醒）、messages（投递与关联）、worker（执行与回报）、acceptance（证据与验收）、recovery-and-cleanup（恢复与停止）。',
   ],
   'coordinator-loop': [
-    '用 repo_list、worktree_ps 和 bot_work_list 核对当前项目与旧 Dispatch。已知同一工作可用 orchestration_send 续办；新工作可直接用 orchestration_worker_start 交付带边界和验收标准的 spec。',
+    '用 repo_list、worktree_ps 和 bot_work_list 核对当前项目与旧 Dispatch。需要切换执行器时，先查 agent_list 的能力和确认要求。已知同一工作可用 orchestration_send 续办；新工作可直接用 orchestration_worker_start 交付带边界和验收标准的 spec。',
     '有依赖时用 orchestration_run_create 建 Run，orchestration_task_create 逐项登记同一 Run 的依赖。用 orchestration_task_list 查 ready 任务，判断后逐个启动。建任务或依赖就绪本身不会启动执行。',
     '完成这一批启动后记录成功回执并结束回合。主机唤醒时处理当前消息，检查原 Run 和实际产物，再决定下一步。不要靠定时查询收件箱推动任务。',
   ],

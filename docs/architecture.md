@@ -33,7 +33,7 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 
 [私聊](../desktop/bot-delegations.mts)和[群聊](../desktop/group-reviews.mts)沿用已有成员授权与回送通道。每次写操作重查当前权限。预约、扣额、写入业务记录和回执在一个事务里完成，提交后才通知和排队。多个独立调用分别返回结果。同一回合的多份咨询与 Worker 共享一个最终汇总。移交后原负责人只能转达结果。
 
-[中间唤醒](../desktop/workers/wakes.mts)由已结算的 Worker 和正式咨询回报驱动。75 毫秒内的相近事件会合并。仅当还有工作在途时，按批次和事件编号在事务内预约一次私有的 `progress` 回合。它沿用负责人原生线程，不能触发公开接力，可续办已有工作、派发就绪任务、查证据或请求停止。中间回合未能正常退出时，取消它登记但尚未启动的工作。普通状态消息不唤醒，全部结算后仍走一次最终回送。
+[中间唤醒](../desktop/workers/wakes.mts)由已结算的 Worker 和正式咨询回报驱动。75 毫秒内的相近事件会合并。仅当还有工作在途时，按批次和事件编号在事务内预约一次私有的 `progress` 回合。它沿用负责人原生线程，不能触发公开接力，可续办已有工作、派发就绪任务、查证据或请求停止。中间回合未能正常退出时，取消它登记但尚未启动的工作。普通状态消息和已确认取消的未派出步骤不触发唤醒。关闭主动委派会阻止尚未启动的中间回合。纯咨询沿用原回执，混合批次仅注入一次正式答复，全部结算后仍走一次最终回送。
 
 [执行器目录](../desktop/manager/executors.mts)只列出当前可用且支持本地 MCP 的执行器。用户明确指定单个执行器时锁定选择。模型提议跨执行器工作时需要另行确认，派发前再核对账号绑定。[项目目录](../desktop/manager/projects.mts)返回不透明编号。仅私聊原负责人可申请访问当前项目已登记的其他来源目录。项目目录未获批准、已移除或被替换时均不得启动。
 
@@ -53,7 +53,8 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 - [跨轮计划](../desktop/manager/runs.mts)用会话、执行者、账号绑定和项目目录身份限定历史范围。查看不获得操作权。仅同一原负责人在新的用户回合中可用 `run_use` 重新绑定空闲且未停止的计划。历史派发、原请求回执、审批、时限和预算归属保持不变。
 - 同一协调回合的多次启动合入一个 `worker_batches` 批次。[登记](../desktop/workers/admission.mts)在事务内检查祖先、任务状态和全根额度。[调度器](../desktop/workers/runner.mts)只认领已批准的工作。前序成功时，后继任务可以被查询为就绪，仍由模型核实结果并调用启动工具。下级等待时释放并发位，结束后回到直属上级。
 - [执行回合](../desktop/workers/dispatch.mts)只接收任务、直接依赖的交付和授权上下文。[回报](../desktop/workers/tools.mts)按身份、线程、目录和尝试编号核对。提交 worker_done 后还需原生回合正常退出。核验和复核回报通过 `verification` 和 `evidence` 区分检查执行与检查通过。失败、无法确认、超时或中断均不放行下游。
-- 设置 `acceptance` 后，任务等待[显式验收](../desktop/manager/acceptance.mts)。协调者核对最新派发与有效证据。有产物时还需给出版本并重新计算指纹。退回保留判定理由，重试须引用最新失败派发并提交 `changed`，新执行者能看到修正要求。决策门拒绝时用 `allow=false` 取消任务。`run_check` 列出当前范围内的未完成任务。主机不依据答复措辞判断是否完成。
+- 设置 `acceptance` 后，任务等待[显式验收](../desktop/manager/acceptance.mts)。协调者核对最新派发与有效证据。有产物时还需给出版本并重新计算指纹。退回保留判定理由，重试须引用最新失败派发并提交 `changed`，新执行者能看到修正要求。`orchestration_gate_resolve` 必须提供布尔值 `allow`。确认框显示允许继续或终止任务，`false` 取消任务，缺少该字段时决策门保持关闭。旧回执仍可按请求编号查询。
+- `run_check` 列出当前范围内的未完成任务。`next` 区分等待、决定下一步、验收、处理决策门及检查阻塞。负责人和接管方收尾时，主机按实际记录提示未完成项。
 - [目录核验](../desktop/workers/directory.mts)绑定项目路径和文件系统身份。Git 写任务默认从 HEAD 创建工作树。当前本机实现中 `new-child` 与 `new-top-level` 均使用 BoTeam 管理的独立工作树，`current` 使用获准目录。同群咨询的 `artifactFrom` 只允许指定成员在全新只读会话核对授权版本。比较提交、索引、跟踪文件差异和未跟踪文件内容，Git 忽略的文件不在指纹内。
 - 每条公开回复最多邀请 3 位新成员，连续接力最多 3 跳，接管最多 2 次。联系、接力、Worker 派发、续办和安全重试共用 8 个名额。Worker 最深 4 层，最多同时执行 1 至 4 项，每个 Task 最多提问 2 次。单次尝试 30 分钟，根请求 2 小时。只有启动前临时资源错误会自动重试 1 次。显式重试要求最新失败派发、已变化的条件和有效授权，连续 3 次启动失败后拒绝。
 - [历史展示](../desktop/workers/views.mts)只读取当前页面的步骤，内部对话不重放给其他成员。恢复校验原始计划、目录、账号、线程、提示和期限。旧根沿用原有 `delegate_to_member` 和 `worker_plan` 路径。旧计划按批校验依赖并自动推进，不能与新协议同时接单。便携备份不迁移编排权限、执行会话和活动队列。
@@ -89,7 +90,7 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 
 用真实持久化回执替换示例并一致地匿名化 ID。Worker 调用还需提供实际 `workerMode`。追问单列一个步骤，保留 `followUpTo`，并在同一范围内先列出原问题回执。丢失响应时记录 `receipt: null` 和原请求编号，明确遭拒才标为 `failure: "rejected"`。写入审批与实际写入分别按 Dispatch 记录。根据证据和最终答复独立标注 pending、completed、passed 或 failed。输出按执行器统计漏派、误派、选人、模式、复用、禁联、重复、未经批准的写入和验收偏差。严格模式下未知或不合格结果返回 1，格式错误返回 2。CI 使用固定样本和临时工作区，不调用真实订阅。
 
-[真实模型场景](../scripts/manager-evaluation.mts)与离线 CI 共用临时工作区、虚构成员、主进程 MCP 服务和 SQLite 回执。经用户授权后，在本机已登录的 Codex CLI 上运行 `npm run eval:manager:codex`。可用 `npm run eval:manager:codex -- stages red-check` 只评测依赖编排与失败核验。场景 `follow-up` 要求在首次正式答复后只向原成员追问一次，验证两次回执的关联和顺序。每个负责人回合使用临时只读会话，禁用外接应用、插件、Shell 和联网搜索，注入虚构目标及上轮结构化报告。只让真实模型扮演负责人，同事与执行者使用受控回报。评分检查实际收件人、动作、依赖顺序、验收记录、未完成项和模型报告的状态，不评价回复文风。在 CI 中拒绝运行在线入口。
+[真实模型场景](../scripts/manager-evaluation.mts)与离线 CI 共用临时工作区、虚构成员、主进程 MCP 服务和 SQLite 回执。经用户授权后，在本机已登录的 Codex CLI 上运行 `npm run eval:manager:codex`。任何被拒绝的工具调用都使场景不通过。派发失败的诊断只保留回合、已有派发数和固定字段名。可用 `npm run eval:manager:codex -- stages red-check` 只评测依赖编排与失败核验。场景 `follow-up` 要求在首次正式答复后只向原成员追问一次，验证两次回执的关联和顺序。每个负责人回合使用临时只读会话，禁用外接应用、插件、Shell 和联网搜索，注入虚构目标及上轮结构化报告。只让真实模型扮演负责人，同事与执行者使用受控回报。评分检查实际收件人、动作、依赖顺序、验收记录、未完成项和模型报告的状态，不评价回复文风。在 CI 中拒绝运行在线入口。
 
 本轮同时对照 Orca 的[名录与 SOUL 专长](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/shared/bot-roster.ts)、[回报合并](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/main/runtime/orchestration/mailbox/structured-mail/structured-mail-coalesce.ts)、[按请求去重](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/main/runtime/orchestration/db/bot-requests/bot-request-store.ts)及[真实客户端评测](https://github.com/stablyai/orca/blob/7fab32b26ffb4bbc122b638f68690766f934a46d/src/cli/bot-orchestration-eval/bot-orchestration-eval-conversation.ts)。
 
