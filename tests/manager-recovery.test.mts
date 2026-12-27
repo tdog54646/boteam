@@ -200,6 +200,10 @@ test('a portable backup retains public history without restoring live orchestrat
   },{concurrency:2})
   await f.send()
   await f.drain()
+  const {items}=f.ws.botProfiles
+  const {id:itemId}=items.create({botId:f.lead,chatId:f.home,title:'检查交付与参考链接'})
+  for (const [i,purpose] of (['reference','merge','delivery'] as const).entries())
+    items.link({botId:f.lead,itemId,refs:['example/demo#'+(i+1)],purpose})
   const archive=join(dir,'history.boteam')
   await exportWorkspaceBackup(f.root,archive)
   await stageWorkspaceRestore(f.root,archive)
@@ -210,12 +214,17 @@ test('a portable backup retains public history without restoring live orchestrat
   assert.equal(f.turns.length,3)
   assert.ok(f.ws.snapshot().messages.some(m=>m.text==='可移植的交付摘要'))
   assert.equal(f.ws.db.required("SELECT json_extract(config,'$.workerConcurrency') AS n FROM bot_profiles WHERE botId=?",f.lead).n,2)
+  const restored=f.ws.botProfiles.items.get(f.lead,itemId)
+  assert.deepEqual(restored.links.map(l=>l.kind==='pr' && [l.ref,l.purpose]),
+    [['example/demo#1','reference'],['example/demo#2','merge'],['example/demo#3','delivery']])
+  assert.deepEqual(f.ws.db.all('PRAGMA foreign_key_check'),[])
   for (const table of ['worker_jobs','worker_sessions','orchestration_sessions','orchestration_runs','orchestration_tasks',
     'orchestration_dispatches','orchestration_messages','orchestration_requests','orchestration_artifacts',
     'orchestration_wakes','orchestration_dispatch_sources','orchestration_reviews','orchestration_criteria',
     'orchestration_folders','orchestration_run_scopes','orchestration_run_items','orchestration_coordination',
     'orchestration_pr_watches','orchestration_followups','orchestration_requirements','orchestration_report_reads',
-    'orchestration_evidence'])
+    'orchestration_evidence','orchestration_proof_sources','orchestration_independent_checks',
+    'orchestration_worker_prs','orchestration_pr_repairs','orchestration_task_work'])
     assert.equal(f.ws.db.required('SELECT count(*) AS n FROM '+table).n,0,table)
   assert.equal(f.ws.db.required("SELECT count(*) AS n FROM threads WHERE botId LIKE 'worker:%'").n,0)
 })
