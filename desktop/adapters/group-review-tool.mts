@@ -153,6 +153,7 @@ export async function openReviewBridge({ members = [], request, requestBatch, ve
     return queue(input, {...input,mode}, request)
   }
 
+  const discovery = Promise.withResolvers<void>()
   const authorization = 'Bearer ' + randomUUID()
   const server = createServer(async (req, res) => {
     const status = (code: number) => { res.writeHead(code); res.end() }
@@ -180,7 +181,10 @@ export async function openReviewBridge({ members = [], request, requestBatch, ve
             serverInfo: { name: 'boteam', version: '1' }, capabilities: { tools: {} } }
           break
         case 'ping': reply.result = {}; break
-        case 'tools/list': reply.result = { tools }; break
+        case 'tools/list':
+          reply.result = { tools }
+          discovery.resolve()
+          break
         case 'tools/call': reply.result = await delegate(msg.params); break
         default: reply.error = { code: -32601, message: 'Method not found' }
       }
@@ -198,6 +202,7 @@ export async function openReviewBridge({ members = [], request, requestBatch, ve
   if (!address || typeof address === 'string') throw new Error('无法启动本地工具服务。')
   const url = 'http://127.0.0.1:' + address.port + '/mcp'
   return {
+    catalogRequested: discovery.promise,
     toolNames: tools.map(tool => tool.name),
     acpConfig: { type: 'http', name:'boteam', url, headers:[{name:'Authorization', value:authorization}] },
     config: { type: 'http', url, headers: { Authorization: authorization } },

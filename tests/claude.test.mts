@@ -1059,3 +1059,26 @@ test('Claude refuses unconfirmed and occupied plugin servers before submitting, 
   await invoke()
   assert.deepEqual(calls,[{query:'orchard'}])
 })
+
+test('Claude applies manager instructions once as a system append on new and resumed runs', async t => {
+  const f = await fixture(t)
+  const account = await accountFor(f)
+  const task = {account, cwd:f.source, prompt:'user text', emit() {}, approve:() => false,
+    requireWorkerTools:true, workerTools:[{definition:{name:'bot_list'}, call:() => []}],
+    reviewDelegation:{members:[], crossChat:true},
+  }
+  for (const [threadId, managerInstructions] of [[undefined,'manager start'],[session,'manager resume']] as const)
+    await run(partial({...task, threadId, managerInstructions}))
+  const file = path.join(f.source,'submitted')
+  const submitted = await readFile(file,'utf8')
+  const calls = submitted.trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(calls.map(r => r.args[r.args.indexOf('--append-system-prompt') + 1]), ['manager start','manager resume'])
+  for (const r of calls) {
+    assert.equal(r.args.filter((arg: string) => arg === '--append-system-prompt').length, 1)
+    assert.equal(r.text, task.prompt)
+  }
+  assert.ok(calls[1].args.includes('--resume'))
+  await writeFile(path.join(f.source,'old-mcp-set'), '')
+  await assert.rejects(run(partial({...task, managerInstructions:'must register'})), /Worker/)
+  assert.equal(await readFile(file,'utf8'), submitted)
+})

@@ -157,6 +157,7 @@ export interface AgentTask extends AgentScope {
   attachments?: AgentAttachment[]
   sessionLifetime?: AbortSignal
   reviewDelegation?: ReviewDelegation
+  managerInstructions?: string
   workerTools?: HostTool[]
   requireWorkerTools?: boolean
   itemTool?: ItemTool
@@ -201,6 +202,8 @@ export interface TerminalProgram {
 export interface AgentAdapter {
   /** Confirms a task-scoped host tool before the native user turn starts. */
   pluginTools?: boolean
+  /** Supports per-turn project manager instructions and scoped MCP registration. */
+  managerTools?: boolean
   permissionModes: readonly string[]
   detect(input: DetectRequest): Awaitable<Detection>
   prepare(input: PrepareRequest): Promise<Detection>

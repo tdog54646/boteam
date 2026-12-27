@@ -8,6 +8,7 @@ import { hasKey, isErrorCode, isRecord } from '../../shared/guards.mts'
 import { execFile } from 'node:child_process'
 import { acpOwnServers } from '../bot-own-tools.mts'
 import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { open, readFile, cp, mkdir, lstat, realpath, type FileHandle } from 'node:fs/promises'
 import { constants, type Stats } from 'node:fs'
@@ -47,6 +48,7 @@ import { groupWindows, nativeUsage, reportedUsage, usageGroups, type QuotaGroup 
 import { sampleSuggestion } from './text-suggestion.mts'
 
 export { hasStagedLogin }
+export const managerTools = true
 const permissions = { default: 'default', plan: 'plan', edits: 'accept-edits', 'workspace-auto': 'auto', full:null, native:null }
 export const permissionModes = Object.keys(permissions)
 const execute = promisify(execFile)
@@ -633,7 +635,7 @@ export async function run({
   prompt,
   attachments,
   titleRequest,
-  reviewDelegation, itemTool, workerTools, requireWorkerTools, ownServers = [],
+  reviewDelegation, itemTool, workerTools, requireWorkerTools, managerInstructions, ownServers = [],
   permission = 'default',
   planMode = false,
   extensionIds = [],
@@ -643,6 +645,7 @@ export async function run({
   emit,
   approve,
 }: AgentTask) {
+  if (requireWorkerTools && !workerTools?.length) throw new Error('本轮缺少必需的 Worker 工具。')
   if (!hasKey(permissions, permission)) throw new Error('所选 Antigravity 权限模式无效。')
   if (!Array.isArray(extensionIds) || extensionIds.length > 1)
     throw new Error('Antigravity 每条消息支持一个原生技能。')
@@ -928,6 +931,15 @@ export async function run({
     const images = capabilities?.promptCapabilities?.image ? await inlineImages(attachments) : []
     const existingChildren = threadId ? await existingAntigravityChildren(profile.home, id) : undefined
     baselineStepIdx = await readAntigravityStepWatermark(profile.home, id)
+    // ACP has no per-session MCP status method. Require evidence that this
+    // session's isolated native process actually fetched its scoped catalog.
+    if (requireWorkerTools && reviewBridge) {
+      const connected = await Promise.race([
+        reviewBridge.catalogRequested.then(() => true),
+        delay(5000, false, {signal, ref:false}),
+      ])
+      if (!connected) throw new Error('Antigravity 未确认连接本轮 Worker 工具，已停止发送。')
+    }
     authorized = true
     const settleOpenToolCalls = async () => {
       for (const [callId, saved] of toolCalls) {
@@ -960,7 +972,10 @@ export async function run({
       pendingWarning = null
       return result
     }
-    const result = await promptSession([{ type: 'text', text: prompt }, ...images], baselineStepIdx, !threadId)
+    // ACP accepts user content blocks only. Keep the host preamble distinct
+    // from the user's text on both session/new and session/resume (or load).
+    const host = managerInstructions === undefined ? [] : [{type:'text' as const, text:'[BoTeam 主机指令]\n' + managerInstructions}]
+    const result = await promptSession([...host, { type: 'text', text: prompt }, ...images], baselineStepIdx, !threadId)
     if (apiCallStartMs !== null) {
       accumulatedApiMs += Math.max(0, performance.now() - apiCallStartMs)
       apiCallStartMs = null

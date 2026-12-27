@@ -46,6 +46,7 @@ import { commandName, nativeSlashCatalog, slashPrompt } from './native-slash.mts
 
 const permissions = { default:'default', plan:'plan', edits:'acceptEdits', auto:'auto', full:'bypassPermissions', native:null }
 export const pluginTools = true
+export const managerTools = true
 export const permissionModes = Object.keys(permissions)
 
 const defaults = ['--safe-mode', '--setting-sources', '']
@@ -702,7 +703,7 @@ async function nativeProcess(
     prompt = '',
     attachments,
     titleRequest,
-    reviewDelegation, itemTool, workerTools, requireWorkerTools, pluginTool, ownServers = [],
+    reviewDelegation, managerInstructions, itemTool, workerTools, requireWorkerTools, pluginTool, ownServers = [],
     extensionIds = [],
     slashCommand,
     cwd,
@@ -776,7 +777,10 @@ async function nativeProcess(
     ...(!systemDefault && !relay ? ['--strict-mcp-config'] : []),
     ...(operation === 'run' && resolvedCwd ? ['--add-dir', resolvedCwd] : []),
   ]
-  if (operation === 'run' && reviewDelegation) {
+  if (requireWorkerTools && !workerTools?.length) throw new Error('本轮缺少必需的 Worker 工具。')
+  if (operation === 'run' && managerInstructions !== undefined) {
+    args.push('--append-system-prompt', managerInstructions)
+  } else if (operation === 'run' && reviewDelegation) {
     const purpose = reviewDelegation.crossChat
       ? ' for collaboration with a listed Bot. Choose the recipient by its ID and select the available action: task for a subtask, handoff to transfer ownership of the whole task, review for a critique, or question for advice. Describe the outcome and include relevant material; the recipient works in its own chat and workspace.'
       : ' when the user assigns work to group members or an independent review would help. Select members by ID. Use task to delegate work to their workspace, or review to have one member inspect your current worktree. When listed, question requests advice and handoff transfers responsibility.'
@@ -820,6 +824,7 @@ async function nativeProcess(
     }
   })()
   let observeAgents: ReturnType<typeof claudeSubagents>['handle'] | undefined
+  let userTurnStarted = false
   let reviewBridge: ReviewBridge | undefined
   let reportWait: NodeJS.Timeout | undefined
   function control<K extends keyof ClaudeControl>(request: ClaudeRequest<K>, failure: string): Promise<ClaudeControl[K]['reply']>
@@ -962,7 +967,7 @@ async function nativeProcess(
       }
     }
     if (reviewDelegation || itemTool || workerTools?.length || pluginTool)
-      reviewBridge = await openReviewBridge({...reviewDelegation,itemTool,workerTools,pluginTool}, signal)
+      reviewBridge = await openReviewBridge({...reviewDelegation,itemTool,workerTools,pluginTool, verifyCaller:() => userTurnStarted}, signal)
     if (reviewBridge || Object.keys(custom).length) {
       const failure = pluginTool ? 'Claude 未确认插件工具连接，已停止发送。'
         : needsWorkerBridge(workerTools,requireWorkerTools) ? 'Claude 未确认受管 Worker 工具连接，已停止发送。'
@@ -970,7 +975,7 @@ async function nativeProcess(
       const optional = !pluginTool && !needsWorkerBridge(workerTools,requireWorkerTools) && (!reviewDelegation || reviewDelegation.crossChat === true)
       const servers = {...custom,...(reviewBridge && {boteam:reviewBridge.config})}
       const registration = await control({ subtype: 'mcp_set_servers', servers }, failure, optional)
-      if ((optional || pluginTool) && registration?.errors?.boteam) throw new Error(failure)
+      if (registration?.errors?.boteam) throw new Error(failure)
       const status = optional && registration === null ? null : await control({ subtype:'mcp_status' }, failure, optional)
       for (const name of Object.keys(custom)) {
         if (registration?.errors?.[name] || !status?.mcpServers?.some(server=>server.name===name && server.status==='connected'))
@@ -992,6 +997,7 @@ async function nativeProcess(
       type: 'image',
       source: { type: 'base64', media_type: mimeType, data },
     }))
+    userTurnStarted = true
     send({
       type: 'user',
       message: {

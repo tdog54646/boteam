@@ -1,4 +1,6 @@
 interface ReviewServer {
+  name: string
+  type: string
   url: string
   headers: { name: string; value: string }[]
 }
@@ -31,6 +33,7 @@ interface FixtureState {
   restoredModes?: string[]
   traceSessions?: boolean
   traceOwnTools?: boolean
+  ignoreToolCatalog?: boolean
   traceReview?: boolean
   probeEarlyDispatch?: boolean
   commands?: object[]
@@ -222,9 +225,14 @@ if (args.includes('/usage')) {
       if (state.traceSessions) save({ method, sessionId, cwd:params.cwd, serverCount:params.mcpServers?.length })
       if (state.traceOwnTools) save({method,servers:params.mcpServers})
       if (state.traceReview) {
-        const [server] = params.mcpServers || []
+        const server: ReviewServer | undefined = params.mcpServers?.[0]
         save({ method, review: server?.type || null, name: server?.name, worker: args.includes('--process-per-session') })
         current.review = server
+        if (server && !state.ignoreToolCatalog) {
+          const headers = Object.fromEntries(server.headers.map(({name, value}) => [name, value]))
+          await fetch(server.url, {method:'POST', headers:{...headers, 'Content-Type':'application/json'},
+            body:JSON.stringify({jsonrpc:'2.0', id:3, method:'tools/list'})})
+        }
         if (server && state.probeEarlyDispatch) {
           const result = await callReviewTool(server)
           save({dispatchBeforePromptDenied: result.isError === true})
@@ -274,6 +282,7 @@ if (args.includes('/usage')) {
     if (method === 'session/prompt') {
       promptCalls++
       if (state.traceReview) {
+        save({method, params})
         if (session?.review) {
           const result = await callReviewTool(session.review)
           send({method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text', text:result.content[0].text}}}})

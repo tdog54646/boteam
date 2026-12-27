@@ -140,6 +140,7 @@ export interface CodexThread {
   turns?: Turn[]
 }
 interface ThreadOptions {
+  developerInstructions?: string
   cwd: string
   modelProvider: string
   sandbox: string
@@ -190,7 +191,7 @@ interface RpcMethods {
   'plugin/installed': [{cwds: string[]}, {marketplaces: {plugins: Plugin[]}[]}]
   'app/installed': [ThreadId & {forceRefresh: boolean}, {apps: {id: string; enabled: boolean; callable: boolean; runtimeName?: string}[]}]
   'thread/start': [ThreadOptions & {ephemeral?: boolean}, CodexSession]
-  'thread/resume': [ThreadOptions & ThreadId & {path?: string; baseInstructions?: string; developerInstructions?: string}, CodexSession]
+  'thread/resume': [ThreadOptions & ThreadId & {path?: string; baseInstructions?: string}, CodexSession]
   'thread/fork': [ThreadOptions & ThreadId & {path?: string; deferGoalContinuation: boolean; excludeTurns: boolean}, CodexSession]
   'thread/read': [ThreadId & {includeTurns: boolean}, {thread: CodexThread}]
   'thread/turns/list': [ThreadId & {itemsView: 'full'; sortDirection: 'desc'; limit: number}, Page<Turn>]

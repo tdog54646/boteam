@@ -1329,3 +1329,22 @@ test('system usage never treats text, a chat turn, or another command as an allo
     assert.equal(await adapter.quota(partial({account:system,modelFamily:'all'})),undefined)
   }
 })
+
+test('Antigravity sends manager instructions as a labeled host block before user content on start and resume', mac, async t => {
+  const {account, cwd, state, seen} = await setup(t)
+  Object.assign(account, await adapter.detect(account))
+  const task = {account, cwd, prompt:'user text', emit() {}, approve:() => false, requireWorkerTools:true,
+    workerTools:[{definition:{name:'bot_list'}, call:() => ({status:'available'})}]}
+  await state({traceReview:true, reviewTool:'bot_list'})
+  for (const [threadId, managerInstructions] of [[undefined,'manager start'],[sid,'manager resume']] as const)
+    await adapter.run(partial({...task, threadId, managerInstructions}))
+  const calls = (await seen()).trim().split('\n').map(line => JSON.parse(line))
+  const prompts = calls.filter(r => r.method === 'session/prompt')
+  assert.deepEqual(prompts.map(r => r.params.prompt), ['manager start','manager resume'].map(text => [
+    {type:'text', text:'[BoTeam 主机指令]\n' + text}, {type:'text', text:task.prompt},
+  ]))
+  await state({traceSessions:true, traceReview:true, ignoreToolCatalog:true, reviewTool:'bot_list'})
+  await assert.rejects(adapter.run(partial({...task, managerInstructions:'must register'})), /工具/)
+  const after = (await seen()).trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(after.filter(r => r.method === 'session/prompt').length, 2)
+})

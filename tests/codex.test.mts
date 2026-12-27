@@ -218,7 +218,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
  if(method==='mcpServerStatus/list' && scenario.toolDiscoveryDelay)await new Promise(resolve=>setTimeout(resolve,scenario.toolDiscoveryDelay));
  if(method==='mcpServerStatus/list' && (scenario.items || scenario.worker)){
    const names = delegationServer?.enabled_tools || [];
-   return reply({data:[{name:'boteam',tools:Object.fromEntries(names.map(name=>[name,{name}]))}]});
+   return reply({data:[{name:'boteam',runtimeStatus:scenario.workerStatus,tools:Object.fromEntries(names.map(name=>[name,{name}]))}]});
  }
  if(method==='mcpServerStatus/list' && scenario.delegate)
    return reply({data:scenario.missingDelegate ? [] : [{name:'boteam',tools:{delegate_to_member:{name:'delegate_to_member'}}}]});
@@ -1552,4 +1552,26 @@ test('Codex only sends a required plugin turn after confirming the selected MCP 
   await invoke()
   assert.deepEqual(calls,[{query:'orchard'}])
   assert.equal((await audit()).filter(r=>r.method==='turn/start').length,1)
+})
+
+test('Codex applies manager instructions once in the developer channel on start and resume', async t => {
+  const { f, task, audit, events } = await composerFixture(t)
+  await f.scenario({audit:true, worker:'bot_list'})
+  const workerTools = [{definition:{name:'bot_list'}, call:() => ({status:'queued'})}]
+  const scope = {...task, workerTools, requireWorkerTools:true}
+  await run(partial({...scope, managerInstructions:'manager start'}))
+  const [threadId] = events.flatMap(e => e.type === 'session' ? [e.value] : [])
+  assert.ok(threadId)
+  await run(partial({...scope, threadId, managerInstructions:'manager resume'}))
+  const calls = await audit()
+  const opened = calls.filter(r => ['thread/start', 'thread/resume'].includes(r.method))
+  assert.deepEqual(opened.map(r => [r.method, r.p.developerInstructions]), [
+    ['thread/start', 'manager start'], ['thread/resume', 'manager resume'],
+  ])
+  for (const turn of calls.filter(r => r.method === 'turn/start'))
+    assert.deepEqual(turn.p.input.map((item: {text: string}) => item.text), [task.prompt])
+  await assert.rejects(run(partial({...scope, workerTools:[], managerInstructions:'required'})), /工具/)
+  await f.scenario({audit:true, worker:'bot_list', workerStatus:'failed'})
+  await assert.rejects(run(partial({...scope, managerInstructions:'required'})), /工具/)
+  assert.equal((await audit()).filter(r => r.method === 'turn/start').length, 2)
 })

@@ -33,6 +33,7 @@ import { codexActivity, commandActivity, fileActivity, toolCallActivity } from '
 import { codexSubagents } from './codex-subagents.mts'
 
 export const pluginTools = true
+export const managerTools = true
 export const permissionModes = [
   'default',
   'ask',
@@ -887,7 +888,7 @@ async function restoreArchivedThread(rpc: CodexRpc, { threadId, cwd }: Pick<Agen
   if (restored.thread?.id !== threadId) throw new Error('Codex 未确认恢复原会话。')
 }
 
-type ThreadScope = AgentScope & ({ownServers?: undefined} | Pick<AgentTask, 'ownServers' | 'emit'>)
+type ThreadScope = AgentScope & Pick<AgentTask, 'managerInstructions'> & ({ownServers?: undefined} | Pick<AgentTask, 'ownServers' | 'emit'>)
 interface ThreadOptions {
   ephemeral?: boolean
   fork?: {parentId: string; path?: string}
@@ -947,6 +948,7 @@ async function openThread(rpc: CodexRpc, hints: CodexHints, scope: ThreadScope,
   const method = fork ? 'thread/fork' : threadId ? 'thread/resume' : 'thread/start'
   const opened = await rpc.request(method, {
     ...options,
+    ...(scope.managerInstructions !== undefined && {developerInstructions:scope.managerInstructions}),
     ...(threadId && { threadId }),
     ...(ephemeral && { ephemeral: true }),
     ...(fork && { threadId: fork.parentId, path: fork.path, deferGoalContinuation: true, excludeTurns: true }),
@@ -1124,6 +1126,8 @@ export async function run(scope: AgentTask) {
   const trackGoal = goalObjective !== undefined || resumeGoal
   if (scope.slashCommand && (trackGoal || extensionIds.length || scope.attachments?.length))
     throw new Error('请单独运行此 Codex 原生命令。')
+  if (scope.requireWorkerTools && (!scope.workerTools?.length || trackGoal || scope.slashCommand))
+    throw new Error('本轮无法挂载必需的 Worker 工具。')
   const fields = goalFields(goalObjective, tokenBudget)
   if (trackGoal && (extensionIds.length || scope.attachments?.length))
     throw new Error('请在单独的消息中使用扩展或附件。')
@@ -1195,7 +1199,7 @@ export async function run(scope: AgentTask) {
       const session = opened.thread.id
       if (bridge) {
         bridgeThread = session
-        const ready = await confirmBotTools(rpc, session, optional, bridge.toolNames)
+        const ready = await confirmBotTools(rpc, session, optional, bridge.toolNames, scope.requireWorkerTools)
         if (!ready) {
           bridge.close()
           bridge = undefined
@@ -1268,7 +1272,7 @@ export async function run(scope: AgentTask) {
   }
 }
 
-async function confirmBotTools(rpc: CodexRpc, threadId: string, optional: boolean, names: string[]) {
+async function confirmBotTools(rpc: CodexRpc, threadId: string, optional: boolean, names: string[], requiredWorkers?: boolean) {
   const cursors = new Set<string>()
   let cursor: string | null | undefined
   do {
@@ -1283,6 +1287,9 @@ async function confirmBotTools(rpc: CodexRpc, threadId: string, optional: boolea
     })
     if (!page && optional) return false
     const server = page?.data?.find(server => server.name==='boteam')
+    if (requiredWorkers && server && (server.toolsError ||
+        (server.runtimeStatus && !['connected','ready'].includes(server.runtimeStatus))))
+      throw new Error('Codex 未确认受管 Worker 工具连接，已停止发送。')
     if (optional && (server?.toolsError || ['failed','authenticationRequired','cancelled'].includes(server?.runtimeStatus ?? '')))
       throw new Error(names.includes('delegate_to_member') ? 'Codex 原生会话未连接 Bot 派工工具。' : 'Codex 原生会话未连接 Bot 事项工具。')
     if (names.some(name=>name.startsWith('plugin_')) && server && (server.toolsError ||
@@ -1295,7 +1302,7 @@ async function confirmBotTools(rpc: CodexRpc, threadId: string, optional: boolea
   } while (cursor)
   if (optional) return false
   if (names.some(name=>name.startsWith('plugin_'))) throw new Error('Codex 未确认插件工具连接，已停止发送。')
-  if (names.some(name=>name.startsWith('worker_'))) throw new Error('Codex 未确认受管 Worker 工具连接，已停止发送。')
+  if (requiredWorkers || names.some(name=>name.startsWith('worker_'))) throw new Error('Codex 未确认受管 Worker 工具连接，已停止发送。')
   throw new Error('Codex 原生会话未连接群成员委派工具。')
 }
 
