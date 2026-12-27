@@ -1305,8 +1305,10 @@ async function verifyQuotaResetHints(page: Page, expect: typeof import('@playwri
 }
 
 async function selectVisibleText(page: Page, expect: typeof import('@playwright/test').expect, body: Locator, excerpt: string) {
-  await body.scrollIntoViewIfNeeded()
-  await page.evaluate(async()=>{ await document.fonts.ready })
+  await page.evaluate(async () => { await document.fonts.ready })
+  // A fully visible line at the edge of the scroller still triggers native
+  // auto-scroll during a drag. Move the source away from that edge first.
+  await body.evaluate(node => node.scrollIntoView({ block:'center', inline:'nearest', behavior:'instant' }))
   const measure = () => body.evaluate((node, excerpt) => {
     const walker = document.createTreeWalker(node,NodeFilter.SHOW_TEXT)
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
@@ -1316,25 +1318,35 @@ async function selectVisibleText(page: Page, expect: typeof import('@playwright/
       range.setStart(text,start); range.setEnd(text,start + excerpt.length)
       const rects = [...range.getClientRects()]
       const a = rects[0], b = rects.at(-1)
-      return [a!.left + 0.25, a!.top + a!.height/2, b!.right - 0.25, b!.top + b!.height/2]
+      const x = a!.left + 2, y = a!.top + a!.height/2
+      const endX = b!.right - 2, endY = b!.top + b!.height/2
+      const from = document.caretPositionFromPoint(x,y)
+      const to = document.caretPositionFromPoint(endX,endY)
+      const ready = from?.offsetNode===text && from.offset===start &&
+        to?.offsetNode===text && to.offset===start+excerpt.length
+      return { x, y, endX, endY, ready }
     }
     throw new Error('Missing selection fixture')
   }, excerpt)
-  // Group mentions and a late scroll correction can move the text even
-  // while its containing row remains visible. Only press the mouse after
-  // the actual range has stayed under the pointer across two paint frames.
+  // Verify both caret positions after hover and layout have settled. Keep
+  // the real drag and exact selection check, including for wrapped text.
   let points = await measure()
-  await expect.poll(async()=>{
+  await expect.poll(async () => {
     points = await measure()
-    await page.mouse.move(points[0]!,points[1]!)
-    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+    await page.mouse.move(points.x,points.y)
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     const current = await measure()
-    return current.every((value,i)=>Math.abs(value-points[i]!)<0.25)
-  }).toBe(true)
+    return {
+      ready: current.ready,
+      stable: current.x === points.x && current.y === points.y && current.endX === points.endX && current.endY === points.endY,
+    }
+  }, { message:'Drag endpoints for '+excerpt }).toEqual({ready:true,stable:true})
   await page.mouse.down()
-  await page.mouse.move(points[2]!,points[3]!,{steps:8})
+  await page.mouse.move(points.endX,points.endY,{steps:8})
   await page.mouse.up()
-  await expect.poll(() => page.evaluate(() => getSelection()!.toString())).toBe(excerpt)
+  await expect.poll(() => page.evaluate(() => getSelection()!.toString()), {
+    message:'Mouse selection for '+excerpt+' at '+JSON.stringify(points),
+  }).toBe(excerpt)
 }
 
 async function verifySelectionSideChat(page: Page, expect: typeof import('@playwright/test').expect) {

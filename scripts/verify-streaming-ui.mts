@@ -111,6 +111,12 @@ if (process.versions.electron) {
     } finally { db.db.close() }
     driver = await launchCredentialFixture(root, { args: [fileURLToPath(import.meta.url)] })
     const page = await driver.firstWindow()
+    if (intent === '--history') {
+      // The rail is intentionally hidden when the conversation has less
+      // than 48px of gutter. Match the dedicated message navigator fixture.
+      await driver.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1400, 740))
+      await expect.poll(() => page.evaluate(() => innerWidth)).toBe(1400)
+    }
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     const entry = page.getByTitle(title, { exact: true })
@@ -439,6 +445,7 @@ async function checkHistory(page: Page, turns: number, expect: typeof import('@p
   // redirect the very first key back into the composer.
   await page.bringToFront()
   await expect(page.locator('.message-log')).toHaveAttribute('data-measured','')
+  await expect(page.getByRole('navigation', { name:'消息导航' })).toBeVisible()
   await expect(marker(turns-1)).toHaveAttribute('aria-current','location')
   const initial = await scrollRail(page,127)
   await initial.focus()
