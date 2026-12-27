@@ -146,3 +146,20 @@ test('explicit transfers are handoffs', () => {
   for (const phrase of ['请把当前任务交接给 @cc','请把这件事移交给 @cc','请交接给 cc 继续跟进','请把这项工作移交给 cc 接手'])
     assert.deepEqual(intent(phrase),{targetIds:['c'],mode:'handoff'},phrase)
 })
+
+test('explicit consultations and read-only reviews keep their operation even with modifiers', () => {
+  assert.deepEqual(intent('问 cc 预算口径'),{targetIds:['c'],mode:'question'})
+  assert.deepEqual(intent('请让 @cc 独立只读复核导出'),{targetIds:['c'],mode:'review'})
+  assert.deepEqual(intent('Ask cc to independently review the change.'),{targetIds:['c'],mode:'review'})
+  assert.deepEqual(intent('请问 cc 是谁？'),{targetIds:[],mode:null})
+})
+
+test('a requested provider is a constraint on the assignee and cannot turn a review into a task', () => {
+  for (const text of ['让 @cc 用 Claude 复核未提交改动','请 @cc 使用 Claude Code 只读审查修改',
+    'Ask cc to use Claude Code to review the patch.']) {
+    assert.deepEqual(intent(text),{targetIds:['c'],mode:'review',provider:'claude'},text)
+  }
+  assert.deepEqual(intent('请把月报交给 cc 负责'),{targetIds:['c'],mode:'handoff'})
+  assert.deepEqual(intent('派给 cc：用 Claude 复核'),{targetIds:['c'],mode:'task'})
+  assert.deepEqual(intent('请 @cc 明天开会'),{targetIds:[],mode:null})
+})

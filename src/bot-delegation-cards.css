@@ -193,3 +193,17 @@
 @media (prefers-reduced-motion: reduce) {
   .delegation-chevron, .delegation-event-controls { transition: none; }
 }
+
+.worker-plan { min-width: 0; margin-block: 10px; }
+.worker-plan-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.worker-plan-heading .task-stop { margin-inline-start: auto; }
+.worker-plan .delegation-event-row .delegation-event-controls { position: static; opacity: 1; }
+.worker-plan .delegation-event-controls::before { content: none; }
+.worker-plan .delegation-event-controls small { white-space: nowrap; }

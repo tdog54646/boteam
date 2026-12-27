@@ -1,6 +1,6 @@
-import { dispatchModes, isDispatchMode } from '../../shared/bot-dispatch-intent.mts'
+import { dispatchModes, isDispatchMode, validSelectionReason } from '../../shared/bot-dispatch-intent.mts'
 import type { McpRequest } from '../../services/claude-gateway/protocol.mts'
-import type { AgentEmit, Assignment, HostTool, ItemTool, ReviewDelegation } from './types.mts'
+import type { AgentEmit, AgentTask, Assignment, HostTool, ItemTool, ReviewDelegation } from './types.mts'
 import { isRecord } from '../../shared/guards.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -9,9 +9,14 @@ import { redact } from '../native.mts'
 export const reviewToolName = 'delegate_to_member'
 export const claudeReviewTool = 'mcp__boteam__' + reviewToolName
 
-export async function dispatchUnavailable(prompt: string, emit: AgentEmit, delegation = true, items = false, connectors = false) {
-  const value = [delegation && '当前 CLI 的 Bot 派工工具不可用。', items && '当前 CLI 的 Bot 事项工具不可用。',
-    connectors && '本轮 Bot 连接器工具不可用。'].filter(Boolean).join('')
+export function needsWorkerBridge(tools: HostTool[] | undefined, required?: boolean) {
+  return required || !!tools?.some(tool=>tool.definition.name!=='worker_plan')
+}
+
+export async function dispatchUnavailable(prompt: string, emit: AgentEmit,
+    {reviewDelegation,itemTool,workerTools}: Pick<AgentTask,'reviewDelegation'|'itemTool'|'workerTools'>) {
+  const value = [reviewDelegation && '当前 CLI 的 Bot 派工工具不可用。', itemTool && '当前 CLI 的 Bot 事项工具不可用。',
+    itemTool?.companions?.length && '本轮 Bot 连接器工具不可用。',workerTools?.length && '当前 CLI 的受管 Worker 工具不可用。'].filter(Boolean).join('')
   await emit({ type:'tool', kind:'meta', value })
   return value + ' 请如实告知需要用到这些工具的操作未执行。\n\n' + prompt
 }
@@ -28,16 +33,17 @@ function validTask(task: unknown): task is string {
 // bearer travels over its native control pipe, outside the model prompt.
 interface BridgeOptions extends ReviewDelegation {
   itemTool?: ItemTool
+  workerTools?: HostTool[]
   pluginTool?: HostTool
   verifyCaller?: (meta: {threadId?: string; turnId?: string; 'x-codex-turn-metadata'?: {turn_id?: string}} | undefined) => boolean
 }
 type BridgeRequest = McpRequest<Parameters<NonNullable<BridgeOptions['verifyCaller']>>[0]>
 export type ReviewBridge = Awaited<ReturnType<typeof openReviewBridge>>
-export async function openReviewBridge({ members = [], request, requestBatch, verifyCaller, crossChat = false, itemTool, pluginTool }: BridgeOptions, signal?: AbortSignal) {
+export async function openReviewBridge({ members = [], request, requestBatch, verifyCaller, crossChat = false, itemTool, workerTools = [], pluginTool }: BridgeOptions, signal?: AbortSignal) {
   // A v1 catalog without modes offered read-only reviews to its Codex members.
-  const catalog = members.map(({ id, name, provider, modes = ['review'] }) => ({
-    id, name, provider, modes,
-    defaultMode: crossChat ? (modes.includes('task') ? 'task' : modes[0])
+  const catalog = members.map(({ id, name, provider, modes = ['review'], publicRole, busy, projectMatch }) => ({
+    id, name, provider, modes, ...(publicRole && {publicRole}), ...(busy!=null && {busy}), ...(projectMatch && {projectMatch}),
+    defaultMode: modes.length === 1 ? modes[0] : crossChat ? (modes.includes('task') ? 'task' : modes[0])
       : modes.includes('review') && (provider === 'codex' || !modes.includes('task')) ? 'review' : 'task',
   }))
   const addresses = new Map(catalog.map(member => [member.id,member]))
@@ -45,13 +51,16 @@ export async function openReviewBridge({ members = [], request, requestBatch, ve
   const taskMembers = catalog.filter(member => member.modes.includes('task')).map(member => member.id)
   const batchLimit = crossChat ? Math.min(100,taskMembers.length) : taskMembers.length
   const batchEnabled = typeof requestBatch === 'function' && taskMembers.length >= 2
-  const requestLimit = 64 * 1024 * (batchEnabled ? batchLimit : 1)
+  const requestLimit = 64 * 1024 * Math.max(workerTools.length ? 4 : 1,batchEnabled ? batchLimit : 1)
   const taskSchema = { type: 'string', minLength: 1, maxLength: 8000, description: 'What the member should do and what to report back. Include relevant context, files or tests.' }
+  const reason = {type:'string',minLength:1,maxLength:240,description:'A short public reason for choosing this member. Do not include private context or secrets.'}
   const tool = {
     name: reviewToolName,
     description: (crossChat
       ? 'Engage a listed Bot in a separate chat and workspace. Use task for a bounded assignment, handoff for one Bot to take responsibility for the whole task, review for a read-only critique of supplied material, and question for read-only advice. Include the deliverable and relevant evidence. Your source files and attachments are not shared. '
       : 'Assign work to members of this group. For one member, supply botId and task. Use mode task for work in their own conversation and worktree, or review for a read-only inspection of your current worktree, including uncommitted files. ') +
+      (!crossChat && modes.includes('question') ? 'Use question for read-only advice. ' : '') +
+      (!crossChat && modes.includes('handoff') ? 'Use handoff only to transfer responsibility to one member. ' : '') +
       (batchEnabled ? 'For parallel tasks, make a single call with only assignments. ' +
         (crossChat ? '' : 'Each named member works in their own worktree. ') +
         'After all members finish, BoTeam resumes this conversation with their results together. ' : '') +
@@ -61,19 +70,24 @@ export async function openReviewBridge({ members = [], request, requestBatch, ve
       properties: {
         botId: { type: 'string', enum: [...addresses.keys()], description: 'Available members and modes: ' + JSON.stringify(catalog) },
         mode: { type: 'string', enum: modes, description: 'Select a mode supported by the recipient. When omitted, the listed defaultMode applies.' },
-        task: taskSchema,
+        task: taskSchema, reason,
         ...(batchEnabled && { assignments: {
           type: 'array', minItems: 2, maxItems: batchLimit,
           description: 'Independent tasks for two or more distinct members. Provide only this field for a parallel dispatch.',
           items: {
             type: 'object', additionalProperties: false, required: ['botId', 'task'],
-            properties: { botId: { type: 'string', enum: taskMembers }, task: taskSchema },
+            properties: { botId: { type: 'string', enum: taskMembers }, task: taskSchema, reason },
           },
         } }),
       },
     },
   }
   const hostTools = itemTool ? [itemTool,...(itemTool.companions || [])] : []
+  for (const worker of workerTools) {
+    if (hostTools.some(h=>h.definition.name===worker.definition.name) || worker.definition.name===reviewToolName)
+      throw new Error('Worker 工具名称冲突。')
+    hostTools.push(worker)
+  }
   if (pluginTool) {
     if (hostTools.some(entry=>entry.definition.name===pluginTool.definition.name) || pluginTool.definition.name===reviewToolName)
       throw new Error('本轮插件与其他工具同名。')
@@ -118,21 +132,23 @@ export async function openReviewBridge({ members = [], request, requestBatch, ve
         return toolReply('并行派发时请仅提供 assignments，并选择两名或更多可接任务的群成员。', true)
       const assignments: Assignment[] = [], seen = new Set<string>()
       for (const item of args.assignments) {
-        if (!isRecord(item) || typeof item.botId !== 'string' || Object.keys(item).some(key => !['botId','task'].includes(key)) ||
+        if (!isRecord(item) || typeof item.botId !== 'string' || !validSelectionReason(item.reason) ||
+            Object.keys(item).some(key => !['botId','task','reason'].includes(key)) ||
             !addresses.get(item.botId)?.modes.includes('task') || seen.has(item.botId) || !validTask(item.task))
           return toolReply('每项任务须指定不同的群成员，并提供 1 到 8000 字的任务说明。', true)
         seen.add(item.botId)
-        assignments.push({ botId: item.botId, task: item.task.trim() })
+        assignments.push({ botId: item.botId, task: item.task.trim(), ...(item.reason && {reason:redact(item.reason.trim())}) })
       }
       const canonical = assignments.slice().sort((a,b) => a.botId < b.botId ? -1 : 1)
       return queue(assignments, {assignments: canonical}, requestBatch)
     }
     const member = typeof args.botId === 'string' ? addresses.get(args.botId) : undefined
-    if (Object.keys(args).some(key => !['botId','task','mode'].includes(key)) || !member || !validTask(args.task))
+    if (!validSelectionReason(args.reason) || Object.keys(args).some(key => !['botId','task','mode','reason'].includes(key)) || !member || !validTask(args.task))
       return toolReply('请选择本群成员，并提供 1 到 8000 字的任务说明。', true)
     const mode = args.mode === undefined ? member.defaultMode : args.mode
     if (!isDispatchMode(mode) || !member.modes.includes(mode)) return toolReply('该成员不支持所选派发方式。', true)
     const input: Assignment = { botId: member.id, task: args.task.trim() }
+    if (args.reason) input.reason = redact(args.reason.trim())
     if (args.mode !== undefined || members.find(m => m.id === args.botId)?.modes) input.mode = mode
     return queue(input, {...input,mode}, request)
   }

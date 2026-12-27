@@ -1,3 +1,8 @@
+import {
+  bindContact, bindReturn, collaboration, describeMembers, forwardedReport, memberDirectory, memberPriority,
+  memberReason, nativeDispatchProviders, readOnlyMode, receiptSettings, restrictDispatchPermission, type MemberContext,
+} from './collaboration.mts'
+import type { DispatchMode } from '../shared/bot-dispatch-intent.mts'
 import { recoverDelegatedTurn } from './turn-recovery.mts'
 import { turnSettings } from './turn-data.mts'
 import { errorMessage } from './errors.mts'
@@ -17,7 +22,7 @@ import { checkoutPathsOverlap, checkoutRoot, groupRunDirectory } from './group-w
 import { redact } from './native.mts'
 import { markUnseenBotChat } from './notifications.mts'
 
-type ReviewContext = GroupDirectoryContext & MessageQueue & TaskControl &
+type ReviewContext = MemberContext & GroupDirectoryContext & MessageQueue & TaskControl &
   Pick<WorkspaceResources, 'closed' | 'taskRuns' | 'notify'> & Pick<WorkspaceOptions, 'isChatVisible'> &
   Pick<ActorDirectory, 'bot'> & { composer: Pick<ComposerSettings, 'member' | 'read'> }
 
@@ -36,6 +41,7 @@ interface ReviewRow {
   leaseRoot: string | null
   stopped: number
   mode: 'review' | 'task'
+  purpose: 'question' | 'handoff' | null
 }
 interface Relation extends ReviewRow {
   writerId: string
@@ -49,6 +55,8 @@ interface Relation extends ReviewRow {
 }
 interface Child extends Pick<TaskRow, 'id' | 'botId' | 'status' | 'error' | 'events'> {
   assignment: string
+  reason: string
+  handoff: number
   replyId: string
   name: string
   publishSeq: number | null
@@ -57,7 +65,7 @@ interface Child extends Pick<TaskRow, 'id' | 'botId' | 'status' | 'error' | 'eve
   cwd: string | null
   branch: string | null
 }
-type Peer = Required<DelegationTools['members'][number]>
+type Peer = DelegationTools['members'][number] & {modes: DispatchMode[]}
 function delegationItems(assignments: Assignment[], members: Peer[], batch: boolean) {
   if (!Array.isArray(assignments) ||
       assignments.length < (batch ? 2 : 1) || assignments.length > members.length)
@@ -67,10 +75,10 @@ function delegationItems(assignments: Assignment[], members: Peer[], batch: bool
     const peer = members.find(member => member.id === item?.botId)
     const mode = batch ? 'task' : item?.mode ?? (peer?.modes.includes('review') ? 'review' : 'task')
     if (!peer?.modes.includes(mode) || targets.has(peer.id) || typeof item.task !== 'string' ||
-        !item.task.trim() || item.task.length>8000 || (batch && Object.keys(item).some(key => !['botId','task'].includes(key))))
+        !item.task.trim() || item.task.length>8000 || (batch && Object.keys(item).some(key => !['botId','task','reason'].includes(key))))
       throw new Error('请选择不同的本群可用成员，并填写每位成员的任务。')
     targets.add(peer.id)
-    return {peer,mode,task:redact(item.task.trim())}
+    return {peer,mode,task:redact(item.task.trim()),reason:memberReason(item.reason)}
   })
 }
 
@@ -95,6 +103,10 @@ export class GroupReviews {
       // Entries written by the first release always represent read-only reviews.
       const columns = new Set(this.db.all('PRAGMA table_info(group_reviews)').map(column => column.name))
       if (!columns.has('leaseRoot')) this.db.db.exec('ALTER TABLE group_reviews ADD COLUMN leaseRoot TEXT')
+      // Keep legacy execution modes intact. Both consultation and transfer
+      // run in the recipient's own group session, like a task.
+      if (!columns.has('purpose'))
+        this.db.db.exec("ALTER TABLE group_reviews ADD COLUMN purpose TEXT CHECK(purpose IN ('question','handoff'))")
       if (!columns.has('mode'))
         this.db.db.exec("ALTER TABLE group_reviews ADD COLUMN mode TEXT NOT NULL DEFAULT 'review' CHECK(mode IN ('review','task'))")
       this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_review_children(
@@ -135,12 +147,12 @@ export class GroupReviews {
   }
 
   previousDelegation(parentId: string,callId: string,items: ReturnType<typeof delegationItems>) {
-    const row = this.db.get<{ id: string; callId: string; stopped: number; mode: string }>('SELECT id,callId,stopped,mode FROM group_reviews WHERE parentTaskId=?',parentId)
+    const row = this.db.get<{ id: string; callId: string; stopped: number; mode: string }>('SELECT id,callId,stopped,coalesce(purpose,mode) AS mode FROM group_reviews WHERE parentTaskId=?',parentId)
     if (!row) return null
     const saved = this.children(row.id)
     if (row.callId === callId && !row.stopped && saved.length === items.length &&
-        items.every(({peer,mode,task}) => mode === row.mode &&
-          saved.some(child => child.botId === peer.id && child.assignment === task)))
+        items.every(({peer,mode,task,reason}) => mode === row.mode &&
+          saved.some(child => child.botId === peer.id && child.assignment === task && child.reason===reason)))
       return row.id
     throw new Error('本轮已委派任务，请结束本轮等待结果。')
   }
@@ -166,19 +178,41 @@ export class GroupReviews {
     return directories
   }
 
-  tool({id,chatId,bot,account,cwd,baseCommit,leaseRoot,permission,planMode,signal}: DelegationScope): DelegationTools | undefined {
-    const providers = ['codex','claude','antigravity']
-    if (!providers.includes(account.provider)) return
-    const members = this.db.all<{ id: string; name: string; provider: string }>(`SELECT b.id,b.name,a.provider FROM members m JOIN bots b ON b.id=m.botId
-      JOIN account_details a ON a.id=b.accountId WHERE m.chatId=? AND b.id<>? AND b.archived=0
-      AND a.status='ready' ORDER BY m.rowid`,chatId,bot.id)
-      .filter(member => providers.includes(member.provider))
-      .map((member): Peer => ({...member,modes:member.provider === 'codex' ? ['task','review'] : ['task']}))
+  tool({id,chatId,bot,account,cwd,baseCommit,leaseRoot,permission,planMode,signal,requireAllTargets,requiredProvider}: DelegationScope,
+    targetIds?: string[], requestedMode?: DispatchMode | null): DelegationTools | undefined {
+    const chain = collaboration(this.db,id)
+    if (!nativeDispatchProviders.includes(account.provider)) return
+    const catalog = memberDirectory(this.ws,chatId,!!chain?.proactive && !chain.policy.explicit)
+    const describe = describeMembers(this.ws,chatId,!!chain?.proactive)
+    const readOnly = chain?.policy.readOnly || isReadOnlyItemRun({permission,planMode})
+    const members = this.db.all<{id:string}>('SELECT botId AS id FROM members WHERE chatId=? AND botId<>? ORDER BY rowid',chatId,bot.id)
+      .flatMap(({id}): Peer[] => {
+        if (chain?.visited.has(id) || targetIds && !targetIds.includes(id)) return []
+        const target = catalog.candidate(id)
+        if (!target || !nativeDispatchProviders.includes(target.account.provider)) return []
+        const {bot:{name},account:{provider},adapter} = target
+        if (requiredProvider && provider!==requiredProvider) return []
+        const restricted = readOnlyMode(adapter.permissionModes)
+        const modes: DispatchMode[] = []
+        if (!readOnly || restricted) modes.push('task')
+        if (provider==='codex' && (!chain?.proactive || restricted==='read-only')) modes.push('review')
+        if (chain?.proactive) {
+          if (restricted) modes.push('question')
+          if (chain.canHandoff && (!readOnly || restricted) && readOnlyMode(this.ws.adapters[account.provider]?.permissionModes)) modes.push('handoff')
+        }
+        const allowed = modes.filter(mode=>!requestedMode || mode===requestedMode)
+        return allowed.length ? [{id,name,provider,...describe(id),modes:allowed}] : []
+      })
     if (!members.length) return
+    if (chain?.proactive && !chain.policy.explicit) members.sort(memberPriority)
     const submit = async (assignments: Assignment[], callId: string, batch: boolean) => {
       signal.throwIfAborted()
       if (typeof callId !== 'string' || !callId || callId.length > 512) throw new Error('无效的委派请求。')
-      const items = delegationItems(assignments,members,batch)
+      if (requireAllTargets && assignments.length!==targetIds?.length)
+        throw new Error('请一次派给每位指定的成员。')
+      const items = delegationItems(requestedMode && !batch
+        ? assignments.map(item=>({...item,mode:item.mode ?? requestedMode})) : assignments,members,batch)
+      if (!chain) for (const item of items) item.reason = ''
       const receipt = (delegationId: string) => ({delegationId,status:'queued',...(batch && {count:items.length})})
       this.verifiedParent(id,cwd)
       const previous = this.previousDelegation(id,callId,items)
@@ -191,21 +225,22 @@ export class GroupReviews {
       const concurrent = this.previousDelegation(id,callId,items)
       if (concurrent) return receipt(concurrent)
       const delegationId = randomUUID()
-      const entries = items.map(({peer,task,mode},position): EnqueuedMessage => {
-        const target = this.ws.composer.member(chatId,peer.id)
-        const targetAccount = this.db.account(target.accountId)
-        if (targetAccount.provider !== peer.provider || targetAccount.status !== 'ready')
-          throw new Error('接收成员的账号已变更。')
+      const entries = items.map(({peer,task,mode,reason},position): EnqueuedMessage => {
+        const {bot:target,adapter} = catalog.verify(peer.id)
         const settings: TurnSettings = this.ws.composer.read(chatId,target)
-        // A review isolates the checkout; explicit read-only choices by either party still cover its items.
-        if (mode === 'review' && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
+        // Only the legacy explicit review flow can write the reviewer's own items.
+        if (mode === 'review' && !chain?.policy.proactive && !chain?.policy.readOnly && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
           settings.reviewItemWrites = true
         if (mode === 'review') {
           settings.permission = 'read-only'
           settings.planMode = false
-        } else if (planMode || permission === 'read-only' || permission === 'plan') {
-          settings.permission = targetAccount.provider === 'codex' ? 'read-only' : 'plan'
-          settings.planMode = settings.permission === 'plan' || settings.planMode
+        } else if (chain?.policy.proactive) {
+          restrictDispatchPermission(settings,peer.provider,adapter.permissionModes || [],permission,readOnly || mode==='question')
+        } else if (readOnly) {
+          const restricted = readOnlyMode(adapter.permissionModes)
+          if (!restricted) throw new Error('接收成员无法只读执行。')
+          settings.permission = restricted
+          settings.planMode = restricted==='plan'
         } else if (settings.permission === 'full' && permission !== 'full') {
           settings.permission = 'default'
         }
@@ -215,10 +250,12 @@ export class GroupReviews {
         return {submission:{chatId,recipients:[peer.id],text:task},options:{delivery:{
           sender:bot, settings, independentLane:review, after:Promise.all([this.ws.taskRuns.get(id),runningPeer]),
           bind: child => {
+            bindContact(this.db,id,child.id,peer.id,mode,reason)
             if (position === 0) this.db.run(`INSERT INTO group_reviews
-              (id,chatId,parentTaskId,callId,reviewTaskId,writerThreadId,cwd,canonicalCwd,directoryIdentity,baseCommit,leaseRoot,mode)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,delegationId,chatId,id,callId,child.id,parent.threadId,cwd,canonicalCwd,
-              info.dev + ':' + info.ino,baseCommit || null,review ? leaseRoot || null : null,mode)
+              (id,chatId,parentTaskId,callId,reviewTaskId,writerThreadId,cwd,canonicalCwd,directoryIdentity,baseCommit,leaseRoot,mode,purpose)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,delegationId,chatId,id,callId,child.id,parent.threadId,cwd,canonicalCwd,
+              info.dev + ':' + info.ino,baseCommit || null,review ? leaseRoot || null : null,review ? 'review' : 'task',
+              mode==='question'||mode==='handoff' ? mode : null)
             this.db.run(`INSERT INTO group_review_children(delegationId,taskId,position,cwd,branch,detachedSession)
               VALUES(?,?,?,?,?,?)`,delegationId,child.id,position,directory?.cwd ?? null,directory?.branch ?? null,
               directory?.detachedSession ? 1 : 0)
@@ -230,7 +267,7 @@ export class GroupReviews {
       return receipt(delegationId)
     }
     return {members, request:(item,callId) => submit([item],callId,false),
-      ...(members.length >= 2 && {requestBatch:(items,callId) => submit(items,callId,true)})}
+      ...(members.filter(m=>m.modes.includes('task')).length >= 2 && {requestBatch:(items,callId) => submit(items,callId,true)})}
   }
 
   relation(id: string) {
@@ -243,13 +280,15 @@ export class GroupReviews {
 
   children(delegationId: string) {
     return this.db.all<Child>(`SELECT t.id,t.botId,t.status,t.error,a.text AS assignment,m.id AS replyId,m.name,m.publishSeq,t.events,m.text,m.segments,
-      coalesce(j.cwd,n.cwd) AS cwd,coalesce(j.branch,w.branch) AS branch FROM group_review_children j JOIN tasks t ON t.id=j.taskId
+      coalesce(l.reason,'') AS reason,l.kind='handoff' AS handoff,coalesce(j.cwd,n.cwd) AS cwd,coalesce(j.branch,w.branch) AS branch FROM group_review_children j JOIN tasks t ON t.id=j.taskId
       JOIN messages a ON a.id=t.messageId JOIN messages m ON m.taskId=t.id
+      LEFT JOIN collaboration_turns l ON l.taskId=t.id
       LEFT JOIN threads n ON n.chatId=t.chatId AND n.botId=t.botId AND n.accountId=t.accountId AND n.threadId=m.nativeThreadId
       LEFT JOIN member_worktrees w ON w.chatId=t.chatId AND w.botId=t.botId AND w.cwd=n.cwd
-      WHERE j.delegationId=? ORDER BY j.position`,delegationId).map(child => ({
-        ...child, report:child.status==='done' ? delegatedAnswer(child,child.events) : '',
-      }))
+      WHERE j.delegationId=? ORDER BY j.position`,delegationId).map(child => {
+        if (child.handoff && child.status==='done') Object.assign(child,forwardedReport(this.db,child.id))
+        return {...child,report:child.status==='done' ? delegatedAnswer(child,child.events) : ''}
+      })
   }
 
   async directory(row: Relation) {
@@ -269,7 +308,9 @@ export class GroupReviews {
   continuationContext(row: Relation, prompt: string) {
     const children = this.children(row.id)
     const quoteIds = []
-    if (row.mode === 'task') {
+    if (row.purpose==='handoff') prompt += '\n请仅向用户转达接管成员的实际交付与风险，不重复执行。'
+    else if (row.purpose==='question') prompt += '\n请根据顾问意见回答原问题，说明依据。'
+    else if (row.mode === 'task') {
       for (const child of children) {
         if (children.length > 1) {
           prompt += '\n成员 '+JSON.stringify(child.name)+' 的任务：'+JSON.stringify(child.assignment)
@@ -308,10 +349,16 @@ export class GroupReviews {
   // The durable relation is the pending receipt until send() binds exactly one new turn.
   advance(id: string) {
     const {ws,db} = this
-    const failedParent = db.get(`SELECT 1 FROM group_reviews r JOIN tasks t ON t.id=r.parentTaskId
+    const failedParent = db.get<{reviewTaskId:string}>(`SELECT r.reviewTaskId FROM group_reviews r JOIN tasks t ON t.id=r.parentTaskId
       WHERE r.parentTaskId=? AND r.stopped=0 AND t.status IN ('failed','interrupted')`,id)
-    if (failedParent) { this.stop(id); return }
+    // In A → B → C, a failure in B cancels only the pending C turn.
+    // A still has an outstanding receipt for B and must learn about the error.
+    if (failedParent) this.stop(failedParent.reviewTaskId)
     const row = this.relation(id)
+    if (row?.resumeTaskId===id && !row.stopped && this.relation(row.parentTaskId)?.purpose==='handoff') {
+      this.advance(row.parentTaskId)
+      return
+    }
     if (!row || row.stopped || row.childId!==id || row.resumeTaskId || row.parentStatus!=='done') return
     const children = this.children(row.id)
     const child = children[0]
@@ -319,16 +366,17 @@ export class GroupReviews {
     const origin = db.required<{ runSettings: string }>('SELECT runSettings FROM tasks WHERE id=?',row.parentTaskId)
     const success = (child: (typeof children)[number]) => child.report && child.publishSeq != null
     const batch = children.length > 1
-    const label = row.mode === 'review' ? '评审' : '委派任务'
+    const label = row.purpose==='question' ? '咨询' : row.purpose==='handoff' ? '接管' : row.mode === 'review' ? '评审' : '委派任务'
     const summary = batch
       ? '本轮并行委派已结束。'+children.map(c => c.name+'（'+(success(c) ? '已完成 #'+c.publishSeq : '未取得结果')+'）').join('、')+'。请汇总各项结果，继续处理原任务。'
-      : success(child) ? label+'已完成，请根据引用的结果继续处理原任务。'
+      : success(child) ? label+(row.purpose==='handoff' ? '已结束，请转达接管结果。' : '已完成，请根据引用的结果继续处理原任务。')
         : label+'未完成：' + (child.error || '成员没有返回文字结果。') + ' 请向用户说明情况。'
     try {
       ws.enqueueMessage({chatId:row.chatId,recipients:[row.writerId],text:summary,
         replyToMessageId:!batch && success(child) ? child.replyId : null},{delivery:{
-        sender:batch ? null : ws.bot(row.reviewerId,true), settings:turnSettings(origin.runSettings),
+        sender:batch ? null : ws.bot(row.reviewerId,true), settings:receiptSettings(db,ws.adapters,row.parentTaskId,turnSettings(origin.runSettings)),
         bind: task => {
+          bindReturn(db,row.parentTaskId,task.id)
           const result = db.run('UPDATE group_reviews SET resumeTaskId=? WHERE id=? AND stopped=0 AND resumeTaskId IS NULL',task.id,row.id)
           if (!result.changes) throw new Error('委派回执已处理。')
         },
@@ -336,6 +384,7 @@ export class GroupReviews {
     } catch (error) {
       db.run('UPDATE group_reviews SET stopped=1 WHERE id=? AND resumeTaskId IS NULL',row.id)
       ws.event(row.parentTaskId,'无法续办委派：'+errorMessage(error))
+      if (this.relation(row.parentTaskId)?.purpose==='handoff') this.advance(row.parentTaskId)
     }
   }
 
@@ -353,7 +402,7 @@ export class GroupReviews {
       for (const id of ids) {
         recoverDelegatedTurn(ws, id, task => ws.bot(task.botId, true), row.mode === 'review' && id === row.reviewTaskId)
       }
-      if (!row.resumeTaskId) this.advance(row.reviewTaskId)
+      this.advance(row.resumeTaskId ?? row.reviewTaskId)
     }
   }
 

@@ -234,3 +234,51 @@ test('starting a goal does not submit or consume pending text, attachments or an
   assert.deepEqual(getComposerDraft('goal')!.attachmentIds,['file'])
   assert.deepEqual(getComposerDraft('goal')!.annotations,[note])
 })
+
+test('negative and quoted mentions do not address recipients in a group or ordinary agent chat', () => {
+  const qa = {...other,name:'QA'}
+  const snapshot = partial<typeof state>({...state,bots:[owner,fern,qa]})
+  const route = (text: string) => routeInput(partial(group),[fern,qa],partial(snapshot),{...editorInput(),text})
+  assert.deepEqual(route('@Fern 不要派给 @QA').recipients,['fern'])
+  assert.deepEqual(route('@Fern 参考 “@QA 请检查” 和 `@Owner`').recipients,['fern'])
+  const agent = {id:'agent:codex', name:'Codex',accountId:'a'}
+  const directRoute = routeInput(partial({kind:'agent',id:'chat',provider:'codex'}),[agent],partial(snapshot),
+    {...editorInput(),text:'不要派给 @QA'})
+  assert.deepEqual(directRoute.recipients,[agent.id])
+  assert.deepEqual(directRoute.mentionedBotIds,[])
+})
+
+test('an explicit group dispatch routes only to its coordinator while an ordinary @ remains direct', () => {
+  const qa = {...other,name:'QA'}
+  const room = {...group,members:['owner','fern','other'],replyMode:{kind:'bot' as const,botId:'owner',proactiveDelegation:true}}
+  const route = (text:string) => routeInput(partial(room),[owner,fern,qa],partial({...state,bots:[owner,fern,qa]}),{...editorInput(),text})
+  assert.deepEqual(route('@Fern 请让 @QA 审查').recipients,['fern'])
+  assert.deepEqual(route('请让 @QA 审查').recipients,['owner'])
+  assert.deepEqual(route('@QA 请看看').recipients,['other'])
+  assert.deepEqual(route('@Fern 请让 @QA 审查').dispatch,{mode:'review',targetIds:['other']})
+})
+
+test('collaborating groups flag unknown leading addresses and support CJK glued mentions', () => {
+  const qa = {...other,name:'QA'}
+  const room = {...group,members:['owner','fern','other'],replyMode:{kind:'all' as const,autoRelay:true}}
+  const route = (text:string) => routeInput(partial(room),[owner,fern,qa],partial({...state,bots:[owner,fern,qa]}),{...editorInput(),text})
+  assert.deepEqual(route('@QA怎么看').recipients,['other'])
+  assert.ok(route('@Lost 请看').unavailableMention)
+  assert.ok(route('@Fern @Lost 请看').unavailableMention)
+  assert.equal(route('检查 @Lost 这个名称').unavailableMention,false)
+  assert.deepEqual(route('~~~\n@QA 查看\n~~~').recipients,[])
+})
+
+test('a staged review previews the reviewer and sends only the leading coordinator',()=>{
+  const room = {...group,members:[owner.id,fern.id],replyMode:{kind:'bot' as const, botId:owner.id, proactiveDelegation:true}}
+  const input = editorInput(partial<ComposerDraft>({text:'@Owner 先修复，再让 @Fern 独立复核'}))
+  const route = routeInput(partial(room),[owner,fern],partial({...state,bots:[owner,fern]}),input)
+  assert.equal(route.staged?.reviewer,fern.id)
+  assert.deepEqual(route.dispatch?.targetIds,[fern.id])
+  const payload = messageInput(input,route)
+  assert.deepEqual(payload.recipients,[owner.id])
+  assert.deepEqual(payload.mentionedBotIds,[owner.id,fern.id])
+  const disabled = routeInput(partial({...room,replyMode:{kind:'mentions'}}),[owner,fern],partial({...state,bots:[owner,fern]}),input)
+  assert.equal(disabled.staged,undefined)
+  assert.deepEqual(disabled.recipients,[owner.id,fern.id])
+})

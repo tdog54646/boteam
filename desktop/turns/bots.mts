@@ -122,7 +122,7 @@ async function itemTools(ctx: BotContext, {task, state, isActive}: TurnAttempt, 
   return {itemTool, prompt}
 }
 
-type BotInput = Pick<AgentTask, 'prompt' | 'recoverSession'> & {item?: LinkedItem; quotaMemory?: TurnSelection}
+type BotInput = Pick<AgentTask, 'prompt' | 'recoverSession'> & {item?: LinkedItem; quotaMemory?: TurnSelection; relay?: boolean}
 
 // Only the owner's private conversation may receive automatic memory. A
 // resumed thread already has its original snapshot and can reuse its picks.
@@ -171,7 +171,7 @@ export async function prepareBot(ctx: BotContext, attempt: TurnAttempt, session:
     }
   }
   controller.signal.throwIfAborted()
-  const tools = !origin && !slashCommand && !goalObjective && toolProviders.includes(account.provider)
+  const tools = !input.relay && !origin && !slashCommand && !goalObjective && toolProviders.includes(account.provider)
     ? await itemTools(ctx, attempt, session, memoryTurn, item, prompt) : {prompt}
   return {
     ...tools, ownServers:activity.relay?.servers ?? [],

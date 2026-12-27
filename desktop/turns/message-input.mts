@@ -1,4 +1,6 @@
-import { botDispatchIntent } from '../../shared/bot-dispatch-intent.mts'
+import { addressableText, delegationLimits, resolveMentions, unknownLeadingMention } from '../../shared/member-addressing.mts'
+import { stagedReview, workerRequest } from '../../shared/worker-intent.mts'
+import { botDispatchIntent, groupDispatchIntent } from '../../shared/bot-dispatch-intent.mts'
 import { annotationMessage } from '../../shared/chat-annotations.mts'
 import type { Submission } from '../../shared/chat-commands.mts'
 import type { Accounts } from '../accounts.mts'
@@ -64,26 +66,85 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
   if (!Array.isArray(mentionedBotIds) || mentionedBotIds.length > 100 ||
       mentionedBotIds.some(id => typeof id !== 'string' || !id || id.startsWith('agent:')))
     throw new Error('请重新选择要提及的 Bot。')
-  const mentions = new Set(mentionedBotIds)
+  const local = !channel && !options.sideChat && !delivery && !origin && !itemComment && !slash && !goalObjective
+  const prose = local && input.text ? addressableText(required(input.text,200_000)) : ''
+  const directory = local ? db.all<{id:string;name:string}>('SELECT id,name FROM bots WHERE archived=0') : []
+  if (local && chat.kind==='group')
+    directory.push(...db.all<{id:string;name:string}>('SELECT id,name FROM bot_peer_group_members WHERE chatId=?',chatId))
+  const limits = local ? delegationLimits(prose,directory) : undefined
+  const allowed = (id: string) => !limits?.excluded.includes(id)
+  const mentions = new Set(mentionedBotIds.filter(allowed))
   const privateChat = !channel && chat.kind === 'direct'
   if (privateChat && (!owner || members.size !== 1)) throw new Error('此聊天的 Bot 已不可用。')
   const privateOwner = privateChat ? owner : null
   const actor = session && agentActor(db,session.provider,null,null,chatId)
-  const dispatchIntent = privateDispatch(db, input, options, actor, privateOwner)
-  const turnOwner = privateOwner || (dispatchIntent && actor?.id)
+  const mode = local && chat.kind==='group' ? ctx.botProfiles.groupMode(chatId) : null
+  const groupRoster = mode && (mode.autoRelay || mode.proactiveDelegation) ? directory.filter(m=>members.has(m.id)) : []
+  const worker = limits && workerRequest(input.text || '')
+  const stage = mode?.proactiveDelegation && input.text ? stagedReview(input.text,groupRoster,[...mentions],
+    mode.kind==='bot' ? mode.botId : undefined) : undefined
+  if (stage?.error) throw new Error(stage.error)
+  if (stage?.coordinator) {
+    if (worker?.disabled || limits?.blocked || !allowed(stage.reviewer) || !allowed(stage.coordinator) ||
+        recipients?.some(id=>id!==stage.coordinator && id!==stage.reviewer))
+      throw new Error('分阶段评审与本轮接收人或禁止联系的要求冲突。')
+    ctx.chatBot(stage.reviewer,readAgentSettings(db))
+    recipients = [stage.coordinator]
+  }
+  const groupOrder = !stage && mode?.proactiveDelegation && input.text ? groupDispatchIntent(required(input.text,200_000),
+    groupRoster,[...mentions], mode.kind==='bot' ? mode.botId : undefined) : undefined
+  if (!stage && !edit && (mode?.proactiveDelegation || mode?.autoRelay) && /[@＠]/u.test(prose)) {
+    const tokens = resolveMentions(prose,directory,[...mentions],{allowGlued:true,everyoneMembers:groupRoster})
+    if (unknownLeadingMention(prose,tokens) || tokens.some(token=>token.ambiguous))
+      throw new Error('请从成员名单中确认点名对象。')
+    if (!groupOrder?.coordinator && (mentions.size || recipients?.length)) {
+      const selected = new Set([...(recipients ?? []),...mentions])
+      if (tokens.some(token=>token.ids.length===1 && token.ids.some(id=>allowed(id) && !selected.has(id))))
+        throw new Error('点名对象和接收人不一致，请重新选择。')
+    }
+    if (!groupOrder?.coordinator && !mentions.size && !recipients?.length) {
+      const addressed = [...new Set(tokens.flatMap(token=>token.ids).filter(allowed))]
+      if (addressed.some(id=>!members.has(id))) throw new Error('请明确选择受邀成员。')
+      if (addressed.length) recipients = addressed
+    }
+  }
+  if (groupOrder?.intent.error) throw new Error(groupOrder.intent.error)
+  const dispatchIntent = groupOrder?.coordinator
+    ? {...groupOrder.intent, targetIds:groupOrder.intent.chooseTargets
+        ? [...members].filter(id=>id!==groupOrder.coordinator && allowed(id)) : groupOrder.intent.targetIds}
+    : privateDispatch(db, input, options, actor, privateOwner)
+  if (groupOrder?.coordinator) {
+    if (!allowed(groupOrder.coordinator) || Array.isArray(recipients) && recipients.some(id=>
+        id!==groupOrder.coordinator && !groupOrder.intent.targetIds.includes(id)))
+      throw new Error('群派工接收人已变更，请确认后重新发送。')
+    recipients = [groupOrder.coordinator]
+  }
+  if (dispatchIntent && (limits?.blocked || !dispatchIntent.chooseTargets && dispatchIntent.targetIds.some(id => !allowed(id))))
+    throw new Error('派工对象与本轮禁止联系的要求冲突，请确认后重新发送。')
+  if (dispatchIntent?.provider && !dispatchIntent.chooseTargets) {
+    const settings = readAgentSettings(db)
+    if (dispatchIntent.targetIds.some(id=>db.account(ctx.chatBot(id,settings).accountId).provider!==dispatchIntent.provider) ||
+        groupOrder?.coordinator && dispatchIntent.mode==='review' && dispatchIntent.provider!=='codex')
+      throw new Error('指定的智能体与接单成员或所选操作不匹配，请确认后重新发送。')
+  }
+  if (limits?.excluded.length && Array.isArray(recipients) && recipients.length && !privateOwner) {
+    recipients = recipients.filter(allowed)
+    if (!recipients.length && actor) recipients = [actor.id]
+  }
+  const turnOwner = stage?.coordinator || groupOrder?.coordinator || privateOwner || (dispatchIntent && actor?.id)
   if (turnOwner) recipients ??= [turnOwner]
   let references
   if (mentions.size) {
     if (slash || goalObjective || origin || delivery)
       throw new Error('请在普通消息中提及 Bot。')
-    recipients ??= mentionedBotIds
+    recipients ??= [...mentions]
     const targets = recipients
     const addressedToOwner = turnOwner && Array.isArray(targets) &&
       targets.length === 1 && targets[0] === turnOwner
     if (!addressedToOwner && (!Array.isArray(targets) ||
         [...mentions].some(id => !targets.includes(id)) || targets.some(id => !mentions.has(id))))
       throw new Error('请单独将这条消息发送给所提及的 Bot。')
-    if (turnOwner) {
+    if (turnOwner && !stage && !groupOrder?.coordinator) {
       const settings = readAgentSettings(db)
       references = [...mentions].map(id => ({id,name:ctx.chatBot(id,settings).name}))
       recipients = [turnOwner]
@@ -112,14 +173,19 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
   } else {
     if (!Array.isArray(recipients)) throw new Error('请选择成员。')
     if (chat.kind==='group' && !channel && !delivery && !origin && !slash && !goalObjective && !itemComment)
-      peerTargets=ctx.peerGroups.targets(chatId,recipients,ctx.botProfiles.groupMode(chatId))
+      peerTargets=ctx.peerGroups.targets(chatId,recipients,ctx.botProfiles.groupMode(chatId)).filter(peer => allowed(peer.id))
     const localRecipients=peerTargets.length ? recipients.filter(id=>!peerTargets.some(m=>m.id===id)) : recipients
-    bots = ctx.botProfiles.groupRecipients(chatId,recipients) ??
+    bots = ctx.botProfiles.groupRecipients(chatId,recipients)?.filter(bot => allowed(bot.id)) ??
       (peerTargets.length && !localRecipients.length ? [] : ctx.members(localRecipients))
     const agentSettings = readAgentSettings(db)
     for (const bot of bots) ctx.chatBot(bot.id,agentSettings)
   }
-  return {bots, peerTargets, mentions, references, dispatchIntent, chat, owner, members, channel, session, privateOwner}
+  if (limits?.solo && bots.length + peerTargets.length > 1)
+    throw new Error('本轮要求单独处理，请只选择一位接收人。')
+  const reference = !dispatchIntent && (mentions.size>0 || !!privateOwner &&
+    resolveMentions(prose,directory.filter(m=>m.id!==privateOwner),[],{allowEveryone:false,allowGlued:true}).length>0)
+  const policy = limits && {...limits,worker:worker && {...worker,reviewerId:stage?.reviewer}}
+  return {bots, peerTargets, mentions, references, limits:policy, reference, dispatchIntent, chat, owner, members, channel, session, privateOwner}
 }
 
 function validateActions(ctx: RecipientContext, {chatId, nativeActions = {}}: Submission, {itemComment}: EnqueueOptions,
@@ -156,7 +222,7 @@ export function messageInput(ctx: RecipientContext, input: Submission, options: 
   const {db} = ctx
   const route = resolveRecipients(ctx, input, options)
   const extensionIdsByBot = validateActions(ctx, input, options, route)
-  const {chatId, expectedProjectCwd, replyToMessageId = null, attachmentIds = [], mentionedBotIds = [], annotations} = input
+  const {chatId, expectedProjectCwd, replyToMessageId = null, attachmentIds = [], annotations} = input
   let {text = ''} = input
   const {goalObjective, slash, first, origin, delivery, edit} = options
   const {chat, references, bots, mentions, dispatchIntent} = route
@@ -186,7 +252,7 @@ export function messageInput(ctx: RecipientContext, input: Submission, options: 
   const imageIds = edit?.imageIds ?? [...new Set((annotations || []).map(item => item.imageId).filter((id): id is string => typeof id === 'string' && id.length > 0))]
   const inputMeta = JSON.stringify({
     ...(first && {draftDigest:first.digest}),
-    ...(mentions.size && {mentionedBotIds}),
+    ...(mentions.size && {mentionedBotIds:[...mentions]}),
     ...(imageIds.length && {imageIds}),
     ...((annotations?.length || edit?.annotationSuffix) && {annotationLength:message.length - redact(typed.trim()).length}),
   } satisfies MessageMetadata)

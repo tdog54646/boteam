@@ -34,7 +34,9 @@ export function requireSettledBotDelegations(workspace: Pick<WorkspaceResources,
         SELECT 1 FROM bot_delegation_children c JOIN tasks t ON t.id=c.childTaskId
         WHERE c.delegationId=d.id AND t.chatId IN (SELECT id FROM selected)
       ))
-    ) LIMIT 1`,JSON.stringify(chatIds),Number(includeWorkers))
+    )
+    UNION ALL SELECT 1 FROM worker_batches WHERE chatId IN (SELECT id FROM selected)
+      AND state IN ('waiting','active','returning') LIMIT 1`,JSON.stringify(chatIds),Number(includeWorkers))
   if (pending) throw new Error('请等待派工结果送达，或先停止派工。')
 }
 

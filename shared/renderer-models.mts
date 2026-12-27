@@ -223,6 +223,7 @@ export interface RunSettings {
 }
 
 export interface TaskRunSettings extends RunSettings {
+  workerInternal?: boolean
   requiresPlugin?: boolean
   slashCommand?: string
   goalObjective?: string
@@ -303,7 +304,25 @@ export interface ServiceCard {
   target: string
 }
 
+export interface WorkerProgress {
+  id: string
+  key: string
+  mode: string
+  status: string
+  depth: number
+  provider: string
+  reviewer?: string
+  task: string
+  dependsOn: string[]
+  acceptance?: string
+  cwd?: string
+  branch?: string
+  version?: string
+  reused?: boolean
+  result: string
+}
 export interface Task {
+  workers?: {state:string; jobs:WorkerProgress[]; delivery?:string}
   id: string
   chatId: string
   botId: string
@@ -338,6 +357,8 @@ export interface SideChat {
 }
 
 export interface Assignment {
+  selectionReason?: string | null
+  handoffAccepted?: number | null
   parentTaskId: string
   resumeTaskId: string | null
   stopped: number

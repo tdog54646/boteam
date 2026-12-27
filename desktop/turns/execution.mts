@@ -2,6 +2,9 @@ import { authExpiredError, isAuthExpiredError, isSystemAccount, nativeLoginMessa
 import { isManagedProvider, isProfileProvider } from '../../shared/provider-accounts.mts'
 import { beforeSwitch, rejectDestination } from '../account-switch.mts'
 import { readProviderAccounts, selectedAccount } from '../provider-accounts.mts'
+import type { ManagedWorkers } from '../workers/runner.mts'
+import { workerEvent } from '../workers/store.mts'
+import { errorCode } from '../errors.mts'
 import { isRecord } from '../../shared/guards.mts'
 import type { Accounts } from '../accounts.mts'
 import type { BotComposioEvents } from '../bot-composio-events.mts'
@@ -28,6 +31,7 @@ export interface LifecycleContext {
   accounts: Pick<Accounts, 'current' | 'updating' | 'systemDefault'>
   composioEvents: Pick<BotComposioEvents, 'answer'>
   usageLimits: Pick<UsageLimitRuns, 'claim' | 'supersede' | 'clearMemorySnapshot' | 'stop' | 'refresh' | 'switchStopped'>
+  workers: Pick<ManagedWorkers, 'advance'>
   reviews: Pick<GroupReviews, 'relation' | 'advance' | 'recover'>
   botDelegations: Pick<BotDelegations, 'relation' | 'advance' | 'recover'>
   answerPeer(incoming: PeerQuestion, task: QueuedTurn, signal: AbortSignal): Promise<void>
@@ -70,7 +74,7 @@ function claim(ctx: LifecycleContext, task: QueuedTurn) {
 async function bindQueuedLogin(ctx: LifecycleContext, attempt:TurnAttempt) {
   const {task,state} = attempt
   const {provider} = task.account
-  if (!task.bot.ordinary || task.origin || task.quotaResume || !isManagedProvider(provider) || isProfileProvider(provider) ||
+  if (task.managed || !task.bot.ordinary || task.origin || task.quotaResume || !isManagedProvider(provider) || isProfileProvider(provider) ||
       ctx.botDelegations.relation(task.id) || ctx.reviews.relation(task.id)) return
   const selected = selectedAccount(ctx.db,provider)
   if (selected?.id===task.account.id || !selected && isSystemAccount(task.account)) return
@@ -116,7 +120,10 @@ async function handleRestrictedDelivery(ctx: LifecycleContext, attempt: TurnAtte
 function fail(ctx: LifecycleContext, {task, state}: TurnAttempt, e: unknown, memorySnapshot: () => TurnSelection | undefined) {
   const {db} = ctx
   const {id, account} = task
-  if (isRecord(e) && e.code === 'USAGE_LIMIT_REACHED' && typeof e.message === 'string' &&
+  if (task.managed==='work' && ['EAGAIN','EMFILE','ENFILE'].includes(errorCode(e) ?? '') &&
+      db.get('SELECT 1 FROM tasks WHERE id=? AND startedAt IS NULL',id))
+    workerEvent(db,id,'retryable','原生工具启动前资源暂不可用。')
+  if (!task.managed && isRecord(e) && e.code === 'USAGE_LIMIT_REACHED' && typeof e.message === 'string' &&
       ctx.usageLimits.stop(task, state, {message:e.message, resetsAt:e.resetsAt}, memorySnapshot())) return true
   const authExpired = isAuthExpiredError(e) ? 1 : 0
   const message = authExpired && isSystemAccount(account) ? nativeLoginMessage(account.provider) :
@@ -134,6 +141,7 @@ function advance(ctx: LifecycleContext, {id, quotaResume, chatId}: QueuedTurn) {
     ctx.reviews.recover(id)
     ctx.botDelegations.recover(id)
   }
+  ctx.workers.advance(id)
   ctx.reviews.advance(id)
   ctx.botDelegations.advance(id)
   ctx.usageLimits.refresh()
@@ -161,7 +169,7 @@ async function executeAttempt(ctx: LifecycleContext, services: TurnServices, tas
   let completed = false, stopped = false
   let retry: QueuedTurn | undefined
   const revision = task.bot.ordinary ? readProviderAccounts(db).revision : -1
-  const prior = beforeSwitch(db,task)
+  const prior = !task.managed && beforeSwitch(db,task)
   try {
     // Superseding an older quota wait can notify a listener that cancels
     // this turn. Only its original queued state can authorize a start.

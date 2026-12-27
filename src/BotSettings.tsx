@@ -70,7 +70,7 @@ const pageNames = {
   identity:["名称和头像","Name and picture"], main: ["设置", "Settings"], permission: ["权限", "Permissions"], host: ["电脑", "Computer"],
   lookAround: ["巡视", "Look around"], tidyUp: ["记忆维护", "Memory upkeep"], soul: ["灵魂", "Soul"],
   memory: ["记忆", "Memory"], connectors: ["连接器", "Connectors"], access: ["谁可以提问", "Who can ask"], tools: ["工具", "Tools"],
-  skills:["技能","Skills"], sharing:["分享","Sharing"], agent:["智能体","Agent"],
+  collaboration:["协作","Collaboration"], skills:["技能","Skills"], sharing:["分享","Sharing"], agent:["智能体","Agent"],
 } satisfies Labels;
 type SettingsSection = keyof typeof pageNames;
 const frequencies: { [K in ScheduleKind]: [BotConfig[K]["every"], string, string][] } = {
@@ -125,6 +125,42 @@ function Row({ icon: Icon, label, value, open, children }: RowProps) {
 function Switch({ label, checked, onChange, disabled }: {label: string, checked: boolean, onChange: () => void, disabled: boolean}) {
   return <button type="button" role="switch" aria-checked={Boolean(checked)} aria-label={label}
     className="settings-switch" disabled={disabled} onClick={onChange}><span/></button>;
+}
+
+function CollaborationSettings({bot, supported, configure, busy}: {
+  bot: BotConfig; supported: boolean; configure: ConfigureBot; busy: boolean;
+}) {
+  const t = useLanguage();
+  const [role,setRole] = useState(bot.publicRole || "");
+  const label = t("私聊主动委派", "Proactive delegation in private chats");
+  const concurrency = t("每次协作的并行 Worker 上限","Parallel workers per request");
+  return <>
+    <Group>
+      <Row label={<>{label}<small>{supported
+        ? t("允许此 Bot 使用受管 Worker，或请其他 Bot 协助、接管任务。可能消耗账号额度。群聊单独设置。",
+          "Let this bot start managed workers, ask other bots for help or transfer work. This can use account quotas. Groups have separate settings.")
+        : t("此智能体暂不支持发起委派。", "This agent cannot initiate delegation.")}</small></>}>
+        <Switch label={label} checked={supported && !!bot.proactiveDelegation} disabled={busy || !supported}
+          onChange={() => configure({proactiveDelegation:!bot.proactiveDelegation})}/>
+      </Row>
+      {supported && bot.proactiveDelegation && <Row label={concurrency}>
+        <Select aria-label={concurrency} disabled={busy} value={bot.workerConcurrency ?? 4}
+          onChange={e=>configure({workerConcurrency:Number(e.target.value)})}>
+          {[1,2,3,4].map(n=><option key={n} value={n}>{n}</option>)}
+        </Select>
+      </Row>}
+    </Group>
+    <div className="bot-settings-form">
+      <Field label={t("公开职责","Public role")} hint={t("其他 Bot 选人时可见。请勿填写私人信息或凭据。",
+        "Other bots can read this when choosing collaborators. Leave out private information and credentials.")}>
+        <input value={role} maxLength={240} disabled={busy} onChange={e=>setRole(e.target.value)}
+          placeholder={t("例如，负责导出模块和回归测试", "For example, export features and regression testing")}/>
+      </Field>
+      <Button disabled={busy || role.trim()===(bot.publicRole || "")} onClick={()=>configure({publicRole:role.trim()})}>
+        {t("保存职责","Save role")}
+      </Button>
+    </div>
+  </>;
 }
 
 function ScheduleDetails({ bot, kind, setting, configure, run, busy, invoke, onEditMemory }: ScheduleProps) {
@@ -291,6 +327,8 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       <Group title={t("智能体", "Agent")}>
         <Row icon={Bot} label={label("agent")} value={account?.gatewayUrl ? t("远程 Claude","Remote Claude")+" · "+account.name : providerName(provider)} open={() => goto("agent")}/>
         <Row icon={Shield} label={label("permission")} value={permission ? permissionInfo(permission, provider, t).title : inherited} open={() => goto("permission")}/>
+        <Row icon={Users} label={label("collaboration")} open={() => goto("collaboration")}
+          value={bot.proactiveDelegation ? t("主动委派", "Proactive delegation") : undefined}/>
         <Row icon={Laptop} label={label("host")} value={local} open={() => goto("host")}/>
         <Row icon={Activity} label={bot.paused ? t("已暂停", "Paused") : t("已启用", "Enabled")}>
           <Switch label={t("启用 Bot", "Enable bot")} checked={!bot.paused} disabled={busy} onChange={() => configure({ paused: !bot.paused })}/>
@@ -343,6 +381,8 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       </Group>
       {onRemove && <button type="button" className="bot-remove" onClick={onRemove}><Trash2 size={15}/>{t("删除 Bot…","Delete bot…")}</button>}
     </>}
+    {section === "collaboration" && <CollaborationSettings key={bot.id} bot={bot}
+      supported={["codex","claude","antigravity"].includes(provider)} configure={configure} busy={busy}/>}
     {section === "agent" && <BotForm initial={bot} accounts={state.accounts} agentSettings={state.agentSettings} invoke={invoke}
       manageAgents={() => select("local-accounts")} reauthorize={onReauthorize || onEdit} onCancel={() => goto("main")}
       onDone={async () => { await refresh(); goto("main"); }}/>}

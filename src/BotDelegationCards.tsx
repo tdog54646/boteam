@@ -1,4 +1,4 @@
-import type { OpenChat, Translate } from "./model.ts";
+import type { OpenChat, Task, Translate, WorkerProgress } from "./model.ts";
 import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight, CircleHelp, Pause, Send, X } from "lucide-react";
 import { BotAvatar } from "./BotAvatar";
@@ -6,7 +6,7 @@ import { BotWorkingIndicator } from "./BotWorkingIndicator";
 import { delegationStatusLabel, delegationWorkStatus } from "./botDelegationViews";
 import { dispatchModeLabel } from "./botDispatchDraft";
 import { useLanguage } from "./preferences";
-import { ProviderIcon } from "./ui";
+import { ProviderIcon, providerName } from "./ui";
 import "./bot-delegation-cards.css";
 
 import type { DelegationView } from "./botDelegationViews.ts";
@@ -90,7 +90,8 @@ function OutgoingReceipt({ item, onOpenTask }: {item: DelegationView, onOpenTask
   const [open, setOpen] = useDisclosure("sent:" + item.childTaskId, false);
   const id = useId();
   const name = item.targetName || tr("已归档 Bot", "Archived bot");
-  const [lead, tail] = assignedWords(item.mode, tr);
+  const [lead, tail] = item.mode === "handoff" && item.handoffAccepted === 0
+    ? [tr("已请求", "Asked"), tr("接管", "to take over")] : assignedWords(item.mode, tr);
   const subject = item.instruction?.trim().split(/\r?\n/, 1)[0] || tr("任务", "Task");
   const label = [lead, name, tail].filter(Boolean).join(" ") + " · " + subject;
   const status = delegationWorkStatus(item);
@@ -123,6 +124,9 @@ function OutgoingReceipt({ item, onOpenTask }: {item: DelegationView, onOpenTask
     {open && <Preview id={id} disclosureKey={"result:" + item.childTaskId}>
       {(status !== "done" || !answer) && <small className="delegation-preview-status">{statusLabel}
         {!answer && item.instruction && " · " + tr("派工说明", "Assignment")}
+      </small>}
+      {item.selectionReason && <small className="delegation-preview-status">
+        {tr("选人理由", "Reason for selection")} · {item.selectionReason}
       </small>}
       {problem && <div className="delegation-problem">{problem}</div>}
       {answer && answer !== problem && <div>{answer}</div>}
@@ -176,4 +180,69 @@ export function BotDelegationAssignment({ work, onOpenTask, children }: {work: D
       {work.failureReason && <div className="delegation-problem">{work.failureReason}</div>}
     </Preview>}
   </div>;
+}
+
+function WorkerStep({job}: {job: WorkerProgress}) {
+  const tr = useLanguage();
+  const [open,setOpen] = useDisclosure("worker:" + job.id,false);
+  const region = useId();
+  const action = job.mode === "review" ? tr("评审","Review") : job.mode === "implement" ? tr("实现","Implement")
+    : job.mode === "verify" ? tr("验证","Verify") : tr("调查","Investigate");
+  const states: Record<string,string> = {
+    pending:tr("等待执行","Pending"), queued:tr("已排队","Queued"), running:tr("执行中","Running"),
+    waiting:tr("等待子任务","Waiting for subtasks"), resuming:tr("等待续办","Resuming"),
+    asking:tr("等待答复","Awaiting reply"), answering:tr("答疑中","Answering"), approval:tr("等待批准","Needs approval"),
+    succeeded:tr("已完成","Completed"), failed:tr("失败","Failed"), blocked:tr("已阻塞","Blocked"), cancelled:tr("已停止","Stopped"),
+  };
+  const status = states[job.status] || tr("状态未知","Unknown status");
+  const name = job.reviewer || (job.provider ? providerName(job.provider) : "Worker");
+  const label = name + " · " + action + " · " + job.key;
+  const mark = job.status === "blocked" ? "failed" : job.status === "pending" ? "queued" : job.status;
+  return <li data-status={job.status}>
+    <div className="delegation-event-row" data-open={open}>
+      <button type="button" className="delegation-disclosure" aria-expanded={open} aria-label={label+" · "+status}
+        aria-controls={open ? region : undefined} onClick={()=>setOpen(!open)}/>
+      <span className="delegation-event-icon" aria-hidden="true">
+        <ProviderIcon provider={job.provider} size="small"/><StateMark status={mark}/>
+      </span>
+      <span className="delegation-heading">
+        <span className="delegation-name">{name} · {action}</span>
+        <span className="delegation-subject">{job.key} · {job.task}</span>
+      </span>
+      <span className="delegation-event-controls">
+        <small>{status}</small><ChevronRight className="delegation-chevron" size={14} aria-hidden="true"/>
+      </span>
+    </div>
+    {open && <Preview disclosureKey={"worker-detail:"+job.id} id={region}>
+      <small className="delegation-preview-status">{tr("第 "+job.depth+" 层","Depth "+job.depth)} · {job.key} · {
+        job.reused ? tr("沿用会话","Resumed session") : tr("独立会话","Separate session")}</small>
+      <div>{job.task}</div>
+      {!!job.dependsOn.length && <div>{tr("依赖","Depends on")} · {job.dependsOn.join(tr("、",", "))}</div>}
+      {job.acceptance && <div>{tr("验收条件","Acceptance criteria")} · {job.acceptance}</div>}
+      {job.cwd && <div>{tr("工作目录","Working directory")} · {job.cwd}</div>}
+      {job.branch && <div>{tr("分支","Branch")} · {job.branch}</div>}
+      {job.version && <div>{tr("产物版本","Artifact version")} · {job.version.slice(0,12)}</div>}
+      {job.result && <div className={mark==="failed" ? "delegation-problem" : undefined}>{job.result}</div>}
+    </Preview>}
+  </li>;
+}
+
+export function ManagedWorkerCards({plan, busy, stop}: {plan:NonNullable<Task["workers"]>; busy:boolean; stop:()=>void}) {
+  const tr = useLanguage();
+  const active = ["waiting","active","returning"].includes(plan.state);
+  const title = tr("受管 Worker","Managed workers");
+  return <section className="worker-plan" aria-label={title}>
+    <div className="worker-plan-heading">
+      <strong>{title} · {plan.jobs.length}</strong>
+      {plan.state==="returning" && <span>{tr("正在汇总","Summarizing")}</span>}
+      {active && <button type="button" className="text-btn task-stop" onClick={stop} disabled={busy}>
+        {tr("停止本次协作","Stop this collaboration")}
+      </button>}
+    </div>
+    <ul className="delegation-outgoing">
+      {plan.jobs.map(job=><WorkerStep job={job} key={job.id}/>)}
+    </ul>
+    {plan.delivery && ["failed","interrupted"].includes(plan.delivery) &&
+      <p className="delegation-problem">{tr("协调者未能送达汇总。","The coordinator could not deliver the summary.")}</p>}
+  </section>;
 }

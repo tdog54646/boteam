@@ -3,9 +3,11 @@ import { hasKey, isRecord, storedJson } from '../shared/guards.mts'
 import { platforms, slackInstallation } from '../shared/channel-catalog.mts'
 import type { BotConfigPatch } from './bot-types.mts'
 
+const workerConcurrency = z.number().int().min(1).max(4).optional()
+const collaboration = {workerConcurrency,proactiveDelegation:z.boolean().optional(),autoRelay:z.boolean().optional()}
 export const groupModeSchema = z.union([
-  z.object({kind:z.literal('bot'), botId:z.string().min(1)}),
-  z.object({kind:z.enum(['mentions','all'])}),
+  z.object({...collaboration,kind:z.literal('bot'), botId:z.string().min(1)}),
+  z.object({...collaboration,kind:z.enum(['mentions','all'])}),
 ])
 export type BotGroupMode = z.infer<typeof groupModeSchema>
 
@@ -26,6 +28,9 @@ const disabled = z.boolean().default(false)
 const notifications = z.object({muted:disabled, approval:enabled, completed:enabled, failed:enabled})
 export const botConfigSchema = z.object({
   paused: disabled,
+  proactiveDelegation:z.boolean().optional(),
+  workerConcurrency,
+  publicRole:z.string().trim().max(240).refine(text=>!text.includes('\0')).optional(),
   lookAround: z.object({
     on:enabled, weekdaysOnly:enabled,
     every:z.custom<keyof typeof patrolHours>(v => typeof v === 'string' && hasKey(patrolHours,v)).default('every-4h'),
@@ -59,7 +64,7 @@ export function readBotConfig(text: string): BotConfig {
 export function changeBotConfig(previous: BotConfig, patch: BotConfigPatch): BotConfig {
   const invalid = () => new Error('Bot 设置无效，请检查选项。')
   const merged: Record<string, unknown> = {...previous}
-  for (const key of ['paused','itemsStale','access','connectors'] as const) {
+  for (const key of ['paused','proactiveDelegation','workerConcurrency','publicRole','itemsStale','access','connectors'] as const) {
     if (!(key in patch)) continue
     if (patch[key] === undefined) throw invalid()
     merged[key] = patch[key]

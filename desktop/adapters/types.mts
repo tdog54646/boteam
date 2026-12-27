@@ -119,9 +119,9 @@ export interface AgentQuestion {
 export type AgentAnswers = Record<string, { answers: string[] }>
 export type AgentAsk = (questions: AgentQuestion[]) => Awaitable<AgentAnswers | null | false>
 
-export interface Assignment { botId: string; task: string; mode?: DispatchMode }
+export interface Assignment { botId: string; task: string; mode?: DispatchMode; reason?: string }
 export interface ReviewDelegation {
-  members?: { id: string; name: string; provider: string; modes?: DispatchMode[] }[]
+  members?: { id: string; name: string; provider: string; modes?: DispatchMode[]; publicRole?: string; busy?: boolean; projectMatch?: boolean }[]
   request?: (assignment: Assignment, key: string) => Awaitable<unknown>
   requestBatch?: (assignments: Assignment[], key: string) => Awaitable<unknown>
   crossChat?: boolean
@@ -157,6 +157,8 @@ export interface AgentTask extends AgentScope {
   attachments?: AgentAttachment[]
   sessionLifetime?: AbortSignal
   reviewDelegation?: ReviewDelegation
+  workerTools?: HostTool[]
+  requireWorkerTools?: boolean
   itemTool?: ItemTool
   pluginTool?: HostTool
   ownServers?: OwnServer[]

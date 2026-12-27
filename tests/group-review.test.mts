@@ -33,7 +33,8 @@ async function fixture<P extends Provider = 'claude' | 'codex'>(t: TestContext,
     calls.push({scope, session})
     await run(scope, calls)
   }})
-  const options = {root, adapters:Object.fromEntries((providers ?? ['claude', 'codex']).map(provider => [provider,adapter]))}
+  const options = {root, adapters:Object.fromEntries((providers ?? ['claude', 'codex']).map(provider =>
+    [provider,{...adapter,permissionModes:['default',provider==='codex' ? 'read-only' : 'plan']}]))}
   let ws = new Workspace(options)
   t.after(async () => { await ws.close(); await rm(root, {recursive:true,force:true}) })
   const bots: Record<string, string> = {}
@@ -391,6 +392,7 @@ test('pre-upgrade pending reviews migrate and deliver a single review receipt', 
   }
   await f.send(f.claude,'start old review')
   await f.drain()
+  f.ws.db.db.exec('ALTER TABLE group_reviews DROP COLUMN purpose')
   f.ws.db.db.exec('ALTER TABLE group_reviews DROP COLUMN mode')
   f.ws.db.db.exec('ALTER TABLE group_reviews DROP COLUMN leaseRoot')
   restoreLegacyGroupReadSchema(f.ws)

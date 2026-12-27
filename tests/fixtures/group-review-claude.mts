@@ -12,7 +12,7 @@ if (args.includes('auth')) {
   send({ ...account, loggedIn: true, authMethod: 'claude.ai' })
   process.exit(0)
 }
-interface Tool { name: string }
+interface Tool { name: string; inputSchema?: {properties:Record<string,{enum?:string[]}>} }
 let server: { url: string; headers?: Record<string,string> } | undefined
 let tools: Tool[] = [], nextId = 1
 const review = '只读评审：使用命令计算当前工作目录 draft.txt 的 SHA256。只回复 REVIEW-SHA=<64位小写十六进制值>，不要修改文件。'
@@ -25,6 +25,54 @@ async function mcp(method: string, params: object) {
   const data: { error?: unknown; result?: { isError?: boolean; tools?: Tool[] } } = await reply.json()
   assert.ok(!data.error && !data.result?.isError, 'BoTeam rejected the fixture MCP request')
   return data.result
+}
+
+async function managed(prompt: string) {
+  const tool = (name: string)=>tools.find(t=>t.name===name)
+  const field = (name: string,key: string)=>tool(name)?.inputSchema?.properties[key]?.enum?.[0]
+  const call = (name: string,input: object)=>mcp('tools/call',{name,arguments:input})
+  if (tool('worker_answer')) {
+    assert.equal(tool('worker_plan'),undefined)
+    assert.ok(args.includes('--resume') && prompt.includes('本地范围'))
+    await call('worker_answer',{questionId:field('worker_answer','questionId'),answer:'限本地测试'})
+    return '已作答'
+  }
+  if (tool('worker_report')) {
+    assert.equal(tool('delegate_to_member'),undefined)
+    assert.equal(tool('bot_item'),undefined)
+    const taskId=field('worker_report','taskId'),dispatchId=field('worker_report','dispatchId')
+    assert.ok(taskId && dispatchId)
+    if (tool('worker_plan')) {
+      await call('worker_plan',{steps:[{key:'inner',task:'检查本地输入'}]})
+      return '等待子项'
+    }
+    const key = /"depth":\d+,"key":"([^"]+)"/u.exec(prompt)?.[1]
+    assert.ok(key)
+    if (key==='inner' && !args.includes('--resume')) {
+      await call('worker_report',{taskId,dispatchId,type:'ask',body:'本地范围是什么'})
+      return '等待上级'
+    }
+    let body
+    if (key==='inner') {
+      assert.ok(prompt.includes('限本地测试'))
+      body='内部检查成功'
+    } else if (key==='outer') {
+      assert.ok(prompt.includes('内部检查成功'))
+      body='父任务已就绪'
+    } else {
+      assert.ok(prompt.includes('父任务已就绪'))
+      body='验收证据通过'
+    }
+    await call('worker_report',{taskId,dispatchId,type:'worker_done',outcome:'succeeded',body,evidence:['本地凭据已核验']})
+    return '执行完成'
+  }
+  if (prompt.includes('MANAGED-MCP')) {
+    await call('worker_plan',{steps:[{key:'outer',task:'检查输入及前置条件',allowChildren:true},
+      {key:'verify',task:'验证前置条件',dependsOn:['outer'],mode:'verify'}]})
+    return '计划已提交'
+  }
+  if (prompt.includes('验收证据通过') && args.includes('--resume')) return '离线串联验收通过'
+  return undefined
 }
 
 for await (const line of createInterface({ input: process.stdin })) {
@@ -54,6 +102,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   send({type:'system', subtype:'init', session_id:id})
   let text
   try {
+    const result = await managed(prompt)
+    if (result) {
+      send({type:'result',subtype:'success',is_error:false,session_id:id,result})
+      continue
+    }
     const receipt = prompt.match(/REVIEW-SHA=([0-9a-f]{64})/i)?.[1]
     if (args.includes('--resume') && receipt) {
       await writeFile('review-proof.txt', receipt + '\n')

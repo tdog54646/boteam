@@ -143,3 +143,18 @@ test('surfaces delivery and child faults and associates a resumed turn with the 
   assert.equal(byTask.get('resume'), work)
   assert.deepEqual([...continuationInputs], ['internal'])
 })
+
+test('a forwarded handoff card waits for the downstream report and never shows the intermediate acknowledgement as delivery', () => {
+  const state = snapshot()
+  const top = state.botDelegations[0]!
+  top.mode = 'handoff'
+  state.botDelegations.push(partial({parentTaskId:'child',childTaskId:'another',mode:'handoff',childStatus:'running'}))
+  const receipt = () => delegationViews(state).outgoing.get('parent')![0]!
+  assert.equal(receipt().status,'running')
+  assert.equal(receipt().result,'')
+  state.botDelegations[1]!.resumeTaskId='report'
+  state.tasks.push(partial({id:'report',botId:'worker',status:'done'}))
+  state.messages.push(partial({taskId:'report',text:'Forwarded delivery'}))
+  assert.equal(receipt().status,'done')
+  assert.equal(receipt().result,'Forwarded delivery')
+})

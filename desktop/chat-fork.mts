@@ -167,6 +167,8 @@ export function directForkPrompt(db: Database, attachmentsDirectory: string, cha
   const budget = 24_000
   const rows = prepare<{id:string; name:string; text:string; clipped:number}>(db.db, `WITH completed AS MATERIALIZED (
     SELECT id,messageId FROM tasks WHERE chatId=? AND status='done'
+    AND botId NOT GLOB 'worker:*'
+    AND CASE WHEN json_valid(runSettings) THEN json_type(runSettings,'$.workerInternal') IS NULL END
     ${guest ? "AND json_extract(runSettings,'$.slashCommand') IS NULL AND json_extract(runSettings,'$.goalObjective') IS NULL" : ''})
     SELECT m.id,m.name,substr(m.text,-?) AS text,length(m.text)>? AS clipped
     FROM message_timeline m WHERE m.chatId=? AND (m.position,m.atPosition,m.arrival)<=

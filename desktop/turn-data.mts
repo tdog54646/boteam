@@ -23,6 +23,7 @@ const settings = z.object({
   guestMention: z.boolean().optional(),
   reviewItemWrites: z.boolean().optional(),
   requiresPlugin: z.boolean().optional(),
+  workerInternal: z.boolean().optional(),
 }) satisfies z.ZodType<TurnSettings>
 
 // A historical turn may have fewer settings than a resumable turn. Never
@@ -89,6 +90,7 @@ const continuation = z.object({
     targetIds: strings,
     mode: z.enum(dispatchModes).nullable(),
     chooseTargets: z.boolean().optional(),
+    provider: z.string().min(1).optional(),
     error: z.string().optional(),
   }).nullish(),
   memory: z.object({

@@ -77,7 +77,7 @@ export function useRecipientPicker(
     close();
   }
   function choose(bot: NamedEntity) {
-    if (mention && (!isGroup || !groupMembers.some(member => member.id === bot.id) || route.ambiguous)) {
+    if (mention && (!isGroup || route.groupDispatch || !groupMembers.some(member => member.id === bot.id) || route.ambiguous)) {
       const end = tokens.find(token => token.start === mention.start)?.end ?? mention.end;
       const { caret, ...patch } = insertMention(input, bot, mention.start, end);
       edit(patch, caret);

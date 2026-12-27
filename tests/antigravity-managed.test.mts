@@ -1188,6 +1188,23 @@ test('Antigravity supplies the group review MCP on new and resumed writer sessio
   assert.deepEqual(sessions.map(s => s.method), ['session/new','session/resume'])
 })
 
+test('Antigravity scopes the Worker MCP to a single authenticated ACP prompt',mac,async t=>{
+  const {account,cwd,state,seen}=await setup(t)
+  Object.assign(account,await adapter.detect(account))
+  const events: AgentEvent[]=[]
+  await state({traceReview:true,reviewTool:'worker_report',reviewArguments:{body:'result'},probeEarlyDispatch:true})
+  let received=0
+  await adapter.run(partial({account,cwd,prompt:'work',workerTools:[{definition:{name:'worker_report'},
+    call(input:Record<string,unknown>) {
+      assert.equal(input.body,'result')
+      received++
+      return {accepted:true}
+    }}],emit:e=>void events.push(e)}))
+  assert.equal(received,1)
+  assert.ok(events.some(e=>e.type==='text' && e.value.includes('accepted')))
+  assert.ok((await seen()).trim().split('\n').map(line=>JSON.parse(line)).some(e=>e.dispatchBeforePromptDenied))
+})
+
 test('Antigravity runs Bot-owned MCP servers only on the configured ACP session',mac,async t=>{
   const {account,cwd,state,seen}=await setup(t)
   Object.assign(account,await adapter.detect(account))
@@ -1235,6 +1252,8 @@ test('Antigravity keeps ordinary chat usable when older ACP omits HTTP MCP suppo
   assert.ok(events.some(e => e.type === 'text' && e.value === 'native reply'))
   assert.ok(events.some(e => e.type === 'tool' && e.value.includes('派工工具不可用')))
   await assert.rejects(adapter.run(partial({account,cwd,prompt:'hello',reviewDelegation:tool,emit() {}})),/不支持群任务派发工具/)
+  const workerTools=[{definition:{name:'worker_plan'},call:()=>assert.fail('unexpected worker')}]
+  await assert.rejects(adapter.run(partial({account,cwd,prompt:'hello',workerTools,requireWorkerTools:true,emit() {}})),/Worker/)
 })
 
 test('Antigravity system default checks its current login without a new session and accepts a free account', async t => {

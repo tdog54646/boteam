@@ -8,9 +8,10 @@ import { beginChatTitle } from '../chat-titles.mts'
 import type { ComposerSettings } from '../composer.mts'
 import type { PluginTurns } from '../plugins/turns.mts'
 import type { Database } from '../database.mts'
+import { readOnlyMode, startCollaboration } from '../collaboration.mts'
 import { turnMetadata } from '../turn-sql.mts'
 import { redact } from '../native.mts'
-import type { Actor, EnqueueOptions, EnqueuedMessage, QueuedTurn } from '../workspace-types.mts'
+import type { Actor, EnqueueOptions, EnqueuedMessage, QueuedTurn, TurnSettings } from '../workspace-types.mts'
 import { messageInput, type RecipientContext } from './message-input.mts'
 
 interface SubmissionContext extends RecipientContext {
@@ -65,7 +66,7 @@ function storeMessage(ctx: SubmissionContext, input: Submission, options: Enqueu
     else ctx.insertChat(chatId, first.draft)
     first.apply()
   }
-  const {bots, peerTargets, mentions, dispatchIntent, chat, owner, members, channel, session,
+  const {bots, peerTargets, mentions, dispatchIntent, limits, reference, chat, owner, members, channel, session,
     extensionIdsByBot, message, mentionContext, dispatchInstruction, ordinaryGroup, imageIds,
     inputMeta} = messageInput(ctx, input, options)
   const audience = JSON.stringify([...bots,...peerTargets].map(b => b.id))
@@ -114,12 +115,34 @@ function storeMessage(ctx: SubmissionContext, input: Submission, options: Enqueu
   const sharedDirect = !channel && chat.kind === 'direct' && (Boolean(sideChat) || bots.some(b => !members.has(b.id)) ||
     Boolean(db.get("SELECT 1 FROM tasks WHERE chatId=? AND json_extract(runSettings,'$.guestMention')=1 LIMIT 1", chatId)))
   return {messageId, chatId, now, message, attachmentIds, nativeActions, bots, chat, members,
-    requiresPlugin:input.pluginSelections!==undefined,
+    requiresPlugin:input.pluginSelections!==undefined, hasPeers:peerTargets.length>0,
     sharedDirect, channelInvitation, groupCutoff, prompt, titleDescription, attached, extensionIdsByBot,
-    dispatchIntent, orderedChatId:(session || sharedDirect || channelInvitation) && chatId}
+    limits, reference, dispatchIntent, orderedChatId:(session || sharedDirect || channelInvitation) && chatId}
 }
 
 type TurnStore = Pick<SubmissionContext, 'db' | 'composer' | 'adapters'> & {items: SubmissionContext['botProfiles']['items']}
+
+// Group relays use the member's published reply as their request. This keeps
+// one room message per answer while reserving the same durable task as a post.
+export function reserveTurn(db: Database, chatId: string, messageId: string, now: string, bot: Actor,
+  account: QueuedTurn['account'], settings: TurnSettings, groupCutoff: number | null) {
+  const id = randomUUID(), replyId = randomUUID()
+  db.run(turnMetadata.reserveReply, replyId, chatId, bot.id, bot.name, now, id)
+  db.run(
+    `INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt,runSettings,groupCutoff,inherited)
+    VALUES(?,?,?,?,?,'queued',?,?,?,?,0)`,
+    id,
+    chatId,
+    bot.id,
+    account.id,
+    messageId,
+    account.bin || account.provider,
+    now,
+    JSON.stringify(settings),
+    groupCutoff,
+  )
+  return {id,replyId}
+}
 
 function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, options: EnqueueOptions,
   bot: Actor, position: number): QueuedTurn {
@@ -127,10 +150,7 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
   const {messageId, chatId, now, message, attachmentIds, nativeActions, chat, members, sharedDirect,
     channelInvitation, groupCutoff, prompt, titleDescription, attached, extensionIdsByBot, dispatchIntent} = stored
   const {goalObjective, slash, origin, delivery, itemComment, itemVersion, itemSubmission, itemAskId, itemPlain} = options
-  const account = db.account(bot.accountId),
-    id = randomUUID(),
-    replyId = randomUUID()
-  db.run(turnMetadata.reserveReply, replyId, chatId, bot.id, bot.name, now, id)
+  const account = db.account(bot.accountId)
   const extensionIds = extensionIdsByBot.get(bot.id) || []
   const labels = nativeActions[bot.id]?.labels
   // Labels are for the transcript. Only catalog-validated IDs reach the native process.
@@ -146,19 +166,13 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
       ...(ctx.adapters[account.provider]?.permissionModes?.includes('plan') && { planMode: origin.permission === 'plan' }) }),
     ...(slash && { slashCommand: slash.name }),
     ...(extensionIds.length && { extensionIds, extensionLabels }), ...(goalObjective && { goalObjective, planMode: false }) }
-  db.run(
-    `INSERT INTO tasks(id,chatId,botId,accountId,messageId,status,tool,createdAt,runSettings,groupCutoff,inherited)
-    VALUES(?,?,?,?,?,'queued',?,?,?,?,0)`,
-    id,
-    chatId,
-    bot.id,
-    account.id,
-    messageId,
-    account.bin || account.provider,
-    now,
-    JSON.stringify(settings),
-    groupCutoff,
-  )
+  if (stored.limits?.readOnly && !delivery) {
+    const permission = readOnlyMode(ctx.adapters[account.provider]?.permissionModes)
+    if (!permission) throw new Error('当前智能体无法保证只读执行。')
+    settings.permission = permission
+    settings.planMode = permission==='plan'
+  }
+  const {id,replyId} = reserveTurn(db,chatId,messageId,now,bot,account,settings,groupCutoff)
   delivery?.bind({id,replyId,messageId})
   if (itemComment) {
     if (itemVersion !== undefined && ctx.items.row(bot.id,itemComment.id).version !== itemVersion)
@@ -184,6 +198,7 @@ export function prepareMessage(ctx: SubmissionContext, input: Submission, option
   const {db, composer, adapters, botProfiles: {items}} = ctx
   const tasks = stored.bots.map((bot, position) =>
     storeTurn({db, composer, adapters, items}, stored, options, bot, position))
+  startCollaboration(db,tasks,stored.limits,stored.reference,stored.hasPeers)
   if (stored.requiresPlugin) ctx.pluginTurns.record(input,options,tasks)
   return {messageId:stored.messageId, tasks, delivery:options.delivery, orderedChatId:stored.orderedChatId}
 }

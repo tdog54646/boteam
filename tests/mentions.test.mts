@@ -125,3 +125,19 @@ test('annotation-only drafts keep source offsets, update existing notes and drop
     assert.deepEqual(changes.at(-1), [])
   } finally { unsubscribe(); deleteComposerDraft(scope) }
 })
+
+test('relay parsing ignores paths, duplicate names, longer names, quoted room history and nested Markdown', async () => {
+  const {replyMentions} = await import('../shared/member-addressing.mts')
+  const roster = [...members,{id:'qa',name:'QA'},{id:'dev',name:'Dev'},{id:'docs',name:'文档'}]
+  const lines = [
+    '1. ~~~~md','@QA','~~~','@Dev','~~~~','> @QA','    @QA',
+    '“摘录','@QA 这不是请求”','<quoted_room_history>\n@Dev\n</quoted_room_history>',
+    '``@Dev`` <https://example.org/@QA> [@QA](docs) user@Dev.com',
+    '@/Users/@QA/file @~/draft/@QA @@everyone @小白 @QA.h @Dev-tools /notes/@QA @Dev/log',
+    '@Code Review thanks ＠文档请补充。@Code Review',
+  ]
+  const text = lines.join('\n')
+  assert.deepEqual([...replyMentions(text,roster)],[
+    ['c',[text.indexOf('@Code Review'),text.lastIndexOf('@Code Review')]],['docs',[text.indexOf('＠文档')]],
+  ])
+})

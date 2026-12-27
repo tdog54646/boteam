@@ -387,7 +387,8 @@ export function Composer({
             </small>
           )}
           {dispatch?.error && <Notice>{tr(dispatch.error, "Choose a single action and the appropriate number of bots.")}</Notice>}
-          {dispatching && dispatch?.mode && <small className="slash-caption">{dispatchModeLabel(dispatch.mode, tr)} · {dispatch.chooseTargets
+          {dispatching && dispatch?.mode && <small className="slash-caption">{route.staged
+            ? tr("完成后独立复核","Independent review after completion") : dispatchModeLabel(dispatch.mode, tr)} · {dispatch.chooseTargets
             ? tr("由当前智能体选择接单人", "The current agent chooses the assignee")
             : dispatch.targetIds.map(id => dispatchCandidates.find(bot => bot.id === id)?.name).join(tr("、", ", "))}</small>}
           <RecipientChips picker={picker} route={route} bots={state.bots} text={text}/>

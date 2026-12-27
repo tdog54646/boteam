@@ -6,6 +6,8 @@ import { delegatedAnswer, deliveryError } from "../shared/turn-final-answer.mts"
 export interface DelegationView {
   scope: "direct" | "group";
   mode: string;
+  selectionReason?: string | null;
+  handoffAccepted?: number | null;
   parentTaskId: string;
   childTaskId: string;
   childChatId: string;
@@ -65,14 +67,18 @@ export function delegationViews({ bots = [], chats = [], tasks = [], messages = 
     ...groupReviews.map(row => ({ ...row, scope: "group" as const, sourceChatId: row.chatId, childChatId: row.chatId,
       childTaskId: row.reviewTaskId, childBotId: row.reviewerId })),
   ];
+  const transfers = new Map(rows.filter(row => row.mode === "handoff").map(row => [row.parentTaskId,row]));
   for (const row of rows) {
     const child = jobs.get(row.childTaskId);
     const parent = jobs.get(row.parentTaskId);
     const resume = jobs.get(row.resumeTaskId || "");
     const prompt = prompts.get(child?.messageId || "");
     const continuation = prompts.get(resume?.messageId || "");
-    const reply = replies.get(row.childTaskId);
-    const status = row.childStatus || child?.status || "";
+    const forwarded = row.mode === "handoff" && row.childStatus === "done" ? transfers.get(row.childTaskId) : undefined;
+    const report = forwarded ? jobs.get(forwarded.resumeTaskId || "") : child;
+    const reply = replies.get(forwarded ? forwarded.resumeTaskId || "" : row.childTaskId);
+    const status = forwarded ? (forwarded.stopped ? "stopped" : report?.status || "running")
+      : row.childStatus || child?.status || "";
     const sourceBotId = parent?.botId || (row.scope === "group" ? row.writerId : undefined);
     const sourceChat = threads.get(row.sourceChatId);
     const work = {
@@ -85,8 +91,8 @@ export function delegationViews({ bots = [], chats = [], tasks = [], messages = 
       targetName: people.get(row.childBotId) || reply?.name,
       instruction: prompt?.text || "",
       status,
-      result: status === "done" ? delegatedAnswer(reply, child && "events" in child ? child.events : undefined) : "",
-      failureReason: ["failed", "interrupted"].includes(status) ? (child?.error || "") : "",
+      result: status === "done" ? delegatedAnswer(reply, report && "events" in report ? report.events : undefined) : "",
+      failureReason: ["failed", "interrupted"].includes(status) ? (report?.error || "") : "",
       deliveryError: parent && "deliveryError" in parent ? parent.deliveryError : deliveryError(parent?.events),
       resumeStatus: resume?.status,
       resumeError: resume?.error,

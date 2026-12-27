@@ -38,6 +38,12 @@ export function delegationFacts(
 ): DelegationFacts {
   if (!botDelegations.length && !groupReviews.length) return { tasks: [], messages: [] }
   const children = new Set([...botDelegations.map(d => d.childTaskId), ...groupReviews.map(d => d.reviewTaskId)])
+  // In a nested handoff, the intermediate reply is only an acknowledgement.
+  // The forwarding turn's final answer is the receipt shown to the initiator.
+  const replies = new Set(children)
+  for (const row of [...botDelegations, ...groupReviews]) {
+    if (row.mode==='handoff' && row.resumeTaskId && children.has(row.parentTaskId)) replies.add(row.resumeTaskId)
+  }
   const ids = new Set(children)
   for (const row of [...botDelegations, ...groupReviews]) {
     ids.add(row.parentTaskId)
@@ -60,7 +66,7 @@ export function delegationFacts(
     AND NOT EXISTS(SELECT 1 FROM panel_side_chats s WHERE s.chatId=m.chatId)
     ORDER BY position,atPosition,arrival`,
     JSON.stringify(prompts),
-    JSON.stringify([...children])
+    JSON.stringify([...replies])
   )
   const finished = new Set(jobs.filter(j => j.status === 'done').map(j => j.id))
   return {

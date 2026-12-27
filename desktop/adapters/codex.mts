@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto'
 import { isSystemAccount, nativeLoginMessage, authExpiredError } from '../../shared/auth-errors.mts'
 import { redact } from '../native.mts'
 import { CodexRpc, nativeError } from './codex-rpc.mts'
-import { dispatchUnavailable, openReviewBridge, type ReviewBridge } from './group-review-tool.mts'
+import { dispatchUnavailable, needsWorkerBridge, openReviewBridge, type ReviewBridge } from './group-review-tool.mts'
 
 import {
   allowsAutoReview, checkedGoal, extensionCatalog, goalFields, hasPlanMode,
@@ -1136,10 +1136,10 @@ export async function run(scope: AgentTask) {
         ...(hints.systemDefault && (hints.provider!=='openai' || !hints.subscriptionTransport) && {skipAccountSwitch:true}) })
       if (scope.pluginTool && (trackGoal || scope.planMode || scope.slashCommand || scope.extensionIds?.length))
         throw new Error('本轮插件工具只支持普通私聊。')
-      const optional = !scope.pluginTool && (!scope.reviewDelegation || scope.reviewDelegation.crossChat === true)
-      if ((scope.reviewDelegation || scope.itemTool || scope.pluginTool) && !trackGoal && !scope.slashCommand) {
+      const optional = !scope.pluginTool && !needsWorkerBridge(scope.workerTools,scope.requireWorkerTools) && (!scope.reviewDelegation || scope.reviewDelegation.crossChat === true)
+      if ((scope.reviewDelegation || scope.workerTools?.length || scope.itemTool || scope.pluginTool) && !trackGoal && !scope.slashCommand) {
         bridge = await openReviewBridge({
-          ...scope.reviewDelegation, itemTool:scope.itemTool, pluginTool:scope.pluginTool,
+          ...scope.reviewDelegation, workerTools:scope.workerTools, itemTool:scope.itemTool, pluginTool:scope.pluginTool,
           // Codex supplies the native thread ID on MCP calls, including calls made
           // by its own subagents. Only the originating Bot's active turn can send.
           verifyCaller: meta => Boolean(bridgeTurn && meta && meta.threadId === bridgeThread &&
@@ -1203,7 +1203,7 @@ export async function run(scope: AgentTask) {
         }
       }
       let runScope = scope
-      if (dispatchMissing) runScope = {...scope,prompt:await dispatchUnavailable(scope.prompt,scope.emit,Boolean(scope.reviewDelegation),Boolean(scope.itemTool),Boolean(scope.itemTool?.companions?.length))}
+      if (dispatchMissing) runScope = {...scope,prompt:await dispatchUnavailable(scope.prompt,scope.emit,scope)}
       else if (scope.itemTool?.instructions) runScope = {...scope,prompt:scope.itemTool.instructions + '\n\n' + scope.prompt}
       if (scope.slashCommand === 'compact') {
         await scope.emit({ type: 'session', value: session })
@@ -1295,6 +1295,7 @@ async function confirmBotTools(rpc: CodexRpc, threadId: string, optional: boolea
   } while (cursor)
   if (optional) return false
   if (names.some(name=>name.startsWith('plugin_'))) throw new Error('Codex 未确认插件工具连接，已停止发送。')
+  if (names.some(name=>name.startsWith('worker_'))) throw new Error('Codex 未确认受管 Worker 工具连接，已停止发送。')
   throw new Error('Codex 原生会话未连接群成员委派工具。')
 }
 

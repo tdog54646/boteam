@@ -16,6 +16,7 @@ interface FixtureState {
   quotaGroups?: object[]
   initialSession?: Session
   reviewArguments?: object
+  reviewTool?: string
   modes?: string[]
   modelOptions?: object[]
   simulateAsyncSave?: boolean
@@ -101,7 +102,7 @@ if (args.includes('/usage')) {
     const headers = Object.fromEntries(server.headers.map(({name, value}) => [name, value]))
     const args = state.reviewArguments || {botId:'reviewer', task:'Read pending file'}
     const response = await fetch(server.url, {method:'POST', headers:{...headers, 'Content-Type':'application/json'},
-      body:JSON.stringify({jsonrpc:'2.0', id:4, method:'tools/call', params:{name:'delegate_to_member', arguments:args}})})
+      body:JSON.stringify({jsonrpc:'2.0', id:4, method:'tools/call', params:{name:state.reviewTool || 'delegate_to_member', arguments:args}})})
     const data: {result: {isError?: boolean; content: [{text: string}]}} = await response.json()
     return data.result
   }

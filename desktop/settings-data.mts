@@ -235,6 +235,9 @@ function safeRelative(path: unknown): path is string {
   return path.split('/').every(part => part && part !== '.' && part !== '..')
 }
 
+// Synthetic Worker IDs may appear in inert history. They never authorize
+// native thread restoration or serve as a Bot directory or membership key.
+const workerId = /^worker:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 function safeIdentifier(id: unknown) {
   return safeRelative(id) && !/[\\/:\x00-\x1f]/.test(id)
 }
@@ -322,6 +325,7 @@ export async function exportWorkspaceBackup(root: string, destination: string, s
     let processed = 0
     for (const name of names.filter(name => supportedTables.has(name) && name !== 'bot_topic_guard')) {
       for (const row of source.prepare('SELECT * FROM ' + sqlName(name) + ' ORDER BY rowid').iterate()) {
+        if (name === 'threads' && typeof row.botId==='string' && workerId.test(row.botId)) continue
         if (name === 'bot_pictures' && row.png !== null) {
           if (!(row.png instanceof Uint8Array) || row.png.length > botAvatarBytes) throw corrupt()
           row.png = Buffer.from(row.png).toString('base64')
@@ -456,6 +460,8 @@ async function loadRecords(source: DatabaseSync, staged: DatabaseSync, archive: 
       // Provider actor IDs are database keys and never used as filesystem components.
       if (key === 'botId' && typeof row[key] === 'string' && /^agent:[a-z0-9-]+$/.test(row[key])) continue
       if (name === 'messages' && key === 'botId' && row.author === 'bot' && isPeerMemberKey(row.botId)) continue
+      if (key==='botId' && typeof row[key]==='string' && workerId.test(row[key]) &&
+          (name==='messages' && row.author==='bot' || ['tasks','context_usage','token_metrics'].includes(name))) continue
       throw corrupt()
     }
     if (name === 'bot_shared_automation') {

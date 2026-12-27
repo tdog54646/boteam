@@ -104,6 +104,7 @@ export interface DelegationScope extends DispatchSettings {
   cwd: string
   signal: AbortSignal
   requireAllTargets?: boolean
+  requiredProvider?: string
   baseCommit?: string | null
   leaseRoot?: string | null
 }
@@ -123,6 +124,7 @@ export interface SlashInput {
   name: string
 }
 export interface QueuedTurn {
+  managed?: 'work'|'resume'|'answer'|'summary'
   requiresPlugin?: boolean
   id: string
   chatId: string

@@ -157,7 +157,7 @@ async function launchFixtureMain() {
         if (codex) windows.push({ minutes: 300, remainingPercent: 82, resetsAt: Date.now() + 2 * 3600_000 })
         return { scope: 'account', windows }
       },
-      async run({ account, bot, chatId, emit, attachments, extensionIds, permission, planMode, goalObjective, ask, prompt, slashCommand, signal }: FixtureTask) {
+      async run({ account, bot, chatId, emit, attachments, extensionIds, permission, planMode, goalObjective, ask, prompt, slashCommand, signal, reviewDelegation, workerTools }: FixtureTask) {
         emit({ type: 'identity', value: account.identity, key: account.identity })
         if (prompt === '打开选区验收图片') {
           emit({type:'text', value:'[color-blocks.png](color-blocks.png)'})
@@ -209,6 +209,66 @@ async function launchFixtureMain() {
         if (prompt === firstDraftMessage) {
           assert.equal(permission, 'read-only')
           emit({ type: 'text', value: '首条任务已采用只读权限。' })
+          return
+        }
+        const report = workerTools?.find(tool=>tool.definition.name==='worker_report')
+        if (report) {
+          emit({type:'session',value:'managed-'+bot.id})
+          const taskId = /"taskId":"([^"]+)"/u.exec(prompt)?.[1]
+          const dispatchId = /"dispatchId":"([^"]+)"/u.exec(prompt)?.[1]
+          assert.ok(taskId && dispatchId)
+          assert.ok(bot.id.startsWith('worker:'))
+          assert.equal(reviewDelegation,undefined)
+          const review = bot.name.includes('check')
+          if (review) {
+            assert.equal(account.id,'account-'+first)
+            assert.equal(permission,'read-only')
+            assert.match(prompt,/调查数据可信/)
+          }
+          await report.call({type:'worker_done',taskId,dispatchId,outcome:'succeeded',
+            body:review ? '校验数据通过' : '调查数据可信',evidence:['本地验收记录']})
+          emit({type:'text',value:review ? '完成复核' : '调查已交付'})
+          return
+        }
+        if (bot.id===second && prompt.includes('分阶段调查阈值')) {
+          emit({type:'session',value:'quote-'+chatId+'-'+bot.id})
+          const plan = workerTools?.find(tool=>tool.definition.name==='worker_plan')
+          assert.ok(plan)
+          await plan.call({steps:[
+            {key:'collect',task:'收集本地记录'},
+            {key:'check',mode:'review',task:'独立核对阈值',dependsOn:['collect']},
+          ]})
+          emit({type:'text',value:'已登记两项任务。'})
+          return
+        }
+        if (bot.id===second && prompt.includes('校验数据通过')) {
+          emit({type:'session',value:'quote-'+chatId+'-'+bot.id})
+          emit({type:'text',value:'分阶段核验汇总完毕。'})
+          return
+        }
+        if (bot.id===first && prompt.includes('咨询：阈值应该写成什么格式？')) {
+          emit({type:'session',value:'quote-' + chatId + '-' + bot.id})
+          if (reviewDelegation) {
+            assert.deepEqual(reviewDelegation.members?.map(member=>[member.id,member.modes]),[[second,['question']]])
+            await reviewDelegation.request!({botId:second,mode:'question',task:'核对验收阈值的表示方式',reason:'负责文档格式'},'ask-format')
+            emit({type:'text',value:'已咨询 @文案助手。'})
+          } else {
+            assert.ok(prompt.includes('写作百分比'))
+            emit({type:'text',value:'已采纳文案助手的格式建议。'})
+          }
+          return
+        }
+        if (bot.id===second && prompt.endsWith('核对验收阈值的表示方式')) {
+          assert.equal(permission,'plan')
+          assert.equal(reviewDelegation,undefined)
+          emit({type:'session',value:'quote-' + chatId + '-' + bot.id})
+          emit({type:'text',value:'写作百分比，保留一位小数。'})
+          return
+        }
+        if (bot.id===third && prompt.includes('写出本周的验收阈值。') && prompt.includes('请 @研究助手 复核。')) {
+          assert.equal(permission,'plan')
+          assert.equal(planMode,true)
+          emit({type:'text',value:'研究助手已接力，@工程助手 收到。'})
           return
         }
         if (prompt.endsWith('写出本周的验收阈值。') || prompt.endsWith('请检查这个阈值。')) {
@@ -977,6 +1037,36 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   const groupDialog = page.getByRole('dialog', {name:'群聊设置'})
   const respondent = groupDialog.getByRole('combobox', {name:'默认由谁回复'})
   await expect(respondent).toHaveValue('mentions')
+  const relay = groupDialog.getByRole('switch',{name:'群内自动接力'})
+  const proactive = groupDialog.getByRole('switch',{name:'主动委派'})
+  await expect(relay).toHaveAttribute('aria-checked','false')
+  await expect(proactive).toHaveAttribute('aria-checked','false')
+  const workerLimit = groupDialog.getByRole('combobox',{name:'每次协作的并行 Worker 上限'})
+  await expect(workerLimit).toHaveCount(0)
+  await proactive.click()
+  await expect(workerLimit).toHaveValue('4')
+  await workerLimit.selectOption('2')
+  const saved = await page.evaluate(()=>localStorage.getItem('boteam.user-preferences.v1'))
+  for (const theme of ['light','dark'] as const) {
+    await page.evaluate(({theme,saved})=>{
+      const key = 'boteam.user-preferences.v1'
+      localStorage.setItem(key,JSON.stringify({...JSON.parse(saved || '{}'),theme,fontSize:'large'}))
+      dispatchEvent(new StorageEvent('storage',{key}))
+    },{theme,saved})
+    await expect(page.locator('html')).toHaveAttribute('data-appearance',theme)
+    await expect(page.locator('html')).toHaveCSS('--font-scale','1.15')
+    await expect(relay).toBeVisible()
+    await expect(proactive).toBeVisible()
+    await expect(workerLimit).toBeVisible()
+    assert.ok(await groupDialog.evaluate(node=>node.scrollWidth<=node.clientWidth+1))
+  }
+  await page.evaluate(saved=>{
+    const key = 'boteam.user-preferences.v1'
+    if (saved===null) localStorage.removeItem(key)
+    else localStorage.setItem(key,saved)
+    dispatchEvent(new StorageEvent('storage',{key}))
+  },saved)
+  await relay.click()
   await respondent.selectOption(first)
   await groupDialog.getByRole('button', {name:'保存修改'}).click()
   await expect(groupDialog).toHaveCount(0)
@@ -984,6 +1074,9 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   await field.press('Enter')
   const original = log.getByRole('article').filter({ has: page.locator('.markdown').filter({ hasText: '连续五分钟超过 2%' }) })
   await expect(original).toContainText('@研究助手')
+  await expect(log).toContainText('研究助手已接力')
+  await expect.poll(async()=> (await read()).tasks.filter(task=>task.chatId===chatId).map(task=>task.botId).sort())
+    .toEqual([first,third].sort())
   await original.hover()
   await expect(log.getByRole('button', { name: '引用', exact: true })).toHaveCount(0)
   await button('添加文件或内容').click()
@@ -1029,6 +1122,9 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   await page.reload()
   await openSettings()
   await expect(respondent).toHaveValue('mentions')
+  await expect(relay).toHaveAttribute('aria-checked','true')
+  await expect(proactive).toHaveAttribute('aria-checked','true')
+  await expect(workerLimit).toHaveValue('2')
   await groupDialog.getByRole('button', {name:'取消'}).click()
   const note = '仅记录到旧项目群的讨论中。'
   await field.fill(note)
@@ -1037,7 +1133,37 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   const reopened = await read()
   const noteId = reopened.messages.find(message => message.chatId === chatId && message.text === note)!.id
   assert.ok(!reopened.tasks.some(task => task.messageId === noteId))
-  console.log('Group messaging checks passed for removal of quoting, draft recovery and independent recipients.')
+  await field.fill('@工程助手 请向 @文案')
+  await page.getByRole('button',{name:/文案助手.*编辑账号/}).click()
+  await expect(field).toHaveValue('@工程助手 请向 @文案助手 ')
+  await field.pressSequentially('咨询：阈值应该写成什么格式？')
+  await expect(page.locator('.slash-caption')).toContainText('咨询 · 文案助手')
+  await field.press('Enter')
+  await expect(log).toContainText('已采纳文案助手的格式建议。')
+  const dispatched = await read()
+  const request = dispatched.messages.find(m=>m.chatId===chatId && m.text.includes('咨询：阈值应该写成什么格式？'))
+  assert.deepEqual(request?.recipients,[first])
+  assert.equal(dispatched.groupReviews.filter(row=>row.chatId===chatId && row.mode==='question').length,1)
+  assert.equal(dispatched.tasks.filter(task=>task.chatId===chatId && task.botId===second).length,2)
+  await log.locator('.delegation-disclosure').first().click()
+  await expect(log).toContainText('负责文档格式')
+  await field.fill('@文案助手 先分阶段调查阈值，再让 @工程助手 独立复核')
+  await expect(page.locator('.slash-caption')).toContainText('完成后独立复核 · 工程助手')
+  await field.press('Enter')
+  await expect(log).toContainText('分阶段核验汇总完毕。')
+  const progress = log.getByRole('region',{name:'受管 Worker'})
+  const completed = progress.getByRole('button',{name:/工程助手.*评审.*check.*已完成/})
+  await expect(completed).toBeVisible()
+  await expect(progress.locator('.delegation-event-controls').last()).toHaveCSS('opacity','1')
+  await completed.click()
+  await expect(progress).toContainText('依赖 · collect')
+  await expect(progress).toContainText('本地验收记录')
+  const afterPlan = await read()
+  assert.equal(afterPlan.tasks.filter(row=>row.chatId===chatId && row.botId.startsWith('worker:')).length,2)
+  assert.equal(afterPlan.tasks.filter(row=>row.chatId===chatId && row.workers?.state==='closed').length,1)
+  await page.reload()
+  await expect(completed).toBeVisible()
+  console.log('Group messaging checks passed for recipient selection, delegation, managed workers, automatic relays, and draft recovery.')
 }
 
 async function verifyGroupPicker(page: Page, expect: typeof import('@playwright/test').expect, resize: (width: number, height: number) => Promise<void>) {

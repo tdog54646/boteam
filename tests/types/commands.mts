@@ -270,3 +270,15 @@ if(fileAction && fileAction!=='preview'){
   // @ts-expect-error The window receives an opaque file reference, never its contents.
   fileAction.data
 }
+
+await invoke('botConfigure',{id:'lead',proactiveDelegation:true,workerConcurrency:2,publicRole:'Release coordinator'})
+await invoke('botSetGroupReply',{id:'room',replyMode:{kind:'mentions',autoRelay:true,proactiveDelegation:false}})
+await invoke('editGroup',{id:'room',members:['lead','qa'],replyMode:{kind:'bot',botId:'lead',proactiveDelegation:true,workerConcurrency:1}})
+// @ts-expect-error Concurrency must be a number, validated in the main process.
+await invoke('botConfigure',{id:'lead',workerConcurrency:'2'})
+// @ts-expect-error A renderer cannot configure a chain budget or authorize more hops.
+await invoke('botSetGroupReply',{id:'room',replyMode:{kind:'all',autoRelay:true,maxHops:50}})
+// @ts-expect-error The public description is text, never a directory of private files.
+await invoke('botConfigure',{id:'lead',publicRole:['SOUL.md','MEMORY.md']})
+// @ts-expect-error A string cannot enable proactive delegation.
+await invoke('botConfigure',{id:'lead',proactiveDelegation:'true'})

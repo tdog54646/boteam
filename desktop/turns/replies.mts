@@ -4,12 +4,13 @@ import type { AgentEvent } from '../adapters/types.mts'
 import { forkContextTable, goalTable } from '../agent-sessions.mts'
 import { applyNativeTitle } from '../chat-titles.mts'
 import type { ComposerSettings } from '../composer.mts'
+import { acceptHandoff, hasDispatch } from '../collaboration.mts'
 import type { Database } from '../database.mts'
 import { turnMetadata } from '../turn-sql.mts'
 import { redact } from '../native.mts'
 import { replyBuffer } from '../reply-buffer.mts'
 import { saveAgentEntries } from '../subagents.mts'
-import type { TurnAttempt } from '../workspace-types.mts'
+import type { TurnAttempt, QueuedTurn } from '../workspace-types.mts'
 import { dismissRequest } from './requests.mts'
 import type { TurnSession } from './session.mts'
 
@@ -20,6 +21,7 @@ export interface ReplyContext {
   notify(change?: ReplyDelta, chatId?: string): void
   event(id: string, text: string, extra?: TaskEvent): string | undefined
   associateThread(chatId: string, botId: string, accountId: string, id: string, cwd: string): void
+  publishRelays(task: QueuedTurn, seq: number, segments: string | null): void
   deliverItemReply(id: string): void
 }
 
@@ -59,18 +61,18 @@ export function turnReply(ctx: ReplyContext, attempt: TurnAttempt, session: Turn
     if (event.type === 'identity' && val.trim()) {
       if (event.key && event.key !== account.identity)
         throw new Error('原生运行身份与绑定账号不符。')
+      const key = redact(event.key || '').slice(0,500)
+      db.transaction(()=>{
+        acceptHandoff(db,id,key)
+        db.run('UPDATE tasks SET identity=?,verifiedKey=? WHERE id=?',val.slice(0,300),key,id)
+      })
       state.verified = true
       if (event.skipAccountSwitch) state.skipAccountSwitch = true
-      db.run(
-        'UPDATE tasks SET identity=?,verifiedKey=? WHERE id=?',
-        val.slice(0, 300),
-        redact(event.key || '').slice(0, 500),
-        id,
-      )
     } else {
       if (!state.verified) throw new Error('原生工具尚未核验运行身份，已停止执行。')
       switch (event.type) {
         case 'session':
+          if (task.managed && state.threadId && state.threadId!==val) throw new Error('Worker 未能恢复原生会话。')
           if (quotaResume && !quotaResume.switched && quotaResume.threadId!==val) throw new Error('原生工具没有恢复原会话。')
           state.threadId=val
           if (session.previous) {
@@ -85,6 +87,14 @@ export function turnReply(ctx: ReplyContext, attempt: TurnAttempt, session: Turn
                 {kind:'meta',label:'account-switch',status:quotaResume?.switched ? 'limit' : 'manual'})
             })
             delete session.previous
+          } else if (task.managed==='work' || task.managed==='resume') {
+            db.transaction(()=>{
+              if (!val || !db.run(`UPDATE worker_sessions SET threadId=? WHERE id=(
+                  SELECT sessionId FROM worker_jobs WHERE activeTaskId=? AND state='running'
+                ) AND (threadId IS NULL OR threadId=?)`,val,id,val).changes)
+                throw new Error('Worker 原生会话发生变化。')
+              ctx.associateThread(chatId,bot.id,account.id,val,cwd)
+            })
           } else if (!separateSession) ctx.associateThread(chatId, bot.id, account.id, val, cwd)
           break
         case 'title':
@@ -148,9 +158,10 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
   const {db} = ctx
   const {id, chatId, replyId, bot, dispatchIntent, channelInvitation, groupCutoff, publishReview, goalObjective} = task
   const nativeThreadId = state.threadId ?? null
-  if (dispatchIntent && !db.get('SELECT 1 FROM bot_delegations WHERE parentTaskId=?',id))
+  if (dispatchIntent && !hasDispatch(db,id,groupCutoff!=null))
     throw new Error('派工未送达。这一轮没有创建接单任务。请查看发起者的回复，补充说明后可以重新派发。')
   const { text, segments: savedSegments } = stream.finish()
+  if (task.managed==='summary' && !text.trim()) throw new Error('Worker 任务已结算，协调者没有返回汇总。')
   const publish = !channelInvitation && (groupCutoff != null || publishReview) && Boolean(text.trim())
   db.transaction(() => {
     db.run('UPDATE messages SET text=?,segments=?,nativeThreadId=? WHERE id=?', text, savedSegments, publish ? nativeThreadId : null, replyId)
@@ -160,7 +171,10 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
       db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)
     if (seeded && nativeThreadId)
       db.run(`UPDATE ${forkContextTable(bot)} SET seedMessageId=NULL WHERE chatId=? AND botId=?`, chatId, bot.id)
-    if (publish) db.publishGroupMessage(chatId, replyId)
+    if (publish) {
+      const seq = db.publishGroupMessage(chatId, replyId)
+      if (groupCutoff != null) ctx.publishRelays(task,seq,savedSegments)
+    }
     if (groupCutoff != null && nativeThreadId && !separateSession) {
       db.run(`INSERT INTO group_delivery(chatId,botId,threadId,throughSeq) VALUES(?,?,?,?)
         ON CONFLICT(chatId,botId,threadId) DO UPDATE SET throughSeq=max(throughSeq,excluded.throughSeq)`,

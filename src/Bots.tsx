@@ -470,6 +470,10 @@ export function ChatDialog({
   const tr = useLanguage();
   const [name, setName] = useState(chat?.name || "");
   const [originalName] = useState(chat?.name);
+  const [proactive, setProactive] = useState(!!chat?.replyMode?.proactiveDelegation);
+  const [autoRelay, setAutoRelay] = useState(!!chat?.replyMode?.autoRelay);
+  const [concurrency,setConcurrency] = useState(chat?.replyMode?.workerConcurrency);
+  const concurrencyLabel = tr("每次协作的并行 Worker 上限", "Parallel workers per request");
   const [reply, setReply] = useState(chat?.replyMode?.kind === "bot" ? chat.replyMode.botId : chat?.replyMode?.kind || (chat ? "mentions" : ""));
   const project = projects.find((p) => p.id === initialProjectId);
   const [selected, setSelected] = useState(
@@ -486,7 +490,11 @@ export function ChatDialog({
   const total = eligible.length + remoteBots.length;
   const valid = eligible.length >= 1 && total >= (chat ? 1 : 2) && total <= 32 && (!chat || name.trim());
   const replyChoice = (["all", "mentions"].includes(reply) || eligible.includes(reply)) ? reply : eligible[0] || "";
-  const replyMode: CommandArgs<"editGroup">["replyMode"] = (replyChoice === "all" || replyChoice === "mentions") ? { kind: replyChoice } : { kind: "bot", botId: replyChoice };
+  const replyMode: CommandArgs<"editGroup">["replyMode"] = {
+    ...(replyChoice === "all" || replyChoice === "mentions" ? {kind:replyChoice} : {kind:"bot",botId:replyChoice}),
+    ...(proactive && {proactiveDelegation:true}), ...(autoRelay && {autoRelay:true}),
+    ...(concurrency && {workerConcurrency:concurrency}),
+  };
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (busy || !valid) return;
@@ -555,6 +563,26 @@ export function ChatDialog({
             <option value="mentions">{tr("仅被 @ 的成员", "Mentioned bots only")}</option>
           </Select>
         </Field>}
+        {!onEditDraft && <div className="settings-group">
+          {([
+            [tr("主动委派", "Proactive delegation"), proactive, setProactive,
+              tr("允许负责人使用受管 Worker，或按职责选择群成员咨询、评审或接管任务。", "Let the coordinator start managed workers or ask members for advice, reviews or a handoff.")],
+            [tr("群内自动接力", "Automatic group relays"), autoRelay, setAutoRelay,
+              tr("回复正文中的 @ 会邀请本机成员只读发言，包括普通提及。最多接力 3 轮。", "An @mention in a final reply invites a local member to respond read-only, even in passing. Up to three hops.")],
+          ] as const).map(([label,checked,setChecked,hint])=>
+            <div className="settings-row" key={label}>
+              <div className="row-copy"><strong>{label}</strong><p className="info-line">{hint}</p></div>
+              <button className="settings-switch" type="button" role="switch" aria-label={label}
+                aria-checked={checked} disabled={busy} onClick={()=>setChecked(!checked)}><span/></button>
+            </div>)}
+          {proactive && <div className="settings-row">
+            <div className="row-copy"><strong>{concurrencyLabel}</strong></div>
+            <Select aria-label={concurrencyLabel} value={concurrency ?? 4} disabled={busy}
+              onChange={e=>setConcurrency(Number(e.target.value))}>
+              {[1,2,3,4].map(n=><option key={n} value={n}>{n}</option>)}
+            </Select>
+          </div>}
+        </div>}
         {unavailable.length > 0 && <p className="info-line">{tr(`保存后将移除不可用的群成员 ${unavailable.join("、")}`, `Saving will remove unavailable members: ${unavailable.join(", ")}`)}</p>}
         <Notice>{error}</Notice>
         <div className="form-actions">

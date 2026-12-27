@@ -6,10 +6,14 @@ import type { Database } from '../database.mts'
 import type { GroupReviews } from '../group-reviews.mts'
 import type { groupRunDirectory } from '../group-working-directory.mts'
 import { memberWorktree, type resolveMemberWorktree } from '../member-worktrees.mts'
+import { answerRoute, verifyDispatch } from '../workers/access.mts'
+import { artifactVersion, verifyCheckout, verifyOrigin, workerDirectory } from '../workers/directory.mts'
+import { batchFor, dispatchFor, jobsFor, specsFor, type WorkerContext } from '../workers/store.mts'
 import type { NativeThread } from '../rows.mts'
 import type { Actor, QueuedTurn, RunningTurn } from '../workspace-types.mts'
 
 export interface SessionContext {
+  workers: WorkerContext
   db: Database
   root: string
   botHome(id: string): string
@@ -85,8 +89,26 @@ async function reserveDirectory(ctx: SessionContext, task: QueuedTurn, binding: 
   const {id, chatId, bot, account, guest, permission} = task
   const {side, relation, thread, boundThread, guestCwd, isolatedReview, continuation, parallelWorker} = binding
   let {prompt} = task
+  let artifact: Awaited<ReturnType<typeof workerDirectory>> | undefined
   let cwd: string, baseCommit: string | null | undefined, quoteIds: string[] | undefined, delegationReports: Map<string, string> | undefined
-  if (relation && (isolatedReview || continuation)) {
+  if (task.managed && task.managed!=='summary') {
+    const dispatch = dispatchFor(db,id)
+    if (!dispatch || dispatch.role!==task.managed) throw new Error('Worker 执行记录不可用。')
+    const job = verifyDispatch(ctx.workers,dispatch,task)
+    if (job) {
+      const spec = specsFor(jobsFor(db,job.batchId)).get(job.key)
+      const resumed = task.managed==='resume' || !!spec?.reuse
+      if (resumed!==!!thread || binding.previous)
+        throw new Error('无法恢复 Worker 的原生会话。')
+      artifact = await workerDirectory(db,ctx.root,job,signal)
+      cwd = artifact.row.cwd
+      if (spec?.mode==='implement' || artifact.expected)
+        lease.checkout={release:await ctx.leaseCheckout(artifact.row.root,signal)}
+    } else {
+      cwd = answerRoute(ctx.workers,batchFor(db,dispatch.batchId)).cwd
+    }
+    if (thread && thread.cwd!==cwd) throw new Error('Worker 会话的工作目录已变更。')
+  } else if (relation && (isolatedReview || continuation)) {
     const held = ctx.reviews.takeCheckout(id)
     if (held) lease.checkout = {release:held}
     cwd = await ctx.reviews.directory(relation)
@@ -119,7 +141,7 @@ async function reserveDirectory(ctx: SessionContext, task: QueuedTurn, binding: 
     cwd = directory.cwd
     baseCommit = directory.baseCommit
   } else cwd = guestCwd ?? await ctx.ensureChatDirectory(chatId,bot)
-  return {cwd, baseCommit, prompt, quoteIds, delegationReports}
+  return {cwd, baseCommit, prompt, quoteIds, delegationReports, artifact}
 }
 
 export async function openSession(ctx: SessionContext, task: QueuedTurn, state: RunningTurn, lease: SessionLease) {
@@ -133,6 +155,22 @@ export async function openSession(ctx: SessionContext, task: QueuedTurn, state: 
   signal.throwIfAborted()
   if (botContinuation && botDelegation) await ctx.botDelegations.verifyContinuation(botDelegation,thread,cwd,account.id)
   if (lease.checkout) lease.releaseNative = await ctx.claimNativeTurn(chatId,bot.id,signal)
+  if (task.managed) {
+    const dispatch = dispatchFor(ctx.db,task.id)
+    if (!dispatch || dispatch.role!==task.managed) throw new Error('Worker 预约已过期。')
+    verifyDispatch(ctx.workers,dispatch,task)
+    const {artifact} = directory
+    if (artifact) {
+      await verifyCheckout(artifact.row,signal)
+      if (artifact.expected && await artifactVersion(artifact.row,signal)!==artifact.expected)
+        throw new Error('Worker 产物版本已经变化，需要重新验证。')
+    } else {
+      const current = batchFor(ctx.db,dispatch.batchId)
+      const batch = task.managed==='answer' ? answerRoute(ctx.workers,current) : current
+      if (cwd!==batch.cwd || thread?.threadId!==batch.threadId) throw new Error('无法恢复原协调会话。')
+      await verifyOrigin(cwd,batch.identity)
+    }
+  }
   // Either queue can outlive a directory. Verify it again before starting the CLI.
   if (relation && (isolatedReview || continuation)) await ctx.reviews.directory(relation)
   if (parallelWorker && relation?.workerBranch)

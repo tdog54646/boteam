@@ -27,7 +27,7 @@ import { cliPreferences, externalSource, hasCliLogin, installCliLogin, withCliLo
 import { launchAgyTerminal } from './antigravity-terminal.mts'
 import { commandUpdates, sessionSkills, sessionSlashCommands } from './antigravity-actions.mts'
 import { slashPrompt } from './native-slash.mts'
-import { dispatchUnavailable, openReviewBridge, type ReviewBridge } from './group-review-tool.mts'
+import { dispatchUnavailable, needsWorkerBridge, openReviewBridge, type ReviewBridge } from './group-review-tool.mts'
 import { authExpiredError, isSystemAccount } from '../../shared/auth-errors.mts'
 import { localAgentEnv, nativeEnv, redact } from '../native.mts'
 import { agentActivity, commandActivity, fileActivity, toolCallActivity, webActivity } from './chat-activity.mts'
@@ -633,7 +633,7 @@ export async function run({
   prompt,
   attachments,
   titleRequest,
-  reviewDelegation, itemTool, ownServers = [],
+  reviewDelegation, itemTool, workerTools, requireWorkerTools, ownServers = [],
   permission = 'default',
   planMode = false,
   extensionIds = [],
@@ -858,13 +858,15 @@ export async function run({
     const args: AcpSessionParams = { cwd, mcpServers: acpOwnServers(ownServers).filter((entry: {url?: string})=>!entry.url || capabilities?.mcpCapabilities?.http) }
     if (args.mcpServers.length < ownServers.length)
       await emit({type:'tool',kind:'meta',value:'当前 Antigravity CLI 不支持 HTTP MCP，此 Bot 的 HTTP 工具未加载。'})
-    const useBotTools = Boolean(reviewDelegation || itemTool)
+    const useBotTools = Boolean(reviewDelegation || itemTool || workerTools?.length)
     const missingDispatch = useBotTools && !capabilities?.mcpCapabilities?.http
+    if (missingDispatch && needsWorkerBridge(workerTools,requireWorkerTools))
+      throw new Error('当前 Antigravity CLI 不支持受管 Worker 工具，请更新 agy 后重试。')
     if (missingDispatch && reviewDelegation && !reviewDelegation.crossChat)
       throw new Error('当前 Antigravity CLI 不支持群任务派发工具，请更新 agy 后重试。')
     if (useBotTools && !missingDispatch) {
       reviewBridge = await openReviewBridge({
-        ...reviewDelegation, itemTool,
+        ...reviewDelegation, itemTool, workerTools,
         verifyCaller: () => authorized,
       }, signal)
       args.mcpServers.push(reviewBridge.acpConfig)
@@ -905,7 +907,7 @@ export async function run({
       !await checkSubscriptionSettings(profile).catch(()=>null))
     await emit({ type: 'identity', value: found.email, key: found.identity,
       ...((account.cloud || custom) && {skipAccountSwitch:true}) })
-    if (missingDispatch) prompt = await dispatchUnavailable(prompt, emit, Boolean(reviewDelegation), Boolean(itemTool))
+    if (missingDispatch) prompt = await dispatchUnavailable(prompt,emit,{reviewDelegation,itemTool,workerTools})
     else if (itemTool?.instructions) prompt = itemTool.instructions + '\n\n' + prompt
     if (slashCommand) await emit({ type: 'tool', kind: 'meta', value: 'Antigravity 原生命令 · /' + slashCommand })
     const model = select(configs, 'model'),
@@ -1081,7 +1083,7 @@ export async function run({
     }
   },
   { cwd: resolvedCwd, requestReview:profile.systemDefault && (requestReview || planMode),
-    skipPermissions: !planMode && (permission === 'full' || (!profile.systemDefault && permission === 'workspace-auto')), fullAccess: !planMode && permission === 'full', processPerSession: Boolean(reviewDelegation || itemTool || ownServers.length) },
+    skipPermissions: !planMode && (permission === 'full' || (!profile.systemDefault && permission === 'workspace-auto')), fullAccess: !planMode && permission === 'full', processPerSession: Boolean(reviewDelegation || workerTools?.length || itemTool || ownServers.length) },
   ).finally(() => {
     authorized = false
     reviewBridge?.close()

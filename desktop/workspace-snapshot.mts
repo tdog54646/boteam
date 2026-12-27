@@ -1,3 +1,4 @@
+import { attachWorkerProgress } from './workers/views.mts'
 import { pluginRevision } from './plugins/schema.mts'
 import { hideContinuations } from './queries/delegations.mts'
 import { storedAutomation } from './bot-shared-automations.mts'
@@ -63,6 +64,7 @@ type TurnData = ReturnType<Database['history']> & {chats: Chat[]}
 
 function attachTurns(ws: SnapshotContext, state: TurnData) {
   ws.botServices.cards.attach(state.tasks)
+  attachWorkerProgress(ws.db,state.tasks)
   ws.usageLimits.snapshot(state.tasks)
   attachBotNotices(ws.botProfiles,state)
   ws.peerGroups.snapshot(state)
@@ -96,10 +98,11 @@ export function workspaceSnapshot(ws: SnapshotContext, scope?: ListingScope): Wo
     const draft = sharedSetup.get(bot.id)
     if (draft) bot.sharedAutomation = draft
   }
-  const groupReviews = db.all<GroupReview>(`SELECT r.chatId,r.parentTaskId,c.taskId AS reviewTaskId,c.detachedSession,c.unread,r.resumeTaskId,r.stopped,r.mode,
+  const groupReviews = db.all<GroupReview>(`SELECT r.chatId,r.parentTaskId,c.taskId AS reviewTaskId,c.detachedSession,c.unread,r.resumeTaskId,r.stopped,coalesce(r.purpose,r.mode) AS mode,
+    nullif(l.reason,'') AS selectionReason,CASE WHEN l.kind='handoff' THEN t.verifiedKey<>'' END AS handoffAccepted,
     p.botId AS writerId,t.botId AS reviewerId,t.status AS childStatus FROM group_reviews r
     JOIN group_review_children c ON c.delegationId=r.id
-    JOIN tasks p ON p.id=r.parentTaskId JOIN tasks t ON t.id=c.taskId ORDER BY r.rowid,c.position`)
+    JOIN tasks p ON p.id=r.parentTaskId JOIN tasks t ON t.id=c.taskId LEFT JOIN collaboration_turns l ON l.taskId=t.id ORDER BY r.rowid,c.position`)
   const agentSettings = readAgentSettings(db)
   agentSettings.providerAccounts = providerAccounts
   const terminalChats = new Set(db.all<{chatId: string}>('SELECT chatId FROM agent_terminal_chats').map(row => row.chatId))

@@ -196,3 +196,36 @@ test('cross-chat actions include takeover and consultation and preserve the defa
     assert.equal(restricted.calls[0]!.input.mode,mode)
   }
 })
+
+test('the coordinator bridge lists public roles and accepts a short, stable reason with each request', async t => {
+  const f = await serve(t,[{id:'qa',name:'QA',provider:'codex',publicRole:'导出回归',modes:['question','handoff']}])
+  const {tools:[tool]} = await f.list()
+  assert.match(tool.inputSchema.properties.botId.description,/导出回归/)
+  assert.match(tool.description,/question/)
+  assert.match(tool.description,/handoff/)
+  assert.ok(Object.hasOwn(tool.inputSchema.properties,'reason'))
+  const request = {botId:'qa',task:'可以复现吗？',mode:'question',reason:'负责导出回归'}
+  for (const reason of [false,'x'.repeat(241),'  ','secret\0']) assert.equal((await f.delegate({...request,reason})).isError,true)
+  assert.equal((await f.delegate(request)).isError,undefined)
+  assert.equal((await f.delegate(request)).isError,undefined)
+  assert.equal((await f.delegate({...request,reason:'另一份工作'})).isError,true)
+  assert.deepEqual(f.calls.map(c=>c.input),[request])
+})
+
+test('worker tools use the same authenticated native bridge without requiring Bot item access',async t=>{
+  let calls=0
+  const bridge=await openReviewBridge({
+    workerTools:[{definition:{name:'worker_report'},call:()=>({accepted:++calls})}],
+    verifyCaller:meta=>meta?.threadId==='worker-thread',
+  })
+  t.after(()=>bridge.close())
+  assert.deepEqual(bridge.toolNames,['worker_report'])
+  for(const threadId of ['other','worker-thread']) {
+    const response=await fetch(bridge.config.url,{method:'POST',headers:{...bridge.config.headers,'Content-Type':'application/json'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'worker_report',arguments:{},_meta:{threadId}}})})
+    const reply=await response.text()
+    if(threadId==='other') assert.match(reply,/isError/)
+    else assert.match(reply,/accepted/)
+  }
+  assert.equal(calls,1)
+})

@@ -27,7 +27,7 @@ import { conversationSpeakers } from "./conversationActors";
 import { BotAvatar } from "./BotAvatar";
 import { BotServiceCard } from "./BotServiceCard";
 import { BotItemReceipts, chatItemReceipts, ItemCommentLabel, type OpenReceipt } from "./BotItemReceipts";
-import { BotDelegationAssignment, BotDelegationCards } from "./BotDelegationCards";
+import { BotDelegationAssignment, BotDelegationCards, ManagedWorkerCards } from "./BotDelegationCards";
 import { delegationFinished } from "./botDelegationViews";
 import { Composer, type ComposerBindings } from "./Composer";
 import { TurnStatus, TurnSteps, TurnOutput } from "./TurnActivity";
@@ -568,6 +568,8 @@ function AssistantTurnBody({ message, task, annotationSource, view }: AssistantP
       <TurnSteps blocks={timelineBlocks} running={isRunning} open={stepsVisible} regionId={stepsRegionId}
         markdown={markdown} source={annotationSource} onSelectAgent={handleSelectAgent} />
       <BotDelegationCards work={delegatedWork} onOpenTask={onOpenTask} />
+      {task?.workers && <ManagedWorkerCards plan={task.workers} busy={busy}
+        stop={()=>act("cancel",{taskId:task.id})}/>}
       <BotItemReceipts entries={itemReceipts} onOpen={openBotItem} />
       {task?.serviceCards?.map(card=><BotServiceCard key={card.id} card={card} invoke={invoke}/>)}
       {delegationStatus && !isRunning && <div className="delegation-progress">{delegationStatus}</div>}

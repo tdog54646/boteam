@@ -116,7 +116,9 @@ test('a live workspace backup excludes channel secrets and pauses recovered sche
     ws.db.run("INSERT INTO bot_memory_suggestions VALUES ('suggestion','bot',?,'Preference','preference','[]','ignored')",Date.now())
     ws.db.run("INSERT OR IGNORE INTO bot_profiles(botId,patrolSince,tidySince) VALUES('bot',0,0)")
     ws.db.run("INSERT INTO chats VALUES('test-group','group','Team','then')")
-    ws.db.run(`INSERT INTO bot_groups VALUES('test-group','{"kind":"mentions"}',0)`)
+    ws.db.run(`INSERT INTO bot_groups VALUES('test-group','{"kind":"mentions","autoRelay":true,"proactiveDelegation":true}',0)`)
+    ws.db.run(`UPDATE bot_profiles SET config='{"proactiveDelegation":true,"publicRole":"Export QA"}' WHERE botId='bot'`)
+    ws.db.run(`INSERT INTO collaboration_roots(id,chatId,messageId,policy) VALUES('old','identical','request','{}')`)
     ws.db.run("INSERT INTO bot_items(id,botId,chatId,title,status,updatedAt) VALUES('item','bot','identical','title','open',1)")
     ws.db.run("INSERT INTO bot_item_events(id,itemId,actor,kind,title,status,createdAt) VALUES('event','item','user','create','title','open',1)")
     await exportWorkspaceBackup(active,backup)
@@ -134,6 +136,12 @@ test('a live workspace backup excludes channel secrets and pauses recovered sche
       ['bot_groups', 'replyMode', '{"kind":"bot"}'],
       ['bot_groups', 'replyMode', '{"kind":"other"}'],
       ['bot_profiles', 'config', '{"paused":"false"}'],
+      ['bot_profiles', 'config', '{"proactiveDelegation":1}'],
+      ['bot_profiles', 'config', '{"workerConcurrency":0}'],
+      ['bot_groups', 'replyMode', '{"kind":"mentions","workerConcurrency":5}'],
+      ['bot_groups', 'replyMode', '{"kind":"all","workerConcurrency":"1"}'],
+      ['bot_profiles', 'config', JSON.stringify({publicRole:'x'.repeat(241)})],
+      ['bot_groups', 'replyMode', '{"kind":"mentions","autoRelay":"yes"}'],
       ['bot_items', 'options', '[{}]'],
       ['bot_items', 'questionState', '[]'],
       ['bot_items', 'questionState', '{"askId":"a","questions":[],"answers":[]}'],
@@ -154,6 +162,9 @@ test('a live workspace backup excludes channel secrets and pauses recovered sche
     ws = new Workspace(partial(options))
     assert.equal(ws.db.get("SELECT enabled FROM schedules WHERE id='job'")!.enabled,0)
     assert.equal(ws.snapshot().notifications.completed,true)
+    assert.deepEqual(ws.botProfiles.groupMode('test-group'),{kind:'mentions',autoRelay:true,proactiveDelegation:true})
+    assert.match(String(ws.db.required("SELECT config FROM bot_profiles WHERE botId='bot'").config),/Export QA/)
+    assert.equal(ws.db.required('SELECT count(*) AS n FROM collaboration_roots').n,0)
     assert.equal(ws.db.get("SELECT state FROM bot_memory_suggestions WHERE id='suggestion'")?.state,'ignored')
     assert.equal(ws.db.get("SELECT permission FROM bot_permission_defaults WHERE botId='bot'")!.permission,'read-only')
     assert.equal(ws.db.get('SELECT count(*) AS n FROM channels')!.n,0)

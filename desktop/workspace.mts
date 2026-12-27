@@ -1,6 +1,8 @@
 import { AntigravityConnections } from './antigravity-connections.mts'
 import { ProviderUsage } from './provider-usage/service.mts'
 import { prepareAccounts } from './account-startup.mts'
+import { publishRelays, recoverRelays } from './group-relays.mts'
+import { initCollaboration, stopCollaboration } from './collaboration.mts'
 import { executeTurn, type LifecycleContext, type TurnServices } from './turns/execution.mts'
 import { sendDraft, validateDraft } from './turns/drafts.mts'
 import { TurnScheduler } from './turns/scheduler.mts'
@@ -64,6 +66,7 @@ import { AttachmentStore } from './attachments.mts'
 import { protectedNativePaths } from './codex-permissions.mts'
 import { commandName } from './adapters/native-slash.mts'
 import { closeWorkspaceAcpSessions } from './adapters/acp-session-pool.mts'
+import { ManagedWorkers } from './workers/runner.mts'
 import { GroupReviews } from './group-reviews.mts'
 import { UsageLimitRuns } from './usage-limit-runs.mts'
 import { BotDelegations } from './bot-delegations.mts'
@@ -164,6 +167,7 @@ export class Workspace {
   readonly botOwnTools: BotOwnTools
   readonly botServices: BotServices
   readonly composioEvents: BotComposioEvents
+  readonly workers: ManagedWorkers
   readonly reviews: GroupReviews
   readonly usageLimits: UsageLimitRuns
   readonly claudeTerminalSync: ClaudeTerminalSync
@@ -237,6 +241,7 @@ export class Workspace {
     initMemberWorktrees(this.db)
     this.subagentReads = new Map()
     this.closed = false
+    initCollaboration(this.db)
     this.botDelegations = new BotDelegations(this)
     this.schedules = new Schedules(this)
     initSharedAutomation(this.db)
@@ -261,6 +266,7 @@ export class Workspace {
     })
     this.composioEvents = new BotComposioEvents(this)
     this.reviews = new GroupReviews(this)
+    this.workers = new ManagedWorkers(this)
     this.usageLimits = new UsageLimitRuns(this)
     this.scheduler = new TurnScheduler({
       db: this.db, usageLimits: this.usageLimits, notify: () => this.notify(),
@@ -297,8 +303,10 @@ export class Workspace {
     this.botServices.start()
     this.composioEvents.start()
     this.claudeTerminalSync.recover()
+    this.workers.recover()
     this.reviews.recover()
     this.botDelegations.recover()
+    recoverRelays(this)
     this.usageLimits.refresh()
     this.channels.startConfigured()
   }
@@ -309,7 +317,7 @@ export class Workspace {
       !reply && chatId ? this.notifyChats([chatId]) : this.notify(reply)
     const event = (id: string, text: string, extra?: TaskEvent) => this.event(id, text, extra)
     const lifecycle: LifecycleContext = {
-      db, lifetime, accounts, reviews, botDelegations, notify,
+      db, lifetime, accounts, reviews, botDelegations, workers:this.workers, notify,
       running: this.running, usageLimits: this.usageLimits, composioEvents: this.composioEvents,
       answerPeer: (incoming, task, signal) => answerPeerQuestion(this, incoming, task, signal),
       notifyTask: (id, status) => {
@@ -319,7 +327,7 @@ export class Workspace {
     }
     const services: TurnServices = {
       session: {
-        db, root, reviews, botDelegations, composer,
+        db, root, reviews, botDelegations, composer, workers:this,
         botHome: id => botProfiles.home(id),
         ensureChatDirectory: (chatId, bot) => this.ensureChatDirectory(chatId, bot),
         groupDirectory: input => groupRunDirectory(this, input),
@@ -328,8 +336,8 @@ export class Workspace {
         claimNativeTurn: (chatId, botId, signal) => this.claimNativeTurn(chatId, botId, signal),
       },
       native: {
-        db, root, lifetime, accounts, reviews, botDelegations, event, requests: this.requests,
-        pluginTurns:this.plugins.turns,
+        db, root, lifetime, accounts, reviews, botDelegations, event, requests: this.requests, workers:this,
+        pluginTurns:this.plugins.turns, currentBotAccount: id => this.chatBot(id).accountId,
         attachmentDirectory: attachments.dir,
         protections: (account, permission) => this.protections(account, permission),
       },
@@ -344,6 +352,7 @@ export class Workspace {
       replies: {
         db, lifetime, event, notify, composer,
         associateThread: (...args) => this.associateThread(...args),
+        publishRelays: (task,seq,segments) => publishRelays(this,task,seq,segments),
         deliverItemReply: id => deliverItemCommentReply(this, id),
       },
     }
@@ -1031,7 +1040,14 @@ export class Workspace {
     return this.requests.answerQuestions(response)
   }
   cancel(id: string) {
-    return this.scheduler.cancel(id)
+    const tasks = stopCollaboration(this.db,id)
+    if (!tasks) return this.scheduler.cancel(id)
+    for (const taskId of tasks) {
+      this.reviews.takeCheckout(taskId)?.()
+      this.interruptTask(taskId)
+    }
+    this.workers.advance()
+    this.notify()
   }
   interruptTask(id: string) {
     return this.scheduler.interruptTask(id)

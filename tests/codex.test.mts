@@ -53,7 +53,7 @@ const out = (o) => process.stdout.write(JSON.stringify(o)+'\\n');
 const notify = (method,params) => out({method,params});
 let account, threadId, delegationServer, turnId = 'turn-1';
 async function delegate(meta) {
- const params = scenario.plugin ? {name:'plugin_search',arguments:{query:'orchard'}} : scenario.items ? {name:'bot_item',arguments:{action:'list'}}
+ const params = scenario.worker ? {name:scenario.worker,arguments:{value:'worker-bridge'}} : scenario.plugin ? {name:'plugin_search',arguments:{query:'orchard'}} : scenario.items ? {name:'bot_item',arguments:{action:'list'}}
    : {name:'delegate_to_member',arguments:{botId:'worker',task:'inspect fixtures',mode:'task'}};
  const response=await fetch(delegationServer.url,{method:'POST',headers:{'Content-Type':'application/json',...delegationServer.http_headers},
    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{...params,_meta:meta}})});
@@ -216,7 +216,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
    }catch{return out({id,error:{code:-32600,message:'no rollout found'}})}
  }
  if(method==='mcpServerStatus/list' && scenario.toolDiscoveryDelay)await new Promise(resolve=>setTimeout(resolve,scenario.toolDiscoveryDelay));
- if(method==='mcpServerStatus/list' && scenario.items){
+ if(method==='mcpServerStatus/list' && (scenario.items || scenario.worker)){
    const names = delegationServer?.enabled_tools || [];
    return reply({data:[{name:'boteam',tools:Object.fromEntries(names.map(name=>[name,{name}]))}]});
  }
@@ -261,7 +261,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
      out({id:'external-refresh',method:'account/chatgptAuthTokens/refresh',params:{}});return reply({turn:{id:turnId}});
    }
    reply({turn:{id:turnId}});
-   if(scenario.delegate || scenario.items){
+   if(scenario.delegate || scenario.items || scenario.worker){
      const invalid = await delegate({threadId:'another-thread',turnId});
      const stale = await delegate({threadId,'x-codex-turn-metadata':{turn_id:'previous-turn'}});
      const missing = await delegate({threadId});
@@ -1137,6 +1137,29 @@ test('Codex exposes a scoped member tool in a new or resumed thread and rejects 
   await f.scenario({delegate:true,missingDelegate:true})
   await assert.rejects(run(partial({...scope,threadId:sessions[0]})), /委派工具/)
   assert.equal(dispatches.length,2)
+})
+
+test('Codex scopes Worker MCP calls to its own turn and refuses a mandatory planner before submission',async t=>{
+  const {f,task,events} = await composerFixture(t)
+  let called=0
+  const tool = (name: string)=>({definition:{name},call:(args:Record<string,unknown>)=>{
+    assert.equal(args.value,'worker-bridge')
+    called++
+    return {status:'queued'}
+  }})
+  for (const name of ['worker_plan','worker_report','worker_answer']) {
+    await f.scenario({worker:name})
+    await run(partial({...task,workerTools:[tool(name)]}))
+  }
+  assert.equal(called,3)
+  await f.scenario({})
+  const scope = {...task,workerTools:[tool('worker_plan')]}
+  await assert.rejects(run(partial({...scope,requireWorkerTools:true})),/Worker/)
+  events.length=0
+  await run(partial(scope))
+  assert.ok(events.some(e=>e.type==='text'))
+  assert.ok(events.some(e=>e.type==='tool' && e.value.includes('Worker')))
+  assert.equal(called,3)
 })
 
 test('Codex preserves ordinary replies when cross-chat delegation status or tool exposure is unavailable', async t => {

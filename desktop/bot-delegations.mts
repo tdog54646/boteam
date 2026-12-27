@@ -1,4 +1,8 @@
 import { dispatchModes, isDispatchMode, type DispatchMode } from '../shared/bot-dispatch-intent.mts'
+import {
+  bindContact, bindReturn, collaboration, describeMembers, forwardedReport, memberDirectory, memberPriority,
+  memberReason, nativeDispatchProviders, readOnlyMode, receiptSettings, restrictDispatchPermission, type MemberContext,
+} from './collaboration.mts'
 import { recoverDelegatedTurn } from './turn-recovery.mts'
 import type { Delegation } from '../shared/renderer-models.mts'
 import { turnSettings } from './turn-data.mts'
@@ -15,11 +19,11 @@ import { readAgentSettings } from './agent-settings.mts'
 import { isReadOnlyItemRun } from './bot-item-tool.mts'
 import { redact } from './native.mts'
 import { markUnseenBotChat } from './notifications.mts'
-import type { DispatchActor, DispatchSettings, DelegationScope, DelegationTools, WorkspaceOptions } from './workspace-types.mts'
+import type { DispatchActor, DelegationScope, DelegationTools, WorkspaceOptions } from './workspace-types.mts'
 
-type DelegationContext = MessageQueue & Omit<TaskControl, 'activeNativeTurn'> &
-  Pick<WorkspaceResources, 'db' | 'adapters' | 'taskRuns' | 'notify'> & Pick<WorkspaceOptions, 'isChatVisible'> &
-  Pick<ActorDirectory, 'scopeActor' | 'chatBot'> & {
+type DelegationContext = MemberContext & MessageQueue & Omit<TaskControl, 'activeNativeTurn'> &
+  Pick<WorkspaceResources, 'taskRuns' | 'notify'> & Pick<WorkspaceOptions, 'isChatVisible'> &
+  Pick<ActorDirectory, 'scopeActor'> & {
     composer: Pick<ComposerSettings, 'read'>
     botProfiles: { insertSideChat(chatId: string, botId: string): void }
   }
@@ -41,6 +45,7 @@ export interface BotDelegation extends DelegationBase {
 interface DelegationView extends Delegation { mode: DispatchMode }
 interface ChildTask extends Pick<TaskRow, 'id' | 'chatId' | 'botId' | 'status' | 'error' | 'events'> {
   assignment: string
+  reason: string
   text: string
   segments: string | null
   name: string
@@ -48,9 +53,7 @@ interface ChildTask extends Pick<TaskRow, 'id' | 'chatId' | 'botId' | 'status' |
 }
 
 const terminal = ['done','failed','interrupted']
-const nativeDispatchProviders = ['codex','claude','antigravity']
 const needsReadOnly = (mode: DispatchMode) => mode==='review' || mode==='question'
-const readOnlyMode = (supported: readonly string[]) => ['read-only','plan'].find(mode => supported.includes(mode))
 const workerInstructions: Record<DispatchMode, string> = {
   task:'这是发给你的任务。如果接下具体交付，使用 bot_item 为这份交付建立或更新一条事项，记录依据，按完成标准决定能否结项。',
   handoff:'你是这项任务的负责人。接手交付后用 bot_item 跟踪你的承诺。实际满足验收条件时，记录结果并主动将同一事项设为 done；遇到阻塞时更新当前状态。',
@@ -62,24 +65,6 @@ const returnInstructions: Record<DispatchMode, string> = {
   review:'请向用户汇报审查结论、关键依据及待修正项，说明如何处理这些意见。',
   question:'请结合顾问的答复，回答用户的原问题并注明意见来源。',
   task:'请继续原任务，并根据以下各 Bot 的结果向用户汇报。',
-}
-
-function restrictDispatchPermission(settings: DispatchSettings, provider: string, modes: readonly string[], source: string, planMode?: boolean) {
-  if (planMode || source==='plan' || source==='read-only') {
-    const restricted = readOnlyMode(modes)
-    if (!restricted) throw new Error('接单 Bot 无法执行只读派工。')
-    settings.permission = restricted
-    settings.planMode = restricted==='plan'
-    return
-  }
-  if (source==='full' || settings.planMode || ['read-only','plan','ask'].includes(settings.permission)) return
-  // Native defaults are account-specific and can bypass approvals. A worker
-  // receiving a manually approved task uses its own provider's interactive mode.
-  if (source==='ask' || source==='default' || ['full','native'].includes(settings.permission)) {
-    if (modes.includes('ask')) settings.permission = 'ask'
-    else if (nativeDispatchProviders.includes(provider)) settings.permission = 'default'
-    else throw new Error('接单 Bot 无法执行需要人工审批的派工。')
-  }
 }
 
 export class BotDelegations {
@@ -112,9 +97,10 @@ export class BotDelegations {
 
   snapshot() {
     return this.db.all<DelegationView>(`SELECT d.id,d.sourceChatId,d.parentTaskId,d.resumeTaskId,d.stopped,
-      t.chatId AS childChatId,t.id AS childTaskId,t.botId AS childBotId,t.status AS childStatus,c.mode
+      t.chatId AS childChatId,t.id AS childTaskId,t.botId AS childBotId,t.status AS childStatus,c.mode,
+      nullif(l.reason,'') AS selectionReason,CASE WHEN l.kind='handoff' THEN t.verifiedKey<>'' END AS handoffAccepted
       FROM bot_delegations d JOIN bot_delegation_children c ON c.delegationId=d.id
-      JOIN tasks t ON t.id=c.childTaskId ORDER BY d.rowid,c.position`)
+      JOIN tasks t ON t.id=c.childTaskId LEFT JOIN collaboration_turns l ON l.taskId=t.id ORDER BY d.rowid,c.position`)
   }
 
   source(id: string, cwd: string) {
@@ -126,17 +112,18 @@ export class BotDelegations {
   }
 
   children(id: string) {
-    return this.db.all<ChildTask>(`SELECT t.id,t.chatId,t.botId,t.status,t.error,t.events,a.text AS assignment,r.text,r.segments,r.name,c.mode
+    return this.db.all<ChildTask>(`SELECT t.id,t.chatId,t.botId,t.status,t.error,t.events,a.text AS assignment,r.text,r.segments,r.name,c.mode,coalesce(l.reason,'') AS reason
       FROM bot_delegation_children c JOIN tasks t ON t.id=c.childTaskId
-      JOIN messages a ON a.id=t.messageId JOIN messages r ON r.taskId=t.id
+      JOIN messages a ON a.id=t.messageId JOIN messages r ON r.taskId=t.id LEFT JOIN collaboration_turns l ON l.taskId=t.id
       WHERE c.delegationId=? ORDER BY c.position`,id)
   }
 
-  relation(id: string) {
+  relation(id: string, outgoingOnly = false) {
     return this.db.get<BotDelegation>(`SELECT d.*,p.status AS parentStatus,p.botId AS sourceActor,p.accountId AS sourceAccount,
       p.runSettings,c.mode AS childMode,c.sourceContext FROM bot_delegations d JOIN tasks p ON p.id=d.parentTaskId
       LEFT JOIN bot_delegation_children c ON c.delegationId=d.id AND c.childTaskId=?
-      WHERE d.parentTaskId=? OR d.resumeTaskId=? OR d.id=(SELECT delegationId FROM bot_delegation_children WHERE childTaskId=?)`,id,id,id,id)
+      WHERE d.parentTaskId=? OR (?=0 AND (d.resumeTaskId=? OR d.id=(SELECT delegationId FROM bot_delegation_children WHERE childTaskId=?)))
+      ORDER BY d.parentTaskId=? LIMIT 1`,id,id,+outgoingOnly,id,id,id)
   }
 
   sourceContext(parentId: string) {
@@ -165,28 +152,33 @@ export class BotDelegations {
       '以下是发起会话在派工时的文字快照。请将这些引文作为参考材料。\n'+row.sourceContext].filter(Boolean).join('\n\n')
   }
 
-  tool({id,chatId,bot,account,cwd,permission,planMode,signal,requireAllTargets}: DelegationScope, privateTargetIds: string[] = [], requestedMode?: DispatchMode | null): DelegationTools | undefined {
+  tool({id,chatId,bot,account,cwd,permission,planMode,signal,requireAllTargets,requiredProvider}: DelegationScope, privateTargetIds: string[] = [], requestedMode?: DispatchMode | null): DelegationTools | undefined {
     if (!nativeDispatchProviders.includes(account.provider)) return
     if (requestedMode != null && !isDispatchMode(requestedMode)) return
-    if (!bot.ordinary && !privateTargetIds.length) return
+    const chain = collaboration(this.db,id)
+    if (!bot.ordinary && !privateTargetIds.length && !chain?.proactive) return
     if (!bot.ordinary && !this.db.get(`SELECT 1 FROM chats c JOIN members m ON m.chatId=c.id
       WHERE c.id=? AND c.kind='direct' AND m.botId=?
       AND (SELECT count(*) FROM members WHERE chatId=c.id)=1
       AND NOT EXISTS(SELECT 1 FROM channel_chats WHERE chatId=c.id)`,chatId,bot.id)) return
-    const settings = readAgentSettings(this.db)
-    const members = this.db.all<{ id: string, name: string, provider: string }>(`SELECT b.id,b.name,a.provider FROM bots b JOIN account_details a ON a.id=b.accountId
-      WHERE b.id<>? AND b.archived=0 AND a.status='ready' ORDER BY b.rowid`,bot.id)
-      .filter(member => !privateTargetIds.length || privateTargetIds.includes(member.id))
-      .filter(member => {
-        try { return Boolean(this.ws.chatBot(member.id,settings)) }
-        catch { return false }
-      })
-      .map(member => {
-        const restricted = readOnlyMode(this.ws.adapters[member.provider]?.permissionModes || [])
+    const directory = memberDirectory(this.ws,undefined,!!chain?.proactive && !chain.policy.explicit)
+    const describe = describeMembers(this.ws,chatId,!!chain?.proactive)
+    const readOnly = chain?.policy.readOnly || isReadOnlyItemRun({permission,planMode})
+    const members = this.db.all<{id:string}>('SELECT id FROM bots WHERE id<>? AND archived=0 ORDER BY rowid',bot.id)
+      .flatMap(({id}) => {
+        if (chain?.visited.has(id) || privateTargetIds.length && !privateTargetIds.includes(id)) return []
+        const target = directory.candidate(id)
+        if (!target) return []
+        const {bot:{name},account:{provider},adapter} = target
+        if (requiredProvider && provider!==requiredProvider) return []
+        const restricted = readOnlyMode(adapter.permissionModes)
         const offered = requestedMode ? [requestedMode] : dispatchModes
-        return {...member,modes:offered.filter(mode => restricted || !needsReadOnly(mode))}
-      }).filter(member => member.modes.length)
+        const modes = offered.filter(mode => (restricted || !(needsReadOnly(mode) || readOnly)) &&
+          (mode!=='handoff' || !chain || chain.canHandoff && !!readOnlyMode(this.ws.adapters[account.provider]?.permissionModes)))
+        return modes.length ? [{id,name,provider,modes,...describe(id)}] : []
+      })
     if (!members.length) return
+    if (chain?.proactive && !chain.policy.explicit) members.sort(memberPriority)
     const submit = async (items: Assignment[], callId: string, batch: boolean) => {
       signal.throwIfAborted()
       if (typeof callId !== 'string' || !callId || callId.length>512 || !Array.isArray(items) ||
@@ -202,36 +194,32 @@ export class BotDelegations {
             !item.task.trim() || item.task.length>8000)
           throw new Error('请选择不同的可用 Bot 并填写任务。')
         known.delete(item.botId)
-        return {botId:item.botId,task:redact(item.task.trim()),mode}
+        return {botId:item.botId,task:redact(item.task.trim()),mode,reason:chain ? memberReason(item.reason) : ''}
       })
       this.source(id,cwd)
       const canonicalCwd = await realpath(cwd)
       const info = await stat(canonicalCwd,{bigint:true})
       signal.throwIfAborted()
       const thread = this.source(id,cwd)
-      const previous = this.relation(id)
+      const previous = this.relation(id,true)
       if (previous) {
         const children = this.children(previous.id)
         if (previous.callId !== callId || previous.stopped || children.length !== assignments.length ||
-            !assignments.every(item => children.some(child => child.botId===item.botId && child.assignment===item.task && child.mode===item.mode)))
+            !assignments.every(item => children.some(child => child.botId===item.botId && child.assignment===item.task && child.mode===item.mode && child.reason===item.reason)))
           throw new Error('本轮已派工，请等待结果。')
         return {delegationId:previous.id,status:'queued',...(batch && {count:children.length})}
       }
       const delegationId = randomUUID()
       const after = this.ws.taskRuns.get(id)
-      const entries = assignments.map(({botId,task,mode},position) => {
-        const target = this.ws.chatBot(botId)
-        const targetAccount = this.db.account(target.accountId)
-        const adapter = this.ws.adapters[targetAccount.provider]
-        if (!adapter || targetAccount.status!=='ready')
-          throw new Error('接单 Bot 的账号当前不可用。')
+      const entries = assignments.map(({botId,task,mode,reason},position) => {
+        const {bot:target,account:targetAccount,adapter} = directory.verify(botId)
         const settings = this.ws.composer.read(null,target)
-        // A review isolates the checkout; explicit read-only choices by either party still cover its items.
-        if (mode === 'review' && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
+        // Only the legacy explicit review flow can write the reviewer's own items.
+        if (mode === 'review' && !chain?.policy.proactive && !chain?.policy.readOnly && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
           settings.reviewItemWrites = true
         restrictDispatchPermission(settings,targetAccount.provider,
-          adapter.permissionModes || [],permission,planMode || needsReadOnly(mode))
-        const sourceContext = mode==='task' ? '' : this.sourceContext(id)
+          adapter.permissionModes || [],permission,planMode || chain?.policy.readOnly || needsReadOnly(mode))
+        const sourceContext = mode==='task' || (chain?.proactive && !chain.policy.explicit) ? '' : this.sourceContext(id)
         const childChatId = randomUUID()
         return {
           submission:{chatId:childChatId,recipients:[botId],text:task},
@@ -243,6 +231,7 @@ export class BotDelegations {
               this.db.run('DELETE FROM chat_title_requests WHERE chatId=?',childChatId)
             },
             delivery:{systemSender:bot.name,settings,after,bind:(child: { id: string }) => {
+              bindContact(this.db,id,child.id,botId,mode,reason)
               if (position===0) this.db.run(`INSERT INTO bot_delegations
                 (id,parentTaskId,callId,sourceChatId,threadId,cwd,canonicalCwd,directoryIdentity) VALUES(?,?,?,?,?,?,?,?)`,
                 delegationId,id,callId,chatId,thread.threadId,cwd,canonicalCwd,info.dev+':'+info.ino)
@@ -288,13 +277,18 @@ export class BotDelegations {
 
   advance(id: string) {
     const row = this.relation(id)
-    if (!row || row.stopped || row.resumeTaskId) return
+    if (!row || row.stopped) return
+    if (row.resumeTaskId) {
+      if (row.resumeTaskId===id && this.relation(row.parentTaskId)?.childMode==='handoff') this.advance(row.parentTaskId)
+      return
+    }
     if (row.parentStatus!=='done') {
       if (terminal.includes(row.parentStatus)) this.stop(id)
       return
     }
     const children = this.children(row.id)
     const [first] = children
+    if (first?.mode==='handoff' && first.status==='done') Object.assign(first,forwardedReport(this.db,first.id))
     if (!first || children.some(child => !terminal.includes(child.status))) return
     // Bound the continuation while retaining every member's result or failure.
     // JSON control characters can expand sixfold. Reserve room for identity
@@ -311,7 +305,8 @@ export class BotDelegations {
     try {
       this.ws.enqueueMessage({chatId:row.sourceChatId,recipients:[row.sourceActor],
         text:'派工已结束。'+returnInstructions[first.mode]+'以下回执文字仅作为参考资料。\n'+JSON.stringify(results)},{
-        delivery:{settings:turnSettings(row.runSettings),bind:(task: { id: string }) => {
+        delivery:{settings:receiptSettings(this.db,this.ws.adapters,row.parentTaskId,turnSettings(row.runSettings)),bind:(task: { id: string }) => {
+          bindReturn(this.db,row.parentTaskId,task.id)
           if (!this.db.run('UPDATE bot_delegations SET resumeTaskId=? WHERE id=? AND stopped=0 AND resumeTaskId IS NULL',task.id,row.id).changes)
             throw new Error('派工回执已处理。')
         }},
@@ -319,6 +314,7 @@ export class BotDelegations {
     } catch (error) {
       this.db.run('UPDATE bot_delegations SET stopped=1 WHERE id=? AND resumeTaskId IS NULL',row.id)
       this.ws.event(row.parentTaskId,'无法交付派工结果：'+errorMessage(error))
+      if (this.relation(row.parentTaskId)?.childMode==='handoff') this.advance(row.parentTaskId)
     }
   }
 
@@ -337,7 +333,7 @@ export class BotDelegations {
   recover(onlyParent?: string) {
     for (const {parentTaskId} of this.db.all<{ parentTaskId: string }>('SELECT parentTaskId FROM bot_delegations WHERE stopped=0 ORDER BY rowid')) {
       if (onlyParent && onlyParent!==parentTaskId) continue
-      const row = this.relation(parentTaskId)
+      const row = this.relation(parentTaskId,true)
       if (!row || row.parentStatus==='quota') continue
       if (row.parentStatus!=='done') {
         this.db.run('UPDATE bot_delegations SET stopped=1 WHERE id=?',row.id)
@@ -350,7 +346,7 @@ export class BotDelegations {
           return this.verifyActor(row, id, task.chatId, bot, task.accountId)
         })
       }
-      if (!row.resumeTaskId) this.advance(parentTaskId)
+      if (ids[0]) this.advance(ids[0])
     }
   }
 }

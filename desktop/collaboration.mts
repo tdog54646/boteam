@@ -1,0 +1,329 @@
+import {randomUUID} from 'node:crypto'
+import {z} from 'zod'
+import {validSelectionReason, type DispatchMode} from '../shared/bot-dispatch-intent.mts'
+import {storedJson} from '../shared/guards.mts'
+import {readBotConfig, readGroupMode} from './bot-config.mts'
+import {isReadOnlyItemRun} from './bot-item-tool.mts'
+import type {ComposerSettings} from './composer.mts'
+import type {Database} from './database.mts'
+import {redact} from './native.mts'
+import type {DispatchSettings, QueuedTurn, TurnSettings} from './workspace-types.mts'
+import type {AgentAdapters} from './adapters/types.mts'
+import type {ActorDirectory, WorkspaceResources} from './workspace-resources.mts'
+import {initWorkerTables} from './workers/store.mts'
+import {maxParallel, maxSteps} from './workers/plan.mts'
+import {readAgentSettings} from './agent-settings.mts'
+
+// Only a local user submission can create a root. Never infer lineage or
+// permissions from an agent's text, a restored transcript or an MCP argument.
+const workerPolicy = z.object({
+  explicit:z.boolean(), disabled:z.boolean(), write:z.boolean(), fresh:z.boolean(), followUp:z.boolean(),
+  reviewLast:z.boolean().optional(), provider:z.string().optional(), reviewerId:z.string().optional(),
+  workRef:z.string().regex(/^(?:pr|issue|item):[1-9]\d{0,11}$/u).optional(),
+  concurrency:z.number().int().min(1).max(maxParallel).optional(),
+})
+const policySchema = z.object({
+  worker:workerPolicy.optional(),
+  initiator:z.string(), group:z.boolean(), blocked:z.boolean(), excluded:z.array(z.string()), readOnly:z.boolean(),
+  proactive:z.boolean(), relay:z.boolean(), explicit:z.boolean(),
+})
+type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'>
+type Contact = DispatchMode | 'relay'
+interface Link {
+  rootId: string
+  parentTaskId: string | null
+  actorId: string
+  kind: Contact | 'initial' | 'return' | 'worker'
+  hops: number
+  messageId: string
+  chatId: string
+  ownerId: string | null
+  stopped: number
+  policy: string
+  used: number
+  handoffs: number
+}
+export const maxRelayMembers = 3
+export const maxHops = 3
+const maxHandoffs = 2
+const maxActions = maxSteps
+
+export function initCollaboration(db: Database) {
+  db.db.exec(`CREATE TABLE IF NOT EXISTS collaboration_roots(
+    id TEXT PRIMARY KEY, messageId TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    chatId TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, ownerId TEXT, policy TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0, handoffs INTEGER NOT NULL DEFAULT 0, stopped INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS collaboration_turns(
+    taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
+    parentTaskId TEXT REFERENCES tasks(id) ON DELETE CASCADE, actorId TEXT NOT NULL, kind TEXT NOT NULL,
+    hops INTEGER NOT NULL DEFAULT 0, relayed INTEGER NOT NULL DEFAULT 0, mentionOffsets TEXT,
+    reason TEXT NOT NULL DEFAULT ''
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS collaboration_contact ON collaboration_turns(rootId,actorId) WHERE kind<>'return';
+  CREATE INDEX IF NOT EXISTS collaboration_parent ON collaboration_turns(parentTaskId);
+  CREATE INDEX IF NOT EXISTS collaboration_by_root ON collaboration_turns(rootId);
+  CREATE INDEX IF NOT EXISTS collaboration_message ON collaboration_roots(messageId);`)
+  initWorkerTables(db)
+}
+
+export function hasDispatch(db: Database, taskId: string, group: boolean) {
+  return !!db.get(group ? 'SELECT 1 FROM group_reviews WHERE parentTaskId=? AND stopped=0'
+    : 'SELECT 1 FROM bot_delegations WHERE parentTaskId=? AND stopped=0',taskId)
+}
+
+export function botPolicy(db: Database, id: string) {
+  const row = db.get<{config:string}>('SELECT config FROM bot_profiles WHERE botId=?',id)
+  return row && readBotConfig(row.config)
+}
+
+function groupPolicy(db: Database, chatId: string) {
+  const row = db.get<{replyMode:string}>('SELECT replyMode FROM bot_groups WHERE chatId=?',chatId)
+  return row && readGroupMode(row.replyMode)
+}
+
+export function startCollaboration(db: Database, turns: QueuedTurn[], limits: Limits | undefined, reference: boolean, hasPeers: boolean) {
+  const first = turns.find(turn=>!turn.guest && !turn.channelInvitation)
+  if (!first || !limits || first.requiresPlugin) return
+  const {chatId,messageId,bot,dispatchIntent} = first
+  if (db.get('SELECT 1 FROM schedule_runs WHERE id=?',messageId)) return
+  const group = first.groupCutoff != null
+  const settings = group ? groupPolicy(db,chatId) : undefined
+  const proactive = group ? !!settings?.proactiveDelegation :
+    !bot.ordinary && !reference && !!botPolicy(db,bot.id)?.proactiveDelegation
+  const relay = !!settings?.autoRelay
+  const workers = !limits.worker?.disabled && !limits.blocked && (proactive || bot.ordinary && limits.worker?.explicit)
+  const worker = workers && limits.worker ? {...limits.worker,
+    concurrency:(settings ?? botPolicy(db,bot.id))?.workerConcurrency ?? maxParallel} : undefined
+  if (!workers && !proactive && !relay && !limits.blocked && !limits.readOnly && !limits.excluded.length) return
+  const policy = {...limits,worker,initiator:bot.id,group,proactive,relay,explicit:!!dispatchIntent && !dispatchIntent.chooseTargets}
+  const id = randomUUID()
+  db.run('INSERT INTO collaboration_roots(id,messageId,chatId,ownerId,policy) VALUES(?,?,?,?,?)',
+    id,messageId,chatId,!hasPeers && turns.length===1 ? bot.id : null,JSON.stringify(policy))
+  for (const turn of turns) db.run(
+    "INSERT INTO collaboration_turns(taskId,rootId,actorId,kind) VALUES(?,?,?,'initial')",turn.id,id,turn.bot.id)
+}
+
+export function collaboration(db: Database, id: string) {
+  if (!id) return
+  const row = db.get<Link>(`SELECT t.rootId,t.actorId,t.parentTaskId,t.kind,t.hops,r.messageId,r.chatId,r.ownerId,
+    r.stopped,r.policy,r.used,r.handoffs FROM collaboration_turns t JOIN collaboration_roots r ON r.id=t.rootId
+    WHERE t.taskId=?`,id)
+  if (!row) return
+  const parsed = policySchema.safeParse(storedJson(row.policy))
+  if (!parsed.success || row.stopped) throw new Error('本次协作已停止或设置无效。')
+  const policy = parsed.data
+  const blocked = policy.blocked || row.used>=maxActions
+  const settings = policy.group ? groupPolicy(db,row.chatId) : undefined
+  const proactive = policy.proactive && (policy.group ? !!settings?.proactiveDelegation :
+    !!botPolicy(db,row.actorId)?.proactiveDelegation &&
+      (row.kind!=='handoff' || !!botPolicy(db,policy.initiator)?.proactiveDelegation))
+  const relaySpeaker = policy.relay && (['initial','relay','handoff'].includes(row.kind) ||
+    row.kind==='return' && row.ownerId===row.actorId)
+  const relay = relaySpeaker && !blocked && !!settings?.autoRelay && row.hops<maxHops
+  const visited = new Set([...policy.excluded,...db.all<{actorId:string}>(
+    `SELECT actorId FROM collaboration_turns WHERE rootId=? AND kind<>'return'
+    UNION SELECT reviewerId AS actorId FROM worker_jobs WHERE rootId=? AND reviewerId IS NOT NULL`,row.rootId,row.rootId).map(v=>v.actorId)])
+  const accepting = row.kind==='handoff' && row.ownerId!==row.actorId
+  return {...row,policy,proactive,relaySpeaker,relay,blocked,visited,remaining:maxActions-row.used,
+    canHandoff:row.handoffs+Number(accepting)<maxHandoffs && (row.ownerId===row.actorId || accepting)}
+}
+
+// Recheck at the head of the lane, including after recovery. Never let
+// restored settings turn a read-only consultation into an editable task.
+export function verifyContact(db: Database, task: QueuedTurn, modes: readonly string[],
+  current: (id: string) => string, composer: Pick<ComposerSettings,'read'>) {
+  const chain = collaboration(db,task.id)
+  if (!chain || chain.kind==='initial' && !chain.policy.readOnly) return
+  const {bot,chatId,permission,account,planMode} = task
+  if (bot.id!==chain.actorId || !bot.ordinary && current(bot.id)!==account.id ||
+      task.groupCutoff!=null && !task.guest && (chatId!==chain.chatId || !db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',chatId,bot.id)))
+    throw new Error('协作成员、群组或绑定账号已变更。')
+  if (chain.kind==='relay' && (task.groupCutoff==null || !chain.policy.relay))
+    throw new Error('群接力的来源已失效。')
+  if (chain.kind!=='initial' && !bot.ordinary) {
+    const live = db.account(account.id)
+    if (live.status!=='ready' || live.loginState==='signed-out' || live.identity!==account.identity ||
+        live.provider!==account.provider || live.gatewayUrl!==account.gatewayUrl)
+      throw new Error('协作账号已更改或不可用。')
+    const now = composer.read(chatId,bot)
+    if (isReadOnlyItemRun(now) && !isReadOnlyItemRun(task) || permission==='full' && now.permission!=='full')
+      throw new Error('接收成员的执行权限已收紧，请重新发起。')
+  }
+  if (chain.policy.readOnly || chain.kind==='question' || chain.kind==='relay' || chain.kind==='review' ||
+      chain.kind==='return' && chain.ownerId!==chain.actorId) {
+    if (!(permission==='read-only' || permission==='plan' && planMode) || !modes.includes(permission))
+      throw new Error('接收方的只读权限已变更。')
+  }
+}
+
+export type MemberContext = Pick<WorkspaceResources,'db'|'adapters'|'threadEdits'> & Pick<ActorDirectory,'chatBot'> & {
+  accounts: {updating: ReadonlySet<string>}
+  running: ReadonlyMap<string,{botId:string}>
+}
+
+export function readOnlyMode(modes?: readonly string[]) {
+  return ['read-only','plan'].find(mode=>modes?.includes(mode))
+}
+
+export const nativeDispatchProviders = ['codex','claude','antigravity']
+
+export function restrictDispatchPermission(settings: DispatchSettings, provider: string, modes: readonly string[], source: string, planMode?: boolean) {
+  if (planMode || source==='plan' || source==='read-only') {
+    const restricted = readOnlyMode(modes)
+    if (!restricted) throw new Error('接单 Bot 无法执行只读派工。')
+    settings.permission = restricted
+    settings.planMode = restricted==='plan'
+    return
+  }
+  if (source==='full' || settings.planMode || ['read-only','plan','ask'].includes(settings.permission)) return
+  // Native defaults are account-specific and can bypass approvals. A worker
+  // receiving a manually approved task uses its own provider's interactive mode.
+  if (source==='ask' || source==='default' || ['full','native'].includes(settings.permission)) {
+    if (modes.includes('ask')) settings.permission = 'ask'
+    else if (nativeDispatchProviders.includes(provider)) settings.permission = 'default'
+    else throw new Error('接单 Bot 无法执行需要人工审批的派工。')
+  }
+}
+
+// Keep login details inside the host. A catalog is usable only while its
+// account binding and the scope of the chat are unchanged.
+export function memberDirectory(ws: MemberContext, chatId?: string, localOnly = false) {
+  const {db} = ws
+  const settings = readAgentSettings(db)
+  const bindings = new Map<string,string>()
+  function resolve(id: string, snapshot = false) {
+    const bot = ws.chatBot(id,snapshot ? settings : undefined)
+    const account = db.account(bot.accountId)
+    if (chatId && (!db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',chatId,id) ||
+        ws.threadEdits.has(chatId+'/'+id))) throw new Error('接收成员或原生会话不可用。')
+    const adapter = ws.adapters[account.provider]
+    if (!adapter || account.status!=='ready' || account.loginState==='signed-out' || ws.accounts.updating.has(account.id) ||
+        localOnly && account.gatewayUrl) throw new Error('接收成员的账号当前不可用。')
+    const binding = JSON.stringify([account.id,account.provider,account.identity,account.gatewayUrl])
+    if (snapshot) bindings.set(id,binding)
+    else if (bindings.get(id)!==binding) throw new Error('接收成员的账号已变更。')
+    return {bot,account,adapter}
+  }
+  function candidate(id: string) {
+    try { return resolve(id,true) } catch { return undefined }
+  }
+  return {candidate,verify:(id: string)=>resolve(id)}
+}
+
+// Only disclose whether the target has a matching workspace. Raw paths,
+// project names, accounts and activity from other chats stay on the host.
+export function describeMembers(ws: MemberContext, chatId: string, proactive: boolean) {
+  const {db} = ws
+  const busy = new Set([...ws.running.values()].map(turn=>turn.botId))
+  const linked = new Set(proactive ? db.all<{botId:string}>(`SELECT botId FROM member_worktrees WHERE chatId=?
+    UNION SELECT b.id FROM bots b JOIN project_folders f ON f.path=b.cwd
+    JOIN chat_projects p ON p.projectId=f.projectId WHERE p.chatId=? AND b.cwd<>''`,chatId,chatId).map(row=>row.botId) : [])
+  return (id: string) => {
+    const role = botPolicy(db,id)?.publicRole
+    return {...(role && {publicRole:redact(role)}),...(proactive && {busy:busy.has(id),projectMatch:linked.has(id)})}
+  }
+}
+
+type Candidate = {id:string;busy?:boolean;projectMatch?:boolean}
+export function memberPriority(a: Candidate, b: Candidate) {
+  return Number(!!b.projectMatch)-Number(!!a.projectMatch) || Number(!!a.busy)-Number(!!b.busy) ||
+    (a.id===b.id ? 0 : a.id<b.id ? -1 : 1)
+}
+
+export function memberReason(reason?: string) {
+  if (!validSelectionReason(reason)) throw new Error('选人理由应为 240 字以内的公开说明。')
+  return reason ? redact(reason.trim()) : ''
+}
+
+// A former owner receives a read-only turn to relay the result, never a
+// second opportunity to carry out the work in the original workspace.
+export function receiptSettings(db: Database, adapters: AgentAdapters, parentId: string, settings: TurnSettings) {
+  const chain = collaboration(db,parentId)
+  if (!chain || chain.ownerId===chain.actorId) return settings
+  const parent = db.required<{accountId:string}>('SELECT accountId FROM tasks WHERE id=?',parentId)
+  const {provider} = db.account(parent.accountId)
+  const permission = readOnlyMode(adapters[provider]?.permissionModes)
+  if (!permission) throw new Error('原发起者无法只读转达接管结果。')
+  return {...settings,permission,planMode:permission==='plan',reviewItemWrites:false}
+}
+
+// Called inside the same transaction that reserves the task and its reply.
+// Receipts do not spend a visit. A fresh request cannot reuse a visited Bot
+// by changing mode, payload, account or destination chat.
+export function bindContact(db: Database, parentId: string, taskId: string, actorId: string, kind: Contact, reason = '', mentionOffsets?: number[]) {
+  const chain = collaboration(db,parentId)
+  if (!chain) return
+  if (kind!=='relay' && db.get('SELECT 1 FROM worker_batches WHERE parentTaskId=?',parentId))
+    throw new Error('本轮已提交 Worker 计划，请等待结果。')
+  const manual = chain.kind==='initial' && chain.policy.explicit && kind!=='relay'
+  if (chain.policy.blocked || chain.visited.has(actorId)) throw new Error('本次协作已联系该成员或用户禁止联系。')
+  if (kind==='relay') {
+    if (!chain.relay) throw new Error('本次群接力已关闭或达到上限。')
+  } else if (!manual && chain.policy.proactive && !chain.proactive) {
+    throw new Error('本轮主动委派已关闭。')
+  } else if (chain.ownerId!==chain.actorId || (kind==='handoff' && !chain.canHandoff)) {
+    throw new Error('本轮无权继续委派或已达到接管上限。')
+  }
+  if (!manual && !db.run('UPDATE collaboration_roots SET used=used+1 WHERE id=? AND stopped=0 AND used<?',
+    chain.rootId,maxActions).changes) throw new Error('本次协作已达到自动委派上限。')
+  db.run('INSERT INTO collaboration_turns(taskId,rootId,parentTaskId,actorId,kind,hops,reason,mentionOffsets) VALUES(?,?,?,?,?,?,?,?)',
+    taskId,chain.rootId,parentId,actorId,kind,chain.hops+Number(kind==='relay'),reason,mentionOffsets ? JSON.stringify(mentionOffsets) : null)
+}
+
+export function bindReturn(db: Database, parentId: string, taskId: string) {
+  db.run(`INSERT INTO collaboration_turns(taskId,rootId,parentTaskId,actorId,kind,hops)
+    SELECT ?,t.rootId,t.taskId,t.actorId,'return',t.hops FROM collaboration_turns t
+    JOIN collaboration_roots r ON r.id=t.rootId WHERE t.taskId=? AND r.stopped=0`,taskId,parentId)
+}
+
+// Fence every future admission first, then interrupt live adapters. Returning
+// the whole set also lets a completed origin stop work in another chat.
+export function stopCollaboration(db: Database, id: string) {
+  const root = db.get<{rootId:string}>('SELECT rootId FROM collaboration_turns WHERE taskId=?',id)
+  if (!root) return
+  return db.transaction(()=>{
+    const tasks = db.all<{taskId:string;status:string}>(`SELECT l.taskId,t.status FROM collaboration_turns l
+      JOIN tasks t ON t.id=l.taskId WHERE l.rootId=?`,root.rootId)
+    if (!tasks.some(row=>['queued','running','approval','waiting_parent','quota'].includes(row.status)) &&
+        !db.get("SELECT 1 FROM worker_batches WHERE rootId=? AND state IN ('waiting','active','returning')",root.rootId)) return
+    db.run("UPDATE worker_batches SET state='cancelled' WHERE rootId=? AND state NOT IN ('closed','cancelled')",root.rootId)
+    db.run("UPDATE worker_jobs SET state='cancelled',activeTaskId=NULL WHERE rootId=? AND state NOT IN ('succeeded','failed','blocked')",root.rootId)
+    db.run('UPDATE collaboration_roots SET stopped=1 WHERE id=?',root.rootId)
+    for (const table of ['group_reviews','bot_delegations']) {
+      db.run(`UPDATE ${table} SET stopped=1 WHERE parentTaskId IN
+        (SELECT taskId FROM collaboration_turns WHERE rootId=?)`,root.rootId)
+    }
+    return tasks.map(row=>row.taskId)
+  })
+}
+
+// A handoff is accepted only after the receiving adapter has authenticated.
+// The previous owner is a compare-and-swap guard across retries and late events.
+export function acceptHandoff(db: Database, taskId: string, verifiedKey: string) {
+  const offer = db.get<{rootId:string;actorId:string;fromId:string}>(`SELECT c.rootId,c.actorId,p.actorId AS fromId
+    FROM collaboration_turns c JOIN collaboration_turns p ON p.taskId=c.parentTaskId AND p.rootId=c.rootId
+    WHERE c.taskId=? AND c.kind='handoff'`,taskId)
+  if (!offer) return
+  if (!verifiedKey) throw new Error('接管成员的绑定身份未得到核验。')
+  if (db.run(`UPDATE collaboration_roots SET ownerId=?,handoffs=handoffs+1
+    WHERE id=? AND ownerId=? AND stopped=0 AND handoffs<?`,offer.actorId,offer.rootId,offer.fromId,maxHandoffs).changes) return
+  if (!db.get('SELECT 1 FROM collaboration_roots WHERE id=? AND stopped=0 AND ownerId=?',offer.rootId,offer.actorId))
+    throw new Error('接管请求已失效。')
+}
+
+// In A → B → C, B's first answer is an acknowledgement. Only its settled
+// continuation after C has replied can be delivered to A.
+export function forwardedReport(db: Database, taskId: string) {
+  const next = db.get<{stopped:number;resumeTaskId:string|null}>(`SELECT stopped,resumeTaskId FROM bot_delegations
+    WHERE parentTaskId=? UNION ALL SELECT stopped,resumeTaskId FROM group_reviews WHERE parentTaskId=?
+    UNION ALL SELECT state='cancelled',resumeTaskId FROM worker_batches WHERE parentTaskId=?`,taskId,taskId,taskId)
+  if (!next) return
+  if (next.stopped) return {status:'failed',error:'下一级交接未完成。',text:'',segments:null}
+  if (!next.resumeTaskId) return {status:'waiting_parent'}
+  return db.required<{status:string;error:string;events:string;replyId:string;publishSeq:number|null;text:string;segments:string|null}>(
+    `SELECT CASE WHEN t.status='interrupted' AND t.startedAt IS NULL AND t.completedAt IS NULL THEN 'waiting_parent'
+        ELSE t.status END AS status,t.error,t.events,m.id AS replyId,m.publishSeq,m.text,m.segments
+      FROM tasks t JOIN messages m ON m.taskId=t.id WHERE t.id=?`,next.resumeTaskId)
+}

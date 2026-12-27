@@ -4,6 +4,7 @@ import type { AgentTask } from '../adapters/types.mts'
 import { forkContextTable } from '../agent-sessions.mts'
 import { directForkPrompt } from '../chat-fork.mts'
 import type { Database } from '../database.mts'
+import { relayPrompt } from '../group-relays.mts'
 import { groupPrompt } from '../group-context.mts'
 import type { TurnAttempt } from '../workspace-types.mts'
 import type { TurnSession } from './session.mts'
@@ -41,12 +42,15 @@ export function turnHistory(ctx: HistoryContext, attempt: TurnAttempt, session: 
   const {task, state, isActive} = attempt
   const {id, chatId, messageId, bot, account, guest, sharedDirect, goalObjective,
     slashCommand, quotaResume, groupCutoff, publishReview} = task
+  if (task.managed) return {prompt:session.prompt,seeded:false,recoverSession:undefined,adoptFork:undefined}
   const {thread, botContinuation, quoteIds, delegationReports} = session
-  let {prompt} = session
+  let prompt = groupCutoff!=null && !session.relation ? relayPrompt(db,task) : session.prompt
   const seed = !goalObjective && !slashCommand && !publishReview && groupCutoff == null &&
     db.get<{ seedMessageId: string | null }>(`SELECT seedMessageId FROM ${forkContextTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)?.seedMessageId
   const priorReply = (seen?: PriorTurn) => db.get<{ id: string }>(`SELECT m.id FROM messages m JOIN tasks t ON m.taskId=t.id
-    WHERE m.chatId=? AND t.status='done' AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
+    WHERE m.chatId=? AND t.status='done' AND t.botId NOT GLOB 'worker:*'
+    AND CASE WHEN json_valid(t.runSettings) THEN json_type(t.runSettings,'$.workerInternal') IS NULL END
+    AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
     ${seen ? 'AND m.rowid>(SELECT rowid FROM messages WHERE id=?) AND m.botId<>?' : ''}
     ORDER BY m.rowid DESC LIMIT 1`,chatId,messageId,...(seen ? [seen.messageId,seen.botId] : []))?.id
   if (quotaResume?.switched) {
@@ -77,7 +81,8 @@ export function turnHistory(ctx: HistoryContext, attempt: TurnAttempt, session: 
     // completed exchanges since its last request, including co-invitees' replies to that request.
     const seen = thread && !seed ? db.get<PriorTurn>(`SELECT t.messageId,t.botId FROM messages m JOIN tasks t ON t.id=m.taskId
       WHERE m.chatId=? AND m.botId=? AND t.status='done' AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
-      AND json_extract(t.runSettings,'$.slashCommand') IS NULL AND json_extract(t.runSettings,'$.goalObjective') IS NULL
+      AND CASE WHEN json_valid(t.runSettings) THEN json_type(t.runSettings,'$.workerInternal') IS NULL
+        AND json_extract(t.runSettings,'$.slashCommand') IS NULL AND json_extract(t.runSettings,'$.goalObjective') IS NULL END
       ORDER BY m.rowid DESC LIMIT 1`,chatId,bot.id,messageId) : undefined
     const through = seed || priorReply(seen)
     if (through) prompt = withHistory(through,seen)
