@@ -43,4 +43,5 @@ export interface ItemWrite extends ItemEdit, ItemEventInput {
   actor?: ItemActor
   requestKey?: string
   refs?: string[]
+  purpose?: 'delivery'|'reference'|'merge'
 }

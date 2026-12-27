@@ -153,7 +153,7 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
   const unqualified=!!ref && !ref.includes('#') && !ref.startsWith('item:')
   const requested=unqualified ? null : dispatchId ?? null
   const available=new Map<string,boolean>()
-  const links=new Map<string,string[]>()
+  const links=new Map<string,{ref:string;supporting:boolean}[]>()
   function canContinue(row:Work,prs:string[]) {
     if (!row.reusable || row.artifactBound || !row.latest || row.itemStatus==='done' || row.itemStatus==='canceled' ||
         !chain.proactive || chain.blocked || !chain.policy.worker || chain.policy.worker.fresh || ref && !matchesWork(row,prs,ref) ||
@@ -200,15 +200,19 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     ORDER BY (SELECT rowid FROM worker_jobs WHERE id=j.id) DESC LIMIT 50`,
     sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,requested,requested)
     .map(row=>{
-      if (row.itemId && !links.has(row.itemId)) links.set(row.itemId,ctx.ws.db.all<{ref:string}>(
-        "SELECT ref FROM bot_item_links WHERE itemId=? AND kind='pr' ORDER BY rowid DESC LIMIT 20",row.itemId)
-        .flatMap(({ref})=>typeof ref==='string' && ref.length<=500 ? pullRequest(ref)?.ref ?? [] : []))
+      if (row.itemId && !links.has(row.itemId)) links.set(row.itemId,ctx.ws.db.all<{ref:string;purpose:string|null}>(
+        `SELECT l.ref,p.purpose FROM bot_item_links l LEFT JOIN bot_item_pr_purposes p ON p.itemId=l.itemId AND p.ref=l.ref
+          WHERE l.itemId=? AND l.kind='pr' ORDER BY l.rowid DESC LIMIT 50`,row.itemId)
+        .flatMap(({ref,purpose})=>typeof ref==='string' && ref.length<=500 && pullRequest(ref)?.ref===ref ?
+          [{ref,supporting:purpose==='reference'}] : []))
       const verified=workspaceHead.safeParse(row)
       const own=verified.success && typeof row.verifiedPr==='string' && pullRequest(row.verifiedPr)?.ref===row.verifiedPr &&
         row.verifiedPr.startsWith(verified.data.repository+'#') ? row.verifiedPr : undefined
       if (!own) {row.head=null;row.repository=null}
-      const pullRequests=own ? [own] : row.itemId?links.get(row.itemId) ?? []:[]
-      return {...row,pullRequests,canContinue:canContinue(row,pullRequests)}
+      const associated=row.itemId ? links.get(row.itemId) ?? [] : []
+      const pullRequests=own ? [own] : associated.filter(link=>!link.supporting).map(link=>link.ref)
+      const references=associated.filter(link=>link.supporting).map(link=>link.ref)
+      return {...row,pullRequests,references,canContinue:canContinue(row,pullRequests)}
     })
   // Do not let a direct dispatch address bypass a collision in the same
   // project. An unqualified number is only useful if it identifies one repo.
@@ -222,7 +226,7 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
 }
 function publicWork(row: ReturnType<typeof workHistory>[number]) {
   return {dispatchId:row.dispatchId,taskId:row.taskId,runId:row.runId,workRef:row.workRef,task:row.task,
-    itemId:row.itemId,itemNumber:row.itemNumber,itemStatus:row.itemStatus,pullRequests:row.pullRequests,
+    itemId:row.itemId,itemNumber:row.itemNumber,itemStatus:row.itemStatus,pullRequests:row.pullRequests,references:row.references,
     mode:row.mode,agent:row.agent,worktree:'dispatch:'+row.dispatchId,branch:row.branch,repository:row.repository,head:row.head,status:row.status,
     control:row.control,version:row.version,canContinue:row.canContinue}
 }

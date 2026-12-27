@@ -21,13 +21,13 @@ type Watch={batchId:string;itemId:string;itemVersion:number;dispatchId:string;pr
 type Event='merged'|'closed'|'conflict'|'review'|'comment'|'ci_passed'|'ci_failed'|'head_changed'|'timeout'|'unavailable'
 
 function eventOf(initial:PullRequestState,now:PullRequestState):Event|undefined {
-  if (now.state==='MERGED') return 'merged'
+  if (now.head!==initial.head || now.branch!==initial.branch || now.headRepo!==initial.headRepo) return 'head_changed'
   if (now.state==='CLOSED') return 'closed'
   if (now.draft) return
-  if (now.head!==initial.head) return 'head_changed'
   if (now.mergeable==='CONFLICTING') return 'conflict'
   if (now.checks==='FAILURE' || now.checks==='ERROR') return 'ci_failed'
   if (now.review==='CHANGES_REQUESTED' || now.unresolved || now.truncated) return 'review'
+  if (now.state==='MERGED') return 'merged'
   if (now.discussion!==initial.discussion && !(initial.review!==now.review && now.review==='APPROVED')) return 'comment'
   if (now.checks==='SUCCESS' && now.mergeable==='MERGEABLE' && now.review!=='REVIEW_REQUIRED') return 'ci_passed'
   if (now.review!==initial.review) return 'comment'

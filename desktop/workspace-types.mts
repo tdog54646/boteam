@@ -83,6 +83,7 @@ export interface RunningTurn {
   accountId: string
   approval: PendingApproval | null
   verified: boolean
+  deliveryNotice?: string
   skipAccountSwitch?: boolean
   nativeActive?: boolean
   cwd?: string

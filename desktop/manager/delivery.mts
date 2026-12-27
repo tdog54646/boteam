@@ -1,0 +1,82 @@
+import { storedJson } from '../../shared/guards.mts'
+import { pullRequest } from '../../shared/pull-request-ref.mts'
+import type { Database } from '../database.mts'
+import { prSnapshot, type PullRequestState } from '../github-pr-state.mts'
+import type { Task } from './store.mts'
+
+// Board, dependencies, final replies and item closure must agree on the
+// latest attempt. Keep this read independent of the requesting turn.
+export function taskOutcome(db:Database,task:Task) {
+  const row=db.get<{state:string|null;control:string|null;criteria:string|null;verdict:string|null;
+    version:string|null;artifact:string|null}>(`SELECT j.state,d.control,c.taskId AS criteria,v.verdict,v.version,j.artifact
+    FROM orchestration_dispatches d LEFT JOIN worker_jobs j ON j.id=d.id
+    LEFT JOIN orchestration_criteria c ON c.taskId=d.taskId LEFT JOIN orchestration_reviews v ON v.dispatchId=d.id
+    WHERE d.taskId=? ORDER BY d.rowid DESC LIMIT 1`,task.id)
+  if (!row) return task.state
+  if (row.control==='abandoned' || row.control==='stopped') return 'cancelled'
+  if (row.control==='stopping') return 'stopping'
+  if (row.state==='succeeded' && row.criteria) {
+    if (!row.verdict) return 'awaiting_acceptance'
+    if (row.verdict!=='accept' || row.version!==row.artifact) return 'failed'
+  }
+  return row.state && ['succeeded','failed','blocked','cancelled'].includes(row.state) ? row.state : 'dispatched'
+}
+
+export function snapshotPasses(p:PullRequestState,merge=false) {
+  return (p.state==='MERGED' || !merge && p.state==='OPEN' && p.mergeable==='MERGEABLE') &&
+    !p.draft && p.checks==='SUCCESS' && !p.truncated && !p.unresolved &&
+    p.review!=='CHANGES_REQUESTED' && p.review!=='REVIEW_REQUIRED' && p.mergeable!=='CONFLICTING'
+}
+
+export function deliveryTasks(db:Database,itemId:string) {
+  return db.all<Task>(`SELECT t.* FROM orchestration_tasks t WHERE t.runId IN (
+    SELECT runId FROM orchestration_run_items WHERE itemId=?
+    UNION SELECT sibling.runId FROM orchestration_tasks sibling JOIN orchestration_dispatches d ON d.taskId=sibling.id
+      JOIN bot_item_links l ON l.kind='dispatch' AND l.ref=d.id AND l.itemId=?
+    ) ORDER BY t.rowid`,itemId,itemId)
+}
+
+export function runItems(db:Database,runId:string,actorId:string,chatId:string) {
+  return db.all<{id:string}>(`SELECT i.id FROM bot_items i WHERE i.botId=? AND i.chatId=? AND i.id IN (
+    SELECT itemId FROM orchestration_run_items WHERE runId=?
+    UNION SELECT l.itemId FROM bot_item_links l JOIN orchestration_dispatches d ON l.kind='dispatch' AND l.ref=d.id
+      JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?)`,actorId,chatId,runId,runId).map(row=>row.id)
+}
+
+type Check={pr:string;purpose:string;dispatchId:string|null;event:string|null;snapshot:string|null;
+  batchId:string|null;batchState:string|null;revision:string|null;binding:string|null;head:string|null}
+
+export function deliveryChecks(db:Database,itemId:string) {
+  // Key by the stable commitment. run_use changes the root, never the
+  // identity of a PR or its latest observed state.
+  return db.all<Check>(`WITH targets(pr) AS (
+    SELECT ref FROM bot_item_links WHERE kind='pr' AND itemId=?
+    UNION SELECT pr FROM orchestration_pr_watches WHERE itemId=?
+    UNION SELECT p.pr FROM orchestration_worker_prs p JOIN bot_item_links l ON l.ref=p.dispatchId AND l.kind='dispatch' WHERE l.itemId=?
+  ) SELECT x.pr,coalesce(use.purpose,'delivery') AS purpose,w.dispatchId,w.event,w.snapshot,w.batchId,
+    w.revision,b.state AS batchState,b.binding,p.head
+    FROM targets x LEFT JOIN bot_item_pr_purposes use ON use.itemId=? AND use.ref=x.pr
+    LEFT JOIN orchestration_pr_watches w ON w.rowid=(SELECT max(w2.rowid) FROM orchestration_pr_watches w2
+      WHERE w2.itemId=? AND w2.pr=x.pr)
+    LEFT JOIN worker_batches b ON b.id=w.batchId
+    LEFT JOIN orchestration_worker_prs p ON p.dispatchId=w.dispatchId
+    WHERE use.purpose IS NOT 'reference' OR w.batchId IS NOT NULL
+    ORDER BY x.pr`,itemId,itemId,itemId,itemId,itemId).map(row=>{
+    const parsed=prSnapshot.safeParse(storedJson(row.snapshot))
+    const event=row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
+    const valid=typeof row.pr==='string' && pullRequest(row.pr)?.ref===row.pr
+    const passed=valid && parsed.success && (event==='ci_passed' || event==='merged') &&
+      (!row.head || parsed.data.head===row.head) && snapshotPasses(parsed.data,row.purpose==='merge')
+    return {...row,pr:valid?row.pr:'invalid',event,passed,expected:parsed.success?parsed.data:undefined}
+  })
+}
+
+export function itemDelivery(db:Database,itemId:string) {
+  const {status}=db.required<{status:string}>('SELECT status FROM bot_items WHERE id=?',itemId)
+  const states=deliveryTasks(db,itemId).map(t=>taskOutcome(db,t))
+  const pullRequests=deliveryChecks(db,itemId).map(({pr,event,passed,purpose,dispatchId})=>({itemId,pr,event,passed,purpose,dispatchId}))
+  const active=states.some(state=>state==='dispatched' || state==='stopping') || pullRequests.some(p=>p.event==='waiting')
+  const workComplete=states.every(state=>state==='succeeded')
+  const readyToClose=status!=='canceled' && workComplete && pullRequests.every(p=>p.passed)
+  return {itemId,status,pullRequests,active,workComplete,readyToClose,complete:readyToClose && status==='done'}
+}

@@ -115,7 +115,12 @@ test('a rejected dispatch can receive the requested correction on its original t
       await action(turn,'task_review',{taskId,dispatchId:replacement,verdict:'accept',reason:'已核实',checks})
       const state=await action(turn,'run_check')
       assert.equal(state.total,1)
-      assert.equal(state.complete,true)
+      assert.equal(state.workComplete,true)
+      assert.equal(state.readyToClose,true)
+      assert.equal(state.complete,false)
+      const current=rows([await turn.itemTool?.call({action:'get',itemId})])[0]!
+      await turn.itemTool?.call({action:'update',itemId,version:current.version,status:'done',note:'补正已验收'})
+      assert.equal((await action(turn,'run_check')).complete,true)
     }
     return 'ok'
   })

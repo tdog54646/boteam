@@ -11,7 +11,7 @@ import { workHistory } from './directory.mts'
 import { project } from './projects.mts'
 import { selectExecutor } from './executors.mts'
 import { attachWork } from './items.mts'
-import { currentRun, scopeKey } from './runs.mts'
+import { scopeKey } from './runs.mts'
 import { verifyArtifactGrant, type Task } from './store.mts'
 
 const start=z.strictObject({
@@ -165,7 +165,6 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   const step={key:args.name || 'w-'+randomUUID().slice(0,8),task:spec,mode,allowChildren:args.allowChildren,
     acceptance,reviewOf:source,reuse:prior ? prior.sessionId : undefined}
   let assigned: Task
-  let implicitRun=false
   return submitPlan(ws,attempt,cwd,{steps:[step]},ctx.job,{
     writeApproved:mode==='implement',executor,
     folder:host.projectId && host.sourceIdentity ? {source:host.source,sourceIdentity:host.sourceIdentity} : undefined,
@@ -198,7 +197,6 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
         validateTask(ctx,assigned,args)
         requireReview(db,assigned.id,acceptance,args.requirements)
       } else {
-        implicitRun=!args.runId && !currentRun(ctx)
         assigned=createTask(ctx,{runId:args.runId,workRef:args.workRef,spec,title:args.title,acceptance,requirements:args.requirements},
           true,scopeKey(ctx,primary,primaryIdentity))
       }
@@ -217,8 +215,6 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
         db.run('INSERT INTO orchestration_notes(taskId,sourceId,note,createdAt) VALUES(?,?,?,?)',
           assigned.id,attempt.task.id,note,Date.now())
       const itemId=attachWork(ctx,dispatchId,args.itemId)
-      if (itemId && implicitRun)
-        db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',assigned.runId,itemId)
       return op.save({runId:assigned.runId,taskId:assigned.id,dispatchId,agent,worktree:placement,status:'queued',itemId,
         ...(prior && {priorDispatchId:prior.dispatchId,delivery:terminalStates.has(prior.status)?'reopen':'queued'}),
         ...(args.for && {questionId:args.for}),next:'end_turn'})

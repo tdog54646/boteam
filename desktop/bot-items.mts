@@ -130,6 +130,10 @@ export class BotItems {
           SELECT i.id,'dispatch',i.taskId FROM bot_items i JOIN bot_item_requests r ON i.id=r.itemId
           WHERE r.operation='create' AND r.requestKey='dispatch:'||i.taskId;`)
       }
+      db.db.exec(`CREATE TABLE IF NOT EXISTS bot_item_pr_purposes(
+        itemId TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'pr' CHECK(kind='pr'),ref TEXT NOT NULL,
+        purpose TEXT NOT NULL CHECK(purpose IN ('delivery','reference','merge')),
+        PRIMARY KEY(itemId,ref),FOREIGN KEY(itemId,kind,ref) REFERENCES bot_item_links(itemId,kind,ref) ON DELETE CASCADE)`)
       const itemColumns = db.all('PRAGMA table_info(bot_items)').map(column => column.name)
       for (const [column,initial] of [['waitNote',''],['ask',''],['options','[]'],['questionState','']]) {
         if (!itemColumns.includes(column)) db.db.exec(`ALTER TABLE bot_items ADD COLUMN ${column} TEXT NOT NULL DEFAULT '${initial}'`)
@@ -257,7 +261,8 @@ export class BotItems {
       }
       const beforeStatus = item.status
       const status = has(input,'status') ? checkedStatus(input.status) : beforeStatus
-      if (actor==='bot' && status==='done' && beforeStatus!=='done') checkItemDelivery(this.db,item.id)
+      if (actor==='bot' && (status==='done' || status==='canceled') && status!==beforeStatus)
+        checkItemDelivery(this.db,item.id,status)
       if (closed(beforeStatus)) {
         if ((status !== beforeStatus || changes.length) && !['working','planned'].includes(status))
           throw new Error('请先将事项重新打开为「进行中」或「已计划」。')
@@ -308,7 +313,7 @@ export class BotItems {
     return this.write('link',input,actor=>{
       const item = this.row(input.botId,input.itemId)
       if (closed(item.status)) throw new Error('请先重新打开事项，再关联工作。')
-      const added = linkItemRefs(this.db,item,input.refs)
+      const added = linkItemRefs(this.db,item,input.refs,input.purpose)
       if (added.length) {
         item.updatedAt = Math.max(Date.now(),item.updatedAt+1)
         this.db.run('UPDATE bot_items SET updatedAt=?,version=version+1 WHERE id=?',item.updatedAt,item.id)

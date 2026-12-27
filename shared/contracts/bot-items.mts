@@ -51,7 +51,7 @@ export interface ItemEvent {
 }
 
 export type ItemLink =
-  | { kind: 'pr', ref: string, title: string, url: string }
+  | { kind: 'pr', ref: string, title: string, url: string, purpose?: 'delivery'|'reference'|'merge' }
   | { kind: 'dispatch', ref: string, title: string | null, chatId: string, state: string | null }
 
 export interface BotItem extends ItemRecord {

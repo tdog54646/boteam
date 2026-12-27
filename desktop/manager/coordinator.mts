@@ -69,6 +69,12 @@ function schedules(ctx:Manager) {
 // the model. A Run resumed by a new user request needs a new election.
 export async function coordinate(ctx:Manager) {
   const {ws:{db},attempt:{task}}=ctx
+  if ((ctx.role==='coordinator' || ctx.role==='handoff') && db.get(
+    "SELECT 1 FROM worker_batches WHERE parentTaskId=? AND state='waiting'",task.id)) {
+    const waiting=runCheck(ctx).pullRequests.filter(p=>p.event==='waiting')
+    return waiting.length ? '已登记 PR 等待，正在跟进 '+waiting.map(p=>p.pr).join('、')+'。' :
+      '已安排执行，等待 Worker 回报后继续核对。'
+  }
   const notice=completionNotice(ctx)
   if (!notice || ctx.role!=='coordinator' || !ctx.attempt.state.verified) return notice
   const chain=active(ctx)

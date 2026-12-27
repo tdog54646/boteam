@@ -3,9 +3,10 @@ import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
 import { workReference } from '../collaboration.mts'
 import { maxSteps } from '../workers/plan.mts'
-import { jobFor, terminalStates } from '../workers/store.mts'
+import { jobFor } from '../workers/store.mts'
 import { criteria, decision, evidenceChecks, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
 import { authority, body, once, ref, request, tool, update, type Manager } from './context.mts'
+import { itemDelivery, runItems, taskOutcome } from './delivery.mts'
 import { createRun, currentRun, findRun, runTools } from './runs.mts'
 import type { Gate, OrchestrationDispatch, Task } from './store.mts'
 
@@ -54,17 +55,7 @@ export function latest(ctx: Manager, taskId: string) {
 }
 
 function taskState(ctx: Manager, task: Task) {
-  const dispatch=latest(ctx,task.id)
-  if (!dispatch) return task.state
-  const job=jobFor(ctx.ws.db,dispatch.id)
-  if (dispatch.control==='abandoned' || dispatch.control==='stopped') return 'cancelled'
-  if (dispatch.control==='stopping') return 'stopping'
-  if (job.state==='succeeded' && criteria(ctx.ws.db,task.id)) {
-    const review=decision(ctx.ws.db,dispatch.id)
-    if (!review) return 'awaiting_acceptance'
-    if (review.verdict!=='accept' || review.version!==job.artifact) return 'failed'
-  }
-  return terminalStates.has(job.state) ? job.state : 'dispatched'
+  return taskOutcome(ctx.ws.db,task)
 }
 export function taskView(ctx: Manager, task: Task) {
   const {db}=ctx.ws
@@ -110,23 +101,30 @@ export function runCheck(ctx:Manager, runId?:string) {
     runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
     waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t),
   }))
-  const pullRequests=db.all<{pr:string;event:string|null;itemId:string;dispatchId:string}>(`SELECT w.pr,w.event,w.itemId,w.dispatchId
-    FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
-    JOIN orchestration_dispatches d ON d.id=w.dispatchId JOIN orchestration_tasks t ON t.id=d.taskId
-    WHERE b.rootId=? AND b.actorId=? AND b.chatId=? AND b.binding=? AND (? IS NULL OR t.runId=?)
-      AND w.rowid=(SELECT max(w2.rowid) FROM orchestration_pr_watches w2 WHERE w2.itemId=w.itemId AND w2.pr=w.pr)
-    ORDER BY w.rowid`,ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding,runId ?? null,runId ?? null)
-  const complete=all.length>0 && !unfinished.length && pullRequests.every(w=>w.event==='ci_passed' || w.event==='merged')
-  return {complete,total:all.length,unfinished,...(pullRequests.length && {pullRequests})}
+  const itemIds=new Set(runs.flatMap(r=>runItems(db,r.id,ctx.actorId,ctx.chatId)))
+  const records=[...itemIds].map(id=>itemDelivery(db,id))
+  const pullRequests=records.flatMap(record=>record.pullRequests)
+  const items=records.map(({itemId,status,workComplete,readyToClose,complete})=>({itemId,status,workComplete,readyToClose,complete}))
+  const workComplete=all.length>0 && !unfinished.length && items.every(i=>i.workComplete)
+  const readyToClose=workComplete && items.every(i=>i.readyToClose)
+  const complete=readyToClose && items.every(i=>i.complete)
+  return {complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests}
 }
 
 export function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
   if ((ctx.role!=='coordinator' && ctx.role!=='handoff') || task.managed==='progress' ||
-      db.get(`SELECT 1 FROM worker_batches WHERE parentTaskId=? AND state='waiting'
-        UNION ALL SELECT 1 FROM orchestration_messages WHERE sourceId=? AND type IN ('question','handoff')`,task.id,task.id)) return
-  const {unfinished}=runCheck(ctx)
-  if (!unfinished.length) return
+      db.get("SELECT 1 FROM orchestration_messages WHERE sourceId=? AND type IN ('question','handoff')",task.id)) return
+  const {unfinished,items,pullRequests}=runCheck(ctx)
+  const blocked=pullRequests.filter(p=>!p.passed)
+  if (blocked.length) {
+    const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.event==='unverified'?'未核实':p.event==='waiting'?'等待检查':p.event)+'）')
+    return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'
+  }
+  if (!unfinished.length) {
+    if (items.some(i=>!i.complete)) return 'BoTeam 已记录本次进展，关联事项仍需核对或结案。'
+    return
+  }
   const pending=unfinished.filter(t=>t.status==='awaiting_acceptance').length
   const ready=unfinished.filter(t=>t.status==='ready').length
   return 'BoTeam 任务记录中还有 '+unfinished.length+' 项未完成，其中 '+ready+' 项可启动，'+pending+' 项待验收。'
@@ -148,7 +146,7 @@ export function boardTools(ctx: Manager) {
   const listRunId=(id?:string)=>id ? findRun(ctx,id).id : currentRun(ctx)?.id
   return [
     ...runTools(ctx,tasks),
-    tool(ctx,'orchestration_run_check','收尾前核对所有已绑定计划中的未完成、待验收、失败和受阻任务。',z.strictObject(runArgs),args=>{
+    tool(ctx,'orchestration_run_check','收尾前核对任务、关联事项与 PR。workComplete 仅表示工作通过，readyToClose 可进入最终验收，核对后逐项结案再查 complete。',z.strictObject(runArgs),args=>{
       if (args.runId) findRun(ctx,args.runId)
       return runCheck(ctx,args.runId)
     }),

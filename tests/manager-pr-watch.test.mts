@@ -52,7 +52,8 @@ for (const event of ['ci_passed','ci_failed','conflict','review','merged','close
         const [entry]=rows((await invoke(turn,'automations_watch_list')).watches)
         assert.equal(entry?.watchId,watchId)
         assert.equal(entry?.event,event)
-        assert.equal((await action(turn,'run_check')).complete,['ci_passed','merged'].includes(event))
+        assert.equal((await action(turn,'run_check')).readyToClose,['ci_passed','merged'].includes(event))
+        assert.equal((await action(turn,'run_check')).complete,false)
         const current=await record(turn,{action:'get',itemId})
         if (!['ci_passed','merged'].includes(event))
           await assert.rejects(record(turn,{action:'update',itemId,version:current.version,status:'done',note:'过早'}),/PR/)
@@ -121,8 +122,9 @@ for (const result of ['success','exhausted'] as const) test('follow a PR on the 
         const current=await record(turn,{action:'get',itemId})
         if (result==='success') {
           assert.match(turn.prompt,/ci_passed/)
-          assert.equal((await action(turn,'run_check')).complete,true)
+          assert.equal((await action(turn,'run_check')).readyToClose,true)
           await record(turn,{action:'update',itemId,version:current.version,status:'done',note:'回归已通过'})
+          assert.equal((await action(turn,'run_check')).complete,true)
         } else {
           assert.match(turn.prompt,/"repairsRemaining":0/)
           await assert.rejects(action(turn,'send',{to:'dispatch:'+dispatchId,body:'再次检查'}),/上限/)

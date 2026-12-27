@@ -30,7 +30,7 @@ for (const route of ['run','dispatch','link']) test(route+' connects an item, wo
         assert.equal(start.itemId,itemId)
         assert.equal((await item(turn,{action:'get',itemId})).status,'working')
       }
-      const link={action:'link',itemId,refs:['dispatch:'+dispatchId,'https://github.com/example/demo/pull/79']}
+      const link={action:'link',itemId,purpose:'reference',refs:['dispatch:'+dispatchId,'https://github.com/example/demo/pull/79']}
       const linked=await item(turn,link)
       assert.equal((await item(turn,link)).version,linked.version)
       await assert.rejects(item(turn,{action:'update',itemId,version:linked.version,status:'done',note:'too early'}))
@@ -39,13 +39,16 @@ for (const route of ['run','dispatch','link']) test(route+' connects an item, wo
       assert.deepEqual(rows(current.links).map(l=>l.ref),[dispatchId,'example/demo#79'])
       const [row]=rows((await invoke(turn,'bot_work_list')).work)
       assert.equal(row?.itemId,itemId)
-      assert.deepEqual(row?.pullRequests,['example/demo#79'])
+      assert.deepEqual(row?.references,['example/demo#79'])
+      assert.deepEqual(row?.pullRequests,[])
       assert.equal(row?.runId,runId)
       await assert.rejects(item(turn,{action:'update',itemId,version:current.version,status:'done',note:'还没验收'}))
       await action(turn,'worker_read',{dispatchId})
       await action(turn,'task_review',{taskId,dispatchId,reason:'第 27 行与复现记录一致',verdict:'accept'})
-      assert.equal((await action(turn,'run_check')).complete,true)
+      assert.equal((await action(turn,'run_check')).readyToClose,true)
+      assert.equal((await action(turn,'run_check')).complete,false)
       await item(turn,{action:'update',itemId,version:current.version,status:'done',note:'已核查复现日志'})
+      assert.equal((await action(turn,'run_check')).complete,true)
     }
     return '已处理'
   })

@@ -172,6 +172,10 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
     text='仍有可推进或待验收的任务，已请负责人继续核对。'
     savedSegments=null
   }
+  else if (state.deliveryNotice) {
+    text=state.deliveryNotice
+    savedSegments=null
+  }
   if (task.managed==='summary' && !text.trim()) throw new Error('Worker 任务已结算，协调者没有返回汇总。')
   const publish = !channelInvitation && (groupCutoff != null || publishReview) && Boolean(text.trim())
   db.transaction(() => {

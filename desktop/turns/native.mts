@@ -176,7 +176,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     signal.throwIfAborted()
     const notice=await manager?.verify()
     requireReceipt(ctx.workers,attempt,cwd,!manager && managed.required)
-    if (notice) emit({type:'text',value:'\n\n'+notice})
+    if (notice) attempt.state.deliveryNotice=notice
     return history.seeded
   } finally {
     tool?.close()

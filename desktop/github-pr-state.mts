@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { pullRequest } from './bot-item-links.mts'
+import { pullRequest } from '../shared/pull-request-ref.mts'
 import { limitedBytes, serviceFetch } from './bot-service-network.mts'
 import type { ServiceRequest } from './bot-service-types.mts'
 

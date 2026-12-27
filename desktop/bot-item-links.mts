@@ -1,15 +1,10 @@
 import type { Database } from './database.mts'
 import type { BotItem, ItemRow } from './bot-item-types.mts'
 
-// PRs are portable references. A dispatch is resolved through the actual sender or recipient
-// before storing the worker's task ID, so later status changes and chat names remain live.
-export function pullRequest(ref: string) {
-  const match = /^(?:https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?|([\w.-]+)\/([\w.-]+)#([1-9]\d*))$/i.exec(ref)
-  if (!match) return null
-  const [owner,repo,number] = match[1] ? match.slice(1,4) : match.slice(4)
-  if (!owner || !repo || !number || [owner,repo].some(name => name==='.' || name==='..')) return null
-  return {kind:'pr' as const,ref:owner.toLowerCase()+'/'+repo.toLowerCase()+'#'+number}
-}
+import { pullRequest } from '../shared/pull-request-ref.mts'
+import { itemDelivery } from './manager/delivery.mts'
+
+export { pullRequest }
 
 function has(db: Database, name: string) {
   return db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",name) != null
@@ -33,24 +28,15 @@ export function dispatchItem(db:Database, dispatchId:string) {
 
 // An owner may close an item manually. An agent cannot certify pending work,
 // a failed verification or an unreviewed result as a finished commitment.
-export function checkItemDelivery(db:Database,itemId:string) {
+export function checkItemDelivery(db:Database,itemId:string,status:'done'|'canceled') {
   if (!has(db,'orchestration_run_items')) return
-  if (db.get(`SELECT 1 FROM orchestration_pr_watches w WHERE w.itemId=?
-      AND w.rowid=(SELECT max(x.rowid) FROM orchestration_pr_watches x WHERE x.itemId=w.itemId AND x.pr=w.pr)
-      AND coalesce(w.event,'waiting') NOT IN ('ci_passed','merged')`,itemId))
-    throw new Error('PR 尚未确认通过，请先核对结果。')
-  const pending=db.get(`SELECT 1 FROM orchestration_tasks t
-    LEFT JOIN orchestration_dispatches d ON d.id=(SELECT x.id FROM orchestration_dispatches x
-      WHERE x.taskId=t.id ORDER BY x.rowid DESC LIMIT 1)
-    LEFT JOIN worker_jobs j ON j.id=d.id
-    LEFT JOIN orchestration_criteria c ON c.taskId=t.id
-    LEFT JOIN orchestration_reviews v ON v.dispatchId=d.id
-    WHERE (t.runId IN (SELECT runId FROM orchestration_run_items WHERE itemId=?) OR t.id IN (
-      SELECT a.taskId FROM orchestration_dispatches a JOIN bot_item_links l ON l.ref=a.id
-        WHERE l.kind='dispatch' AND l.itemId=?))
-      AND (coalesce(j.state,t.state)<>'succeeded' OR d.control IN ('stopped','stopping','abandoned')
-        OR c.taskId IS NOT NULL AND (v.verdict IS NOT 'accept' OR v.version IS NOT j.artifact)) LIMIT 1`,itemId,itemId)
-  if (pending) throw new Error('关联工作尚未全部通过，请先核对交付、阻塞和验收状态。')
+  const record=itemDelivery(db,itemId)
+  if (status==='canceled') {
+    if (record.active) throw new Error('仍有在途执行或 PR 等待，请先停止并核对结果。')
+    return
+  }
+  if (record.pullRequests.some(pr=>!pr.passed)) throw new Error('PR 尚未确认通过，请先核对结果。')
+  if (!record.readyToClose) throw new Error('关联工作尚未全部通过，请先核对交付、阻塞和验收状态。')
 }
 
 function workers(db: Database) {
@@ -69,7 +55,8 @@ export function recordItemWorker(db: Database, item: Pick<ItemRow, 'id' | 'botId
     db.run("INSERT OR IGNORE INTO bot_item_links(itemId,kind,ref) VALUES(?,'dispatch',?)",item.id,item.taskId)
 }
 
-export function linkItemRefs(db: Database, item: Pick<ItemRow, 'id' | 'botId' | 'chatId'>, refs: unknown) {
+export function linkItemRefs(db: Database, item: Pick<ItemRow, 'id' | 'botId' | 'chatId'>, refs: unknown, purpose?:'delivery'|'reference'|'merge') {
+  if (purpose!==undefined && !['delivery','reference','merge'].includes(purpose)) throw new Error('未知的 PR 用途。')
   if (!Array.isArray(refs) || !refs.length || refs.length>50) throw new Error('请提供 1 至 50 条要关联的派工编号或 Pull Request。')
   const additions = []
   for (const ref of refs) {
@@ -77,7 +64,19 @@ export function linkItemRefs(db: Database, item: Pick<ItemRow, 'id' | 'botId' | 
     const pr = pullRequest(ref)
     let matches
     if (pr) {
-      matches = [pr]
+      const current=db.get<{purpose:string}>(`SELECT coalesce(p.purpose,'delivery') AS purpose FROM bot_item_links l
+        LEFT JOIN bot_item_pr_purposes p ON p.itemId=l.itemId AND p.ref=l.ref
+        WHERE l.itemId=? AND l.kind='pr' AND l.ref=?`,item.id,pr.ref)
+      if (current && purpose==='reference' && current.purpose!=='reference')
+        throw new Error('不能将已关联的交付 PR 降级为参考资料。')
+      const target=purpose==='merge' || current?.purpose==='merge' ? 'merge' : purpose ?? 'delivery'
+      if (!current) db.run("INSERT INTO bot_item_links(itemId,kind,ref) VALUES(?,'pr',?)",item.id,pr.ref)
+      if (target!==current?.purpose) {
+        db.run(`INSERT INTO bot_item_pr_purposes(itemId,ref,purpose) VALUES(?,?,?)
+          ON CONFLICT(itemId,ref) DO UPDATE SET purpose=excluded.purpose`,item.id,pr.ref,target)
+        additions.push(pr)
+      }
+      continue
     } else {
       const id = /^dispatch:([\w-]+)$/.exec(ref)?.[1]
       if (id && has(db,'orchestration_run_items') && db.get(`SELECT 1 FROM orchestration_dispatches d
@@ -87,8 +86,20 @@ export function linkItemRefs(db: Database, item: Pick<ItemRow, 'id' | 'botId' | 
           AND b.chatId=r.chatId AND b.actorId=r.actorId AND j.depth=1`,id,item.chatId,item.botId)) {
         const bound=dispatchItem(db,id)
         if (bound && bound!==item.id) throw new Error('该 Worker 已属于其他事项。')
-        if (db.run("INSERT OR IGNORE INTO bot_item_links(itemId,kind,ref) VALUES(?,'dispatch',?)",item.id,id).changes)
-          additions.push({kind:'dispatch' as const,ref:id})
+        const {runId}=db.required<{runId:string}>('SELECT t.runId FROM orchestration_tasks t JOIN orchestration_dispatches d ON d.taskId=t.id WHERE d.id=?',id)
+        // An explicit Task or a later item link adopts the whole Run. Check
+        // every sibling before recording any of them, including old chains.
+        const siblings=db.all<{id:string}>(`SELECT d.id FROM orchestration_dispatches d
+          JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=? ORDER BY d.rowid`,runId)
+        for (const sibling of siblings) {
+          const owner=dispatchItem(db,sibling.id)
+          if (owner && owner!==item.id) throw new Error('同一计划已关联其他事项。')
+        }
+        db.run('INSERT OR IGNORE INTO orchestration_run_items(runId,itemId) VALUES(?,?)',runId,item.id)
+        for (const sibling of siblings) {
+          if (db.run("INSERT OR IGNORE INTO bot_item_links(itemId,kind,ref) VALUES(?,'dispatch',?)",item.id,sibling.id).changes)
+            additions.push({kind:'dispatch' as const,ref:sibling.id})
+        }
         continue
       }
       const source = id && workers(db)
@@ -113,20 +124,21 @@ export function attachItemLinks(db: Database, items: Map<string, BotItem>, filte
   const managed=taskJoin && has(db,'orchestration_run_items')
   const columns=managed ? 'coalesce(t.status,j.state) AS status,coalesce(t.chatId,r.chatId) AS chatId,coalesce(c.name,w.title) AS name' :
     taskJoin ? 't.status,t.chatId,c.name' : 'NULL AS status,NULL AS chatId,NULL AS name'
-  const rows = db.all<{ itemId: string, kind: string, ref: string, status: string | null, chatId: string | null, name: string | null }>(`SELECT l.itemId,l.kind,l.ref,${columns}
+  const rows = db.all<{ itemId: string, kind: string, ref: string, purpose:string|null, status: string | null, chatId: string | null, name: string | null }>(`SELECT l.itemId,l.kind,l.ref,p.purpose,${columns}
     FROM bot_item_links l JOIN bot_items i ON i.id=l.itemId
+    LEFT JOIN bot_item_pr_purposes p ON l.kind='pr' AND p.itemId=l.itemId AND p.ref=l.ref
     ${taskJoin ? "LEFT JOIN tasks t ON l.kind='dispatch' AND t.id=l.ref LEFT JOIN chats c ON c.id=t.chatId" : ''}
     ${managed ? `LEFT JOIN orchestration_dispatches d ON l.kind='dispatch' AND d.id=l.ref
       LEFT JOIN orchestration_tasks w ON w.id=d.taskId
       LEFT JOIN orchestration_runs r ON r.id=w.runId AND r.actorId=i.botId AND r.chatId=i.chatId
       LEFT JOIN worker_jobs j ON j.id=d.id AND r.id IS NOT NULL` : ''}
     ${filters} ORDER BY l.rowid`,...args)
-  for (const {itemId,kind,ref,status,chatId,name} of rows) {
+  for (const {itemId,kind,ref,purpose,status,chatId,name} of rows) {
     const item = items.get(itemId)
     if (!item) continue
     if (kind==='pr') {
       const pr = pullRequest(ref)
-      if (pr) item.links.push({...pr,title:ref,url:'https://github.com/'+pr.ref.replace('#','/pull/')})
+      if (pr) item.links.push({...pr,purpose:purpose==='reference'||purpose==='merge'?purpose:'delivery',title:ref,url:'https://github.com/'+pr.ref.replace('#','/pull/')})
     } else if (kind==='dispatch' && chatId) {
       item.links.push({kind,ref,title:name,chatId,state:status})
     }
