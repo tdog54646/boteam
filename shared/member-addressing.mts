@@ -85,6 +85,54 @@ const alone = /(?:[只仅](?:能|许|要|需|让|由)?你(?:自己|独自|本人
 const forbid = /(?:(?:不要|不必|不用|无需|禁止|不许|不能|不得|(?<!分)别|暂缓|取消|暂不|不再|不)\s*(?:再|去|向)?\s*(?:打扰|联系|通知|叫人|找|问|咨询|转交|转派|派给|委派|分派|派工|派发|分配给|交给|指派|委托|邀请|接力|唤醒|[@＠]|(?:让|请|给|叫)\s*[@＠]|(?:把|将|让|给|请|叫).{0,60}(?:委派|派给|派活|派工|派发|接手|接管|协助|审查|评审|复核|转交|参与|联系|分配给|交给))|\b(?:do not|don['’]t|never|without|no)\s+(?:delegat(?:e|ion|ing)|assign|dispatch|ask|hand\s*off|contact|mention|invite|notify|involve|ping)\b)/iu
 const noWrite = /(?:不要|禁止|不许|不得|别)\s*(?:再|直接)?(?:修改|更改|写入|改动|改|写)\s*(?:任何|源)?(?:代码|文件|仓库|磁盘)|(?:只读|仅供分析)|\b(?:read-only|read only(?=\s*(?:$|[,.!;]|mode\b))|do not (?:edit|modify|write)|don['’]t (?:edit|modify|write))\b/iu
 
+function containsContact(text: string, name: string) {
+  for (let start=text.indexOf(name);start>=0;start=text.indexOf(name,start+1)) {
+    if ((!start || !/[\w.-]/u.test(text.charAt(start-1))) &&
+        !/^[\w-]|^\.[\w-]/u.test(text.slice(start+name.length))) return true
+  }
+  return false
+}
+
+const conjunction = /^(?:(?:and|or|nor)\b|以及|或者|还有|或|和|及|、)\s*/iu
+
+// A comma can continue an enumeration or start a separate instruction.
+// Consume only the named list at the beginning of the next clause.
+function continuedContacts(clause: string, names: string[]) {
+  let rest = clause.trimStart().replace(conjunction,'')
+  const start = rest
+  for (;;) {
+    const spelled = rest.replace(/^[@＠]/u,'')
+    const name = names.find(n=>spelled.startsWith(n) && !/^[\w-]|^\.[\w-]/u.test(spelled.slice(n.length)))
+    if (!name) break
+    rest = spelled.slice(name.length).trimStart()
+    const join = rest.match(conjunction)
+    if (!join) break
+    rest = rest.slice(join[0].length)
+  }
+  return {text:start.slice(0,start.length-rest.length),ended:!rest}
+}
+
+function* prohibitedContacts(head: string, candidates: readonly NamedEntity[]) {
+  if (!forbid.test(head)) return
+  const names = [...new Set([...everyone,...candidates.map(bot=>bot.name.toLowerCase()).filter(Boolean)])]
+    .sort((a,b)=>b.length-a.length)
+  for (const sentence of head.toLowerCase().split(/[。!?！？;；\n]|\.(?=\s|$)/u)) {
+    let continuation = false
+    for (const clause of sentence.split(/[，,]/u)) {
+      const at = clause.search(forbid)
+      if (at>=0) {
+        const text = clause.slice(at).trimEnd()
+        yield text
+        continuation = names.some(name=>text.endsWith(name))
+      } else if (continuation) {
+        const list = continuedContacts(clause,names)
+        if (list.text) yield list.text
+        continuation = list.ended
+      }
+    }
+  }
+}
+
 export function delegationLimits(prose: string, candidates: readonly NamedEntity[], managerRoster?: readonly NamedEntity[]) {
   // A leading address followed by a colon still introduces the user's
   // instruction. An assignment's own brief may contain quoted task material.
@@ -93,10 +141,7 @@ export function delegationLimits(prose: string, candidates: readonly NamedEntity
   const excluded = new Set<string>()
   const solo = alone.test(head)
   let blocked = solo
-  for (const clause of head.split(/[，,。!?！？;；\n]/u)) {
-    const at = clause.search(forbid)
-    if (at < 0) continue
-    const tail = clause.slice(at).toLowerCase()
+  for (const tail of prohibitedContacts(head,candidates)) {
     // With an empty name directory only the built-in @everyone aliases can match.
     if (managerRoster?.length && resolveMentions(tail,[],[],{allowGlued:true}).length) {
       for (const member of managerRoster) excluded.add(member.id)
@@ -104,10 +149,7 @@ export function delegationLimits(prose: string, candidates: readonly NamedEntity
     }
     let named = false
     for (const {id,name} of candidates) {
-      if (!name) continue
-      const start = tail.indexOf(name.toLowerCase())
-      if (start < 0 || (start && /[\w.-]/u.test(tail.charAt(start-1))) ||
-          /^[\w-]|^\.[\w-]/u.test(tail.slice(start+name.length))) continue
+      if (!name || !containsContact(tail,name.toLowerCase())) continue
       named = true
       excluded.add(id)
     }

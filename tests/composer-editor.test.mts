@@ -306,3 +306,19 @@ test('manager preview names first recipients, respects exclusions, and keeps pri
   assert.deepEqual(privateRoute.mentionedBotIds,[qa.id])
   assert.equal(privateRoute.dispatch,null)
 })
+
+test('manager submits default previews separately from deliberate picker choices',()=>{
+  const dev = {...fern,name:'Dev'}
+  const devops = {...other,name:'DevOps'}
+  const bots = [owner,dev,devops]
+  const room = {...group,members:bots.map(b=>b.id),replyMode:{kind:'all' as const,proactiveDelegation:true}}
+  const payload = (text:string,selected:string[]=[])=>{
+    const input = {...editorInput(),text,selected}
+    return messageInput(input,routeInput(partial(room),bots,partial({...state,bots}),input))
+  }
+  assert.deepEqual(payload('Status?').expectedGroupRecipients,room.members)
+  assert.deepEqual(payload('Status?').recipients,[])
+  assert.deepEqual(payload('Status?',[dev.id]).recipients,[dev.id])
+  assert.deepEqual(payload('@Owner 不要联系 @DevOps 和 @Dev。').expectedGroupRecipients,[owner.id])
+  assert.deepEqual(payload('@Owner do not contact @Dev, @DevOps').expectedGroupRecipients,[owner.id])
+})

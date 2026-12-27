@@ -13,6 +13,9 @@ window.boteam.dropAttachments('draft', ['/file'])
 transport['workspace:unknown']('snapshot')
 
 declare const invoke: Invoke
+invoke('send',{chatId:'group',text:'Status?',recipients:[],expectedGroupRecipients:['lead']})
+// @ts-expect-error A group routing preview contains member IDs.
+invoke('send',{chatId:'group',text:'Status?',expectedGroupRecipients:true})
 const navigation=await invoke('pluginNavigation',{})
 if(navigation[0])await invoke('pluginPin',{...navigation[0].launch,pinned:true})
 // @ts-expect-error Only the installed manifest may choose the icon.

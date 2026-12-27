@@ -75,15 +75,20 @@ function managerRecipients(ctx: RecipientContext, input: Submission, {privateOwn
   mentions: Set<string>
   edit: boolean
 } & RoomAudience) {
-  const {chatId,recipients=[]} = input
+  const {chatId,recipients=[],expectedGroupRecipients} = input
   if (!Array.isArray(recipients) || recipients.length>100 || recipients.some(id=>typeof id!=='string'))
     throw new Error('请选择成员。')
-  const selected = privateOwner ? [...mentions] : [...new Set([...recipients,...mentions])]
+  const selected = expectedGroupRecipients !== undefined ? recipients :
+    privateOwner ? [...mentions] : [...new Set([...recipients,...mentions])]
   const route = managerInitialRoute(prose,{owner:privateOwner,mode,directory,roster,excluded:limits.excluded,
     selected,bindings:[...mentions]})
   if (!edit && (route.unknown || route.tokens.some(t=>t.ambiguous)))
     throw new Error('请从成员名单中确认点名对象。')
-  if ((!edit && recipients.length && route.recipients.some(id=>!recipients.includes(id))) ||
+  if (expectedGroupRecipients !== undefined && (!Array.isArray(expectedGroupRecipients) ||
+      expectedGroupRecipients.length!==route.recipients.length ||
+      route.recipients.some(id=>!expectedGroupRecipients.includes(id))))
+    throw new Error('群聊首轮接收人已变更，请确认后重新发送。')
+  if ((!edit && expectedGroupRecipients===undefined && recipients.length && route.recipients.some(id=>!recipients.includes(id))) ||
       (privateOwner && recipients.some(id=>id!==privateOwner)) ||
       (mode && mentions.size && recipients.some(id=>!mentions.has(id) && !limits.excluded.includes(id))))
     throw new Error('点名对象和接收人不一致，请重新选择。')
@@ -132,6 +137,8 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
   const actor = session && agentActor(db,session.provider,null,null,chatId)
   const mode = local && chat.kind==='group' ? ctx.botProfiles.groupMode(chatId) : null
   const roster = local && managerRoster(ctx,chatId,privateOwner,mode)
+  if (input.expectedGroupRecipients !== undefined && (!roster || !mode || edit))
+    throw new Error('群聊首轮接收人已变更，请确认后重新发送。')
   const prose = local && input.text ? addressableText(required(input.text,200_000,!!roster)) : ''
   const limits = local ? delegationLimits(prose,directory,roster ? (mode ? roster : []) : undefined) : undefined
   const allowed = (id: string) => !limits?.excluded.includes(id)

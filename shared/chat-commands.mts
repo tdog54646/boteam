@@ -21,6 +21,8 @@ export interface NativeAction {
 export interface MessageInput {
   text?: string
   recipients?: string[]
+  // The manager composer sends picker choices above and the full first-turn preview here.
+  expectedGroupRecipients?: string[]
   mentionedBotIds?: string[]
   annotations?: Annotation[]
   attachmentIds?: string[]

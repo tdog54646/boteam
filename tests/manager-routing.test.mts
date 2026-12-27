@@ -60,3 +60,40 @@ test('a gateway recipient in a mixed group uses the same first-turn rule as loca
   assert.ok(input.limits?.managerRouting)
   assert.equal(input.dispatchIntent,undefined)
 })
+
+test('prohibited lists exclude overlapping names and every member after a comma',async t=>{
+  const f = await managerFixture(t,()=>'ok')
+  const devops = await f.create('DevOps')
+  const group = await f.ws.handle('botCreateGroup',{name:'Release',members:[f.lead,f.qa,f.dev,devops],
+    replyMode:{kind:'all',proactiveDelegation:true}})
+  for (const text of ['@Lead 不要联系 @DevOps 和 @Dev。','@Lead do not contact @QA, @Dev or @DevOps',
+    '@Lead 不要联系 QA，Dev 和 DevOps。']) {
+    const input = messageInput(f.ws,{chatId:group,text},{})
+    assert.deepEqual(input.bots.map(bot=>bot.id),[f.lead])
+    assert.ok(input.limits?.excluded.includes(f.dev))
+    assert.ok(input.limits?.excluded.includes(devops))
+  }
+  const independent = messageInput(f.ws,{chatId:group,text:'不要联系 @QA，但请 @Dev 帮忙'},{})
+  assert.deepEqual(independent.bots.map(bot=>bot.id),[f.dev])
+})
+
+test('the host rejects a changed default preview before the message or any turns are stored',async t=>{
+  const f = await managerFixture(t,()=>'ok')
+  const stale = {chatId:f.group,text:'Check status',recipients:[],expectedGroupRecipients:[f.lead,f.qa,f.dev]}
+  const before = f.ws.db.all('SELECT id FROM messages WHERE chatId=?',f.group)
+  await assert.rejects(f.ws.handle('send',stale),/首轮接收人/)
+  assert.deepEqual(f.ws.db.all('SELECT id FROM messages WHERE chatId=?',f.group),before)
+  assert.deepEqual(f.ws.db.all('SELECT id FROM tasks WHERE chatId=?',f.group),[])
+  const current = messageInput(f.ws,{...stale,expectedGroupRecipients:[f.lead]}, {})
+  assert.deepEqual(current.bots.map(bot=>bot.id),[f.lead])
+  const picked = messageInput(f.ws,{...stale,recipients:[f.qa],expectedGroupRecipients:[f.qa]}, {})
+  assert.deepEqual(picked.bots.map(bot=>bot.id),[f.qa])
+  const oldCaller = messageInput(f.ws,{chatId:f.group,text:'Check status',recipients:[f.dev]}, {})
+  assert.deepEqual(oldCaller.bots.map(bot=>bot.id),[f.dev])
+  const mixed = messageInput(f.ws,{chatId:f.group,text:'@QA Status?',recipients:[f.dev],
+    mentionedBotIds:[f.dev,f.qa],expectedGroupRecipients:[f.dev,f.qa]}, {})
+  assert.deepEqual(mixed.bots.map(bot=>bot.id),[f.dev,f.qa])
+  await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.lead}})
+  await assert.rejects(f.ws.handle('send',{...stale,expectedGroupRecipients:[f.lead]}),/首轮接收人/)
+  assert.deepEqual(f.ws.db.all('SELECT id FROM messages WHERE chatId=?',f.group),before)
+})

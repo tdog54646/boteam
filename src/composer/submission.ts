@@ -21,7 +21,10 @@ export function messageInput(
     }] as const];
   }));
   return {
-    text: route.managerRouting ? input.text.trimEnd() : input.text.trim(), recipients: route.recipients, nativeActions,
+    text: route.managerRouting ? input.text.trimEnd() : input.text.trim(), nativeActions,
+    ...(route.managerRouting && route.isGroup
+      ? {recipients: input.selected, expectedGroupRecipients: route.recipients}
+      : {recipients: route.recipients}),
     ...(input.annotations.length > 0 && { annotations: input.annotations }),
     ...(route.addressed.length > 0 && { mentionedBotIds: route.mentionedBotIds }),
     attachmentIds: input.attachmentIds,
