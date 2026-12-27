@@ -67,7 +67,7 @@ test('prohibited lists exclude overlapping names and every member after a comma'
   const group = await f.ws.handle('botCreateGroup',{name:'Release',members:[f.lead,f.qa,f.dev,devops],
     replyMode:{kind:'all',proactiveDelegation:true}})
   for (const text of ['@Lead 不要联系 @DevOps 和 @Dev。','@Lead do not contact @QA, @Dev or @DevOps',
-    '@Lead 不要联系 QA，Dev 和 DevOps。']) {
+    '@Lead 不要联系 QA，Dev 和 DevOps。','@Lead do not contact @QA, @Dev or @DevOps for now.']) {
     const input = messageInput(f.ws,{chatId:group,text},{})
     assert.deepEqual(input.bots.map(bot=>bot.id),[f.lead])
     assert.ok(input.limits?.excluded.includes(f.dev))

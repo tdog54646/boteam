@@ -93,6 +93,7 @@ function containsContact(text: string, name: string) {
   return false
 }
 
+const contactScope = /^(?:for now|(?:for|during) (?:this|the) (?:turn|task|request)|(?:until )?(?:today|tonight|tomorrow)|yet)$/iu
 const conjunction = /^(?:(?:and|or|nor)\b|以及|或者|还有|或|和|及|、)\s*/iu
 
 // Only a complete list continues the preceding prohibition. A leading @name
@@ -104,7 +105,7 @@ function isContactList(clause: string, names: string[]) {
     const name = names.find(n=>spelled.startsWith(n) && !/^[\w-]|^\.[\w-]/u.test(spelled.slice(n.length)))
     if (!name) return false
     rest = spelled.slice(name.length).trimStart()
-    if (!rest) return true
+    if (!rest || contactScope.test(rest)) return true
     const join = rest.match(conjunction)
     if (!join) return false
     rest = rest.slice(join[0].length)
