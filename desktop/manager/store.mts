@@ -60,6 +60,10 @@ export function initManagerTables(db: Database) {
   );
   CREATE INDEX IF NOT EXISTS orchestration_attempts ON orchestration_dispatches(taskId);
   CREATE INDEX IF NOT EXISTS orchestration_prior ON orchestration_dispatches(priorId);
+  CREATE TABLE IF NOT EXISTS orchestration_worker_prs(
+    dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    pr TEXT NOT NULL, repository TEXT NOT NULL, branch TEXT NOT NULL, head TEXT NOT NULL, version TEXT
+  );
   CREATE TABLE IF NOT EXISTS orchestration_pr_watches(
     batchId TEXT PRIMARY KEY REFERENCES worker_batches(id) ON DELETE CASCADE,
     itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,

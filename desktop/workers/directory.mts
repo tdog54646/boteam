@@ -123,6 +123,30 @@ async function allocate(db: Database, root: string, session: WorkerSession, sign
     gitDir:clean(await worktreeGit(target,['rev-parse','--absolute-git-dir'],signal))}
 }
 
+async function verifyAllocation(db:Database,root:string,source:WorkerSession,row:Checkout,signal:AbortSignal) {
+  const repo = await repository(source.source,signal)
+  if (repo && db.get('SELECT 1 FROM worker_allocations WHERE sessionId=?',source.id)) {
+    const name='worker-'+source.id
+    const target=join(await realpath(root),'worktrees',name)
+    const allocation = db.get<{base:string}>('SELECT base FROM worker_allocations WHERE sessionId=?',source.id)
+    if (!allocation || allocation.base!==row.base || row.root!==target || row.branch!=='boteam/'+name ||
+        row.cwd!==join(target,relative(repo,source.source)))
+      throw new Error('Worker 的工作树与原始分配不符。')
+  } else if (row.cwd!==source.source || row.root!==(repo || source.source) || row.branch)
+    throw new Error('Worker 的目录与原始项目不符。')
+  await verifyCheckout(row,signal)
+  return repo
+}
+
+// Read an existing checkout without allocating a directory, updating a
+// session or launching a Worker. Recheck both the source and the worktree.
+export async function deliveredCheckout(db:Database,root:string,session:WorkerSession,signal:AbortSignal) {
+  await verifyPath(session.source,session.sourceIdentity)
+  const row=checkout(session)
+  const repo=await verifyAllocation(db,root,session,row,signal)
+  return {row,repo}
+}
+
 export async function workerDirectory(db: Database, root: string, job: Job, signal: AbortSignal) {
   const session = sessionFor(db,job.sessionId)
   await verifyPath(session.source,session.sourceIdentity)
@@ -161,20 +185,8 @@ export async function workerDirectory(db: Database, root: string, job: Job, sign
     session.directory ? checkout(session) : await allocate(db,root,session,signal,placement)
   if (original && session.directory && row.cwd!==checkout(session).cwd)
     throw new Error('复核目录与上次交付不符。')
-  if (original || session.directory) {
-    const source = original || session
-    const repo = await repository(source.source,signal)
-    if (repo && db.get('SELECT 1 FROM worker_allocations WHERE sessionId=?',source.id)) {
-      const name='worker-'+source.id
-      const target=join(await realpath(root),'worktrees',name)
-      const allocation = db.get<{base:string}>('SELECT base FROM worker_allocations WHERE sessionId=?',source.id)
-      if (!allocation || allocation.base!==row.base || row.root!==target || row.branch!=='boteam/'+name ||
-          row.cwd!==join(target,relative(repo,source.source)))
-        throw new Error('Worker 的工作树与原始分配不符。')
-    } else if (row.cwd!==source.source || row.root!==(repo || source.source) || row.branch)
-      throw new Error('Worker 的目录与原始项目不符。')
-  }
-  await verifyCheckout(row,signal)
+  if (original || session.directory) await verifyAllocation(db,root,original || session,row,signal)
+  else await verifyCheckout(row,signal)
   signal.throwIfAborted()
   if (!session.directory)
     db.run('UPDATE worker_sessions SET directory=? WHERE id=? AND directory IS NULL',JSON.stringify(row),session.id)

@@ -1,6 +1,6 @@
 import type { Database } from '../database.mts'
 import type { BotItems } from '../bot-items.mts'
-import type { PullRequestState } from '../github-pr-state.mts'
+import type { PullRequestState, WorkspaceHead } from '../github-pr-state.mts'
 import type { ComposerSettings } from '../composer.mts'
 import type { AccountOperations, ActorDirectory, TaskControl, WorkspaceResources } from '../workspace-resources.mts'
 import type { WorkerStep } from './plan.mts'
@@ -12,6 +12,7 @@ export type WorkerContext = Pick<WorkspaceResources,'db'|'root'|'adapters'|'life
     botProfiles: {specialty(id:string):string|null;items:BotItems}
     botServices: {config(id:string):{active:boolean};nativeConnectors:{
       pullRequest(botId:string,revision:string,ref:string,signal:AbortSignal):Promise<PullRequestState>
+      workerPr(botId:string,revision:string,local:WorkspaceHead,signal:AbortSignal):Promise<string>
     }}
     running: ReadonlyMap<string,unknown>
     workers: {scheduleDeadline(): void; advance(id?:string): void; sessionSignal(id:string): AbortSignal; release(id:string): void}

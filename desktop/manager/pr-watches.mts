@@ -10,11 +10,12 @@ import { batchFor, type WorkerContext } from '../workers/store.mts'
 import { authority, once, ref, request, tool, update, type Manager } from './context.mts'
 import { reserveFollowUp } from './coordinator.mts'
 import { workHistory } from './directory.mts'
+import { connected, rememberPr, resolveDelivery } from './pr-identity.mts'
 import { openItem } from './items.mts'
 import { project } from './projects.mts'
 
 const minute=60_000
-const argumentsSchema=z.strictObject({pr:ref,itemId:ref,dispatchId:ref,minutes:z.number().int().min(1).max(120).optional(),...request})
+const argumentsSchema=z.strictObject({pr:ref.optional(),itemId:ref,dispatchId:ref,minutes:z.number().int().min(1).max(120).optional(),...request})
 type Watch={batchId:string;itemId:string;itemVersion:number;dispatchId:string;pr:string;revision:string;snapshot:string;
   expiresAt:number;nextCheck:number;failures:number;event:string|null}
 type Event='merged'|'closed'|'conflict'|'review'|'comment'|'ci_passed'|'ci_failed'|'head_changed'|'timeout'|'unavailable'
@@ -33,14 +34,6 @@ function eventOf(initial:PullRequestState,now:PullRequestState):Event|undefined 
   return undefined
 }
 
-function connected(ws:WorkerContext,botId:string) {
-  const grants=ws.db.all<{revision:string}>(`SELECT revision FROM bot_native_grants WHERE botId=?
-    AND provider='github' AND state='connected' AND secret IS NOT NULL LIMIT 2`,botId)
-  if (grants.length!==1 || !grants[0]?.revision || !ws.botServices.config(botId).active)
-    throw new Error('请确认此 Bot 唯一可用的 GitHub 连接和工具设置。')
-  return grants[0].revision
-}
-
 function visible(ctx:Manager) {
   const {db}=ctx.ws
   return db.all<Watch & {state:string}>(`SELECT w.*,b.state FROM orchestration_pr_watches w
@@ -52,17 +45,23 @@ function notify(ws:WorkerContext,actor:string) {
   ws.db.afterCommit(()=>{if (!ws.closed) {ws.botProfiles.items.afterWrite?.(actor);ws.notify()}})
 }
 
+function explicitPr(value?:string) {
+  if (value===undefined) return
+  const pr=pullRequest(value)?.ref
+  if (!pr) throw new Error('请提供 owner/repo#编号 或 GitHub PR 链接。')
+  return pr
+}
+
 async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
   const {ws,attempt,actorId,chatId,rootId}=ctx
   const {db}=ws
-  const pr=pullRequest(args.pr)?.ref
-  if (!pr) throw new Error('请提供 owner/repo#编号 或 GitHub PR 链接。')
+  const requested=explicitPr(args.pr)
   const revision=connected(ws,actorId)
-  const {source,sourceIdentity}=await project(ctx)
-  const validate=()=>{
+  const {source,sourceIdentity}=await project(ctx,undefined,args.dispatchId)
+  const validate=(pr?:string)=>{
     const live=authority(ctx)
     const item=openItem(ctx,args.itemId)
-    if (db.get(`SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    if (pr && db.get(`SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
       WHERE b.rootId=? AND w.itemId=? AND w.pr=? AND w.event='head_changed'`,rootId,item.id,pr))
       throw new Error('检测到其他来源的新提交，请等待用户核实接管。')
     if (!live.policy.manager || live.policy.initiator!==actorId || live.handoffs ||
@@ -79,13 +78,14 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
       throw new Error('此事项已在等待 PR，请勿重复登记。')
     return {item,deadline:live.policy.manager.deadline}
   }
-  const before=validate().item.version
-  const snapshot=await ws.botServices.nativeConnectors.pullRequest(actorId,revision,pr,attempt.state.controller.signal)
+  const before=validate(requested).item.version
+  const {pr,snapshot,local}=await resolveDelivery(ws,actorId,revision,attempt.state.controller.signal,args.dispatchId,requested)
   const inode=await identity(ctx.cwd)
   if (!sourceIdentity) throw new Error('无法核对原工作区。')
   await verifyPath(source,sourceIdentity)
   return {commit:()=>{
-    const {item,deadline}=validate()
+    const {item,deadline}=validate(pr)
+    if (local) rememberPr(db,args.dispatchId,pr,local)
     if (item.version!==before) throw new Error('事项已变更，请核对后重新登记。')
     const now=Date.now()
     const expiresAt=Math.min(deadline-minute,now+(args.minutes ?? 120)*minute)
@@ -109,14 +109,31 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
       VALUES(?,?,?,?,?,?,?,?,?,?)`,watchId,item.id,updated.version,args.dispatchId,pr,revision,JSON.stringify(snapshot),expiresAt,
       eventOf(snapshot,snapshot)?now:Math.min(expiresAt,now+minute),now)
     notify(ws,actorId)
-    return {watchId,itemId:item.id,dispatchId:args.dispatchId,pr,status:'waiting',expiresAt,head:snapshot.head,next:'end_turn'}
+    return {watchId,itemId:item.id,dispatchId:args.dispatchId,pr,status:'waiting',identity:local?'worker':'external',expiresAt,head:snapshot.head,next:'end_turn'}
   }}
 }
 
 export function prTools(ctx:Manager) {
   const {ws}=ctx
   return [
-    tool(ctx,'automations_watch_pr','在 Worker 交付后登记一次 GitHub PR 等待。传当前事项 itemId、dispatchId 和 pr（owner/repo#编号）。到期或 CI、冲突、评审状态变化会唤醒你。等待回执后结束回合。',
+    tool(ctx,'bot_work_pr','用 Worker 的 GitHub 仓库、分支和提交查验 PR。省略 pr 时查找唯一匹配。不会创建 PR 或设置等待。',
+      z.strictObject({dispatchId:ref,pr:ref.optional()}),async ({dispatchId,pr})=>{
+        const revision=connected(ws,ctx.actorId)
+        const {source,sourceIdentity}=await project(ctx,undefined,dispatchId)
+        const check=()=>{
+          authority(ctx)
+          const work=workHistory(ctx,source,sourceIdentity,dispatchId)[0]
+          if (connected(ws,ctx.actorId)!==revision || !work?.canContinue || work.status!=='succeeded')
+            throw new Error('需要当前项目中可核验的最新 Worker 交付。')
+        }
+        check()
+        const match=await resolveDelivery(ws,ctx.actorId,revision,ctx.attempt.state.controller.signal,dispatchId,explicitPr(pr))
+        check()
+        if (!match.local) throw new Error('目录工作没有可核验的 GitHub 仓库。')
+        rememberPr(ws.db,dispatchId,match.pr,match.local)
+        return {dispatchId,pr:match.pr,...match.local,state:match.snapshot.state,checks:match.snapshot.checks}
+      }),
+    tool(ctx,'automations_watch_pr','在 Worker 交付后登记一次 GitHub PR 等待。传当前事项 itemId、dispatchId，省略 pr 时按工作树查找。到期或 CI、冲突、评审状态变化会唤醒你。等待回执后结束回合。',
       argumentsSchema,args=>once(ctx,'watch_pr',args,async op=>{
         const wait=await arm(ctx,args)
         return ws.db.transaction(()=>op.save(wait.commit()))

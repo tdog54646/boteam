@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { action, decide, done, id, invoke, managerFixture, rows, worker } from './fixtures/project-manager.mts'
+import { connectGitHub, githubState, item } from './fixtures/manager-github.mts'
+
+function git(cwd:string,...args:string[]) {
+  return execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false',
+    '-c','core.hooksPath=/dev/null',...args],{cwd,encoding:'utf8'}).trim()
+}
+async function repository(t:TestContext) {
+  const cwd=await realpath(await mkdtemp(join(tmpdir(),'boteam-pr-')))
+  t.after(()=>rm(cwd,{recursive:true,force:true}))
+  git(cwd,'init','-q','-b','feature')
+  git(cwd,'remote','add','origin','https://fictional:fixture-only@github.com/Example/Demo.git')
+  git(cwd,'commit','--allow-empty','-qm','initial')
+  return cwd
+}
+
+test('the verified Worker branch resolves its own GitHub PR, survives restart and can arm a wait without a supplied PR',async t=>{
+  const cwd=await repository(t)
+  let stage=0,dispatchId='',itemId='',head='',branch='',requests=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      branch=git(turn.cwd,'branch','--show-current')
+      git(turn.cwd,'commit','--allow-empty','-qm','delivery')
+      head=git(turn.cwd,'rev-parse','HEAD')
+      await done(turn)
+    } else if (++stage===1) {
+      itemId=id((await item(turn,{action:'create',title:'修复'})).id)
+      dispatchId=id((await decide(f.ws,turn,action(turn,'worker_start',{itemId,spec:'修复',mode:'implement'}),true)).dispatchId)
+    } else if (stage===2) {
+      await assert.rejects(invoke(turn,'bot_work_pr',{dispatchId}),/GitHub/)
+      connectGitHub(f)
+      const match=await invoke(turn,'bot_work_pr',{dispatchId})
+      assert.equal(match.pr,'example/demo#79')
+      assert.equal(match.branch,branch)
+      assert.equal(match.head,head)
+      assert.doesNotMatch(JSON.stringify(match),/fixture-only|boteam-pr-|https:\/\//)
+      const wait=await invoke(turn,'automations_watch_pr',{itemId,dispatchId})
+      assert.equal(wait.pr,match.pr)
+      assert.equal(wait.head,match.head)
+      assert.equal(wait.identity,'worker')
+    } else if (stage===3) {
+      const work=rows((await invoke(turn,'bot_work_list')).work)[0]!
+      assert.equal(work.head,head)
+      assert.equal(work.repository,'example/demo')
+      assert.equal(work.branch,branch)
+      assert.deepEqual(work.pullRequests,['example/demo#79'])
+    }
+    return 'ok'
+  },{cwd,serviceRequest:async (_url,init)=>{
+    requests++
+    const {variables,query}=JSON.parse(String(init?.body))
+    assert.ok(!JSON.stringify(variables).includes('fixture-only'))
+    if (variables.number) return githubState({head,branch})
+    assert.deepEqual(variables,{owner:'example',repo:'demo',branch})
+    assert.match(query,/headRefName/)
+    const record={headRefName:branch,headRefOid:head,headRepository:{nameWithOwner:'Example/Demo'}}
+    return Response.json({data:{repository:{nameWithOwner:'Example/Demo',pullRequests:{pageInfo:{hasNextPage:false},
+      nodes:[{...record,number:72,state:'CLOSED',headRefOid:'b'.repeat(40)},{...record,number:79,state:'OPEN'}]}}}})
+  }})
+  await f.send()
+  await f.drain()
+  await f.restart()
+  await f.send('现在进展如何')
+  await f.drain()
+  assert.equal(stage,3)
+  assert.ok(requests>=2)
+  assert.match(branch,/^boteam\/worker-/)
+})
+
+for (const why of ['repo','head','branch','fork','dirty','changed','revoked','ambiguous'] as const)
+  test('unrelated or unverifiable PR cannot represent a Worker · '+why,async t=>{
+    const cwd=await repository(t)
+    const head=git(cwd,'rev-parse','HEAD')
+    let stage=0,itemId='',dispatchId=''
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) await done(turn)
+      else if (++stage===1) {
+        itemId=id((await item(turn,{action:'create',title:'核验'})).id)
+        dispatchId=id((await action(turn,'worker_start',{itemId,spec:'核验'})).dispatchId)
+      } else {
+        connectGitHub(f)
+        if (why==='dirty') await writeFile(join(cwd,'uncommitted'),'not in PR')
+        const pr=why==='repo'?'other/app#79':why==='ambiguous'?undefined:'example/demo#79'
+        await assert.rejects(invoke(turn,'automations_watch_pr',{itemId,dispatchId,pr}),/仓库|提交|分支|工作树|连接|唯一/)
+        assert.equal(rows((await invoke(turn,'automations_watch_list')).watches).length,0)
+        assert.equal(f.ws.botProfiles.items.get(f.lead,itemId).links.filter(l=>l.kind==='pr').length,0)
+      }
+      return 'ok'
+    },{cwd,serviceRequest:async ()=>{
+      if (why==='revoked') f.ws.db.run('DELETE FROM bot_native_grants WHERE botId=?',f.lead)
+      if (why==='changed') git(cwd,'commit','--allow-empty','-qm','changed')
+      if (why==='ambiguous') {
+        const record={headRefName:'feature',headRefOid:head,state:'OPEN',headRepository:{nameWithOwner:'Example/Demo'}}
+        return Response.json({data:{repository:{nameWithOwner:'Example/Demo',pullRequests:{pageInfo:{hasNextPage:false},
+          nodes:[{...record,number:78},{...record,number:79}]}}}})
+      }
+      return githubState({head:why==='head'?'c'.repeat(40):head,branch:why==='branch'?'other':'feature',
+        repository:why==='repo'?'other/app':'example/demo',headRepo:why==='fork'?'fork/demo':'example/demo'})
+    }})
+    await f.send()
+    await f.drain()
+    assert.equal(stage,2)
+  })

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { linearUser } from './bot-linear-user.mts'
 import { authorizeTool, renewTool, revokeTool, type OAuthRecord } from './bot-service-oauth.mts'
 import { serviceFetch } from './bot-service-network.mts'
-import { readPullRequest } from './github-pr-state.mts'
+import { findWorkerPr, readPullRequest, type WorkspaceHead } from './github-pr-state.mts'
 import {
   githubInstallations, refreshGitHub, registerGitHubApp, revokeGitHub, signInGitHub, type GitHubClient,
   type GitHubGrant, type GitHubInstallation,
@@ -233,7 +233,13 @@ export class BotNativeConnectors {
     this.refreshing.set(revision,renew())
     try {return await this.refreshing.get(revision)!} finally {this.refreshing.delete(revision)}
   }
-  async pullRequest(botId:string,revision:string,ref:string,signal:AbortSignal) {
+  pullRequest(botId:string,revision:string,ref:string,signal:AbortSignal) {
+    return this.readGitHub(botId,revision,signal,token=>readPullRequest(ref,token,this.host.send,signal))
+  }
+  workerPr(botId:string,revision:string,local:WorkspaceHead,signal:AbortSignal) {
+    return this.readGitHub(botId,revision,signal,token=>findWorkerPr(local,token,this.host.send,signal))
+  }
+  private async readGitHub<T>(botId:string,revision:string,signal:AbortSignal,read:(token:string)=>Promise<T>) {
     const current=()=>{
       signal.throwIfAborted()
       this.host.checkBot(botId)
@@ -244,7 +250,7 @@ export class BotNativeConnectors {
     }
     const token=await this.token(current(),signal)
     current()
-    const snapshot=await readPullRequest(ref,token,this.host.send,signal)
+    const snapshot=await read(token)
     current()
     return snapshot
   }

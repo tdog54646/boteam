@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { sameWork } from '../../shared/work-references.mts'
 import { pullRequest } from '../bot-item-links.mts'
 import { answeredQuestion, botPolicy, nativeDispatchProviders, workReference } from '../collaboration.mts'
+import { workspaceHead } from '../github-pr-state.mts'
 import { accountBinding, workerAccount } from '../workers/access.mts'
 import { workerModes } from '../workers/plan.mts'
 import { identity, sourceDirectory, verifyPath } from '../workers/directory.mts'
@@ -98,6 +99,9 @@ interface Work {
   batchState: string
   version: string | null
   branch: string | null
+  repository:string|null
+  head:string|null
+  verifiedPr:string|null
   agent: string
   artifactBound: number
   reusable: number
@@ -135,7 +139,7 @@ export async function currentWork(ctx:Manager, chain:ReturnType<typeof active>) 
     .filter(row=>row.canContinue)
     .slice(0,4).map((row,i)=>({mostRecent:i===0,to:'dispatch:'+row.dispatchId,runId:row.runId,taskId:row.taskId,
       workRef:row.workRef,mode:row.mode,agent:row.agent,state:row.status,
-      itemId:row.itemId,itemNumber:row.itemNumber,pullRequests:row.pullRequests}))
+      itemId:row.itemId,itemNumber:row.itemNumber,pullRequests:row.pullRequests,head:row.head,repository:row.repository}))
   return work.length ? work : undefined
 }
 
@@ -168,7 +172,8 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     coalesce(t.id,j.id) AS taskId,s.ownerId AS actorId,substr(json_extract(j.spec,'$.task'),1,500) AS task,
     coalesce(work.ref,json_extract(origin.policy,'$.worker.workRef')) AS workRef,json_extract(j.spec,'$.mode') AS mode,
     j.state AS status,d.control,b.state AS batchState,j.artifact AS version,
-    CASE WHEN json_valid(s.directory) THEN json_extract(s.directory,'$.branch') END AS branch,a.provider AS agent,
+    coalesce(p.branch,CASE WHEN json_valid(s.directory) THEN json_extract(s.directory,'$.branch') END) AS branch,
+    p.repository,p.head,p.pr AS verifiedPr,a.provider AS agent,
     (json_extract(first.spec,'$.reviewOf') IS NOT NULL OR json_extract(first.spec,'$.artifactFrom') IS NOT NULL) AS artifactBound,
     (th.threadId IS NOT NULL AND r.stopped=0 AND s.directory IS NOT NULL AND s.sourceIdentity=?
       AND j.reviewerId IS NULL AND json_extract(j.spec,'$.mode')<>'review' AND (d.control IS NULL OR d.control='released')
@@ -186,6 +191,7 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     JOIN accounts a ON a.id=s.accountId JOIN worker_batches b ON b.id=j.batchId
     JOIN collaboration_roots r ON r.id=j.rootId
     LEFT JOIN orchestration_dispatches d ON d.id=j.id LEFT JOIN orchestration_tasks t ON t.id=d.taskId
+    LEFT JOIN orchestration_worker_prs p ON p.dispatchId=j.id
     LEFT JOIN bot_item_links l ON l.kind='dispatch' AND l.ref=j.id
     LEFT JOIN bot_items i ON i.id=l.itemId AND i.chatId=s.chatId AND i.botId=s.ownerId
     LEFT JOIN threads th ON th.chatId=s.chatId AND th.botId='worker:'||s.id AND th.accountId=s.accountId AND th.threadId=s.threadId
@@ -197,7 +203,11 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
       if (row.itemId && !links.has(row.itemId)) links.set(row.itemId,ctx.ws.db.all<{ref:string}>(
         "SELECT ref FROM bot_item_links WHERE itemId=? AND kind='pr' ORDER BY rowid DESC LIMIT 20",row.itemId)
         .flatMap(({ref})=>typeof ref==='string' && ref.length<=500 ? pullRequest(ref)?.ref ?? [] : []))
-      const pullRequests=row.itemId?links.get(row.itemId) ?? []:[]
+      const verified=workspaceHead.safeParse(row)
+      const own=verified.success && typeof row.verifiedPr==='string' && pullRequest(row.verifiedPr)?.ref===row.verifiedPr &&
+        row.verifiedPr.startsWith(verified.data.repository+'#') ? row.verifiedPr : undefined
+      if (!own) {row.head=null;row.repository=null}
+      const pullRequests=own ? [own] : row.itemId?links.get(row.itemId) ?? []:[]
       return {...row,pullRequests,canContinue:canContinue(row,pullRequests)}
     })
   // Do not let a direct dispatch address bypass a collision in the same
@@ -213,7 +223,7 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
 function publicWork(row: ReturnType<typeof workHistory>[number]) {
   return {dispatchId:row.dispatchId,taskId:row.taskId,runId:row.runId,workRef:row.workRef,task:row.task,
     itemId:row.itemId,itemNumber:row.itemNumber,itemStatus:row.itemStatus,pullRequests:row.pullRequests,
-    mode:row.mode,agent:row.agent,worktree:'dispatch:'+row.dispatchId,branch:row.branch,status:row.status,
+    mode:row.mode,agent:row.agent,worktree:'dispatch:'+row.dispatchId,branch:row.branch,repository:row.repository,head:row.head,status:row.status,
     control:row.control,version:row.version,canContinue:row.canContinue}
 }
 
