@@ -5,9 +5,13 @@ import { turnSettings } from '../turn-data.mts'
 import { submitPlan } from '../workers/admission.mts'
 import { workerModes } from '../workers/plan.mts'
 import { jobFor, jobsFor, sessionFor, specsFor, terminalStates } from '../workers/store.mts'
+import { criteria, requireReview } from './acceptance.mts'
 import { createTask, findTask, latest, taskView } from './board.mts'
 import { authority, body, once, ref, request, tool, type Manager, type Request } from './context.mts'
-import { project, workHistory } from './directory.mts'
+import { workHistory } from './directory.mts'
+import { project } from './projects.mts'
+import { selectExecutor } from './executors.mts'
+import { scopeKey } from './runs.mts'
 import { dispatchRecord, verifyArtifactGrant, type Task } from './store.mts'
 
 const start=z.strictObject({
@@ -86,9 +90,12 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
     throw new Error('请提供 spec 或就绪的 taskId，二者只能选一。重试必须提供原任务和失败原因的变化。')
   const selected=args.taskId ? findTask(ctx,args.taskId,args.runId) : undefined
   if (selected) validateTask(ctx,selected,args)
+  const expected=selected && criteria(db,selected.id)
+  if (args.acceptance && expected && args.acceptance!==expected) throw new Error('派发不能覆盖原任务的验收标准。')
+  const acceptance=expected ?? args.acceptance
+  if (acceptance && ctx.question) throw new Error('咨询助手仅回报复核证据，不绑定额外验收任务。')
   const spec=selected?.spec ?? args.spec!
-  const host=await project(ctx)
-  if (args.repo && args.repo!==host.repoId) throw new Error('当前项目未授权该仓库。')
+  const host=await project(ctx,args.repo,follow)
   const prior=follow && workHistory(ctx,host.source,host.sourceIdentity,follow)[0]
   if (prior && prior.artifactBound) throw new Error('产物核验不能直接续办，请用 artifactFrom 指定写入者的 Dispatch，启动全新只读核验。')
   if (follow && (!prior || !prior.canContinue)) throw new Error('原执行会话不可续办，请核验来源、状态和权限。')
@@ -97,9 +104,8 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   if (helper && (!ctx.question || ctx.question.id!==args.for || args.allowChildren || follow ||
       args.taskId || args.runId || mode!=='review' || !ctx.question.dispatchId || ctx.question.type!=='question') ||
       !helper && args.for) throw new Error('咨询助手只能按本次问题编号执行只读核验。')
-  const executor=ctx.job ? attempt.task.account.provider : policy.provider ?? attempt.task.account.provider
-  if (args.agent && args.agent!==executor || prior && prior.agent!==executor || !ws.adapters[executor]?.managerTools)
-    throw new Error('只能使用当前执行器或用户明确指定的本机执行器。')
+  const selectedAgent=selectExecutor(ctx,prior ? prior.agent : args.agent,mode==='implement')
+  const executor=selectedAgent.info.agent
   const selector=args.worktree?.startsWith('dispatch:') ? args.worktree.slice(9) : undefined
   if (selector && args.artifactFrom && selector!==args.artifactFrom || args.worktree && !selector &&
       !['current','new-child','new-top-level'].includes(args.worktree))
@@ -113,6 +119,12 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
     throw new Error('核验产物必须使用原工作区和全新只读会话。')
   const placement=follow ? 'dispatch:'+follow : source ? 'dispatch:'+source :
     args.worktree ?? (host.repo && mode==='implement'?'new-child':'current')
+  if (host.projectId && !await ctx.approve({title:'允许访问本项目的其他来源目录',
+      detail:host.source+'\n'+executor+' · '+mode+'\n'+spec.slice(0,4500)}))
+    throw new Error('未获该目录访问授权。')
+  if (selectedAgent.info.requiresApproval && !await ctx.approve({
+    title:'允许改用其他本机执行器',detail:executor+' · '+mode+'\n'+spec.slice(0,4600),
+  })) throw new Error('切换执行器未获批准。')
   if (mode==='implement') {
     if (ctx.job) {
       if (!sessionFor(db,ctx.job.sessionId).writable || !dispatchRecord(db,ctx.job.id)?.writeApproved)
@@ -120,12 +132,19 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
     } else await permitWrite(ctx,spec,placement,executor)
   }
   const step={key:args.name || 'w-'+randomUUID().slice(0,8),task:spec,mode,allowChildren:args.allowChildren,
-    acceptance:args.acceptance,reviewOf:source,reuse:prior ? prior.sessionId : undefined}
+    acceptance,reviewOf:source,reuse:prior ? prior.sessionId : undefined}
   let assigned: Task
   return submitPlan(ws,attempt,cwd,{steps:[step]},ctx.job,{
-    writeApproved:mode==='implement',
-    before:(live,identity)=>{
+    writeApproved:mode==='implement',executor,
+    folder:host.projectId && host.sourceIdentity ? {source:host.source,sourceIdentity:host.sourceIdentity} : undefined,
+    before:(live,identity,primary,primaryIdentity)=>{
       authority(ctx,true)
+      if (selectExecutor(ctx,executor,mode==='implement').binding!==selectedAgent.binding)
+        throw new Error('所选执行器的本机账号已变更。')
+      if (host.projectId && (primary!==host.main.source || primaryIdentity!==host.main.sourceIdentity ||
+          !db.get(`SELECT 1 FROM chat_projects c JOIN project_folders f ON f.projectId=c.projectId
+            WHERE c.chatId=? AND c.cwd=? AND c.projectId=? AND f.path=?`,ctx.chatId,primary,host.projectId,live)))
+        throw new Error('已批准的项目目录已变更。')
       if (live!==host.source || host.sourceIdentity && identity!==host.sourceIdentity)
         throw new Error('项目在派发前已更改，请重新确认。')
       if (helper && db.get(`SELECT 1 FROM orchestration_dispatches WHERE questionId=?
@@ -145,12 +164,19 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
         assigned=findTask(ctx,args.taskId,args.runId)
         if (assigned.spec!==spec) throw new Error('任务说明已更改。')
         validateTask(ctx,assigned,args)
-      } else assigned=createTask(ctx,{runId:args.runId,spec,title:args.title},true)
+        requireReview(db,assigned.id,acceptance)
+      } else assigned=createTask(ctx,{runId:args.runId,spec,title:args.title,acceptance},true,scopeKey(ctx,primary,primaryIdentity))
+      const scope=db.get<{projectKey:string}>('SELECT projectKey FROM orchestration_run_scopes WHERE runId=? AND rootId=?',
+        assigned.runId,ctx.rootId)
+      if (scope && scope.projectKey!==scopeKey(ctx,primary,primaryIdentity)) throw new Error('计划绑定的项目已变更。')
     },
     accepted:(dispatchId,agent)=>{
       if (agent!==executor) throw new Error('执行器与已核实的授权不匹配。')
       db.run(`INSERT INTO orchestration_dispatches(id,taskId,priorId,questionId,worktree,writeApproved,createdAt)
         VALUES(?,?,?,?,?,?,?)`,dispatchId,assigned.id,follow ?? args.retryOf ?? null,args.for ?? null,placement,Number(mode==='implement'),Date.now())
+      db.run('INSERT INTO orchestration_dispatch_sources(dispatchId,sourceId) VALUES(?,?)',dispatchId,attempt.task.id)
+      if (host.projectId) db.run('INSERT INTO orchestration_folders(dispatchId,projectId,primaryPath) VALUES(?,?,?)',
+        dispatchId,host.projectId,host.main.source)
       if (args.changed) db.run('INSERT INTO orchestration_notes(taskId,sourceId,note,createdAt) VALUES(?,?,?,?)',
         assigned.id,attempt.task.id,args.changed,Date.now())
       return op.save({runId:assigned.runId,taskId:assigned.id,dispatchId,agent,worktree:placement,status:'queued',

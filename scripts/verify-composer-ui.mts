@@ -230,7 +230,7 @@ async function launchFixtureMain() {
           assert.equal(permission,'read-only')
           const review=bot.name.includes('check')
           if (review) assert.match(prompt,/调查数据可信/)
-          await call('orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
+          await call('orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
             body:review ? '校验数据通过' : '调查数据可信',evidence:['本地验收记录']})
           emit({type:'text',value:review ? '完成复核' : '调查已交付'})
           return
@@ -242,6 +242,12 @@ async function launchFixtureMain() {
             emit({type:'text',value:'分阶段核验汇总完毕。'})
           } else {
             assert.match(prompt,/调查数据可信/)
+            const report=await call('orchestration_task_list',{status:'awaiting_acceptance'})
+            assert.ok(Array.isArray(report.tasks) && report.tasks.length===1)
+            const delivery=report.tasks[0]
+            assert.match(delivery.result,/本地验收记录/)
+            await call('orchestration_task_review',{taskId:delivery.taskId,dispatchId:delivery.dispatchId,
+              verdict:'accept',reason:'已核实本地记录'})
             const ready=await call('orchestration_task_list',{ready:true})
             assert.ok(Array.isArray(ready.tasks) && ready.tasks.length===1 && ready.tasks[0].taskId===reviews.get(chatId))
             await call('orchestration_worker_start',{taskId:reviews.get(chatId),name:'check',mode:'review'})
@@ -253,7 +259,7 @@ async function launchFixtureMain() {
           assert.ok(chatId)
           session()
           await call('orchestration_run_create',{objective:'分阶段核验'})
-          const collect=await call('orchestration_task_create',{spec:'收集本地记录'})
+          const collect=await call('orchestration_task_create',{spec:'收集本地记录',acceptance:'附本地验收记录'})
           const check=await call('orchestration_task_create',{spec:'独立核对阈值',deps:[collect.taskId]})
           assert.ok(typeof check.taskId==='string' && !check.ready)
           reviews.set(chatId,check.taskId)

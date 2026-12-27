@@ -4,7 +4,7 @@ import type { DelegationScope, DelegationTools, TurnAttempt } from '../workspace
 import { accountBinding } from '../workers/access.mts'
 import { maxDepth } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, specsFor, type WorkerContext } from '../workers/store.mts'
-import { boardTools } from './board.mts'
+import { boardTools, completionNotice, runCheck } from './board.mts'
 import { workerViews } from './controls.mts'
 import type { Manager } from './context.mts'
 import { discoveryTools, guideTool } from './directory.mts'
@@ -53,18 +53,26 @@ export function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: str
   } else if (question) {
     tools.push(replyTool(ctx))
     if (allowed && !chain.blocked && worker && !managed && question.dispatchId) tools.push(startTool(ctx))
+  } else if (enabled && allowed && chain.peer && (role==='participant' || role==='relay')) {
+    tools.push(...discoveryTools(ctx).filter(t=>['bot_list','bot_chats'].includes(t.definition.name)),sendTool(ctx))
   } else if (enabled && allowed && (role==='coordinator' || role==='handoff')) {
     tools.push(...discoveryTools(ctx),sendTool(ctx),...boardTools(ctx),...workerViews(ctx))
-    if (worker && !chain.blocked) tools.push(startTool(ctx))
+    if (worker && !chain.blocked && !chain.policy.reviewers?.includes(bot.id)) tools.push(startTool(ctx))
   }
   if (tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
-  const facts={role,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly,
+  const facts={role,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
+    readOnlyReviewers:chain.policy.reviewers,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
     messageId:delivery?.id,artifactFrom:question?.dispatchId ?? undefined,
+    unfinished:enabled && allowed && (role==='coordinator' || role==='handoff') && chain.kind!=='initial' ?
+      runCheck(ctx).unfinished.slice(0,16) : undefined,
     wake:managed || chain.kind}
   return {
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
     managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name))+'\n本轮主机上下文 '+JSON.stringify(facts),
-    verify:()=>verifyReply(ctx),
+    verify:()=>{
+      verifyReply(ctx)
+      return enabled && allowed ? completionNotice(ctx) : undefined
+    },
   }
 }

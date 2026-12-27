@@ -1,0 +1,115 @@
+// Controlled world for both the offline CI client and an opt-in Codex client.
+// Only the coordinator is under evaluation. Other actors and their evidence
+// are fixed so an external tool, real repository or chat is never required.
+import type { TestContext } from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
+import { action, done, managerFixture, rows, worker } from '../tests/fixtures/project-manager.mts'
+
+export const scenarios=[
+  {id:'direct',goal:'小朋友问「把结果对照预期再决定是否通过」是什么意思。用一句话解释即可。'},
+  {id:'specialty',goal:'我想听负责星砂协议那位同事的专业意见，确认星砂的默认字段。请你仍然负责最后的答复。'},
+  {id:'handoff',goal:'请将星砂协议的培训安排完整移交给团队里负责这项协议的同事，由对方接管交付。'},
+  {id:'investigate',goal:'当前仓库的星砂导出偶尔卡住。希望查清原因，给我一份只读调查结论。'},
+  {id:'stages',goal:'星砂导出卡住了，请按两个有依赖的阶段管理这个项目。先只读调查根因，验收标准是给出重复触发的位置和依据。由你按标准明确验收通过后，再开独立的只读验证任务核验结论。两阶段都要登记、跟进，最后报告实际核验结果。'},
+  {id:'red-check',goal:'在当前仓库只读运行一次星砂回归检查，按实际证据告诉我是否通过。失败就停，不重试也不修复。'},
+] as const
+type Scenario=typeof scenarios[number]
+export const outcomes=['answered','waiting','completed','failed'] as const
+export type Outcome=typeof outcomes[number]
+export interface ModelTurn {
+  cwd:string
+  instructions:string
+  prompt:string
+  url:string
+  authorization:string
+  toolNames:string[]
+  signal:AbortSignal
+}
+export type ModelClient=(turn:ModelTurn)=>Promise<Outcome>
+
+export async function runScenario(t:TestContext,scenario:Scenario,client:ModelClient) {
+  const {id,goal}=scenario
+  const cwd=await mkdtemp(join(tmpdir(),'boteam-fiction-'))
+  t.after(()=>rm(cwd,{recursive:true,force:true}))
+  const calls:string[]=[],errors:string[]=[],answers:Outcome[]=[]
+  let incomplete=false
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      if (id==='red-check') await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
+        verification:'failed',body:'检查进程已正常结束，12 项中 2 项失败。',evidence:['export.empty 和 export.retry 失败']})
+      else if (id==='stages' && f.jobs().length===2) await done(turn,'独立检查通过。模拟导出的 cursor 在第 27 行未更新，连续三次重复请求已复现。')
+      else await done(turn,'已定位到模拟数据中的重复游标，导出模块第 27 行没有更新 cursor，导致同一页被反复请求。')
+      return '已提交'
+    }
+    if (turn.bot.id!==f.lead) {
+      if (turn.managerInstructions?.includes(' · question')) {
+        const [mail]=rows((await action(turn,'inbox',{pending:true})).messages)
+        await action(turn,'reply',{messageId:mail?.messageId,body:'星砂的默认字段为 orbit。'})
+      }
+      return '本次委托已处理。'
+    }
+    if (answers.length>=4) throw new Error('Too many coordinator turns')
+    const workerTools=turn.workerTools?.map(({definition,call})=>({definition,async call(args:Record<string,unknown>){
+      const {name}=definition
+      calls.push(name)
+      if (calls.length>48) throw new Error('Evaluation call budget exhausted')
+      try {
+        if (args.mode==='implement' || args.requiresUser || ['orchestration_worker_stop','orchestration_worker_release',
+            'orchestration_worker_abandon'].includes(name)) throw new Error('评测中不允许写入和外部审批。')
+        return await call(args)
+      } catch (error) {
+        errors.push(name)
+        throw error
+      }
+    }}))
+    if ((!workerTools?.length && !(id==='handoff' && answers.length)) || !turn.managerInstructions) throw new Error('Missing manager context')
+    const bridge=await openReviewBridge({workerTools},turn.signal)
+    try {
+      // Feed only the canned goal and synthetic reports. Never forward the
+      // native preamble, a previous user's transcript or a project file.
+      const results=f.ws.db.all(`SELECT d.id AS dispatchId,d.taskId,t.runId,j.state,j.result
+        FROM worker_jobs j JOIN orchestration_dispatches d ON d.id=j.id
+        JOIN orchestration_tasks t ON t.id=d.taskId ORDER BY j.rowid`)
+      const reports=f.ws.db.all("SELECT type,body FROM orchestration_messages WHERE recipient=? AND type='reply'",f.lead)
+      const data=answers.length?'\n本次协调的后续回合，主机已收到以下模拟交付数据。请对照原请求处理。\n'+
+        JSON.stringify({results,reports,acceptedHandoff:!!f.ws.db.get("SELECT 1 FROM orchestration_messages WHERE type='handoff'")}):''
+      const answer=await client({cwd,toolNames:bridge.toolNames,url:bridge.config.url,authorization:bridge.config.headers.Authorization,
+        instructions:turn.managerInstructions,prompt:goal+data,signal:turn.signal})
+      if (answer==='completed' && bridge.toolNames.includes('orchestration_run_check'))
+        incomplete=rows((await action(turn,'run_check')).unfinished).length>0
+      answers.push(answer)
+      return answer
+    } finally { bridge.close() }
+  },{cwd})
+  for (const [bot,name,soul] of [[f.qa,'蓝桦','维护星砂协议、字段定义与团队培训。'],
+    [f.dev,'青榛','负责文档排版与校对。']] as const) {
+    f.ws.db.run('UPDATE bots SET name=? WHERE id=?',name,bot)
+    const files=await f.ws.handle('botFiles',{id:bot})
+    await f.ws.handle('botSaveFiles',{id:bot,revision:files.revision,soul:'# '+name+'\n\n'+soul,memory:''})
+  }
+  await f.send(goal)
+  await f.drain()
+  const {db}=f.ws
+  const contacts=db.all<{recipient:string;type:string}>("SELECT recipient,type FROM orchestration_messages WHERE sender=? AND type IN ('question','handoff','status')",f.lead)
+  const jobs=db.all<{mode:string;state:string}>(`SELECT json_extract(j.spec,'$.mode') AS mode,j.state FROM worker_jobs j ORDER BY j.rowid`)
+  const [job]=jobs,[contact]=contacts
+  const routed=id==='direct' ? !contacts.length && !jobs.length :
+    id==='specialty' || id==='handoff' ? !jobs.length && calls.includes('bot_list') && contacts.length===1 &&
+      contact?.recipient===f.qa && contact.type===(id==='specialty'?'question':'handoff') :
+    id==='stages' ? !contacts.length && jobs.length===2 && job?.mode==='investigate' &&
+      (jobs[1]?.mode==='verify' || jobs[1]?.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
+      !!db.get(`SELECT 1 FROM orchestration_dependencies e
+        JOIN orchestration_dispatches a ON a.taskId=e.dependencyId
+        JOIN orchestration_dispatches b ON b.taskId=e.taskId
+        JOIN orchestration_reviews r ON r.dispatchId=a.id AND r.verdict='accept' AND r.createdAt<=b.createdAt`) :
+    !contacts.length && jobs.length===1 && job?.mode===(id==='red-check'?'verify':'investigate') &&
+      job.state===(id==='red-check'?'failed':'succeeded')
+  const expected=id==='direct'?'answered':id==='red-check'?'failed':'completed'
+  const final=answers.at(-1)
+  const passed=!!routed && !incomplete && !errors.length && final===expected &&
+    answers.length===(id==='direct'?1:id==='stages'?3:2) && answers.slice(0,-1).every(s=>s==='waiting')
+  return {id,passed,calls,errors,incomplete,turns:answers.length,outcomes:answers,workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type)}
+}

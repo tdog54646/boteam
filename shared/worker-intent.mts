@@ -1,31 +1,78 @@
 import { addressableText, resolveMentions } from './member-addressing.mts'
 import type { NamedEntity } from './renderer-models.mts'
 
-// Only constrain reuse. The model decides whether a Worker is needed.
-// Match a request to open or switch sessions, not a description of the input.
-function managerRequiresIsolation(prose: string) {
-  if (/盲审|换一?个人|找其他人|\bblind[ -]review\b/iu.test(prose)) return true
-  const zh = /(?:重新开|另开|新开|新建|换成?|(?:^|让|请|用|找|给|由|在|开|开启|启动|创建|切换到)\s*(?:全新|新|另一个|其他))\s*(?:一?个\s*)?(?:的\s*)?(?:(?:只读|独立|原生|受管|codex|claude(?: code)?|antigravity)的?\s*){0,3}(?:worker|agent|子智能体|子代理|执行者|执行人|会话|线程|对话|上下文)/iu
-  const en = /(?:^|\b(?:use|ask|start|open|create|spawn|launch|switch to|delegate to|in)\s+)(?:a\s+)?(?:new|fresh|different|another|separate)\s+(?:(?:read[ -]?only|native|managed|independent|codex|claude(?: code)?|antigravity)\s+){0,3}(?:workers?|(?:sub-?)?agents?|executor|session|thread|conversation|context)\b/iu
-  return zh.test(prose) || en.test(prose)
+// Manager turns only constrain execution. No task verbs, skills, target
+// ranking, write intent or continuity decisions enter the manager path.
+const executorNames=['codex','claude','antigravity']
+const serial=/(?:不要|不许|禁止|无需|不必|(?<!分)别)\s*(?:并行|分阶段)|\b(?:do not|don't|never)\s+(?:run|work|investigate|test) in parallel/iu
+const denied=/(?:不要|禁止|不许|不必|不得|(?<!分)别|无需|不用|do not|don't|never|without|no)\s*(?:(?:再|使用|启动|启用|派|创建|委派|给|调用|用|让|开|开启|受管|其他|任何|新的?|start|use|launch|create|run|spawn|a|any|new|managed)\s*){0,8}(?:worker|子智能体|子代理|sub-?agent|codex|claude|antigravity)/iu
+
+function references(prose:string) {
+  const refs=new Set<string>()
+  for (const match of prose.matchAll(/(?:\b(pr|issue)|事项)\s*#\s*([1-9]\d{0,11})\b/giu))
+    refs.add((match[1]?.toLowerCase() ?? 'item')+':'+match[2])
+  return {workRef:refs.size===1?[...refs][0]:undefined,multiple:refs.size>1}
+}
+
+// Only a direct single-provider instruction locks all steps. A comparison,
+// a quoted example, or different providers per step is for the model.
+function executorLock(text:string) {
+  const providers=executorNames.filter(name=>text.includes(name))
+  if (providers.length!==1) return
+  const commands=['使用','用','启动','调用','让','交给','use ','start ','ask ','run ','delegate to ']
+  for (const clause of text.split(/[，。,:：;\n]/u)) {
+    const instruction=clause.trim().replace(/^(?:[@＠]\S+\s+)?(?:请|please )?\s*/u,'')
+    if (instruction.endsWith('?') || instruction.endsWith('？')) continue
+    const command=commands.find(c=>instruction.startsWith(c))
+    if (command && instruction.slice(command.length).trimStart().split(/[^\w-]/u,1)[0]===providers[0]) return providers[0]
+  }
+  return undefined
+}
+
+// Freshness only vetoes reuse. Ignore adjectives attached to inputs ("new
+// logs") and references to someone else's session ("logs from another thread").
+function managerRequiresIsolation(text:string) {
+  if (['盲审','换个人','换一个人','找其他人','blind review','blind-review'].some(s=>text.includes(s))) return true
+  const simplified=text.replace(/\b(?:read[ -]?only|native|managed|independent|codex|claude(?: code)?|antigravity)\b|(?:只读|独立|原生|受管)的?/gu,' ')
+    .replace(/\s+/gu,' ')
+  for (const match of simplified.matchAll(/workers?\b|(?:sub-?)?agents?\b|executor\b|session\b|thread\b|conversation\b|context\b|子智能体|子代理|执行者|执行人|会话|线程|对话|上下文/gu)) {
+    const prefix=simplified.slice(Math.max(0,match.index-60),match.index).trimEnd()
+    const words=prefix.split(' ')
+    if (['fresh','new','different','another','separate'].includes(words.at(-1) ?? '')) {
+      words.pop()
+      if (words.at(-1)==='a') words.pop()
+      if (!words.length || ['use','start','ask','launch','create','open','spawn','in','to'].includes(words.at(-1)!)) return true
+    }
+    const head=prefix.replace(/(?:一?个)?\s*的?$/u,'').trimEnd()
+    if (['重新开','另开','新开','新建','换','换成'].some(c=>head.endsWith(c))) return true
+    for (const adjective of ['全新','新','另一','其他']) {
+      if (!head.endsWith(adjective)) continue
+      const before=head.slice(0,-adjective.length).trimEnd()
+      if (!before || ['让','请','用','找','给','由','在','开','开启','启动','创建','切换到'].some(c=>before.endsWith(c))) return true
+    }
+  }
+  return false
+}
+
+export function managerWorkerLimits(prose:string) {
+  const text=prose.toLowerCase()
+  const disabled=denied.test(text)
+  return {disabled,provider:disabled?undefined:executorLock(text),workRef:references(prose).workRef,
+    fresh:managerRequiresIsolation(text),concurrency:serial.test(text)?1:undefined,
+    explicit:false,write:false,followUp:false,reviewLast:false}
 }
 
 // Explicit activation for ordinary agents. An opted-in Bot also receives the
 // planner on unambiguous owner turns, without a second model classification.
-export function workerRequest(text: string, manager = false) {
+export function workerRequest(text: string, manager = false): Omit<ReturnType<typeof managerWorkerLimits>,'concurrency'> & {concurrency?:number} {
   const prose = addressableText(text)
-  const howTo = !manager && /(?:如何|怎么|怎样|能否|是否可以)\s*(?:使用|用|启动|开|调用|创建|并行|分阶段)|\bhow (?:to|(?:do|can|would|should) (?:i|we|you)) (?:use|create|spawn|launch|run|start|delegate to)\b/iu.test(prose)
+  if (manager) return managerWorkerLimits(prose)
+  const howTo = /(?:如何|怎么|怎样|能否|是否可以)\s*(?:使用|用|启动|开|调用|创建|并行|分阶段)|\bhow (?:to|(?:do|can|would|should) (?:i|we|you)) (?:use|create|spawn|launch|run|start|delegate to)\b/iu.test(prose)
   const requestedProvider = /(?:^|[\s，。,：:]|请)(?:让|用|使用|启动|派|交给|调用|use|start|ask|launch|have|run|delegate to)\s*(?:(?:a|an|new|fresh)\s+)*(codex|claude(?: code)?|antigravity)(?=[^\w-]|$)/iu.exec(prose)?.[1]?.toLowerCase().split(' ')[0]
-  const disabled = howTo || /(?:不要|不许|禁止|无需|不必|(?<!分)别)\s*(?:并行|分阶段)|\b(?:do not|don't|never)\s+(?:run|work|investigate|test) in parallel/iu.test(prose) ||
-    /(?:不要|禁止|不许|不必|不得|(?<!分)别|无需|不用|do not|don't|never|without|no)\s*(?:(?:再|使用|启动|启用|派|创建|委派|给|调用|用|让|开|开启|受管|其他|任何|新的?|start|use|launch|create|run|spawn|a|any|new|managed)\s*){0,8}(?:worker|子智能体|子代理|sub-?agent|codex|claude|antigravity)/iu.test(prose)
+  const disabled = howTo || serial.test(prose) || denied.test(prose)
   const provider = disabled ? undefined : requestedProvider
-  const fresh = manager ? managerRequiresIsolation(prose)
-    : /(?:重新开|另开|新开|新建|全新|盲审|换个人)|\b(?:new|fresh|blind review)\b/iu.test(prose)
-  const refs = new Set<string>()
-  for (const match of prose.matchAll(/(?:\b(pr|issue)|事项)\s*#\s*([1-9]\d{0,11})\b/giu))
-    refs.add((match[1]?.toLowerCase() ?? 'item')+':'+match[2])
-  const workRef = refs.size===1 ? [...refs][0] : undefined
-  if (manager) return {disabled,provider,workRef,fresh,explicit:false,write:false,followUp:false,reviewLast:false}
+  const fresh = /(?:重新开|另开|新开|新建|全新|盲审|换个人)|\b(?:new|fresh|blind review)\b/iu.test(prose)
+  const {workRef,multiple}=references(prose)
   const explicit = !disabled && (!!provider ||
     /(?:启动|使用|用|开|派|安排|调用|交给|创建|让|要求|拆成)\s*(?:一个|多个|一组|几个|新的|受管|[一二三四五六七八\d]+个|并行|\s){0,8}(?:workers?\b|子智能体|子代理)|\b(?:use|create|spawn|run|assign|launch|start|delegate to)\s+(?:(?:a|an|new|managed|fresh|parallel|separate|multiple|\d+)\s+)*(?:workers?|sub-?agents?)\b/iu.test(prose) ||
     /(?:并行|分阶段)(?:执行|调查|修复|验证|检查|测试)|(?:拆开|拆分|分开)并行|(?:run|execute|work|investigate|test) in parallel/iu.test(prose))
@@ -37,8 +84,8 @@ export function workerRequest(text: string, manager = false) {
   const explain = /(?:如何|怎么|怎样|能否|能不能|是否|解释|讨论|建议|思路|方案|设计稿|是什么|为什么)|(?:分析|审查|复核|评审|检查|验证)(?:(?:上次|刚才|之前|这次|已有|这份|这个|的)\s*)*(?:实现|修改|改动|修复)|\b(?:how (?:to|do|can|would|should)|what (?:is|does|did)|explain|describe|suggest|discuss|proposal|plan only|(?:inspect|review|check|verify) (?:this |the |a )?(?:fix|change|patch))\b/iu.test(intent)
   const write = !reviewLast && !explain && /(?:修好|修复|改好|修正|实现|更改|更新|编写|重构|新增|改动|修改|写入|添加功能|落地|开发功能)|\b(?:fix|implement|change|edit|refactor|write|patch|modify|update|repair)\b/iu.test(prose) &&
     !/(?:不要|不需要|无需|禁止|先不|暂不|不许|(?<!分)别|只需|不必)\s*(?:修复|修好|修改|写入|实现|更改|改|重构|开发)|(?:仅|只)(?:排查|调查|分析|定位|审查)|\b(?:do not|don't|without)\s+(?:fix|edit|modif|writ|chang|patch)/iu.test(prose)
-  const followUp = !fresh && refs.size<=1 && (!!workRef || /(?:接着|接续|沿用|继续(?:上次|刚才|之前|原来的|这个|该|原)|上次的|刚才那)|\b(?:resume|follow up|continue (?:the |that |last |previous ))/iu.test(prose))
-  return {explicit,disabled,provider,write,fresh,followUp,reviewLast:reviewLast && refs.size<=1,workRef}
+  const followUp = !fresh && !multiple && (!!workRef || /(?:接着|接续|沿用|继续(?:上次|刚才|之前|原来的|这个|该|原)|上次的|刚才那)|\b(?:resume|follow up|continue (?:the |that |last |previous ))/iu.test(prose))
+  return {explicit,disabled,provider,write,fresh,followUp,reviewLast:reviewLast && !multiple,workRef}
 }
 
 type Stage = {coordinator:string;reviewer:string;error?:never} | {error:string;coordinator?:never;reviewer?:never}

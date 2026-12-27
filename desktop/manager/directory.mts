@@ -1,14 +1,28 @@
-import { stat } from 'node:fs/promises'
+import { platforms, platformType } from '../../shared/channel-catalog.mts'
 import { z } from 'zod'
-import { botPolicy } from '../collaboration.mts'
-import { redact } from '../native.mts'
+import { answeredQuestion, botPolicy } from '../collaboration.mts'
 import { accountBinding } from '../workers/access.mts'
-import { identity, repository, sourceDirectory } from '../workers/directory.mts'
 import { terminalStates, type JobState } from '../workers/store.mts'
 import { active, hash, ref, tool, type Manager } from './context.mts'
+import { executors } from './executors.mts'
+import { project, repoList } from './projects.mts'
 import { orchestrationGuide } from './instructions.mts'
 
-function roster(ctx: Manager) {
+function linkedServices(ctx: Manager, id: string) {
+  const {db}=ctx.ws
+  const kinds=new Set(db.all<{provider:string}>(`SELECT DISTINCT provider FROM bot_native_grants
+    WHERE botId=? AND state='connected' AND provider IN ('github','linear')
+    UNION SELECT 'google' FROM bot_google_bindings b JOIN bot_google_accounts a ON b.email=a.email
+      WHERE b.botId=? AND a.state='connected'
+    UNION SELECT 'composio' FROM bot_composio_sessions s CROSS JOIN bot_composio_key WHERE s.botId=?`,id,id,id).map(row=>row.provider))
+  for (const row of db.all<{id:string}>('SELECT id FROM channels WHERE botId=? AND enabled=1',id)) {
+    const platform=platformType(row.id)
+    if (platforms.some(p=>p.id===platform)) kinds.add(platform)
+  }
+  return [...kinds].sort()
+}
+
+function roster(ctx: Manager, details=false) {
   const {ws:{db},actorId,chatId}=ctx
   const chain=active(ctx)
   const offers=ctx.directory()?.members ?? []
@@ -23,11 +37,21 @@ function roster(ctx: Manager) {
     const offer=offers.find(m=>m.id===b.id)
     const paused=!!profile?.paused
     const enabled=!self && !paused && !!offer && !chain.blocked && chain.proactive && !!ctx.ws.adapters[b.provider]?.managerTools
-    const actions:string[]=enabled ? offer.modes?.filter(mode=>mode==='question'||mode==='handoff') ?? [] : []
-    if (enabled) actions.push('status')
+    const actions:string[]=enabled ? offer.modes?.filter(mode=>mode==='question'||mode==='handoff' && !chain.policy.reviewers?.includes(b.id)) ?? [] : []
+    const prior=enabled && answeredQuestion(db,chain,b.id)
+    if (prior || chain.visited.has(b.id)) {
+      actions.length=0
+      if (prior && prior.targetBinding===accountBinding(db.account(b.accountId)) && offer?.modes?.includes('question'))
+        actions.push('question')
+    } else if (enabled && !chain.peer) actions.push('status')
+    if (ctx.attempt.task.managed==='progress') actions.splice(0,actions.length,...actions.filter(a=>a==='status'))
     const address=chain.policy.group ? chatId : 'side:'+b.id
     bindings.set(b.id,hash([b.id,b.name,accountBinding(db.account(b.accountId)),address]))
-    return {id:b.id,name:b.name,provider:b.provider,publicRole:redact(profile?.publicRole || ''),self,paused,
+    const specialty=details ? ctx.ws.botProfiles.specialty(b.id) : null
+    return {id:b.id,name:b.name,agent:b.provider,provider:b.provider,specialty,linked:details ? linkedServices(ctx,b.id) : [],
+      // Preserve the P4 field name without reviving a stale manually entered role.
+      publicRole:specialty ?? '',self,paused,
+      followUpTo:prior && actions.length ? prior.id : undefined,
       busy:!!offer?.busy,projectMatch:!!offer?.projectMatch,actions,
       chats:actions.length ? [{chatId:address,to:'bot:'+b.id,route:chain.policy.group?'group':'isolated'}] : []}
   })
@@ -47,16 +71,6 @@ export function botAddress(ctx: Manager, address: string, action?: string, chatI
   if (seen && seen!==bindings.get(bot.id)) throw new Error('Bot 身份已变更，请重新查询 bot_list。')
   ctx.observed.set(bot.id,bindings.get(bot.id)!)
   return bot
-}
-
-export async function project(ctx: Manager) {
-  const {ws,attempt:{task,state},cwd}=ctx
-  const source=await sourceDirectory(ws.db,ws.root,task,cwd,false)
-  const exists=await stat(source).then(s=>s.isDirectory(),()=>false)
-  const repo=exists ? await repository(source,state.controller.signal) : null
-  const key=hash([ctx.chatId,ctx.actorId,source])
-  active(ctx)
-  return {source,repo,repoId:'id:'+key,sourceIdentity:exists ? await identity(source) : null}
 }
 
 interface Work {
@@ -107,10 +121,10 @@ export function workHistory(ctx: Manager, source: string, sourceIdentity: string
     JOIN collaboration_roots r ON r.id=j.rootId
     LEFT JOIN orchestration_dispatches d ON d.id=j.id LEFT JOIN orchestration_tasks t ON t.id=d.taskId
     LEFT JOIN threads th ON th.chatId=s.chatId AND th.botId='worker:'||s.id AND th.accountId=s.accountId AND th.threadId=s.threadId
-    WHERE s.ownerId=? AND s.chatId=? AND s.source=? AND b.actorId=? AND b.binding=? AND j.depth=1
+    WHERE s.ownerId=? AND s.chatId=? AND s.source=? AND s.sourceIdentity=? AND r.stopped=0 AND b.actorId=? AND b.binding=? AND j.depth=1
       AND json_valid(j.spec) AND json_valid(r.policy) AND (? IS NULL OR j.id=?)
     ORDER BY (SELECT rowid FROM worker_jobs WHERE id=j.id) DESC LIMIT 50`,
-    sourceIdentity,ctx.actorId,ctx.chatId,source,ctx.actorId,ctx.binding,dispatchId ?? null,dispatchId ?? null)
+    sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,dispatchId ?? null,dispatchId ?? null)
     .map(row=>({...row,canContinue:!!(row.reusable && !row.artifactBound && row.latest && !chain.policy.worker?.fresh && (!ref || ref===row.workRef) &&
       ctx.ws.adapters[row.agent]?.managerTools && chain.proactive && !chain.blocked)}))
 }
@@ -128,8 +142,11 @@ export function guideTool(ctx: Manager) {
 
 export function discoveryTools(ctx: Manager) {
   return [
-    tool(ctx,'bot_list','刷新本轮可见 Bot、公开职责、可投递地址及可用动作。使用稳定 ID。',z.strictObject({}),()=>{
-      const {bots,bindings,version}=roster(ctx)
+    tool(ctx,'agent_list','列出当前可选本机执行器和读写能力。指定 agent 切换服务会请求用户确认。',z.strictObject({}),()=>({
+      agents:executors(ctx).map(e=>e.info),
+    })),
+    tool(ctx,'bot_list','刷新 Bot 的 SOUL.md 专长、已连接服务类型、当前项目匹配、可投递地址及可用动作。按职责选择，使用稳定 ID。',z.strictObject({}),()=>{
+      const {bots,bindings,version}=roster(ctx,true)
       ctx.observed=bindings
       return {bots,version}
     }),
@@ -137,12 +154,9 @@ export function discoveryTools(ctx: Manager) {
       const bot=botAddress(ctx,args.bot)
       return {botId:bot.id,chats:bot.chats,actions:bot.actions}
     }),
-    tool(ctx,'repo_list','列出当前会话已授权的项目。仅能在本机当前项目工作。',z.strictObject({}),async()=>{
-      const {repo,repoId}=await project(ctx)
-      return {repos:[{repoId,current:true,authorized:true,kind:repo?'git':'folder'}]}
-    }),
-    tool(ctx,'worktree_ps','列出当前工作区和本会话的受管工作。续办请给原 Dispatch 发送消息。',z.strictObject({}),async()=>{
-      const {source,repo,repoId,sourceIdentity}=await project(ctx)
+    tool(ctx,'repo_list','查看授权项目来源。当前目录可直接使用，其余已登记目录使用时需用户确认。',z.strictObject({}),()=>repoList(ctx)),
+    tool(ctx,'worktree_ps','列出当前工作区和本会话的受管工作。续办请给原 Dispatch 发送消息。',z.strictObject({repo:ref.optional()}),async args=>{
+      const {source,repo,repoId,sourceIdentity}=await project(ctx,args.repo)
       const history=workHistory(ctx,source,sourceIdentity).filter(r=>r.latest)
       return {repoId,placements:repo ? ['current','new-child','new-top-level'] : ['current'],
         worktrees:[{selector:'current',current:true,busy:history.some(r=>!r.branch && !terminalStates.has(r.status))},
@@ -150,9 +164,9 @@ export function discoveryTools(ctx: Manager) {
             version:row.version,canContinue:row.canContinue}))]}
     }),
     tool(ctx,'bot_work_list','查询本会话在当前项目的在途和历史工作，确认是否沿用原 Dispatch。',z.strictObject({
-      workRef:ref.optional(),active:z.boolean().optional(),
+      repo:ref.optional(),workRef:ref.optional(),active:z.boolean().optional(),
     }),async args=>{
-      const {source,sourceIdentity}=await project(ctx)
+      const {source,sourceIdentity}=await project(ctx,args.repo)
       return {work:workHistory(ctx,source,sourceIdentity).filter(row=>(!args.workRef || args.workRef===row.workRef) &&
         (!args.active || !terminalStates.has(row.status))).map(publicWork)}
     }),

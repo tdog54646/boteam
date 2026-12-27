@@ -10,7 +10,8 @@ test('a private manager can discover live capabilities without delegation phrase
     assert.ok(!names(turn).includes('worker_plan'))
     const {bots}=await invoke(turn,'bot_list')
     assert.equal(rows(bots).find(b=>b.self)?.id,f.lead)
-    assert.equal(rows(bots).find(b=>b.id===f.qa)?.publicRole,'导出质量与回归')
+    assert.equal(rows(bots).find(b=>b.id===f.qa)?.specialty,null)
+    assert.equal(rows(bots).find(b=>b.id===f.qa)?.publicRole,'')
     assert.ok(!JSON.stringify(bots).includes('owner-private-id'))
     const docs=await f.create('Docs')
     assert.ok(rows((await invoke(turn,'bot_list')).bots).some(b=>b.id===docs))
@@ -202,6 +203,11 @@ test('independent starts, progress, asks and nested joins keep the same root wit
       assert.equal(f.jobs().length,2)
       return '两项已提交'
     }
+    if (turn.managerInstructions?.includes('"wake":"progress"')) {
+      assert.match(turn.prompt,/peer 成功/)
+      assert.doesNotMatch(turn.prompt,/outer 成功/)
+      return '继续等待嵌套结果'
+    }
     assert.match(turn.prompt,/outer 成功/)
     assert.match(turn.prompt,/peer 成功/)
     return '全部完成'
@@ -209,7 +215,9 @@ test('independent starts, progress, asks and nested joins keep the same root wit
   await f.send()
   await f.drain()
   assert.equal(f.used(),3)
-  assert.equal(f.turns.length,8)
+  const progress=f.turns.filter(turn=>turn.managerInstructions?.includes('"wake":"progress"'))
+  assert.ok(progress.length<=1)
+  assert.equal(f.turns.length-progress.length,8)
   assert.deepEqual(f.jobs().map(j=>j.state),['succeeded','succeeded','succeeded'])
 })
 
@@ -319,7 +327,9 @@ for (const group of [false,true]) test((group?'group':'private')+' handoff waits
 
 test('multiple public addressees answer directly without a manager and only invite a fresh relay once',async t=>{
   const f=await managerFixture(t,turn=>{
-    assert.deepEqual(names(turn),[])
+    assert.ok(!names(turn).includes('orchestration_worker_start'))
+    assert.ok(!names(turn).includes('orchestration_run_create'))
+    assert.ok(names(turn).includes('orchestration_send'))
     if (turn.bot.id===f.dev) {
       assert.match(turn.managerInstructions || '',/· relay/)
       assert.equal(turn.permission,'read-only')

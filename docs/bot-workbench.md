@@ -10,8 +10,8 @@
 | 评论和决策 | 评论回到所属 Bot 与原聊天。更新依据最新版本，保留字段修改、评论、附件和状态历史。一个事项可同时提五个问题，支持推荐、多选、自由填写和分次提交。 | `tests/bot-item-turns.test.mts`、`tests/bot-items.test.mts` |
 | 主页与群聊 | 主页按状态分组，可暂缓、重开或批量处理。群聊可按成员和来源聊天看事项，点开同一条详情。 | `tests/bot-item-groups.test.mts`、`tests/bot-group-items.test.mts` |
 | 私聊派工 | 接单方在自己的聊天处理任务。运行时，发起方的派工行与接单 Bot 同步显示进度。完成后，发起方可以展开同一行阅读接单方的最终答复，工具调用间的过程说明留在工作记录中。事项可关联派工记录及 GitHub PR。 | `tests/bot-delegation-lifecycle.test.mts`、`tests/bot-delegation-views.test.mts`、`tests/bot-items.test.mts` |
-| [主动委派与群内接力](guide.zh-CN.md#主动委派和群内自动接力) | 私聊和群聊独立启用。输入框预览首轮成员。唯一协调者通过 MCP 查目录、咨询和移交责任。群回复中的点名可邀请只读补充。所有分支共享已联系名单和预算。 | `tests/manager-routing.test.mts`、`tests/project-manager.test.mts`、`tests/collaboration.test.mts`、`scripts/verify-composer-ui.mts` |
-| [受管 Worker 和分阶段任务](guide.zh-CN.md#受管-worker-和分阶段任务) | 逐项登记依赖，模型在收到证据后继续调度。子任务只向上级回报，等待期间释放并发名额。复核绑定实际工作区和版本。 | `tests/manager-lifecycle.test.mts`、`tests/manager-recovery.test.mts`、`tests/managed-workers.test.mts`、`tests/worker-bridge.test.mts` |
+| [主动委派与群内接力](guide.zh-CN.md#主动委派和群内自动接力) | 私聊和群聊独立启用。输入框预览首轮成员。协调者按 SOUL 专长、服务和项目查询成员。群内参与者可咨询或移交，公开点名可邀请只读补充。所有分支共享已联系名单和预算，正式答复后负责人可追问一次。 | `tests/manager-routing.test.mts`、`tests/project-manager.test.mts`、`tests/collaboration.test.mts`、`scripts/verify-composer-ui.mts` |
+| [受管 Worker 和分阶段任务](guide.zh-CN.md#受管-worker-和分阶段任务) | 逐项登记依赖，模型根据中途回报调整分工、验收或退回，再按需续办历史计划。子任务只向上级回报，等待期间释放并发名额。复核绑定实际工作区和版本。 | `tests/manager-lifecycle.test.mts`、`tests/manager-recovery.test.mts`、`tests/managed-workers.test.mts`、`tests/worker-bridge.test.mts` |
 | 输入框续问 | 普通会话用会话的智能体，Bot 私聊用该 Bot，设定默认 Bot 的群聊用其智能体。生成提示区分“这项工作已完成”和“用户明确表示结束”，已有草稿优先。 | `tests/chat-followup-suggestions.test.mts`、`tests/native-followup-suggestions.test.mts` |
 | 主页建议 | 巡视根据近期工作与未结事项给出最多五条建议。主人可忽略，或点选并编辑后发送。失败记录本身不会变为待办。 | `tests/bot-suggestions.test.mts`、`tests/bot-profiles.test.mts` |
 | 计划运行记录 | 巡视和记忆维护各保留最近五次结果。主页显示状态和时间，点进计划可区分手动和自动运行，查看新增建议、检查消息和记忆变更数量。旧版只留下时间的记录不推断为成功。 | `scripts/verify-bot-maintenance.mts`、`tests/bot-profiles.test.mts` |

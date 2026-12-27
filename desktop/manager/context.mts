@@ -50,7 +50,7 @@ export function active(ctx: Manager) {
 
 // Even a valid MCP connection is only a handle to the live native turn.
 // Re-read ownership, scope and preferences at each write, after any await.
-export function authority(ctx: Manager, spend=false) {
+export function authority(ctx: Manager, spend=false, peerMessage=false) {
   const {ws,attempt:{task}}=ctx
   const chain=active(ctx)
   const principal = ctx.job && task.managed!=='answer' ?
@@ -64,6 +64,9 @@ export function authority(ctx: Manager, spend=false) {
       throw new Error('未授权此 Worker 继续分工。')
   } else if (ctx.role==='question') {
     if (!ctx.question || ctx.question.recipient!==ctx.actorId) throw new Error('咨询授权失效。')
+  } else if (peerMessage && (ctx.role==='participant' || ctx.role==='relay')) {
+    if (!chain.peer && !(ctx.role==='participant' && chain.kind==='initial' && chain.ownerId===ctx.actorId))
+      throw new Error('当前群内协作授权已失效。')
   } else if (!['coordinator','handoff'].includes(ctx.role) || chain.ownerId!==task.bot.id)
     throw new Error('只有已核实的负责人可以继续调度。')
   if (ws.db.get(`SELECT 1 FROM orchestration_messages WHERE sourceId=? AND type='handoff'`,task.id))
@@ -130,10 +133,14 @@ export function once(ctx: Manager, operation: string, args: {requestId?:string},
     active(ctx)
     return execute({id,save:out=>{
       active(ctx)
-      const response={...out,requestId:id}
+      // Return exactly the JSON the reconnect path will see, including
+      // nested SQLite rows and absent optional fields.
+      const encoded=JSON.stringify({...out,requestId:id})
+      const response=storedJson(encoded)
+      if (!isRecord(response)) throw new Error('无法记录有效的编排回执。')
       ctx.ws.db.run(`INSERT INTO orchestration_requests(rootId,sourceId,actorId,chatId,binding,requestId,operation,digest,receipt,createdAt)
         VALUES(?,?,?,?,?,?,?,?,?,?)`,ctx.rootId,sourceId,ctx.actorId,ctx.chatId,ctx.binding,id,operation,digest,
-        JSON.stringify(response),Date.now())
+        encoded,Date.now())
       return response
     }})
   }).finally(()=>ctx.pending.delete(id))

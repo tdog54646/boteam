@@ -3,55 +3,27 @@ import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { jobFor, terminalStates } from '../workers/store.mts'
+import { criteria, decision, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
 import { authority, body, once, ref, request, tool, update, type Manager } from './context.mts'
-import type { Gate, OrchestrationDispatch, Run, Task } from './store.mts'
+import { createRun, currentRun, findRun, runTools } from './runs.mts'
+import type { Gate, OrchestrationDispatch, Task } from './store.mts'
 
 const runArgs={runId:ref.optional()}
-const taskFields={...runArgs,spec:body(),title:body(160).optional(),parentId:ref.optional(),
+const taskFields={...runArgs,spec:body(),acceptance:body(1200).optional(),title:body(160).optional(),parentId:ref.optional(),
   deps:z.array(ref).max(maxSteps-1).optional()}
 const taskSchema=z.strictObject({...taskFields,...request})
 type NewTask = z.output<typeof taskSchema>
 
-export function currentRun(ctx: Manager) {
-  return ctx.ws.db.get<Run>(`SELECT * FROM orchestration_runs
-    WHERE rootId=? AND actorId=? AND chatId=? AND binding=? AND current=1`,
-    ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding)
-}
-export function findRun(ctx: Manager, runId?: string) {
-  const row=runId ? ctx.ws.db.get<Run>(`SELECT * FROM orchestration_runs
-    WHERE id=? AND rootId=? AND actorId=? AND chatId=? AND binding=?`,
-    runId,ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding) : currentRun(ctx)
-  if (!row) throw new Error('请指定当前会话中有权管理的 Run。')
-  return row
-}
 export function findTask(ctx: Manager, taskId: string, runId?: string) {
   const row=ctx.ws.db.get<Task>('SELECT * FROM orchestration_tasks WHERE id=?',taskId)
   if (!row || runId && row.runId!==runId) throw new Error('任务不存在或不属于所选 Run。')
   findRun(ctx,row.runId)
   return row
 }
-function runView(row: Run) {
-  return {runId:row.id,objective:row.objective,current:!!row.current,createdAt:row.createdAt}
-}
-function unbind(ctx: Manager) {
-  ctx.ws.db.run('UPDATE orchestration_runs SET current=0 WHERE rootId=? AND actorId=? AND chatId=? AND binding=?',
-    ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding)
-}
-function createRun(ctx: Manager, objective: string) {
-  const {db}=ctx.ws
-  const count=db.required<{n:number}>('SELECT count(*) AS n FROM orchestration_runs WHERE rootId=?',ctx.rootId).n
-  if (count>=maxSteps*2) throw new Error('本次请求已达到 Run 数量上限。')
-  unbind(ctx)
-  const id=randomUUID()
-  db.run(`INSERT INTO orchestration_runs(id,rootId,chatId,actorId,binding,objective,createdAt) VALUES(?,?,?,?,?,?,?)`,
-    id,ctx.rootId,ctx.chatId,ctx.actorId,ctx.binding,objective,Date.now())
-  return findRun(ctx,id)
-}
-
-export function createTask(ctx: Manager, input: NewTask, quick=false) {
+export function createTask(ctx: Manager, input: NewTask, quick=false, key?:string) {
   const {db}=ctx.ws
   const {remaining}=authority(ctx,true)
-  const run=quick && !input.runId && !currentRun(ctx) ? createRun(ctx,input.spec.slice(0,500)) : findRun(ctx,input.runId)
+  const run=quick && !input.runId && !currentRun(ctx) ? createRun(ctx,input.spec.slice(0,500),key) : findRun(ctx,input.runId)
   const available=db.required<{n:number}>(`SELECT count(*) AS n FROM orchestration_tasks t
     JOIN orchestration_runs r ON r.id=t.runId WHERE r.rootId=? AND t.state IN ('pending','blocked')
     AND NOT EXISTS(SELECT 1 FROM orchestration_dispatches d WHERE d.taskId=t.id)`,ctx.rootId).n
@@ -65,6 +37,7 @@ export function createTask(ctx: Manager, input: NewTask, quick=false) {
   const id=randomUUID()
   db.run(`INSERT INTO orchestration_tasks(id,runId,title,spec,parentId,createdAt) VALUES(?,?,?,?,?,?)`,
     id,run.id,input.title || input.spec.slice(0,80),input.spec,input.parentId ?? null,Date.now())
+  requireReview(db,id,input.acceptance)
   for (const dep of deps) db.run('INSERT INTO orchestration_dependencies(taskId,dependencyId) VALUES(?,?)',id,dep)
   return findTask(ctx,id)
 }
@@ -80,12 +53,17 @@ function taskState(ctx: Manager, task: Task) {
   const job=jobFor(ctx.ws.db,dispatch.id)
   if (dispatch.control==='abandoned' || dispatch.control==='stopped') return 'cancelled'
   if (dispatch.control==='stopping') return 'stopping'
+  if (job.state==='succeeded' && criteria(ctx.ws.db,task.id)) {
+    const review=decision(ctx.ws.db,dispatch.id)
+    if (!review) return 'awaiting_acceptance'
+    if (review.verdict!=='accept' || review.version!==job.artifact) return 'failed'
+  }
   return terminalStates.has(job.state) ? job.state : 'dispatched'
 }
 export function taskView(ctx: Manager, task: Task) {
   const {db}=ctx.ws
   const deps=db.all<{dependencyId:string}>('SELECT dependencyId FROM orchestration_dependencies WHERE taskId=? ORDER BY rowid',task.id)
-    .map(row=>findTask(ctx,row.dependencyId,task.runId))
+    .map(row=>db.required<Task>('SELECT * FROM orchestration_tasks WHERE id=? AND runId=?',row.dependencyId,task.runId))
   const gates=db.all<{id:string}>('SELECT id FROM orchestration_gates WHERE taskId=? AND decision IS NULL',task.id)
   const waiting=deps.filter(dep=>taskState(ctx,dep)!=='succeeded')
   const state=taskState(ctx,task)
@@ -95,12 +73,41 @@ export function taskView(ctx: Manager, task: Task) {
   const dispatch=latest(ctx,task.id)
   return {taskId:task.id,runId:task.runId,parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
     deps:deps.map(d=>d.id),waitingFor:waiting.map(d=>d.id),pendingGates:gates.map(g=>g.id),
+    acceptance:criteria(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
+    version:dispatch ? jobFor(db,dispatch.id).artifact : undefined,
     dispatchId:dispatch?.id ?? null,result:(dispatch ?
-      (state==='failed' || state==='succeeded' ? jobFor(db,dispatch.id).result : '') : task.result).slice(0,2000)}
+      (['failed','succeeded','awaiting_acceptance'].includes(state) ? jobFor(db,dispatch.id).result : '') : task.result).slice(0,2000)}
 }
 function tasks(ctx: Manager, runId: string) {
   return ctx.ws.db.all<Task>('SELECT * FROM orchestration_tasks WHERE runId=? ORDER BY rowid',runId).map(task=>taskView(ctx,task))
 }
+// Supply identifiers and observed state, not instructions copied from earlier
+// tasks. New work still needs an explicit decision and a fresh tool receipt.
+export function runCheck(ctx:Manager, runId?:string) {
+  const {db}=ctx.ws
+  const runs=db.all<{id:string}>(`SELECT id FROM orchestration_runs
+    WHERE rootId=? AND chatId=? AND actorId=? AND binding=? AND (? IS NULL OR id=?) ORDER BY rowid`,
+    ctx.rootId,ctx.chatId,ctx.actorId,ctx.binding,runId ?? null,runId ?? null)
+  const all=runs.flatMap(r=>tasks(ctx,r.id))
+  const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
+    runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
+    waitingFor:t.waitingFor,pendingGates:t.pendingGates,
+  }))
+  return {complete:all.length>0 && !unfinished.length,total:all.length,unfinished}
+}
+
+export function completionNotice(ctx: Manager) {
+  const {ws:{db},attempt:{task}}=ctx
+  if (ctx.role!=='coordinator' || task.managed==='progress' ||
+      db.get(`SELECT 1 FROM worker_batches WHERE parentTaskId=? AND state='waiting'
+        UNION ALL SELECT 1 FROM orchestration_messages WHERE sourceId=? AND type IN ('question','handoff')`,task.id,task.id)) return
+  const {unfinished}=runCheck(ctx)
+  if (!unfinished.length) return
+  const pending=unfinished.filter(t=>t.status==='awaiting_acceptance').length
+  const ready=unfinished.filter(t=>t.status==='ready').length
+  return 'BoTeam 任务记录中还有 '+unfinished.length+' 项未完成，其中 '+ready+' 项可启动，'+pending+' 项待验收。'
+}
+
 function readGate(ctx: Manager, id: string) {
   const gate=ctx.ws.db.get<Gate>('SELECT * FROM orchestration_gates WHERE id=?',id)
   if (!gate) throw new Error('找不到决策门。')
@@ -115,27 +122,12 @@ function gateView(gate: Gate) {
 export function boardTools(ctx: Manager) {
   const {db}=ctx.ws
   return [
-    tool(ctx,'orchestration_run_create','登记一个目标并切换当前 Run，不会启动执行。',z.strictObject({objective:body(2000),...request}),
-      args=>update(ctx,'run_create',args,()=>runView(createRun(ctx,args.objective)))),
-    tool(ctx,'orchestration_run_current','查看当前 Run。',z.strictObject({}),()=>{
-      const row=currentRun(ctx)
-      return row ? runView(row) : {runId:null}
+    ...runTools(ctx,tasks),
+    tool(ctx,'orchestration_run_check','收尾前核对所有已绑定计划中的未完成、待验收、失败和受阻任务。',z.strictObject(runArgs),args=>{
+      if (args.runId) findRun(ctx,args.runId)
+      return runCheck(ctx,args.runId)
     }),
-    tool(ctx,'orchestration_run_list','列出本次用户请求内你管理的全部 Run。',z.strictObject({}),()=>({
-      runs:db.all<Run>(`SELECT * FROM orchestration_runs WHERE rootId=? AND actorId=? AND chatId=? AND binding=? ORDER BY rowid DESC`,
-        ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding).map(runView),
-    })),
-    tool(ctx,'orchestration_run_show','查看指定 Run 及任务，不切换绑定。',z.strictObject({runId:ref}),args=>({
-      ...runView(findRun(ctx,args.runId)),tasks:tasks(ctx,args.runId),
-    })),
-    tool(ctx,'orchestration_run_use','切换当前 Run。已有任务的回报仍归原 Run。',z.strictObject({runId:ref,...request}),
-      args=>update(ctx,'run_use',args,()=>{
-        const run=findRun(ctx,args.runId)
-        unbind(ctx)
-        db.run('UPDATE orchestration_runs SET current=1 WHERE id=?',run.id)
-        return runView(findRun(ctx,args.runId))
-      })),
-    tool(ctx,'orchestration_task_create','只登记任务。deps 和 parentId 必须是同一 Run 的已有任务。',taskSchema,
+    tool(ctx,'orchestration_task_create','登记任务与同一 Run 内的依赖。设置 acceptance 后必须由协调者明确验收才能满足依赖。',taskSchema,
       args=>update(ctx,'task_create',args,()=>taskView(ctx,createTask(ctx,args)))),
     tool(ctx,'orchestration_task_list','查看任务与阻塞原因。ready=true 仅列出可启动任务。',z.strictObject({
       ...runArgs,ready:z.boolean().optional(),status:ref.optional(),
@@ -152,10 +144,32 @@ export function boardTools(ctx: Manager) {
         throw new Error('已派发或结算的任务不能直接改写。')
       if (['completed','ready'].includes(args.status) && (view.waitingFor.length || view.pendingGates.length))
         throw new Error('依赖或决策门尚未满足。')
+      if (args.status==='completed' && view.acceptance) throw new Error('该任务必须取得实际交付并按标准验收。')
       if (args.status==='completed' && !args.result) throw new Error('请记录可核验的任务结果。')
       const state=args.status==='completed' ? 'succeeded' : args.status==='ready' ? 'pending' : args.status
       db.run('UPDATE orchestration_tasks SET state=?,result=? WHERE id=?',state,args.result ?? '',task.id)
       return taskView(ctx,findTask(ctx,task.id))
+    })),
+    tool(ctx,'orchestration_task_review','核实最新派发后验收或退回。产物须传精确 version，退回后用 retryOf 和 changed 重试原任务。',z.strictObject({
+      taskId:ref,dispatchId:ref,version:ref.optional(),verdict:z.enum(['accept','rework']),reason:body(2000),...request,
+    }),args=>once(ctx,'task_review',args,async op=>{
+      const check=()=>{
+        authority(ctx)
+        const task=findTask(ctx,args.taskId)
+        const view=taskView(ctx,task)
+        if (view.status!=='awaiting_acceptance' || view.dispatchId!==args.dispatchId || view.pendingGates.length ||
+            view.waitingFor.length) throw new Error('只能验收本任务最新的未决交付。')
+        return task
+      }
+      check()
+      if (args.verdict==='accept') await verifyDelivery(ctx,args.dispatchId,args.version)
+      return db.transaction(()=>{
+        const task=check()
+        if (args.verdict==='accept') verifiedDelivery(ctx,args.dispatchId,args.version)
+        db.run(`INSERT INTO orchestration_reviews(dispatchId,sourceId,verdict,reason,version,createdAt) VALUES(?,?,?,?,?,?)`,
+          args.dispatchId,ctx.attempt.task.id,args.verdict,args.reason,jobFor(db,args.dispatchId).artifact,Date.now())
+        return op.save(taskView(ctx,task))
+      })
     })),
     tool(ctx,'orchestration_gate_create','给未启动的任务增加决策门。用户专属决定需 requiresUser=true。',z.strictObject({
       taskId:ref,question:body(1000),options:z.array(body(240)).max(12).optional(),requiresUser:z.boolean().optional(),...request,
@@ -177,8 +191,8 @@ export function boardTools(ctx: Manager) {
         WHERE t.runId=? AND (? IS NULL OR t.id=?) ORDER BY g.rowid`,runId,args.taskId ?? null,args.taskId ?? null)
         .filter(g=>!args.status || (g.decision===null)===(args.status==='pending')).map(gateView)}
     }),
-    tool(ctx,'orchestration_gate_resolve','根据实际证据解除一个决策门。用户专属决定将向用户逐次请求确认。',z.strictObject({
-      gateId:ref,decision:body(1000),evidence:body(2000),...request,
+    tool(ctx,'orchestration_gate_resolve','根据证据作决定。允许继续用 allow=true，拒绝用 allow=false 终止该任务。用户专属决定将逐次请求确认。',z.strictObject({
+      gateId:ref,decision:body(1000),evidence:body(2000),allow:z.boolean().optional(),...request,
     }),args=>once(ctx,'gate_resolve',args,async op=>{
       authority(ctx)
       const gate=readGate(ctx,args.gateId)
@@ -193,7 +207,10 @@ export function boardTools(ctx: Manager) {
             !db.run(`UPDATE orchestration_gates SET decision=?,evidence=?,resolvedBy=?,resolvedAt=? WHERE id=? AND decision IS NULL`,
               args.decision,args.evidence,gate.requiresUser?'user':ctx.actorId,Date.now(),gate.id).changes)
           throw new Error('决策门已更新，请重新查看。')
-        return op.save(gateView(readGate(ctx,gate.id)))
+        if (args.allow===false)
+          db.run("UPDATE orchestration_tasks SET state='cancelled',result=? WHERE id=? AND state IN ('pending','blocked')",
+            args.decision,gate.taskId)
+        return op.save({...gateView(readGate(ctx,gate.id)),allow:args.allow ?? true})
       })
     })),
   ]

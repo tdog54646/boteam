@@ -10,6 +10,11 @@ export function initManagerTables(db: Database) {
   );
   CREATE UNIQUE INDEX IF NOT EXISTS orchestration_binding ON orchestration_runs(rootId,chatId,actorId) WHERE current=1;
   CREATE INDEX IF NOT EXISTS orchestration_owner ON orchestration_runs(chatId,actorId,binding);
+  CREATE TABLE IF NOT EXISTS orchestration_run_scopes(
+    runId TEXT NOT NULL REFERENCES orchestration_runs(id) ON DELETE CASCADE,
+    rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
+    projectKey TEXT NOT NULL, PRIMARY KEY(runId,rootId)
+  );
   CREATE TABLE IF NOT EXISTS orchestration_tasks(
     id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES orchestration_runs(id) ON DELETE CASCADE,
     parentId TEXT REFERENCES orchestration_tasks(id) ON DELETE CASCADE, title TEXT NOT NULL, spec TEXT NOT NULL,
@@ -34,6 +39,24 @@ export function initManagerTables(db: Database) {
     control TEXT, createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS orchestration_attempts ON orchestration_dispatches(taskId);
+  CREATE TABLE IF NOT EXISTS orchestration_folders(
+    dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    projectId TEXT NOT NULL, primaryPath TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_criteria(
+    taskId TEXT PRIMARY KEY REFERENCES orchestration_tasks(id) ON DELETE CASCADE,
+    acceptance TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_reviews(
+    dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    verdict TEXT NOT NULL CHECK(verdict IN ('accept','rework')), reason TEXT NOT NULL,
+    version TEXT, createdAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_dispatch_sources(
+    dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS orchestration_messages(
     id TEXT PRIMARY KEY, rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
     runId TEXT REFERENCES orchestration_runs(id) ON DELETE CASCADE, dispatchId TEXT REFERENCES worker_jobs(id) ON DELETE CASCADE,
@@ -43,6 +66,7 @@ export function initManagerTables(db: Database) {
     createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS orchestration_mailbox ON orchestration_messages(rootId,recipient,consumedBy);
+  CREATE INDEX IF NOT EXISTS orchestration_sender ON orchestration_messages(sourceId,type);
   CREATE INDEX IF NOT EXISTS orchestration_deliveries ON orchestration_messages(targetId);
   CREATE TABLE IF NOT EXISTS orchestration_artifacts(
     messageId TEXT PRIMARY KEY REFERENCES orchestration_messages(id) ON DELETE CASCADE,
@@ -60,6 +84,12 @@ export function initManagerTables(db: Database) {
     sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, note TEXT NOT NULL, createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS orchestration_task_notes ON orchestration_notes(taskId);
+  CREATE TABLE IF NOT EXISTS orchestration_wakes(
+    batchId TEXT NOT NULL REFERENCES worker_batches(id) ON DELETE CASCADE,
+    eventId TEXT NOT NULL, taskId TEXT NOT NULL REFERENCES worker_dispatches(taskId) ON DELETE CASCADE,
+    PRIMARY KEY(batchId,eventId)
+  );
+  CREATE INDEX IF NOT EXISTS orchestration_wake_turn ON orchestration_wakes(taskId);
   CREATE TABLE IF NOT EXISTS orchestration_sessions(
     sessionId TEXT PRIMARY KEY REFERENCES worker_sessions(id) ON DELETE CASCADE,
     originalId TEXT NOT NULL REFERENCES worker_sessions(id) ON DELETE CASCADE, CHECK(sessionId<>originalId)

@@ -7,6 +7,7 @@ import { storedJson } from '../../shared/guards.mts'
 
 export type WorkerContext = Pick<WorkspaceResources,'db'|'root'|'adapters'|'lifetime'|'notify'|'closed'|'threadEdits'|'taskRuns'> &
   Pick<ActorDirectory,'chatBot'> & AccountOperations & Pick<TaskControl,'event'|'interruptTask'|'queueTask'> & {
+    botProfiles: {specialty(id:string):string|null}
     running: ReadonlyMap<string,unknown>
     workers: {scheduleDeadline(): void; advance(id?:string): void; sessionSignal(id:string): AbortSignal; release(id:string): void}
     composer: Pick<ComposerSettings,'read'>
@@ -66,7 +67,7 @@ export interface Dispatch {
   taskId: string
   batchId: string
   jobId: string | null
-  role: 'work'|'resume'|'answer'|'summary'
+  role: 'work'|'resume'|'answer'|'progress'|'summary'
   report: string | null
   prompt: string
   deadline: number

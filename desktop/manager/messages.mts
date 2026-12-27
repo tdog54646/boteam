@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
+import { answeredQuestion } from '../collaboration.mts'
 import { accountBinding } from '../workers/access.mts'
-import { parseReport } from '../workers/plan.mts'
-import { batchFor, dispatchFor, jobFor, sessionFor } from '../workers/store.mts'
+import { parseReport, verification } from '../workers/plan.mts'
+import { batchFor, dispatchFor, jobFor, jobsFor, sessionFor, specsFor } from '../workers/store.mts'
 import { receiptTool } from '../workers/tools.mts'
-import { currentRun, findRun } from './board.mts'
+import { currentRun, findRun } from './runs.mts'
 import { authority, body, once, receipt, ref, request, tool, type Manager, type Request } from './context.mts'
-import { botAddress, project, workHistory } from './directory.mts'
+import { botAddress, workHistory } from './directory.mts'
+import { project } from './projects.mts'
 import { launch } from './launch.mts'
 import { dispatchRecord, verifyArtifactGrant, type Mail } from './store.mts'
 
@@ -71,14 +73,22 @@ export function inboxTools(ctx: Manager) {
 const send=z.strictObject({
   to:ref,type:z.enum(['question','handoff','status','dispatch','message','followup']).optional(),
   subject:body(240).optional(),body:body(),reason:body(240).optional(),
-  runId:ref.optional(),chatId:ref.optional(),artifactFrom:ref.optional(),...request,
+  runId:ref.optional(),chatId:ref.optional(),artifactFrom:ref.optional(),followUpTo:ref.optional(),...request,
 })
 
 export function sendTool(ctx: Manager) {
   return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。向 dispatch:ID 续办原工作可省略 type。',
     send,args=>once(ctx,'send',args,async op=>{
       const {db}=ctx.ws
-      const chain=authority(ctx,args.type!=='status')
+      if (ctx.attempt.task.managed==='progress' && !args.to.startsWith('dispatch:') && args.type!=='status')
+        throw new Error('中间回合可续办、派 Worker 或同步进度。请在汇总时再发起新咨询或移交。')
+      const peer=ctx.role==='participant' || ctx.role==='relay'
+      if (peer && (!args.to.startsWith('bot:') || args.runId || args.artifactFrom ||
+          args.type!=='question' && !(ctx.role==='participant' && args.type==='handoff')))
+        throw new Error('群内参与者只能在本群咨询或移交，接力成员仅可咨询。')
+      if (args.followUpTo && (args.type!=='question' || !args.to.startsWith('bot:')))
+        throw new Error('追问只能关联同一成员的已答复咨询。')
+      const chain=authority(ctx,args.type!=='status',peer)
       const runId=args.runId ? findRun(ctx,args.runId).id : currentRun(ctx)?.id
       if (args.to.startsWith('dispatch:')) {
         const dispatchId=args.to.slice('dispatch:'.length)
@@ -92,6 +102,11 @@ export function sendTool(ctx: Manager) {
         throw new Error('请指定 Bot 地址和投递类型。')
       const bot=botAddress(ctx,args.to,mode,args.chatId)
       const targetBinding=accountBinding(db.account(ctx.ws.chatBot(bot.id).accountId))
+      const prior=answeredQuestion(db,chain,bot.id)
+      const normalize=(value:string)=>value.normalize('NFKC').replace(/[\s\p{P}]/gu,'').toLowerCase()
+      if (args.followUpTo && args.followUpTo!==prior?.id || prior &&
+          (mode!=='question' || normalize(prior.body)===normalize(args.body) || prior.targetBinding!==targetBinding))
+        throw new Error('请核实原问题编号和成员，禁止重复发送相同问题。')
       if (args.artifactFrom) {
         if (mode!=='question' || !chain.policy.group) throw new Error('仅可为本群只读咨询关联已核验产物。')
         const {source,sourceIdentity}=await project(ctx)
@@ -107,7 +122,7 @@ export function sendTool(ctx: Manager) {
       })
       let saved: Record<string,unknown>|undefined
       const target=ctx.directory((childId,delegationId)=>{
-        authority(ctx)
+        authority(ctx,false,peer)
         if (accountBinding(db.account(ctx.ws.chatBot(bot.id).accountId))!==targetBinding)
           throw new Error('目标 Bot 的账号已变更。')
         const messageId=deliver(ctx,{...mail,targetId:childId})
@@ -117,7 +132,7 @@ export function sendTool(ctx: Manager) {
             JOIN worker_sessions s ON s.id=j.nativeSessionId WHERE j.id=? AND j.artifact IS NOT NULL`,messageId,args.artifactFrom)
           verifyArtifactGrant(db,messageId,args.artifactFrom,ctx.rootId,ctx.chatId,bot.id)
         }
-        saved=op.save({messageId,delegationId,runId:runId ?? null,status:'queued',to:'bot:'+bot.id,type:mode,next:'end_turn'})
+        saved=op.save({messageId,delegationId,...(prior && {followUpTo:prior.id}),runId:runId ?? null,status:'queued',to:'bot:'+bot.id,type:mode,next:'end_turn'})
       })
       if (!target) throw new Error('目标不可用，请重新查询 bot_list。')
       await target.request({botId:bot.id,mode,task:[args.subject,args.body].filter(Boolean).join('\n'),reason:args.reason},op.id)
@@ -164,6 +179,7 @@ interface Report {
   subject?: string
   outcome?: 'succeeded'|'failed'
   evidence?: string[]
+  verification?: z.infer<typeof verification>
   taskId?: string
   dispatchId?: string
   attemptId?: string
@@ -175,8 +191,16 @@ function report(ctx: Manager, data: Report, op: Request) {
   if (!job || !dispatch || data.taskId && data.taskId!==dispatch.taskId ||
       data.dispatchId && data.dispatchId!==job.id || data.attemptId && data.attemptId!==attempt.task.id)
     throw new Error('报告只能关联本次执行的任务与派发。')
-  if (data.type!=='worker_done' && (data.evidence || data.outcome) || data.type==='worker_done' && !data.outcome)
+  if (data.type!=='worker_done' && (data.evidence || data.outcome || data.verification) || data.type==='worker_done' && !data.outcome)
     throw new Error('只有 worker_done 需要 outcome 和验收证据。')
+  if (data.type==='worker_done' && data.outcome==='succeeded') {
+    const spec=specsFor(jobsFor(db,job.batchId)).get(job.key)
+    if (!spec) throw new Error('缺少已核实的任务要求。')
+    if ((spec.mode==='verify' || spec.mode==='review') && !data.verification)
+      throw new Error('请用 verification 区分核验通过、未通过及无法确认。')
+    if ((spec.acceptance || data.verification) && !data.evidence?.length)
+      throw new Error('请附实际核验依据。没有依据时应报告阻塞或失败。')
+  }
   const batch=batchFor(db,job.batchId)
   return receiptTool(ws,attempt,ctx.cwd,job,()=>{
     const messageId=deliver(ctx,{id:data.type==='ask'?attempt.task.id:undefined,
@@ -184,14 +208,14 @@ function report(ctx: Manager, data: Report, op: Request) {
     return op.save({messageId,taskId:dispatch.taskId,dispatchId:job.id,attemptId:attempt.task.id,
       status:'accepted',woke:false,next:data.type==='status'?'continue':'end_turn'})
   }).call({type:data.type,body:data.body,taskId:job.id,dispatchId:attempt.task.id,
-    ...(data.type==='worker_done' && {outcome:data.outcome,evidence:data.evidence})})
+    ...(data.type==='worker_done' && {outcome:data.outcome,evidence:data.evidence,verification:data.verification})})
 }
 export function reportingTools(ctx: Manager) {
   const identifiers={taskId:ref.optional(),dispatchId:ref.optional(),attemptId:ref.optional(),...request}
   return [
-    tool(ctx,'orchestration_send','给 coordinator 回报 worker_done、escalation 或 status。仅可结算自己当前的派发。',z.strictObject({
+    tool(ctx,'orchestration_send','给 coordinator 回报 worker_done、escalation 或 status。完成时用 outcome 表示执行结果，核验与复核须另给 verification 和 evidence。',z.strictObject({
       ...identifiers,to:z.literal('coordinator'),type:z.enum(['worker_done','escalation','status']),subject:body(240).optional(),
-      body:body(8000),outcome:z.enum(['succeeded','failed']).optional(),evidence:z.array(body(500)).max(16).optional(),
+      body:body(8000),outcome:z.enum(['succeeded','failed']).optional(),verification:verification.optional(),evidence:z.array(body(500)).max(16).optional(),
     }),args=>once(ctx,'send',args,op=>report(ctx,args,op))),
     tool(ctx,'orchestration_ask','向直属上级提问并结束当前回合。主机在答复到达时恢复。',z.strictObject({
       question:body(4000),options:z.array(body(240)).max(8).optional(),...identifiers,

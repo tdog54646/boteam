@@ -7,15 +7,17 @@ const separator = /[\s，。！？、：；,.!?:;()（）[\]{}@＠]/u
 // Resolve display names only at mention boundaries. Duplicate Bot names need
 // an explicit ID from the picker, which also shows each bound account.
 export function resolveMentions(text: string, members: NamedEntity[], explicit: string[] = [],
-  {allowEveryone = true, everyoneMembers = members, picked = [], allowGlued = false}: {
+  {allowEveryone = true, everyoneMembers = members, picked = [], allowGlued = false, foldCase = false, reply = false}: {
     allowGlued?: boolean
+    foldCase?: boolean
+    reply?: boolean
     allowEveryone?: boolean
     everyoneMembers?: NamedEntity[]
     picked?: (NamedEntity & {start: number})[]
   } = {}) {
-  const names = [
-    ...new Set([...(allowEveryone ? everyone : []), ...members.map((bot) => bot.name)]),
-  ].sort((a, b) => b.length - a.length)
+  const fold=(name:string)=>foldCase?name.toLowerCase():name
+  const names = [...new Set([...(allowEveryone ? everyone : []), ...members.map(bot=>bot.name).filter(Boolean)])]
+    .sort((a,b)=>b.length-a.length)
   const ends = (rest: string, at: number) => rest.length===at ||
     separator.test(rest.charAt(at)) && !/^\.[\w-]/u.test(rest.slice(at)) || allowGlued && glued.test(rest.slice(at))
   const tokens: {start: number, end: number, ids: string[], ambiguous: boolean}[] = []
@@ -28,10 +30,13 @@ export function resolveMentions(text: string, members: NamedEntity[], explicit: 
       tokens.push({ start, end: start + 1 + binding.name.length, ids: [binding.id], ambiguous: false })
       continue
     }
-    const name = names.find(name => rest.startsWith(name))
-    if (!name || !ends(rest,name.length)) continue
-    const all = allowEveryone && everyone.includes(name)
-    const matches = all ? everyoneMembers : members.filter((bot) => bot.name === name)
+    const name = names.find(n=>fold(rest.slice(0,n.length))===fold(n))
+    if (!name) continue
+    const tail=rest.slice(name.length)
+    if (reply ? /^(?:[\p{L}\p{N}_\-/]|\.[\w-])/u.test(tail) && !glued.test(tail) : !ends(rest,name.length)) continue
+    const all = allowEveryone && everyone.includes(fold(name))
+    if (reply && all) continue
+    const matches = all ? everyoneMembers : members.filter(bot=>fold(bot.name)===fold(name))
     const ids =
       !all && matches.length > 1
         ? matches
@@ -82,7 +87,7 @@ export function addressableText(text: string) {
 }
 
 const alone = /(?:[只仅](?:能|许|要|需|让|由)?你(?:自己|独自|本人|处理|执行|来|做|回答)|(?:请|你)(?:自己|独自|本人)(?:完成|处理|回答|解决|做|来)|\b(?:(?:do|handle|complete) (?:it|this) yourself|only you (?:should|may)|work alone)\b)/iu
-const forbid = /(?:(?:不要|不必|不用|无需|禁止|不许|不能|不得|(?<!分)别|暂缓|取消|暂不|不再|不)\s*(?:再|去|向)?\s*(?:打扰|联系|通知|叫人|找|问|咨询|转交|转派|派给|委派|分派|派工|派发|分配给|交给|指派|委托|邀请|接力|唤醒|[@＠]|(?:让|请|给|叫)\s*[@＠]|(?:把|将|让|给|请|叫).{0,60}(?:委派|派给|派活|派工|派发|接手|接管|协助|审查|评审|复核|转交|参与|联系|分配给|交给))|\b(?:do not|don['’]t|never|without|no)\s+(?:delegat(?:e|ion|ing)|assign|dispatch|ask|hand\s*off|contact|mention|invite|notify|involve|ping)\b)/iu
+const forbid = /(?:不想惊动|不要惊动|别惊动|(?:不要|不必|不用|无需|禁止|不许|不能|不得|(?<!分)别|暂缓|取消|暂不|不再|不)\s*(?:再|去|向)?\s*(?:打扰|联系|通知|叫人|找|问|咨询|转交|转派|派给|委派|分派|派工|派发|分配给|交给|指派|委托|邀请|接力|唤醒|[@＠]|(?:让|请|给|叫)\s*[@＠]|(?:把|将|让|给|请|叫).{0,60}(?:委派|派给|派活|派工|派发|接手|接管|协助|审查|评审|复核|转交|参与|联系|分配给|交给))|\b(?:do not|don['’]t|never|without|no)\s+(?:delegat(?:e|ion|ing)|assign|dispatch|ask|hand\s*off|contact|mention|invite|notify|involve|ping)\b)/iu
 const noWrite = /(?:不要|禁止|不许|不得|别)\s*(?:再|直接)?(?:修改|更改|写入|改动|改|写)\s*(?:任何|源)?(?:代码|文件|仓库|磁盘)|(?:只读|仅供分析)|\b(?:read-only|read only(?=\s*(?:$|[,.!;]|mode\b))|do not (?:edit|modify|write)|don['’]t (?:edit|modify|write))\b/iu
 
 function containsContact(text: string, name: string) {
@@ -144,6 +149,24 @@ function* prohibitedContacts(head: string, candidates: readonly NamedEntity[]) {
   }
 }
 
+// Narrow a read-only restriction only when it unambiguously belongs to a
+// named later review. Ambiguous scope or any separate prohibition stays global.
+function reviewScope(prose: string, members: readonly NamedEntity[]) {
+  const clauses=prose.split(/[，。！？,!?;；\n]/u)
+  const scoped=new Set<string>()
+  for (const [i,clause] of clauses.entries()) {
+    if (!noWrite.test(clause)) continue
+    const review=/(?:只读\s*(?:独立)?(?:复核|评审|审核|审查)|\bread[ -]only (?:independent )?review\b)/iu.exec(clause)
+    if (!i || !review || noWrite.test(clause.replace(review[0],''))) return
+    const lead=clause.slice(0,review.index).toLowerCase().trim()
+    if (!/^(?:再|然后|之后|最后|完成后|then\b|afterwards\b)/u.test(lead)) return
+    const targets=members.filter(m=>m.name && containsContact(lead,m.name.toLowerCase()))
+    if (targets.length!==1) return
+    scoped.add(targets[0]!.id)
+  }
+  return scoped.size ? [...scoped] : undefined
+}
+
 export function delegationLimits(prose: string, candidates: readonly NamedEntity[], managerRoster?: readonly NamedEntity[]) {
   // A leading address followed by a colon still introduces the user's
   // instruction. An assignment's own brief may contain quoted task material.
@@ -166,28 +189,22 @@ export function delegationLimits(prose: string, candidates: readonly NamedEntity
     }
     if (!named) blocked = true
   }
-  return {blocked,solo,excluded:[...excluded],readOnly:noWrite.test(prose)}
+  const restricted=noWrite.test(prose)
+  const reviewers=restricted && managerRoster ? reviewScope(prose,candidates) : undefined
+  return {blocked,solo,excluded:[...excluded],readOnly:restricted && !reviewers,...(reviewers && {reviewers})}
 }
 
 // Match against the entire room, including paused and remote members, before
 // filtering eligible local recipients. A shorter prefix cannot steal a mention.
 export function replyMentions(text: string, roster: readonly NamedEntity[]) {
-  const byName = new Map<string,string | null>()
-  for (const {id,name} of roster) if (name) byName.set(name,byName.has(name) ? null : id)
-  for (const name of everyone) byName.set(name,null)
-  const names = [...byName.keys()].sort((a,b)=>b.length-a.length)
-  const prose = addressableText(text)
   const targets = new Map<string,number[]>()
-  for (const {index} of prose.matchAll(/(?<![a-z\d_.+\-\\/])[@＠]/giu)) {
-    const name = names.find(n=>prose.startsWith(n,index+1))
-    if (!name) continue
-    const id = byName.get(name)
-    if (!id) continue
-    const tail = prose.slice(index+name.length+1)
-    if (/^(?:[\p{L}\p{N}_\-/]|\.[\w-])/u.test(tail) && !glued.test(tail)) continue
+  const mentions=resolveMentions(addressableText(text),[...roster],[],{allowGlued:true,foldCase:true,reply:true})
+  for (const {start,ids,ambiguous} of mentions) {
+    const id=ids[0]
+    if (!id || ambiguous || ids.length!==1) continue
     const offsets = targets.get(id)
-    if (offsets) offsets.push(index)
-    else targets.set(id,[index])
+    if (offsets) offsets.push(start)
+    else targets.set(id,[start])
   }
   return targets
 }

@@ -1,5 +1,5 @@
 import {
-  bindContact, bindReturn, collaboration, consultationReport, describeMembers, forwardedReport, joinedWorkerBatch, memberDirectory, memberPriority,
+  answeredQuestion, bindContact, bindReturn, collaboration, consultationReport, describeMembers, forwardedReport, joinedWorkerBatch, memberDirectory, memberPriority,
   memberReason, nativeDispatchProviders, readOnlyMode, receiptSettings, restrictDispatchPermission, type MemberContext,
 } from './collaboration.mts'
 import type { DispatchMode } from '../shared/bot-dispatch-intent.mts'
@@ -24,7 +24,7 @@ import { markUnseenBotChat } from './notifications.mts'
 
 type ReviewContext = MemberContext & GroupDirectoryContext & MessageQueue & TaskControl &
   Pick<WorkspaceResources, 'closed' | 'taskRuns' | 'notify'> & Pick<WorkspaceOptions, 'isChatVisible'> &
-  Pick<ActorDirectory, 'bot'> & { composer: Pick<ComposerSettings, 'member' | 'read'> }
+  Pick<ActorDirectory, 'bot'> & { botProfiles:{specialty(id:string):string|null}; composer: Pick<ComposerSettings, 'member' | 'read'> }
 
 interface ReviewRow {
   id: string
@@ -183,11 +183,11 @@ export class GroupReviews {
     const chain = collaboration(this.db,id)
     if (!nativeDispatchProviders.includes(account.provider)) return
     const catalog = memberDirectory(this.ws,chatId,!!chain?.proactive && !chain.policy.explicit)
-    const describe = describeMembers(this.ws,chatId,!!chain?.proactive)
+    const describe = describeMembers(this.ws,chatId,!!chain?.proactive,!!chain?.policy.manager)
     const readOnly = chain?.policy.readOnly || isReadOnlyItemRun({permission,planMode})
     const members = this.db.all<{id:string}>('SELECT botId AS id FROM members WHERE chatId=? AND botId<>? ORDER BY rowid',chatId,bot.id)
       .flatMap(({id}): Peer[] => {
-        if (chain?.visited.has(id) || targetIds && !targetIds.includes(id)) return []
+        if (chain?.visited.has(id) && !answeredQuestion(this.db,chain,id) || targetIds && !targetIds.includes(id)) return []
         const target = catalog.candidate(id)
         if (!target || !nativeDispatchProviders.includes(target.account.provider)) return []
         const {bot:{name},account:{provider},adapter} = target

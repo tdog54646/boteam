@@ -98,6 +98,7 @@ export function turnReply(ctx: ReplyContext, attempt: TurnAttempt, session: Turn
           } else if (!separateSession) ctx.associateThread(chatId, bot.id, account.id, val, cwd)
           break
         case 'title':
+          if (task.managed==='progress') return
           applyNativeTitle(db, chatId, messageId, bot.id, event.value)
           break
         case 'goal':
@@ -106,6 +107,9 @@ export function turnReply(ctx: ReplyContext, attempt: TurnAttempt, session: Turn
           if (event.value?.status) ctx.event(id, '原生目标 · ' + event.value.status)
           break
         case 'text':
+          // Progress is a scheduling turn. Keep the committed tool receipts,
+          // but never stream its internal draft into the conversation.
+          if (task.managed==='progress') return
           if (stream.append(event)) db.updateTurnStats(id, { ttftMs: Math.round(performance.now() - started) })
           return
         case 'tool': {

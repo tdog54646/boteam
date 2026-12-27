@@ -1,5 +1,6 @@
 import { storedJson } from '../../shared/guards.mts'
-import { collaboration, consultationReport } from '../collaboration.mts'
+import { CoordinatorWakes, handlingProgress, questionStates } from './wakes.mts'
+import { collaboration } from '../collaboration.mts'
 import { errorMessage } from '../errors.mts'
 import { redact } from '../native.mts'
 import { dispatchRecord } from '../manager/store.mts'
@@ -65,20 +66,32 @@ function completeAttempt(ws: WorkerContext, job: Job, task: TaskRow) {
   const report = parseReport(storedJson(dispatch.report))
   if (report.taskId!==job.id || report.dispatchId!==task.id) throw new Error('无法核实 Worker 回报。')
   if (report.type==='ask') return move(ws,job,'asking',JSON.stringify(report))
-  if (report.type==='worker_done')
-    return move(ws,job,report.outcome,report.body+(report.evidence?.length ? '\n证据\n'+report.evidence.join('\n') : ''))
+  if (report.type==='worker_done') {
+    const verification=report.verification
+    const outcome=verification && verification!=='passed' ? 'failed' : report.outcome
+    return move(ws,job,outcome,report.body+(verification?'\n核验 '+verification:'')+
+      (report.evidence?.length ? '\n证据\n'+report.evidence.join('\n') : ''))
+  }
   move(ws,job,'failed',report.type==='escalation' ? report.body : '缺少有效的 Worker 报告。')
 }
 
 function ready(ws: WorkerContext, batch: Batch) {
   const {db} = ws
   const jobs = checkedJobs(db,batch)
-  const specs = specsFor(jobs)
+  const specs = jobs.length ? specsFor(jobs) : new Map<string,never>()
   const candidates: Job[] = []
   let blocked = false
   for (const job of jobs) {
     if (job.state==='asking' || job.state==='resuming') candidates.unshift(job)
     if (job.state!=='pending') continue
+    // A progress turn may enqueue work on an already active batch. Hold
+    // those reservations to the same commit condition as the first turn.
+    if (db.get(`SELECT 1 FROM orchestration_dispatch_sources s JOIN tasks t ON t.id=s.sourceId
+        WHERE s.dispatchId=? AND (t.status<>'done' OR coalesce(t.verifiedKey,'')='')`,job.id)) {
+      move(ws,job,'cancelled','派发回合未能正常完成，已取消尚未启动的任务。')
+      blocked=true
+      continue
+    }
     const spec = specs.get(job.key)
     if (!spec) throw new Error('Worker 计划已变更。')
     const deps = jobs.filter(other=>spec.dependsOn.includes(other.key))
@@ -90,13 +103,13 @@ function ready(ws: WorkerContext, batch: Batch) {
       // Appended work also depends on the preceding use of this session.
       // An interrupted writer may have left an unverified partial patch.
       if (spec.reuse) {
-        const prior = db.get<{state:JobState;batchState:string}>(`SELECT j.state,b.state AS batchState
+        const prior = db.get<{state:JobState;batchState:string;batchId:string}>(`SELECT j.state,b.id AS batchId,b.state AS batchState
           FROM worker_jobs j JOIN worker_batches b ON b.id=j.batchId
           JOIN worker_session_jobs a ON a.id=j.id
           WHERE a.nativeSessionId=? AND j.rowid<(SELECT rowid FROM worker_jobs WHERE id=?)
           ORDER BY j.rowid DESC LIMIT 1`,sessionFor(db,job.sessionId).id,job.id)
-        if (prior && !['closed','cancelled'].includes(prior.batchState)) continue
-        if (prior?.state!=='succeeded' || prior.batchState!=='closed') {
+        if (prior && (prior.batchId===batch.id ? !terminalStates.has(prior.state) : !['closed','cancelled'].includes(prior.batchState))) continue
+        if (prior?.state!=='succeeded' || prior.batchId!==batch.id && prior.batchState!=='closed') {
           move(ws,job,'blocked','原 Worker 的交付未核实，无法继续。')
           blocked=true
           continue
@@ -156,15 +169,11 @@ function transition(ws: WorkerContext, batch: Batch) {
     changed=true
   }
   if (changed) return true
+  if (handlingProgress(db,batch.id)) return false
   const {jobs,candidates,blocked} = ready(ws,batch)
   if (blocked) return true
   if (jobs.every(job=>terminalStates.has(job.state))) {
-    // Questions and workers started by the same decision have one join. The
-    // worker return owns the wake, regardless of the order results arrive.
-    const questions=db.all<{id:string;status:string}>(`SELECT t.id,t.status FROM orchestration_messages m
-      JOIN tasks t ON t.id=m.targetId WHERE m.sourceId=? AND m.type='question'`,batch.parentTaskId)
-    if (questions.some(q=>!settled(q.status) ||
-        q.status==='done' && !settled(consultationReport(db,q.id)?.status ?? ''))) return false
+    if (questionStates(db,batch.parentTaskId).some(q=>!q.settled)) return false
     if (batch.parentJobId) {
       const parent = jobFor(db,batch.parentJobId)
       if (parent.state==='running') return false
@@ -186,10 +195,12 @@ const openBatches = "state IN ('waiting','active','returning')"
 export class ManagedWorkers {
   readonly ws: RunnerContext
   private timer?: ReturnType<typeof setTimeout>
+  private readonly wakes: CoordinatorWakes
   private sessions=new Map<string,AbortController>()
 
   constructor(ws: RunnerContext) {
     this.ws = ws
+    this.wakes=new CoordinatorWakes(ws)
     ws.lifetime.signal.addEventListener('abort',()=>{
       clearTimeout(this.timer)
       for (const id of this.sessions.keys()) this.release(id)
@@ -299,6 +310,17 @@ export class ManagedWorkers {
       }
     } while (changed)
     this.scheduleDeadline()
+    for (const {parent} of db.all<{parent:string}>(`SELECT parentTaskId AS parent FROM worker_batches b
+      WHERE state='active' AND parentJobId IS NULL AND (EXISTS(
+        SELECT 1 FROM worker_jobs j WHERE j.batchId=b.id AND j.state IN ('succeeded','failed','blocked','cancelled')
+          AND NOT EXISTS(SELECT 1 FROM orchestration_wakes w WHERE w.batchId=b.id AND w.eventId=j.id))
+        OR EXISTS(SELECT 1 FROM orchestration_messages m JOIN tasks t ON t.id=m.targetId
+          WHERE m.sourceId=b.parentTaskId AND m.type='question' AND t.status IN ('done','failed','interrupted')
+          AND NOT EXISTS(SELECT 1 FROM orchestration_wakes w WHERE w.batchId=b.id AND w.eventId=t.id)))
+      UNION SELECT m.sourceId FROM orchestration_messages m WHERE m.targetId=? AND m.type='question'
+      UNION SELECT n.sourceId FROM tasks u JOIN orchestration_messages n ON n.targetId=u.id
+        WHERE ? IS NULL AND u.status IN ('queued','running','approval') AND n.type='question'`,id ?? null,id ?? null))
+      this.wakes.consider(parent)
     for (const parent of finished) {
       ws.reviews.advance(parent)
       ws.botDelegations.advance(parent)

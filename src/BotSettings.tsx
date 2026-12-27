@@ -137,8 +137,8 @@ function CollaborationSettings({bot, supported, configure, busy}: {
   return <>
     <Group>
       <Row label={<>{label}<small>{supported
-        ? t("私聊始终先发给此 Bot。它可根据请求请提到的成员协助，或启动受管 Worker，可能消耗账号额度。群聊单独设置。",
-          "This bot receives your private message first. It can ask a mentioned bot for help or start managed workers. This can use account quotas. Groups have separate settings.")
+        ? t("私聊始终先发给此 Bot。它可按职责选择成员、咨询或移交工作，也可启动受管 Worker，可能消耗账号额度。群聊单独设置。",
+          "This bot receives your private message first. It can select teammates, ask questions, hand off work or start managed workers. This can use account quotas. Groups have separate settings.")
         : t("此智能体暂不支持发起委派。", "This agent cannot initiate delegation.")}</small></>}>
         <Switch label={label} checked={supported && !!bot.proactiveDelegation} disabled={busy || !supported}
           onChange={() => configure({proactiveDelegation:!bot.proactiveDelegation})}/>
@@ -151,8 +151,8 @@ function CollaborationSettings({bot, supported, configure, busy}: {
       </Row>}
     </Group>
     <div className="bot-settings-form">
-      <Field label={t("公开职责","Public role")} hint={t("其他 Bot 选人时可见。请勿填写私人信息或凭据。",
-        "Other bots can read this when choosing collaborators. Leave out private information and credentials.")}>
+      <Field label={t("公开职责","Public role")} hint={t("项目经理从 SOUL.md 首段读取公开职责（最多 120 字符）。此处仅供旧版委派在没有摘要时使用。请勿填写私人信息或凭据。",
+        "Project managers read the first paragraph of SOUL.md (up to 120 characters). Only legacy delegation uses this field when the summary is missing. Omit private information and credentials.")}>
         <input value={role} maxLength={240} disabled={busy} onChange={e=>setRole(e.target.value)}
           placeholder={t("例如，负责导出模块和回归测试", "For example, export features and regression testing")}/>
       </Field>

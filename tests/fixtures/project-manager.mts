@@ -31,9 +31,10 @@ export function id(value: unknown) {
   return value
 }
 export const done = (turn: Turn, body='完成', outcome='succeeded') =>
-  action(turn,'send',{to:'coordinator',type:'worker_done',body,outcome,evidence:['line 27']})
+  action(turn,'send',{to:'coordinator',type:'worker_done',body,outcome,evidence:['line 27'],
+    verification:outcome==='succeeded'?'passed':'failed'})
 
-export async function decide(ws: Workspace, turn: Turn, operation: Promise<unknown>, allow: boolean) {
+export async function decide<T>(ws: Workspace, turn: Turn, operation: Promise<T>, allow: boolean) {
   const until=Date.now()+5000
   for (;;) {
     const task=ws.snapshot().tasks.find(t=>t.status==='approval' && t.botId===turn.bot.id)

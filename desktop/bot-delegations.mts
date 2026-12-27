@@ -1,6 +1,6 @@
 import { dispatchModes, isDispatchMode, type DispatchMode } from '../shared/bot-dispatch-intent.mts'
 import {
-  bindContact, bindReturn, collaboration, consultationReport, describeMembers, forwardedReport, joinedWorkerBatch, memberDirectory, memberPriority,
+  answeredQuestion, bindContact, bindReturn, collaboration, consultationReport, describeMembers, forwardedReport, joinedWorkerBatch, memberDirectory, memberPriority,
   memberReason, nativeDispatchProviders, readOnlyMode, receiptSettings, restrictDispatchPermission, type MemberContext,
 } from './collaboration.mts'
 import { recoverDelegatedTurn } from './turn-recovery.mts'
@@ -25,7 +25,7 @@ type DelegationContext = MemberContext & MessageQueue & Omit<TaskControl, 'activ
   Pick<WorkspaceResources, 'taskRuns' | 'notify'> & Pick<WorkspaceOptions, 'isChatVisible'> &
   Pick<ActorDirectory, 'scopeActor'> & {
     composer: Pick<ComposerSettings, 'read'>
-    botProfiles: { insertSideChat(chatId: string, botId: string): void }
+    botProfiles: { specialty(id:string):string|null; insertSideChat(chatId: string, botId: string): void }
   }
 
 type DelegationBase = Pick<Delegation, 'id' | 'sourceChatId' | 'parentTaskId' | 'resumeTaskId' | 'stopped'>
@@ -162,11 +162,11 @@ export class BotDelegations {
       AND (SELECT count(*) FROM members WHERE chatId=c.id)=1
       AND NOT EXISTS(SELECT 1 FROM channel_chats WHERE chatId=c.id)`,chatId,bot.id)) return
     const directory = memberDirectory(this.ws,undefined,!!chain?.proactive && !chain.policy.explicit)
-    const describe = describeMembers(this.ws,chatId,!!chain?.proactive)
+    const describe = describeMembers(this.ws,chatId,!!chain?.proactive,!!chain?.policy.manager)
     const readOnly = chain?.policy.readOnly || isReadOnlyItemRun({permission,planMode})
     const members = this.db.all<{id:string}>('SELECT id FROM bots WHERE id<>? AND archived=0 ORDER BY rowid',bot.id)
       .flatMap(({id}) => {
-        if (chain?.visited.has(id) || privateTargetIds.length && !privateTargetIds.includes(id)) return []
+        if (chain?.visited.has(id) && !answeredQuestion(this.db,chain,id) || privateTargetIds.length && !privateTargetIds.includes(id)) return []
         const target = directory.candidate(id)
         if (!target) return []
         const {bot:{name},account:{provider},adapter} = target

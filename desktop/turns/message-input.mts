@@ -1,7 +1,7 @@
 import { agentsById } from '../../shared/agent-catalog.mts'
 import { addressableText, delegationLimits, resolveMentions, unknownLeadingMention } from '../../shared/member-addressing.mts'
 import { localManagerProvider, managerInitialRoute } from '../../shared/initial-recipients.mts'
-import { stagedReview, workerRequest } from '../../shared/worker-intent.mts'
+import { managerWorkerLimits, stagedReview, workerRequest } from '../../shared/worker-intent.mts'
 import { botDispatchIntent, groupDispatchIntent } from '../../shared/bot-dispatch-intent.mts'
 import { annotationMessage } from '../../shared/chat-annotations.mts'
 import type { Submission } from '../../shared/chat-commands.mts'
@@ -105,7 +105,7 @@ function managerRecipients(ctx: RecipientContext, input: Submission, {privateOwn
   if (limits.solo && targets.length>1) throw new Error('本轮要求单独处理，请只选择一位接收人。')
   const references = privateOwner && mentions.size ?
     [...mentions].map(id=>({id,name:ctx.chatBot(id,settings).name})) : undefined
-  return {bots,peerTargets,mentions,references,limits:{...limits,managerRouting:true,worker:workerRequest(input.text || '',true)},
+  return {bots,peerTargets,mentions,references,limits:{...limits,managerRouting:true,worker:managerWorkerLimits(prose)},
     reference:!!references,dispatchIntent:undefined}
 }
 

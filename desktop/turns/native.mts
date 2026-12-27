@@ -119,7 +119,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     const manager=projectManager(ctx.workers,attempt,cwd,eligible,bindRequest=>{
       const scope={id,chatId,bot,account,cwd,permission,planMode,signal,bindRequest,
         baseCommit:session.baseCommit,leaseRoot:session.leaseRoot}
-      return task.groupCutoff!=null ? ctx.reviews.tool(scope) : ctx.botDelegations.tool(scope)
+      return task.groupCutoff!=null || task.managed==='progress' && collaboration(db,id)?.policy.group ? ctx.reviews.tool(scope) : ctx.botDelegations.tool(scope)
     },approve)
     const managed=manager ?? await workerTools(ctx.workers,attempt,cwd,eligible)
     signal.throwIfAborted()
@@ -174,8 +174,9 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       }
     }
     signal.throwIfAborted()
-    manager?.verify()
+    const notice=manager?.verify()
     requireReceipt(ctx.workers,attempt,cwd,!manager && managed.required)
+    if (notice) emit({type:'text',value:'\n\n'+notice})
     return history.seeded
   } finally {
     tool?.close()

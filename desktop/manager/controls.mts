@@ -3,9 +3,10 @@ import { storedJson } from '../../shared/guards.mts'
 import { workerAccount } from '../workers/access.mts'
 import { maxDepth, parseReport } from '../workers/plan.mts'
 import { dispatchFor, jobFor, sessionFor, terminalStates, type Job } from '../workers/store.mts'
-import { currentRun, findRun } from './board.mts'
+import { currentRun, findRun } from './runs.mts'
 import { authority, once, ref, request, tool, type Manager } from './context.mts'
-import { project, workHistory } from './directory.mts'
+import { workHistory } from './directory.mts'
+import { project } from './projects.mts'
 import type { OrchestrationDispatch } from './store.mts'
 
 interface Owned extends OrchestrationDispatch {
@@ -16,8 +17,10 @@ interface Owned extends OrchestrationDispatch {
 function owned(ctx: Manager, id: string, history=false) {
   const row=ctx.ws.db.get<Owned>(`SELECT d.*,t.runId,r.rootId,t.title FROM orchestration_dispatches d
     JOIN orchestration_tasks t ON t.id=d.taskId JOIN orchestration_runs r ON r.id=t.runId
-    JOIN collaboration_roots c ON c.id=r.rootId JOIN worker_jobs j ON j.id=d.id AND j.rootId=r.rootId
-    WHERE d.id=? AND r.chatId=? AND r.actorId=? AND r.binding=? AND c.stopped=0`,
+    JOIN worker_jobs j ON j.id=d.id JOIN collaboration_roots c ON c.id=j.rootId
+    WHERE d.id=? AND r.chatId=? AND r.actorId=? AND r.binding=? AND c.stopped=0
+      AND (j.rootId=r.rootId OR EXISTS(SELECT 1 FROM orchestration_run_scopes s
+        WHERE s.runId=r.id AND s.rootId=j.rootId))`,
     id,ctx.chatId,ctx.actorId,ctx.binding)
   if (!row || !history && row.rootId!==ctx.rootId) throw new Error('无法访问该派发。')
   return row
@@ -25,7 +28,7 @@ function owned(ctx: Manager, id: string, history=false) {
 async function lookup(ctx: Manager, id: string) {
   const row=owned(ctx,id,true)
   if (row.rootId===ctx.rootId) return row
-  const {source,sourceIdentity}=await project(ctx)
+  const {source,sourceIdentity}=await project(ctx,undefined,id)
   if (!workHistory(ctx,source,sourceIdentity,id).length) throw new Error('该派发不属于当前项目。')
   return owned(ctx,id,true)
 }

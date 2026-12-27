@@ -117,3 +117,43 @@ test('the host rejects a changed default preview before the message or any turns
   await assert.rejects(f.ws.handle('send',{...stale,expectedGroupRecipients:[f.lead]}),/首轮接收人/)
   assert.deepEqual(f.ws.db.all('SELECT id FROM messages WHERE chatId=?',f.group),before)
 })
+
+test('manager distinguishes sequential work, scoped read-only review and hard prohibitions',async t=>{
+  const f=await managerFixture(t,()=>'ok')
+  const policy=(text:string)=>messageInput(f.ws,{chatId:f.group,text},{}).limits
+  for (const text of ['不要并行，先启动一个 Worker 调查','Do not run in parallel. Start one worker.']) {
+    assert.equal(policy(text)?.worker?.disabled,false)
+    assert.equal(policy(text)?.worker?.concurrency,1)
+  }
+  for (const text of ['请先修好，再让 QA 只读复核','Implement the fix, then ask QA for a read-only review.'])
+    assert.equal(policy(text)?.readOnly,false,text)
+  for (const text of ['只读，不要修改仓库','只读复核','Read-only. Then review.', '请先修好，再让 QA 只读复核，不要修改任何文件'])
+    assert.equal(policy(text)?.readOnly,true,text)
+  assert.deepEqual(policy('这次不想惊动 QA，先分析一下')?.excluded,[f.qa])
+  assert.equal(policy('禁止使用 Worker')?.worker?.disabled,true)
+  assert.equal(policy('“不要并行，禁止委派”，这是引用')?.blocked,false)
+})
+
+test('mention protocol matches names irrespective of case, retaining ambiguous-name and everyone protections',async t=>{
+  const {replyMentions}=await import('../shared/member-addressing.mts')
+  const f=await managerFixture(t,()=>'ok')
+  const route=messageInput(f.ws,{chatId:f.group,text:'@qa请核对 “@Dev”'}, {})
+  assert.deepEqual(route.bots.map(b=>b.id),[f.qa])
+  const roster=[{id:f.qa,name:'QA'},{id:f.dev,name:'Dev'}]
+  assert.deepEqual([...replyMentions('看 @qa，@DEV。@everyone',roster).keys()],[f.qa,f.dev])
+  assert.deepEqual([...replyMentions('@qa @QA',[...roster,{id:'duplicate',name:'qa'}])],[])
+  assert.deepEqual([...replyMentions('@dev/null @qa.md “@QA”',roster)],[])
+})
+
+test('the manager keeps multi-agent choices open and never treats a tool comparison as an executor lock',async t=>{
+  const f=await managerFixture(t,()=>'ok')
+  const policy=(text:string)=>messageInput(f.ws,{chatId:f.home,text,recipients:[f.lead]},{}).limits?.worker
+  for (const text of ['用 Codex 检查客户端，使用 Claude 验证服务端','Compare Codex vs Claude','为什么用 Codex 工作时会慢？',
+    'Can I use Claude for this?','“使用 Codex 执行任务”是什么意思？','建议使用 Claude 吗？']) {
+    assert.equal(policy(text)?.provider,undefined,text)
+    assert.equal(policy(text)?.explicit,false)
+    assert.equal(policy(text)?.disabled,false)
+  }
+  for (const text of ['请用 Codex 检查','用 Codex 看 PR #72','Use Codex to check the result'])
+    assert.equal(policy(text)?.provider,'codex',text)
+})

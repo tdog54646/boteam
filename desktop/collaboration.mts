@@ -25,11 +25,11 @@ const workerPolicy = z.object({
 })
 const policySchema = z.object({
   manager:z.object({version:z.literal(1),deadline:z.number().int().positive()}).optional(),
-  worker:workerPolicy.optional(),
+  worker:workerPolicy.optional(), reviewers:z.array(z.string()).optional(),
   initiator:z.string(), group:z.boolean(), blocked:z.boolean(), excluded:z.array(z.string()), readOnly:z.boolean(),
   proactive:z.boolean(), relay:z.boolean(), explicit:z.boolean(),
 })
-type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'> & {managerRouting?:boolean}
+type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'|'reviewers'> & {managerRouting?:boolean}
 type Contact = DispatchMode | 'relay'
 interface Link {
   rootId: string
@@ -63,10 +63,16 @@ export function initCollaboration(db: Database) {
     hops INTEGER NOT NULL DEFAULT 0, relayed INTEGER NOT NULL DEFAULT 0, mentionOffsets TEXT,
     reason TEXT NOT NULL DEFAULT ''
   );
-  CREATE UNIQUE INDEX IF NOT EXISTS collaboration_contact ON collaboration_turns(rootId,actorId) WHERE kind<>'return';
+
   CREATE INDEX IF NOT EXISTS collaboration_parent ON collaboration_turns(parentTaskId);
   CREATE INDEX IF NOT EXISTS collaboration_by_root ON collaboration_turns(rootId);
   CREATE INDEX IF NOT EXISTS collaboration_message ON collaboration_roots(messageId);`)
+  // A second verified consultation can revisit a member. All other
+  // first contacts retain their uniqueness, including legacy roots.
+  const index=db.get<{sql:string}>("SELECT sql FROM sqlite_master WHERE type='index' AND name='collaboration_contact'")
+  if (!index?.sql.includes("'question'")) db.transaction(()=>db.db.exec(`
+    DROP INDEX IF EXISTS collaboration_contact;
+    CREATE UNIQUE INDEX collaboration_contact ON collaboration_turns(rootId,actorId) WHERE kind NOT IN ('return','question');`))
   initWorkerTables(db)
   initManagerTables(db)
 }
@@ -101,7 +107,7 @@ export function startCollaboration(db: Database, turns: QueuedTurn[], limits: Li
   const relay = !!settings?.autoRelay
   const workers = !limits.worker?.disabled && !limits.blocked && (proactive || bot.ordinary && limits.worker?.explicit)
   const worker = workers && limits.worker ? {...limits.worker,
-    concurrency:(settings ?? botPolicy(db,bot.id))?.workerConcurrency ?? maxParallel} : undefined
+    concurrency:Math.min(limits.worker.concurrency ?? maxParallel,(settings ?? botPolicy(db,bot.id))?.workerConcurrency ?? maxParallel)} : undefined
   if (!workers && !proactive && !relay && !limits.blocked && !limits.readOnly && !limits.excluded.length) return
   const policy = {...limits,worker,manager,initiator:bot.id,group,proactive,relay,explicit:!!dispatchIntent && !dispatchIntent.chooseTargets}
   const id = randomUUID()
@@ -131,9 +137,11 @@ export function collaboration(db: Database, id: string) {
   const visited = new Set([...policy.excluded,...db.all<{actorId:string}>(
     `SELECT actorId FROM collaboration_turns WHERE rootId=? AND kind<>'return'
     UNION SELECT reviewerId AS actorId FROM worker_jobs WHERE rootId=? AND reviewerId IS NOT NULL`,row.rootId,row.rootId).map(v=>v.actorId)])
+  const peer=!!policy.manager && policy.group && proactive && !blocked &&
+    (row.kind==='initial' && !row.ownerId || row.kind==='relay' && relay)
   const accepting = row.kind==='handoff' && row.ownerId!==row.actorId
-  return {...row,policy,proactive,relaySpeaker,relay,blocked,visited,remaining:maxActions-row.used,
-    canHandoff:row.handoffs+Number(accepting)<maxHandoffs && (row.ownerId===row.actorId || accepting)}
+  return {...row,policy,proactive,peer,relaySpeaker,relay,blocked,visited,remaining:maxActions-row.used,
+    canHandoff:row.handoffs+Number(accepting)<maxHandoffs && (row.ownerId===row.actorId || accepting || peer && row.kind==='initial')}
 }
 
 // Recheck at the head of the lane, including after recovery. Never let
@@ -141,7 +149,7 @@ export function collaboration(db: Database, id: string) {
 export function verifyContact(db: Database, task: QueuedTurn, modes: readonly string[],
   current: (id: string) => string, composer: Pick<ComposerSettings,'read'>) {
   const chain = collaboration(db,task.id)
-  if (!chain || chain.kind==='initial' && !chain.policy.readOnly) return
+  if (!chain || chain.kind==='initial' && !chain.policy.readOnly && !chain.policy.reviewers?.includes(chain.actorId)) return
   const {bot,chatId,permission,account,planMode} = task
   if (bot.id!==chain.actorId || !bot.ordinary && current(bot.id)!==account.id ||
       task.groupCutoff!=null && !task.guest && (chatId!==chain.chatId || !db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',chatId,bot.id)))
@@ -163,7 +171,7 @@ export function verifyContact(db: Database, task: QueuedTurn, modes: readonly st
     if (isReadOnlyItemRun(now) && !isReadOnlyItemRun(task) || permission==='full' && now.permission!=='full')
       throw new Error('接收成员的执行权限已收紧，请重新发起。')
   }
-  if (chain.policy.readOnly || chain.kind==='question' || chain.kind==='relay' || chain.kind==='review' ||
+  if (chain.policy.readOnly || chain.policy.reviewers?.includes(bot.id) || chain.kind==='question' || chain.kind==='relay' || chain.kind==='review' ||
       chain.kind==='return' && chain.ownerId!==chain.actorId) {
     if (!(permission==='read-only' || permission==='plan' && planMode) || !modes.includes(permission))
       throw new Error('接收方的只读权限已变更。')
@@ -226,14 +234,14 @@ export function memberDirectory(ws: MemberContext, chatId?: string, localOnly = 
 
 // Only disclose whether the target has a matching workspace. Raw paths,
 // project names, accounts and activity from other chats stay on the host.
-export function describeMembers(ws: MemberContext, chatId: string, proactive: boolean) {
+export function describeMembers(ws: MemberContext & {botProfiles:{specialty(id:string):string|null}}, chatId: string, proactive: boolean, manager=false) {
   const {db} = ws
   const busy = new Set([...ws.running.values()].map(turn=>turn.botId))
   const linked = new Set(proactive ? db.all<{botId:string}>(`SELECT botId FROM member_worktrees WHERE chatId=?
     UNION SELECT b.id FROM bots b JOIN project_folders f ON f.path=b.cwd
     JOIN chat_projects p ON p.projectId=f.projectId WHERE p.chatId=? AND b.cwd<>''`,chatId,chatId).map(row=>row.botId) : [])
   return (id: string) => {
-    const role = botPolicy(db,id)?.publicRole
+    const role = manager ? undefined : ws.botProfiles.specialty(id) ?? botPolicy(db,id)?.publicRole
     return {...(role && {publicRole:redact(role)}),...(proactive && {busy:busy.has(id),projectMatch:linked.has(id)})}
   }
 }
@@ -261,21 +269,38 @@ export function receiptSettings(db: Database, adapters: AgentAdapters, parentId:
   return {...settings,permission,planMode:permission==='plan',reviewItemWrites:false}
 }
 
-// Called inside the same transaction that reserves the task and its reply.
-// Receipts do not spend a visit. A fresh request cannot reuse a visited Bot
-// by changing mode, payload, account or destination chat.
+// Only the original coordinator can follow up, once, after a verified
+// answer. The visited set still fences relays, handoffs and other senders.
+export function answeredQuestion(db: Database, chain: NonNullable<ReturnType<typeof collaboration>>, target: string) {
+  if (!chain.policy.manager || !chain.proactive || chain.blocked || chain.ownerId!==chain.actorId ||
+      !chain.visited.has(target) || chain.policy.excluded.includes(target) || target===chain.actorId) return
+  return db.get<{id:string;body:string;targetBinding:string}>(`SELECT q.id,q.body,q.targetBinding
+    FROM orchestration_messages q JOIN orchestration_messages a ON a.replyTo=q.id AND a.type='reply'
+    JOIN tasks t ON t.id=a.sourceId AND t.status='done' AND t.verifiedKey<>''
+    WHERE q.rootId=? AND q.sender=? AND q.recipient=? AND q.type='question' AND q.targetBinding IS NOT NULL
+      AND a.sender=q.recipient AND a.recipient=q.sender AND a.rootId=q.rootId
+      AND NOT EXISTS(SELECT 1 FROM collaboration_turns c WHERE c.rootId=q.rootId AND c.actorId=q.recipient
+        AND c.kind<>'return' AND c.taskId<>q.targetId)`,chain.rootId,chain.actorId,target)
+}
+
+// The membership check, budget, task and message commit atomically.
 export function bindContact(db: Database, parentId: string, taskId: string, actorId: string, kind: Contact, reason = '', mentionOffsets?: number[]) {
   const chain = collaboration(db,parentId)
   if (!chain) return
   if (kind!=='relay' && !(chain.policy.manager && kind==='question') && db.get('SELECT 1 FROM worker_batches WHERE parentTaskId=?',parentId))
     throw new Error('本轮已提交 Worker 计划，请等待结果。')
   const manual = chain.kind==='initial' && chain.policy.explicit && kind!=='relay'
-  if (chain.policy.blocked || chain.visited.has(actorId) || (chain.policy.manager?.deadline ?? Infinity)<=Date.now())
+  const follow=kind==='question' && answeredQuestion(db,chain,actorId)
+  if (chain.policy.blocked || chain.visited.has(actorId) && !follow || (chain.policy.manager?.deadline ?? Infinity)<=Date.now())
     throw new Error('本次协作已联系该成员、用户禁止联系或任务已过期。')
   if (kind==='relay') {
     if (!chain.relay) throw new Error('本次群接力已关闭或达到上限。')
   } else if (!manual && chain.policy.proactive && !chain.proactive) {
     throw new Error('本轮主动委派已关闭。')
+  } else if (chain.peer && (kind==='question' || kind==='handoff')) {
+    if (kind==='handoff' && (!chain.canHandoff || !db.run(
+      'UPDATE collaboration_roots SET ownerId=? WHERE id=? AND ownerId IS NULL AND stopped=0',chain.actorId,chain.rootId).changes))
+      throw new Error('该群消息已有负责人或不允许移交。')
   } else if (chain.ownerId!==chain.actorId || (kind==='handoff' && !chain.canHandoff)) {
     throw new Error('本轮无权继续委派或已达到接管上限。')
   }

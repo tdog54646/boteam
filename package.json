@@ -24,6 +24,8 @@
     "build": "npm run typecheck && npm run check:architecture && vite build --base=./ && npm run build:runtime && node scripts/collect-licenses.mts",
     "start": "npm run build && electron .",
     "test": "node --test --test-concurrency=4 tests/*.test.mts",
+    "test:manager": "node --test --test-concurrency=2 tests/manager-*.test.mts tests/project-manager.test.mts tests/worker-bridge.test.mts",
+    "eval:manager:codex": "node scripts/eval-manager-codex.mts --live",
     "check:renderer": "node scripts/check-renderer-load.mts",
     "bench:ipc": "node scripts/benchmark-view-ipc.mts",
     "bench:writes": "node scripts/benchmark-writes.mts",

@@ -59,7 +59,7 @@ async function managed(prompt: string) {
       }
       const body=prompt.includes('限本地测试')?'内部检查成功':
         prompt.includes('内部检查成功')?'父任务已就绪':'验收证据通过'
-      await invoke('orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',body,evidence:['离线核验']})
+      await invoke('orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',body,verification:'passed',evidence:['离线核验']})
       return '已回报'
     }
     assert.ok(tool('bot_list') && tool('repo_list') && tool('worktree_ps') && tool('bot_work_list'))

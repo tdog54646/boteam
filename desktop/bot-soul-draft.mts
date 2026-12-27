@@ -1,3 +1,4 @@
+import { scanBotText } from './bot-share-text.mts'
 import { hasKey } from '../shared/guards.mts'
 import { createHash } from 'node:crypto'
 import { safeMemoryText, terms } from './bot-auto-memory.mts'
@@ -145,6 +146,22 @@ export function soulDescription(soul: string) {
     .find(block=>block && !block.startsWith('#'))
   if (!paragraph || /^Describe .+ here: what it is for, how it talks, and what it must never do\.$/u.test(paragraph)) return null
   return paragraph.replace(/ <!-- boteam:(?:auto|owner)-[^:>]+:[a-f0-9]{16} -->$/u,'')
+}
+
+// Only the introductory paragraph is public. In particular, do not search
+// later sections for a replacement if the introduction is empty or unsafe.
+export function soulSpecialty(soul: string) {
+  const header=soul.trim().replace(/^#[ \t]+[^\n]*\n?/u,'').trimStart()
+  const intro=header.replace(/^#{2,6}[ \t]+(?:职责|专长|角色|职责与专长|role|responsibilities|specialty)[ \t]*\r?\n/iu,'')
+    .split(/^\s*#{1,6}\s+/mu,1)[0] ?? ''
+  const text=soulDescription(intro)?.replace(/\p{Cc}/gu,' ')
+  if (!text || /^我是 BoTeam 中的 .+。我会把用户交付的任务推进到可以检查的结果。$/u.test(text) ||
+      !safeMemoryText(text) || scanBotText(text).length || /(?:^|\s)(?:~?\/|[a-z]:\\)|\/(?:Users|home|private|tmp)\//iu.test(text)) return null
+  const chars=Array.from(text)
+  if (chars.length<=120) return text
+  const prefix=chars.slice(0,119).join('')
+  const space=prefix.lastIndexOf(' ')
+  return (space>60 ? prefix.slice(0,space) : prefix).trimEnd()+'…'
 }
 
 // The owner may already have written private or safety-boundary text here.

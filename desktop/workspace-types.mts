@@ -126,7 +126,7 @@ export interface SlashInput {
   name: string
 }
 export interface QueuedTurn {
-  managed?: 'work'|'resume'|'answer'|'summary'
+  managed?: 'work'|'resume'|'answer'|'progress'|'summary'
   requiresPlugin?: boolean
   id: string
   chatId: string

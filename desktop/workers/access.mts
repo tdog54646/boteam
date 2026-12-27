@@ -91,7 +91,7 @@ export function chooseExecutor(ws: WorkerContext, task: QueuedTurn, step: Worker
     model=member.model
     effort=member.effort
   } else if (provider && provider!==target.provider) {
-    // Only a provider locked in the user's original text can change accounts.
+    // A locked provider or a separately approved manager choice can change accounts.
     target = workerAccount(ws,agentActor(ws.db,provider).accountId)
     model=''
     effort=''
@@ -110,12 +110,15 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
   const batch = batchFor(db,dispatch.batchId)
   const chain = collaboration(db,task.id)
   const summary = dispatch.role==='summary'
+  const progress=dispatch.role==='progress'
   const now = Date.now()
   if (!Number.isSafeInteger(dispatch.deadline) || dispatch.deadline<=now ||
       !summary && (!Number.isSafeInteger(batch.deadline) || batch.deadline<=now))
     throw new Error('Worker 执行或计划已过期。')
-  const specs = specsFor(checkedJobs(db,batch))
-  if (task.managed!==dispatch.role || dispatch.taskId!==task.id || summary!==(dispatch.jobId===null) ||
+  const jobs=checkedJobs(db,batch)
+  if (task.managed!==dispatch.role || dispatch.taskId!==task.id || (summary || progress)!==(dispatch.jobId===null) ||
+      progress && (!chain?.policy.manager || batch.parentJobId ||
+        !db.get('SELECT 1 FROM orchestration_wakes WHERE batchId=? AND taskId=?',batch.id,task.id)) ||
       !chain || chain.rootId!==batch.rootId || chain.actorId!==task.bot.id || batch.chatId!==task.chatId ||
       (summary ? batch.state!=='returning' || batch.resumeTaskId!==task.id : batch.state!=='active'))
     throw new Error('Worker 回合或所属任务已经失效。')
@@ -124,15 +127,16 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
   if (chain.ownerId!==owner.actor.id && (!question || question.rootId!==chain.rootId || question.recipient!==owner.actor.id))
     throw new Error('Worker 所属的负责人已变更。')
   const policy = ws.composer.read(owner.task.chatId,owner.actor)
-  if (summary || dispatch.role==='answer') {
-    const route = summary ? batch : answerRoute(ws,batch)
+  if (summary || progress || dispatch.role==='answer') {
+    const route = summary || progress ? batch : answerRoute(ws,batch)
     if (task.bot.id!==route.actorId || accountBinding(task.account)!==route.binding ||
         !db.get('SELECT 1 FROM threads WHERE chatId=? AND botId=? AND threadId=? AND accountId=? AND cwd=?',
           route.chatId,route.actorId,route.threadId,task.account.id,route.cwd))
       throw new Error('无法恢复原协调者会话。')
-    if (dispatch.role==='answer' && !isReadOnlyItemRun(task)) throw new Error('Worker 答疑必须只读。')
+    if ((progress || dispatch.role==='answer') && !isReadOnlyItemRun(task)) throw new Error('Worker 答疑必须只读。')
   }
-  if (summary) return
+  if (summary || progress) return
+  const specs=specsFor(jobs)
   if (dispatch.role==='work' && chain.policy.proactive && !collaboration(db,batch.coordinatorId)?.proactive &&
       db.get('SELECT 1 FROM tasks WHERE id=? AND startedAt IS NULL',task.id))
     throw new Error('主动委派已关闭，不能启动后续 Worker。')
@@ -146,6 +150,11 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
   if (dispatch.role==='answer') return
   const spec = specs.get(job.key)
   const session = sessionFor(db,job.sessionId)
+  if (record && db.get(`SELECT 1 FROM orchestration_folders g WHERE g.dispatchId=? AND NOT EXISTS(
+      SELECT 1 FROM chat_projects c JOIN project_folders f ON f.projectId=c.projectId AND f.path=?
+      JOIN project_folders p ON p.projectId=c.projectId AND p.path=c.cwd
+      WHERE c.chatId=? AND c.projectId=g.projectId AND c.cwd=g.primaryPath)`,job.id,session.source,session.chatId))
+    throw new Error('已批准的项目目录不再可用。')
   if (!spec || !!session.writable!==(spec.mode==='implement') || spec.reuse && spec.reuse!==session.id ||
       job.reviewerId && chain.policy.worker?.reviewerId!==job.reviewerId)
     throw new Error('Worker 与登记步骤的执行要求不匹配。')

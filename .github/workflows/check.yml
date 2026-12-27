@@ -28,6 +28,8 @@ jobs:
           node-version: 24.16.0
           cache: npm
       - run: npm ci
+      - name: Test project manager scenarios and MCP receipts without a subscription
+        run: node --test tests/manager-scenarios.test.mts tests/manager-eval.test.mts
       - run: npm run check
 
   desktop:

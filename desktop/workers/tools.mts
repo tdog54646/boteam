@@ -150,6 +150,6 @@ export function requireReceipt(ws: WorkerContext, attempt: TurnAttempt, cwd: str
   const dispatch = dispatchFor(ws.db,id)
   if (!dispatch || dispatch.deadline<=Date.now()) throw new Error('Worker 已过期。')
   verifyDispatch(ws,dispatch,task)
-  if (managed!=='summary' && !dispatch.report && !hasPlan(ws,id))
+  if (managed!=='summary' && managed!=='progress' && !dispatch.report && !hasPlan(ws,id))
     throw new Error(managed==='answer' ? '缺少 Worker 答疑回执。' : '缺少有效的 Worker 报告。')
 }

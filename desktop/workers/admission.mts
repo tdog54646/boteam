@@ -4,7 +4,7 @@ import { hasDispatch } from '../collaboration.mts'
 import { turnSettings } from '../turn-data.mts'
 import type { QueuedTurn, TurnAttempt } from '../workspace-types.mts'
 import { accountBinding, assertActive, chooseExecutor, validateSupervisor, workerAccount } from './access.mts'
-import { identity, sourceDirectory } from './directory.mts'
+import { identity, sourceDirectory, verifyPath } from './directory.mts'
 import { maxDepth, maxSteps, parsePlan, type WorkerStep } from './plan.mts'
 import { batchFor, jobFor, jobsFor, sessionFor, specsFor, type Batch, type Job, type WorkerContext } from './store.mts'
 
@@ -57,7 +57,9 @@ function checkAncestry(ws: WorkerContext, steps: WorkerStep[], parent: Job) {
 // the legacy scheduler, even when a prerequisite has finished.
 export interface ManagerStart {
   writeApproved: boolean
-  before(source: string, identity: string): void
+  executor: string
+  folder?: {source:string;sourceIdentity:string}
+  before(source: string, identity: string, primary:string, primaryIdentity:string): void
   accepted(dispatchId: string, agent: string): object
 }
 export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: string, raw: unknown, parent?: Job,
@@ -66,8 +68,11 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
   const {task} = attempt
   const steps = parsePlan(raw)
   assertActive(ws,attempt,cwd)
-  const source = await sourceDirectory(db,ws.root,task,cwd)
-  const [sourceIdentity,originIdentity] = await Promise.all([identity(source),identity(cwd)])
+  const primary = await sourceDirectory(db,ws.root,task,cwd)
+  const [primaryIdentity,originIdentity] = await Promise.all([identity(primary),identity(cwd)])
+  const source=manager?.folder?.source ?? primary
+  const sourceIdentity=manager?.folder?.sourceIdentity ?? primaryIdentity
+  if (manager?.folder) await verifyPath(source,sourceIdentity)
   attempt.state.controller.signal.throwIfAborted()
   if (ws.closed) throw new Error('Worker 会话已关闭。')
   return db.transaction(()=>{
@@ -75,7 +80,7 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
     const {chain,policy} = validateSupervisor(ws,task,parent)
     if (Boolean(chain.policy.manager)!==Boolean(manager) || manager && steps.length!==1)
       throw new Error('本轮 Worker 协议不匹配。')
-    manager?.before(source,sourceIdentity)
+    manager?.before(source,sourceIdentity,primary,primaryIdentity)
     const depth = parent ? parent.depth+1 : 1
     if (parent) checkAncestry(ws,steps,parent)
     if (!parent && policy.reviewerId) {
@@ -92,9 +97,12 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
       review.reviewerId=policy.reviewerId
     }
     let request = JSON.stringify(steps)
-    const previous = db.get<Batch>('SELECT * FROM worker_batches WHERE parentTaskId=?',task.id)
+    const progress=task.managed==='progress'
+    const previous = progress ? db.required<Batch>(`SELECT b.* FROM worker_batches b JOIN worker_dispatches d ON d.batchId=b.id
+      WHERE d.taskId=? AND d.role='progress' AND b.actorId=?`,task.id,task.bot.id) :
+      db.get<Batch>('SELECT * FROM worker_batches WHERE parentTaskId=?',task.id)
     if (previous && manager) {
-      if (previous.state!=='waiting' || previous.rootId!==chain.rootId || previous.threadId!==threadId ||
+      if (previous.state!==(progress?'active':'waiting') || previous.rootId!==chain.rootId || previous.threadId!==threadId ||
           previous.binding!==accountBinding(task.account) || previous.identity!==originIdentity ||
           previous.parentJobId!==(parent?.id ?? null)) throw new Error('Worker 批次已启动或原会话已变更。')
       const saved=jobsFor(db,previous.id)
@@ -118,12 +126,12 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
     const entries = steps.map(step=>{
       const writable = step.mode==='implement'
       if (writable && (!(manager ? manager.writeApproved : policy.write) || chain.policy.readOnly ||
-          isReadOnlyItemRun(task) && !(manager && task.managed==='summary') ||
+          isReadOnlyItemRun(task) && !(manager && (task.managed==='summary' || progress)) ||
           parent && !sessionFor(db,parent.sessionId).writable))
         throw new Error('写入步骤需要用户授权，不能扩大上级的只读权限。')
       if (step.reviewerId && (parent || step.reviewerId!==policy.reviewerId || chain.visited.has(step.reviewerId)))
         throw new Error('不能更换指定的评审人或再次联系已参与成员。')
-      const {account,settings} = chooseExecutor(ws,task,step,parent ? undefined : policy.provider)
+      const {account,settings} = chooseExecutor(ws,task,step,parent ? undefined : policy.provider ?? manager?.executor)
       const binding = accountBinding(account)
       if (step.reviewOf && !manager) {
         const prior = reusable.find(row=>row.taskId===step.reviewOf)
@@ -149,7 +157,7 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
     const id = previous?.id ?? randomUUID()
     if (!db.run('UPDATE collaboration_roots SET used=used+? WHERE id=? AND stopped=0 AND used+?<=?',
       steps.length,chain.rootId,steps.length,maxSteps).changes) throw new Error('Worker 预算不足或任务已停止。')
-    if (previous) db.run("UPDATE worker_batches SET request=? WHERE id=? AND state='waiting'",request,id)
+    if (previous) db.run('UPDATE worker_batches SET request=? WHERE id=? AND state=?',request,id,previous.state)
     else db.run(`INSERT INTO worker_batches(id,rootId,parentTaskId,coordinatorId,parentJobId,chatId,actorId,
       threadId,binding,cwd,identity,request,state,deadline) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?)`,
       id,chain.rootId,task.id,parentBatch?.coordinatorId ?? task.id,parent?.id ?? null,task.chatId,task.bot.id,

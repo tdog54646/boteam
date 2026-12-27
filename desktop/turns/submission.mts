@@ -166,7 +166,7 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
       ...(ctx.adapters[account.provider]?.permissionModes?.includes('plan') && { planMode: origin.permission === 'plan' }) }),
     ...(slash && { slashCommand: slash.name }),
     ...(extensionIds.length && { extensionIds, extensionLabels }), ...(goalObjective && { goalObjective, planMode: false }) }
-  if (stored.limits?.readOnly && !delivery) {
+  if ((stored.limits?.readOnly || stored.limits?.reviewers?.includes(bot.id)) && !delivery) {
     const permission = readOnlyMode(ctx.adapters[account.provider]?.permissionModes)
     if (!permission) throw new Error('当前智能体无法保证只读执行。')
     settings.permission = permission

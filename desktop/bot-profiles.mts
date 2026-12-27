@@ -16,10 +16,11 @@ import { errorMessage } from './errors.mts'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { realpathSync, statSync } from 'node:fs'
-import { botHomesRoot, ensureBotHomeDirectory } from './bot-home-storage.mts'
+import { soulSpecialty } from './bot-soul-draft.mts'
+import { botHomesRoot, ensureBotHomeDirectory, registeredBotHome } from './bot-home-storage.mts'
 import { ensureBotHomeTemplate } from './bot-home-template.mts'
 import { flushItemJournal, installItemJournal } from './bot-item-journal.mts'
-import { botFiles, saveBotFiles } from './bot-files.mts'
+import { botFiles, saveBotFiles, readProfileBytes } from './bot-files.mts'
 import { BotSoulSetup } from './bot-soul-setup.mts'
 import { BotTurnMemory } from './bot-turn-memory.mts'
 import { quickAddMemory } from './bot-turn-merge.mts'
@@ -168,6 +169,19 @@ export class BotProfiles {
     if (this.db.db.isTransaction || !this.db.get('SELECT 1 FROM bot_item_journal_pending WHERE botId=? LIMIT 1',id)) return
     try { this.home(id) }
     catch { this.homeErrors.set(id,'事项日志尚未写入，请检查 Bot 工作目录。') }
+  }
+  specialty(id: string) {
+    const live=this.turnMemory.active.get(id)
+    if (live?.writers) return soulSpecialty(live.soul)
+    if (this.turnMemory.recovery.pending.has(id)) return null
+    const row=this.db.get<{homeFolder:string|null}>('SELECT homeFolder FROM bot_profiles WHERE botId=?',id)
+    try {
+      const path=row?.homeFolder && registeredBotHome(this.workspace.root,id,row.homeFolder)
+      if (!path) return null
+      const text=new TextDecoder('utf-8',{fatal:true}).decode(readProfileBytes(join(path,'SOUL.md')))
+      if (registeredBotHome(this.workspace.root,id,row.homeFolder)!==path) return null
+      return soulSpecialty(text)
+    } catch { return null }
   }
   files(id: string): BotFiles { return botFiles(this.home(id)) }
   // A native agent may have changed the shared files before its turn is

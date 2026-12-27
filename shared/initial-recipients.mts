@@ -20,7 +20,7 @@ export function managerInitialRoute(prose: string, {owner, mode, directory, rost
   picked?: (NamedEntity & {start:number})[]
 }) {
   const tokens = resolveMentions(prose,directory,bindings,{
-    allowEveryone:!!mode,allowGlued:true,everyoneMembers:roster,picked,
+    allowEveryone:!!mode,allowGlued:true,foldCase:true,everyoneMembers:roster,picked,
   })
   const allowed = (id:string) => !excluded.includes(id)
   const addressed = [...new Set([...selected,...tokens.flatMap(t=>t.ids)])].filter(allowed)
