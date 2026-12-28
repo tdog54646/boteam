@@ -286,3 +286,44 @@ test('a merged PR with an unresolved review blocks GitHub acceptance without wak
   assert.ok(replies.some(m=>m.text.includes('example/demo#79') && m.text.includes('未解决')))
   assert.ok(!replies.some(m=>m.text.includes('我宣布')))
 })
+
+for (const revoke of ['never','before','during'] as const)
+  test('a Worker PR retains only the approved second project folder · remove '+revoke,async t=>{
+    const sibling=await repository(t)
+    const cwd=await realpath(await mkdtemp(join(tmpdir(),'boteam-main-')))
+    t.after(()=>rm(cwd,{recursive:true,force:true}))
+    const head=git(sibling,'rev-parse','HEAD')
+    let stage=0,dispatchId='',reads=0
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) {
+        assert.equal(turn.cwd,sibling)
+        await done(turn)
+      } else if (++stage===1) {
+        const repo=rows((await invoke(turn,'repo_list')).repos)[1]?.repoId
+        dispatchId=id((await decide(f.ws,turn,action(turn,'worker_start',{repo,spec:'inspect'}),true)).dispatchId)
+      } else if (stage===2) {
+        const receipt=await invoke(turn,'automations_watch_pr',{dispatchId,pr:'example/demo#79'})
+        assert.equal(receipt.identity,'worker')
+      }
+      return 'ok'
+    },{cwd,serviceRequest:async()=>{
+      if (++reads===2 && revoke==='during') remove()
+      return githubState({head,ci:reads===1?'PENDING':'SUCCESS'})
+    }})
+    const remove=()=>f.ws.db.run("DELETE FROM project_folders WHERE projectId='example' AND path=?",sibling)
+    connectGitHub(f)
+    f.ws.db.run("INSERT INTO projects(id,name) VALUES('example','产品')")
+    f.ws.db.run("INSERT INTO chat_projects(chatId,projectId,cwd) VALUES(?,'example',?)",f.home,cwd)
+    f.ws.db.run("INSERT INTO project_folders VALUES('example',?,0),('example',?,1)",cwd,sibling)
+    await f.send('确认服务端格式')
+    await f.drain()
+    await f.restart()
+    if (revoke==='before') remove()
+    f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+    await f.ws.workers.checkPullRequests()
+    await f.drain()
+    assert.equal(f.ws.db.required('SELECT event FROM orchestration_pr_watches').event,revoke==='never'?'ci_passed':'revoked')
+    // A live green result receives a final independent read before publication.
+    assert.equal(reads,revoke==='before'?1:revoke==='during'?2:3)
+    assert.equal(stage,revoke==='never'?3:2)
+  })

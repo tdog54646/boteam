@@ -174,7 +174,8 @@ test('reopen a P6 database with an active one-PR batch, preserving its old publi
     dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     pr TEXT NOT NULL,revision TEXT NOT NULL,snapshot TEXT NOT NULL,itemVersion INTEGER NOT NULL,
     expiresAt INTEGER NOT NULL,nextCheck INTEGER NOT NULL,failures INTEGER NOT NULL DEFAULT 0,event TEXT,createdAt INTEGER NOT NULL);
-    INSERT INTO fixture_pr SELECT batchId,itemId,dispatchId,pr,revision,snapshot,itemVersion,expiresAt,nextCheck,failures,event,createdAt
+    INSERT INTO fixture_pr SELECT batchId,itemId,dispatchId,pr,revision,json_remove(snapshot,'$.branch','$.headRepo'),
+      itemVersion,expiresAt,nextCheck,failures,event,createdAt
       FROM orchestration_pr_watches;
     DROP TABLE orchestration_pr_watches;
     ALTER TABLE fixture_pr RENAME TO orchestration_pr_watches;`)
@@ -184,6 +185,7 @@ test('reopen a P6 database with an active one-PR batch, preserving its old publi
   await f.restart()
   await poll(f)
   assert.equal(stage,3)
+  assert.deepEqual(f.ws.db.all('SELECT * FROM orchestration_worker_prs'),[])
   assert.deepEqual(f.ws.db.all('PRAGMA foreign_key_check'),[])
 })
 
@@ -300,3 +302,99 @@ for (const actual of [false,true]) test('a standalone watch ignores supporting l
   await f.drain()
   assert.equal(f.turns.length,1)
 })
+
+for (const scenario of ['repair','offline expiry','wake interrupted','manager edit'] as const)
+  test('two waits on one item · '+scenario,async t=>{
+    let stage=0,ready=false,itemId=''
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) await done(turn)
+      else if (++stage===1) {
+        itemId=id((await invoke(turn,'automations_watch_pr',{pr:'example/demo#79'})).itemId)
+        await invoke(turn,'automations_watch_pr',{pr:'example/demo#80',itemId})
+      } else if (stage===2) {
+        if (scenario==='wake interrupted') throw new Error('model interrupted')
+        if (scenario==='repair') await action(turn,'worker_start',{itemId,spec:'investigate #79'})
+      }
+      return 'ok'
+    },{serviceRequest:async(_url,init)=>{
+      const {variables:{number}}=JSON.parse(String(init?.body))
+      return githubState({number,ci:!ready?'PENDING':number===79?scenario==='repair'?'FAILURE':'SUCCESS':stage>2?'SUCCESS':'PENDING'})
+    }})
+    connectGitHub(f)
+    const status=()=>f.ws.botProfiles.items.get(f.lead,itemId).status
+    const events=()=>f.ws.db.all('SELECT event FROM orchestration_pr_watches ORDER BY pr').map(w=>w.event)
+    await f.send()
+    await f.drain()
+    ready=true
+    if (scenario==='offline expiry') {
+      f.ws.db.run('UPDATE worker_batches SET deadline=1')
+      f.ws.workers.advance()
+      assert.deepEqual(events(),['expired','expired'])
+      assert.equal(status(),'needs_you')
+      assert.equal(stage,1)
+    } else if (scenario==='wake interrupted') {
+      f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+      await f.ws.workers.checkPullRequests()
+      await assert.rejects(f.drain(false),/model interrupted/)
+      await f.restart()
+      await f.ws.workers.checkPullRequests()
+      await assert.rejects(f.drain(false),/model interrupted/)
+      assert.deepEqual(events(),['ci_passed','revoked'])
+      assert.equal(status(),'needs_you')
+      assert.equal(stage,2)
+    } else if (scenario==='manager edit') {
+      f.ws.botProfiles.items.update({botId:f.lead,itemId,status:'waiting',waitNote:'等待新材料'})
+      await poll(f)
+      assert.deepEqual(events(),['revoked','revoked'])
+      assert.equal(status(),'waiting')
+      assert.equal(stage,1)
+    } else {
+      await poll(f)
+      assert.equal(stage,3)
+      assert.equal(status(),'waiting')
+      await f.restart()
+      await poll(f)
+      assert.deepEqual(events(),['ci_failed','ci_passed'])
+      assert.equal(status(),'working')
+      assert.equal(stage,4)
+    }
+  })
+
+for (const when of ['queued','recovered','user edit'] as const)
+  test('the execution lease expires after PR delivery but before the summary starts · '+when,async t=>{
+    let stage=0,ready=false,itemId=''
+    const f=await managerFixture(t,async turn=>{
+      if (++stage===1) itemId=id((await invoke(turn,'automations_watch_pr',{pr:'example/demo#79'})).itemId)
+      else return '过期后仍认定全部完成'
+      return 'ok'
+    },{serviceRequest:async()=>githubState({ci:ready?'FAILURE':'PENDING'})})
+    connectGitHub(f)
+    const queue=f.ws.queueTask.bind(f.ws)
+    let queued:Parameters<typeof queue>|undefined
+    t.mock.method(f.ws,'queueTask',(...args:Parameters<typeof queue>)=>{
+      if (args[0].managed!=='summary') return queue(...args)
+      queued=args
+      return undefined
+    })
+    await f.send()
+    await f.drain()
+    ready=true
+    f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+    await f.ws.workers.checkPullRequests()
+    await f.drain(false)
+    assert.ok(queued)
+    assert.equal(f.ws.db.required('SELECT event FROM orchestration_pr_watches').event,'ci_failed')
+    f.ws.db.run("UPDATE collaboration_roots SET policy=json_set(policy,'$.manager.deadline',1)")
+    if (when==='user edit') f.ws.botProfiles.items.update({botId:f.lead,itemId,status:'waiting',waitNote:'等待用户指定的资料'})
+    if (when==='recovered') await f.restart()
+    else queue(...queued)
+    await f.drain(false)
+    assert.equal(stage,1)
+    const current=f.ws.botProfiles.items.get(f.lead,itemId)
+    assert.equal(current.status,when==='user edit'?'waiting':'needs_you')
+    if (when!=='user edit') assert.match(current.ask,/example\/demo#79/)
+    assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('过期后仍认定全部完成')))
+    await f.restart()
+    await f.drain(false)
+    assert.equal(stage,1)
+  })

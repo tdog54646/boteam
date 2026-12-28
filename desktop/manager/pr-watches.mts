@@ -6,7 +6,7 @@ import { pullRequest } from '../bot-item-links.mts'
 import { isReadOnlyItemRun } from '../bot-item-tool.mts'
 import { collaboration } from '../collaboration.mts'
 import { prSnapshot, type PullRequestState } from '../github-pr-state.mts'
-import { assertActive, sourceActor, workerAccount } from '../workers/access.mts'
+import { assertActive, sourceActor, verifyProjectFolder, workerAccount } from '../workers/access.mts'
 import { identity, sourceDirectory, verifyOrigin, verifyPath } from '../workers/directory.mts'
 import { batchFor, type WorkerContext } from '../workers/store.mts'
 import { authority, once, ref, request, tool, update, type Manager } from './context.mts'
@@ -15,7 +15,7 @@ import { deliveryChecks, eventOf, snapshotPasses, type PrEvent as Event } from '
 import { workHistory } from './directory.mts'
 import { connected, rememberPr, resolveDelivery } from './pr-identity.mts'
 import { writeScope } from './executors.mts'
-import { attachWork, openItem } from './items.mts'
+import { advanceWaitingVersion, attachWork, openItem } from './items.mts'
 import { project } from './projects.mts'
 
 const minute=60_000
@@ -58,11 +58,13 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
   if (args.minutes && args.by) throw new Error('请只指定一种等待期限。')
   const revision=connected(ws,actorId)
   const inode=await identity(ctx.cwd)
-  const {source,sourceIdentity}=dispatchId ? await project(ctx,undefined,dispatchId) : {source:ctx.cwd,sourceIdentity:inode}
+  const location=dispatchId ? await project(ctx,undefined,dispatchId) : undefined
+  const {source,sourceIdentity}=location ?? {source:ctx.cwd,sourceIdentity:inode}
   const validate=(pr?:string)=>{
     const live=authority(ctx)
     if (!live.policy.manager || live.ownerId!==actorId || connected(ws,actorId)!==revision || !writeScope(ctx,live))
       throw new Error('当前请求不能安排 GitHub 跟进。')
+    if (dispatchId && location) verifyProjectFolder(db,dispatchId,chatId,source,location.main.source)
     const work=dispatchId ? workHistory(ctx,source,sourceIdentity,dispatchId)[0] : undefined
     if (dispatchId && (!work?.canContinue || work.status!=='succeeded' || !work.latest))
       throw new Error('请先核对本聊天已交付、可续办的最新 Worker。')
@@ -139,12 +141,12 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
       threadId:assertActive(ws,attempt,ctx.cwd),cwd:ctx.cwd,identity:inode,deadline:expiresAt+minute},'pr',attempt.task.id,'')
     db.run('UPDATE worker_batches SET deadline=max(deadline,?) WHERE id=?',expiresAt+minute,batchId)
     const input={botId:actorId,itemId:item.id,taskId:attempt.task.id}
+    const version=ws.botProfiles.items.row(actorId,item.id).version
     const linked=ws.botProfiles.items.link({...input,refs:[pr]})
     const other=db.all<{pr:string}>('SELECT pr FROM orchestration_pr_watches WHERE itemId=? AND event IS NULL',item.id)
     const note='等待 GitHub '+[...other.map(r=>r.pr),pr].join('、')+'。事件或到期后跟进，原授权过期后通知主人。'
     const updated=ws.botProfiles.items.update({...input,version:linked.version,status:'waiting',waitNote:note})
-    if (before) db.run('UPDATE orchestration_pr_watches SET itemVersion=? WHERE itemId=? AND itemVersion=? AND event IS NULL',
-      updated.version,item.id,before.version)
+    advanceWaitingVersion(db,item.id,version,updated.version)
     db.run(`INSERT INTO orchestration_pr_watches(watchId,batchId,itemId,itemVersion,dispatchId,pr,revision,snapshot,expiresAt,nextCheck,createdAt)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,watchId,batchId,item.id,updated.version,dispatchId,pr,revision,JSON.stringify(snapshot),expiresAt,
       eventOf(snapshot,snapshot)?now:Math.min(expiresAt,now+minute),now)
@@ -160,9 +162,10 @@ export function prTools(ctx:Manager) {
     tool(ctx,'bot_work_pr','用 Worker 的 GitHub 仓库、分支和提交查验 PR。省略 pr 时查找唯一匹配。不会创建 PR 或设置等待。',
       z.strictObject({dispatchId:ref,pr:ref.optional()}),async ({dispatchId,pr})=>{
         const revision=connected(ws,ctx.actorId)
-        const {source,sourceIdentity}=await project(ctx,undefined,dispatchId)
+        const {source,sourceIdentity,main}=await project(ctx,undefined,dispatchId)
         const check=(target?:string)=>{
           authority(ctx)
+          verifyProjectFolder(ws.db,dispatchId,ctx.chatId,source,main.source)
           const work=workHistory(ctx,source,sourceIdentity,dispatchId)[0]
           if (connected(ws,ctx.actorId)!==revision || !work?.canContinue || work.status!=='succeeded')
             throw new Error('需要当前项目中可核验的最新 Worker 交付。')
@@ -197,8 +200,12 @@ export function prTools(ctx:Manager) {
   ]
 }
 
-function endWatch(ws:WorkerContext,watch:Watch,event:Event|'cancelled'|'revoked'|'expired',snapshot?:PullRequestState) {
+function endWatch(ws:WorkerContext,receipt:Pick<Watch,'watchId'|'batchId'>,event:Event|'cancelled'|'revoked'|'expired',snapshot?:PullRequestState) {
   const {db}=ws
+  // Ending one receipt may advance the other receipts on the same item.
+  const watch=db.get<Watch>('SELECT * FROM orchestration_pr_watches WHERE watchId=? AND batchId=? AND event IS NULL',
+    receipt.watchId,receipt.batchId)
+  if (!watch) return
   const batch=batchFor(db,watch.batchId)
   if (!db.run(`UPDATE orchestration_pr_watches SET event=?,snapshot=coalesce(?,snapshot)
     WHERE watchId=? AND batchId=? AND event IS NULL`,event,snapshot?JSON.stringify(snapshot):null,watch.watchId,watch.batchId).changes) return
@@ -235,8 +242,7 @@ function endWatch(ws:WorkerContext,watch:Watch,event:Event|'cancelled'|'revoked'
   if (pending) {
     if (!wake) {
       const updated=ws.botProfiles.items.comment({...input,text:note+'。'+reason+'，请核实后继续。'})
-      db.run('UPDATE orchestration_pr_watches SET itemVersion=? WHERE itemId=? AND itemVersion=? AND event IS NULL',
-        updated.version,watch.itemId,item.version)
+      advanceWaitingVersion(db,watch.itemId,item.version,updated.version)
       notify(ws,batch.actorId)
     }
     return
@@ -244,8 +250,43 @@ function endWatch(ws:WorkerContext,watch:Watch,event:Event|'cancelled'|'revoked'
   if (!wake && event!=='cancelled' || event==='unavailable' || event==='timeout')
     ws.botProfiles.items.update({...input,status:'needs_you',version:item.version,note,
       ask:note+'。'+reason+'，是否重新授权并继续核实？'})
-  else ws.botProfiles.items.update({...input,status:'working',version:item.version,note})
+  else {
+    const updated=ws.botProfiles.items.update({...input,status:'working',version:item.version,note})
+    if (wake) db.run('UPDATE orchestration_pr_watches SET itemVersion=? WHERE watchId=?',updated.version,watch.watchId)
+  }
   notify(ws,batch.actorId)
+}
+
+// A summary may have moved the remaining observations to its own return
+// lane, or queued a Worker whose summary will do so. If the last lane has
+// failed, settle the unconsumed receipts in the same closing transaction.
+export function releaseWatches(ws:WorkerContext,batchId?:string) {
+  const {db}=ws
+  const pending=db.all<Pick<Watch,'batchId'|'watchId'>>(`SELECT w.batchId,w.watchId
+    FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    JOIN collaboration_roots r ON r.id=b.rootId AND r.stopped=0
+    WHERE w.event IS NULL AND b.state IN ('closed','cancelled')
+      AND (? IS NULL OR b.rootId=(SELECT rootId FROM worker_batches WHERE id=?))
+      AND NOT EXISTS(SELECT 1 FROM worker_batches next WHERE next.rootId=b.rootId AND next.actorId=b.actorId
+        AND next.chatId=b.chatId AND next.binding=b.binding AND next.state IN ('waiting','active','returning'))`,
+    batchId ?? null,batchId ?? null)
+  for (const receipt of pending) endWatch(ws,receipt,'revoked')
+  if (!batchId) return
+  // An event can be committed just before the queued model loses its
+  // lease. Hand it back locally only if no newer user edit intervened.
+  const failed=db.all<Watch & {actorId:string;parentTaskId:string}>(`SELECT w.*,b.actorId,b.parentTaskId
+    FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    JOIN collaboration_roots r ON r.id=b.rootId AND r.stopped=0
+    JOIN bot_items i ON i.id=w.itemId AND i.botId=b.actorId AND i.chatId=b.chatId
+    LEFT JOIN tasks t ON t.id=b.resumeTaskId
+    WHERE b.id=? AND (b.state='cancelled' OR t.status IN ('interrupted','failed'))
+      AND w.event IS NOT NULL AND w.event NOT IN ('cancelled','revoked','expired')
+      AND i.version=w.itemVersion AND i.status='working'`,batchId)
+  for (const w of failed) {
+    ws.botProfiles.items.update({botId:w.actorId,itemId:w.itemId,taskId:w.parentTaskId,status:'needs_you',
+      version:w.itemVersion,ask:'GitHub '+w.pr+' · '+w.event+'。自动跟进未能完成，是否继续核实？'})
+    notify(ws,w.actorId)
+  }
 }
 
 export function expireWatches(ws:WorkerContext,batchId:string) {
@@ -272,10 +313,11 @@ function verifyWatch(ws:WorkerContext,w:Watch) {
          LEFT JOIN worker_jobs j ON j.id=w.dispatchId AND j.state='succeeded'
          LEFT JOIN worker_batches origin ON origin.id=j.batchId AND origin.binding=?
          LEFT JOIN collaboration_roots r ON r.id=j.rootId AND r.stopped=0
-         WHERE w.batchId=? AND w.watchId=? AND w.event IS NULL AND w.pr=? AND w.revision=? AND w.itemVersion=?
+         WHERE w.batchId=? AND w.watchId=? AND w.event IS NULL AND w.pr=? AND w.revision=?
+           AND w.itemId=? AND w.dispatchId IS ? AND w.snapshot=?
            AND (w.dispatchId IS NULL OR l.ref IS NOT NULL AND origin.id IS NOT NULL AND r.id IS NOT NULL)
            AND i.botId=? AND i.chatId=? AND i.status='waiting' AND i.version=w.itemVersion`,
-        b.binding,b.id,w.watchId,w.pr,w.revision,w.itemVersion,b.actorId,b.chatId)) throw new Error('PR 等待已失效。')
+        b.binding,b.id,w.watchId,w.pr,w.revision,w.itemId,w.dispatchId,w.snapshot,b.actorId,b.chatId)) throw new Error('PR 等待已失效。')
   const owner=sourceActor(ws,b)
   if (chain.policy.readOnly || isReadOnlyItemRun(ws.composer.read(b.chatId,owner.actor)))
     throw new Error('当前会话已禁止更新事项。')
@@ -297,8 +339,9 @@ async function checkWatch(ws:WorkerContext,w:Watch) {
         SELECT 1 FROM worker_session_jobs later WHERE later.nativeSessionId=j.nativeSessionId
           AND (SELECT rowid FROM worker_jobs WHERE id=later.id)>(SELECT rowid FROM worker_jobs WHERE id=j.id)
       )`,w.dispatchId,b.actorId,b.chatId)
-    if (source!==expected.source) throw new Error('工作区已变更。')
-    await verifyPath(source,expected.sourceIdentity)
+    verifyProjectFolder(db,w.dispatchId,b.chatId,expected.source,source)
+    await verifyPath(expected.source,expected.sourceIdentity)
+    verifyProjectFolder(db,w.dispatchId,b.chatId,expected.source,source)
     workerAccount(ws,expected.accountId,expected.binding)
     verifyWatch(ws,w)
   }

@@ -146,11 +146,19 @@ export function collaboration(db: Database, id: string) {
     canHandoff:row.handoffs+Number(accepting)<maxHandoffs && (row.ownerId===row.actorId || accepting || peer && row.kind==='initial')}
 }
 
+// A long PR observation extends permission to read that PR only. A
+// previously reserved model turn still needs a live execution window.
+export function verifyExecutionWindow(chain:ReturnType<typeof collaboration>) {
+  if (chain?.kind!=='initial' && chain?.policy.manager && chain.policy.manager.deadline<=Date.now())
+    throw new Error('自动跟进的执行授权已过期，请主人确认后继续。')
+}
+
 // Recheck at the head of the lane, including after recovery. Never let
 // restored settings turn a read-only consultation into an editable task.
 export function verifyContact(db: Database, task: QueuedTurn, modes: readonly string[],
   current: (id: string) => string, composer: Pick<ComposerSettings,'read'>) {
   const chain = collaboration(db,task.id)
+  verifyExecutionWindow(chain)
   if (!chain || chain.kind==='initial' && !chain.policy.readOnly && !chain.policy.reviewers?.includes(chain.actorId)) return
   const {bot,chatId,permission,account,planMode} = task
   if (bot.id!==chain.actorId || !bot.ordinary && current(bot.id)!==account.id ||
@@ -160,7 +168,7 @@ export function verifyContact(db: Database, task: QueuedTurn, modes: readonly st
     throw new Error('群接力的来源已失效。')
   if (chain.policy.manager && (chain.kind==='question' || chain.kind==='handoff' || chain.kind==='relay')) {
     const parent=chain.parentTaskId && collaboration(db,chain.parentTaskId)
-    if (!parent || parent.rootId!==chain.rootId || chain.policy.manager.deadline<=Date.now() ||
+    if (!parent || parent.rootId!==chain.rootId ||
         chain.policy.excluded.includes(bot.id) || chain.kind!=='relay' && !parent.proactive)
       throw new Error('自动联系授权已撤回或过期。')
   }

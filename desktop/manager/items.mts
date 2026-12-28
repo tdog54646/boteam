@@ -17,6 +17,13 @@ export function openItem(ctx:Manager, ref:string) {
   return item
 }
 
+// Only an authenticated host write may advance an observation from its
+// exact prior version. A user edit leaves the old receipt invalid.
+export function advanceWaitingVersion(db:Manager['ws']['db'],itemId:string,previous:number,next:number) {
+  return db.run('UPDATE orchestration_pr_watches SET itemVersion=? WHERE itemId=? AND itemVersion=? AND event IS NULL',
+    next,itemId,previous).changes>0
+}
+
 // Called inside the dispatch transaction. On rejection neither the worker
 // nor the item event nor a partially successful receipt can escape.
 export function attachWork(ctx:Manager, dispatchId:string, requested?:string) {
@@ -35,7 +42,8 @@ export function attachWork(ctx:Manager, dispatchId:string, requested?:string) {
     throw new Error('已达到本次 PR 修复上限，请向用户报告剩余阻塞。')
   const input={botId:ctx.actorId,itemId:item.id,taskId:ctx.attempt.task.id}
   const linked=items.link({...input,refs:['dispatch:'+dispatchId]})
-  if (item.status==='planned' || item.status==='waiting' || item.status==='needs_you' && !item.ask && !item.questionsUnavailable)
+  const waiting=item.status==='waiting' && advanceWaitingVersion(db,item.id,item.version,linked.version)
+  if (item.status==='planned' || item.status==='waiting' && !waiting || item.status==='needs_you' && !item.ask && !item.questionsUnavailable)
     items.update({...input,version:linked.version,status:'working'})
   db.afterCommit(()=>{items.afterWrite?.(ctx.actorId);ctx.ws.notify()})
   return item.id

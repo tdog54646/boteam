@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readAgentSettings } from '../agent-settings.mts'
 import { agentActor } from '../agent-sessions.mts'
 import { isReadOnlyItemRun } from '../bot-item-tool.mts'
-import { collaboration, nativeDispatchProviders, readOnlyMode } from '../collaboration.mts'
+import { collaboration, nativeDispatchProviders, readOnlyMode, verifyExecutionWindow } from '../collaboration.mts'
 import { dispatchRecord, questionFor } from '../manager/store.mts'
 import type { StoredAccount, TaskRow } from '../rows.mts'
 import { turnSettings } from '../turn-data.mts'
@@ -105,10 +105,23 @@ export function chooseExecutor(ws: WorkerContext, task: QueuedTurn, step: Worker
   return {account:target,settings}
 }
 
+// A sibling folder is authorized by a specific dispatch and project.
+// Membership of the same path in another project cannot renew that grant.
+export function verifyProjectFolder(db:WorkerContext['db'],dispatchId:string,chatId:string,source:string,primary?:string) {
+  const grant=db.get<{projectId:string;primaryPath:string}>(
+    'SELECT projectId,primaryPath FROM orchestration_folders WHERE dispatchId=?',dispatchId)
+  if (grant ? primary!==undefined && grant.primaryPath!==primary || !db.get(
+    `SELECT 1 FROM chat_projects c JOIN project_folders f ON f.projectId=c.projectId AND f.path=?
+     JOIN project_folders p ON p.projectId=c.projectId AND p.path=c.cwd
+     WHERE c.chatId=? AND c.projectId=? AND c.cwd=?`,source,chatId,grant.projectId,grant.primaryPath)
+    : primary!==undefined && source!==primary) throw new Error('已批准的项目目录不再可用。')
+}
+
 export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: QueuedTurn) {
   const {db} = ws
   const batch = batchFor(db,dispatch.batchId)
   const chain = collaboration(db,task.id)
+  verifyExecutionWindow(chain)
   const summary = dispatch.role==='summary'
   const progress=dispatch.role==='progress'
   const now = Date.now()
@@ -150,11 +163,7 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
   if (dispatch.role==='answer') return
   const spec = specs.get(job.key)
   const session = sessionFor(db,job.sessionId)
-  if (record && db.get(`SELECT 1 FROM orchestration_folders g WHERE g.dispatchId=? AND NOT EXISTS(
-      SELECT 1 FROM chat_projects c JOIN project_folders f ON f.projectId=c.projectId AND f.path=?
-      JOIN project_folders p ON p.projectId=c.projectId AND p.path=c.cwd
-      WHERE c.chatId=? AND c.projectId=g.projectId AND c.cwd=g.primaryPath)`,job.id,session.source,session.chatId))
-    throw new Error('已批准的项目目录不再可用。')
+  if (record) verifyProjectFolder(db,job.id,session.chatId,session.source)
   if (!spec || !!session.writable!==(spec.mode==='implement') || spec.reuse && spec.reuse!==session.id ||
       job.reviewerId && chain.policy.worker?.reviewerId!==job.reviewerId)
     throw new Error('Worker 与登记步骤的执行要求不匹配。')

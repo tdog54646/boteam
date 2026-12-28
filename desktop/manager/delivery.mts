@@ -25,7 +25,10 @@ export function taskOutcome(db:Database,task:Task) {
 export type PrEvent='merged'|'closed'|'conflict'|'review'|'comment'|'ci_passed'|'ci_failed'|'head_changed'|'timeout'|'unavailable'
 
 export function eventOf(initial:PullRequestState,now:PullRequestState):PrEvent|undefined {
-  if (now.head!==initial.head || now.branch!==initial.branch || now.headRepo!==initial.headRepo) return 'head_changed'
+  // P6 snapshots pinned only the commit. Missing legacy fields are not
+  // evidence of a change, nor proof that a Worker delivered this PR.
+  if (now.head!==initial.head || initial.branch!==undefined && now.branch!==initial.branch ||
+      initial.headRepo!==undefined && now.headRepo!==initial.headRepo) return 'head_changed'
   if (now.state==='CLOSED') return 'closed'
   // A merged PR can still have a failed check or unresolved discussion.
   // End the wait independently of whether it satisfies the delivery contract.

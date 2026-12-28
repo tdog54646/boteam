@@ -4,7 +4,7 @@ import { collaboration } from '../collaboration.mts'
 import { errorMessage } from '../errors.mts'
 import { redact } from '../native.mts'
 import { dispatchRecord } from '../manager/store.mts'
-import { checkWatches, expireWatches } from '../manager/pr-watches.mts'
+import { checkWatches, expireWatches, releaseWatches } from '../manager/pr-watches.mts'
 import type { TaskRow } from '../rows.mts'
 import { recoverDispatch, reserveDispatch, results } from './dispatch.mts'
 import { maxParallel, maxSteps, parseAnswer, parseReport } from './plan.mts'
@@ -238,6 +238,7 @@ export class ManagedWorkers {
   recover() {
     const {ws} = this
     const {db} = ws
+    db.transaction(()=>releaseWatches(ws))
     // Database startup has interrupted all queued and running turns. Only
     // restore an unstarted reservation, with the original dispatch ID.
     const rows = db.all<Dispatch>(`SELECT d.* FROM worker_dispatches d JOIN tasks t ON t.id=d.taskId
@@ -319,7 +320,10 @@ export class ManagedWorkers {
         try {
           const moved = db.transaction(()=>{
             const current = batchFor(db,batch.id)
-            return current.state===batch.state && transition(ws,current)
+            const moved=current.state===batch.state && transition(ws,current)
+            if (moved && db.get("SELECT 1 FROM worker_batches WHERE id=? AND state IN ('closed','cancelled')",batch.id))
+              releaseWatches(ws,batch.id)
+            return moved
           })
           if (!moved) continue
           changed = true
@@ -327,6 +331,7 @@ export class ManagedWorkers {
           // Malformed legacy rows must not keep a batch spinning at startup.
           db.transaction(()=>{
             db.run("UPDATE worker_batches SET state='cancelled' WHERE id=?",batch.id)
+            releaseWatches(ws,batch.id)
             db.run("UPDATE worker_jobs SET state='failed',result=?,activeTaskId=NULL WHERE batchId=? AND "+outstanding,
               failure(error),batch.id)
             if (batch.parentJobId) {

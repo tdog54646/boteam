@@ -4,7 +4,7 @@ import type { BotDelegations } from '../bot-delegations.mts'
 import { legacyBotFolder } from '../bot-home-storage.mts'
 import type { TurnSelection } from '../bot-memory-types.mts'
 import type { PluginTurns } from '../plugins/turns.mts'
-import { collaboration, hasDispatch, verifyContact } from '../collaboration.mts'
+import { collaboration, hasDispatch, verifyContact, verifyExecutionWindow } from '../collaboration.mts'
 import { projectManager } from '../manager/tools.mts'
 import type { Database } from '../database.mts'
 import { turnMetadata } from '../turn-sql.mts'
@@ -135,6 +135,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     signal.throwIfAborted()
     if (tool && !adapter.pluginTools) throw new Error('当前原生工具无法确认插件已连接。')
     tool?.live()
+    if (manager) verifyExecutionWindow(collaboration(db,id))
     await adapter.run({
       ...input, reviewDelegation:tool ? undefined : reviewDelegation, account, bot, chatId, cwd,
       pluginTool:tool?.host, workerTools:managed.tools, requireWorkerTools:managed.required,
@@ -177,6 +178,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       }
     }
     signal.throwIfAborted()
+    if (manager) verifyExecutionWindow(collaboration(db,id))
     const notice=await manager?.verify()
     requireReceipt(ctx.workers,attempt,cwd,!manager && managed.required)
     if (notice) attempt.state.deliveryNotice=notice
