@@ -3,19 +3,25 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { action, decide, done, id, managerFixture, rows, worker } from './fixtures/project-manager.mts'
 
-for (const source of ['workers','mixed','consultants']) test('partial '+source+' wake can start new work before the straggler, without duplicating final delivery',async t=>{
+for (const source of ['workers','mixed','consultants']) for (const last of ['slow','follow'])
+test('partial '+source+' wake can start new work before the straggler, without duplicating final delivery, '+last+' finishes last',async t=>{
   const release=Promise.withResolvers<void>()
   const started=Promise.withResolvers<void>()
+  // The straggler can return while the follow-up is still in flight.
+  // Hold the last job until the other one's intermediate wake is observed.
+  const second=Promise.withResolvers<void>()
+  const waitSlow=()=>Promise.race([(last==='slow'?release:started).promise,delay(6000,undefined,{ref:false})])
   const calls:string[]=[]
   let dependent='',early=false
   const f=await managerFixture(t,async turn=>{
     if (worker(turn)) {
       if (turn.bot.name.endsWith('slow')) {
-        await Promise.race([release.promise,delay(6000,undefined,{ref:false})])
+        await waitSlow()
         await done(turn,'慢任务已完成')
       } else if (turn.bot.name.endsWith('follow')) {
         early=!calls.includes('slow finished')
         started.resolve()
+        if (last==='follow') await Promise.race([release.promise,delay(6000,undefined,{ref:false})])
         await done(turn,'已按调查结果验证')
       } else await done(turn,'发现版本问题')
       if (turn.bot.name.endsWith('slow')) calls.push('slow finished')
@@ -23,7 +29,7 @@ for (const source of ['workers','mixed','consultants']) test('partial '+source+'
     }
     if (turn.bot.id!==f.lead) {
       const [mail]=rows((await action(turn,'inbox',{pending:true})).messages)
-      if (turn.bot.id===f.dev) await Promise.race([release.promise,delay(6000,undefined,{ref:false})])
+      if (turn.bot.id===f.dev) await waitSlow()
       await action(turn,'reply',{messageId:mail?.messageId,body:turn.bot.id===f.qa?'发现版本问题':'慢任务已完成'})
       if (turn.bot.id===f.dev) calls.push('slow finished')
       return '仅供本地'
@@ -37,29 +43,40 @@ for (const source of ['workers','mixed','consultants']) test('partial '+source+'
       else await action(turn,'worker_start',{name:'slow',spec:'查所有文件'})
       return '已启动'
     }
-    if (turn.prompt.includes('慢任务已完成')) {
+    if (turn.managerInstructions?.includes('"wake":"summary"')) {
+      assert.match(turn.prompt,/慢任务已完成/)
+      assert.match(turn.prompt,/发现版本问题/)
       calls.push('final')
       assert.match(turn.prompt,/已按调查结果验证/)
       return '最终交付'
     }
     assert.equal(turn.permission,'read-only')
     assert.doesNotMatch(turn.prompt,/内部输出不能|仅供本地/)
-    assert.match(turn.prompt,/发现版本问题|已按调查结果验证/)
+    assert.match(turn.managerInstructions ?? '',/"wake":"progress"/)
     if (calls.length===0) {
+      assert.match(turn.prompt,/发现版本问题/)
       calls.push('progress')
       await action(turn,'worker_start',{name:'follow',...(dependent?{taskId:dependent}:{spec:'验证结论'})})
+    } else {
+      assert.match(turn.prompt,last==='slow'?/已按调查结果验证/:/慢任务已完成/)
+      assert.doesNotMatch(turn.prompt,last==='slow'?/慢任务已完成/:/已按调查结果验证/)
+      second.resolve()
     }
     return '内部协调 @QA'
   })
   await f.send('协调独立核查',source==='mixed'?f.group:f.home)
   try {
     const stop=new AbortController()
-    try { await Promise.race([started.promise,delay(4000,undefined,{signal:stop.signal})]) }
+    try { await Promise.race([second.promise,delay(4000,undefined,{signal:stop.signal})]) }
     finally { stop.abort() }
     f.ws.workers.advance()
     f.ws.workers.advance()
-  } finally { release.resolve() }
+  } finally {
+    started.resolve()
+    release.resolve()
+  }
   await f.drain()
+  assert.equal(f.turns.filter(turn=>turn.managerInstructions?.includes('"wake":"progress"')).length,2)
   assert.equal(early,true)
   assert.deepEqual(calls,['progress','slow finished','final'])
   assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('内部协调 @QA')))
