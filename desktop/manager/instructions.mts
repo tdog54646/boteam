@@ -57,6 +57,8 @@ export function managerInstructions(role: ManagerRole, tools: readonly string[],
   return [
     version + ' · ' + role,
     roles[role],
+    ...(['coordinator','handoff','summary','report'].includes(role)
+      ? ['按请求说明核算依据时，回执和最终答复都保留可共享的对象编号、各分项数值和出处、算式、结果及单位。缺少依据就说明缺口，不补造数字或披露私有材料。'] : []),
     ...(progress ? ['这是内部进度回合，run_check 的 awaitSummary 为 true。仅核对新回报和处理就绪工作。即使查询时任务都已结算，仍须等待主机的 summary 回合做最终答复和事项结案。本轮保持等待状态，不宣告完成。'] : []),
     ...(role === 'question' ? [names.includes('orchestration_worker_start')
       ? '若本咨询需要查验已授权的产物，可启动只读助手，并在 for 中给出本问题编号。其工作限于本问题，禁止其他派工。'

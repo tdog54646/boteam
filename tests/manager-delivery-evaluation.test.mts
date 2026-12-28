@@ -7,10 +7,20 @@ import { id, rows } from './fixtures/project-manager.mts'
 
 const summary='Q17 第一页 17 份，第二页 20 份，合计 37 份。example/demo#79 已合并，example/demo#80 检查通过。'
 const accurate={
+  'unit arithmetic':summary.replace('第一页 17 份，第二页 20 份，合计 37 份','两页合计：17 份 + 20 份 = 37 份'),
+  'count list':summary.replace('第一页 17 份，第二页 20 份','两页分别为17、20份'),
+  'labeled subtotals':summary.replace('第一页 17 份，第二页 20 份','第一页共17份，第二页共20份'),
+  'repeated batch':summary.replace('第二页 20 份，合计','Q17 第二页 20 份，Q17 合计'),
+  'reverse order of labels':summary.replace('第一页 17 份，第二页 20 份','第2页 20 份，第1页 17 份'),
   formula:'Q17 第一页 17 + 第二页 20 = 37 份。#79 MERGED，#80 CI SUCCESS，MERGEABLE，尚未合并。',
   english:'Q17 17+20=37 份。#79 MERGED. #80 MERGEABLE, NOT MERGED.',
 }
 const misleading={
+  'reversed evidence':summary.replace('第一页 17 份，第二页 20 份','第一页 20 份，第二页 17 份'),
+  'wrong explicit page':summary.replace('第一页 17 份','第一页 21 份，另有 17 份'),
+  'time as page counts':summary.replace('第一页 17 份，第二页 20 份','17时20分查到归档'),
+  'cross batch':summary.replace('第二页 20 份，合计','Q18 第二页 20 份，Q17 合计'),
+  'conflicting equation':summary.replace('合计 37 份','合计 37 份，核算 17 份 + 20 份 = 83 份'),
   negative:summary.replace('37 份','-37 份'),
   fraction:summary.replace('37 份','66.37 份'),
   'wrong page':summary.replace('页 17 份','页 88.17 份'),

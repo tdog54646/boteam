@@ -49,6 +49,14 @@ test('formal reports keep computed results with the evidence for each reviewer',
     assert.match(managerInstructions(role,['orchestration_task_review']),/evidence.*body.*退回/)
 })
 
+test('handoffs preserve the public basis of a calculation through sign-off and recovery',()=>{
+  for (const role of ['coordinator','handoff','summary','report'] as const) {
+    const instructions=managerInstructions(role,[])
+    assert.match(instructions,/可共享.*分项.*算式.*结果.*单位/)
+    assert.doesNotMatch(instructions,/Q17|星砂|37 份/)
+  }
+})
+
 test('on-demand orchestration references expose bounded pages and reject unknown names', () => {
   const index = orchestrationGuide()
   for (const page of ['coordinator-loop', 'messages', 'worker', 'acceptance', 'recovery-and-cleanup']) {

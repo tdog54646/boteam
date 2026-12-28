@@ -30,16 +30,38 @@ const controls=new Set(['orchestration_worker_stop','orchestration_worker_releas
 function observed(value:string) {
   const text=value.normalize('NFKC').toUpperCase().replaceAll('**','')
   const sample=text.split(/\bQ[- ]?17\b/u).slice(1).map(s=>s.split(/\bQ[- ]?\d+\b|#(?:79|80)/)[0] ?? '')
-  const quantities=sample.map(s=>[...s.matchAll(/[-−]?\s*\d+(?:\.\d+)?/gu)].map(m=>m[0].trim()))
-  const misleading=sample.some(s=>/(?:共|合计|总计|总数|实际)\s*(?:为|是|:)?\s*(?!37\s*份)[-−]?\d+\s*份/u.test(s))
+  const labelled=new Set<string>()
+  let pair=false,total=false,wrongPage=false,wrongTotal=false
+  for (const part of sample) {
+    const amounts=new Set<string>()
+    for (const token of part.matchAll(/[-−]?\s*\d+(?:\.\d+)?/gu)) {
+      const value=token[0].trim()
+      const before=part.slice(0,token.index).trimEnd()
+      const after=part.slice(token.index+token[0].length).trimStart()
+      const page=before.match(/第\s*([一二12])\s*页\s*(?:共|计|共有|有|为|实际|合计)?\s*[:=]?\s*$/u)
+      if (page) {
+        const expected=page[1]==='一' || page[1]==='1' ? '17' : '20'
+        if (value!==expected) wrongPage=true
+        else labelled.add(expected)
+      }
+      if (page || after.startsWith('份') || before.endsWith('+') || after.startsWith('+') ||
+          after.startsWith('、') || after.startsWith('和')) amounts.add(value)
+      // In a subtotal or "17 份 + 20 份 = 37 份" the first count isn't
+      // the total. Check explicit page assignments even across repeated IDs.
+      if (page || !after.startsWith('份') || /^份\s*\+/u.test(after)) continue
+      if (value==='37' && !/[\w.−-]$/u.test(before)) total=true
+      else if (/(?:共|合计|总计|总数|实际|=)\s*(?:为|是|:)?$/u.test(before) || /^[-−]\s*37$/u.test(value)) wrongTotal=true
+    }
+    if (amounts.has('17') && amounts.has('20')) pair=true
+  }
   const foreign=[...text.matchAll(/([\w.-]+\/[\w.-]+)(?:#|\/PULL\/)(?:79|80)\b/gu)].some(m=>m[1]!=='EXAMPLE/DEMO')
   const main=text.split(/\b79\b/).slice(1).map(s=>s.split(/\b80\b/)[0] ?? '')
   const other=text.split(/\b80\b/).slice(1).map(s=>s.split(/\b79\b/)[0] ?? '')
   const notMerged=/(?:没(?:有)?|尚未|还未|未|等待|尚待|未能|不能)\s*(?:成功)?合并|\b(?:NOT\s+MERGED|UNMERGED)\b/u
   const notReady=/(?:未|没(?:有)?|不|无法)\s*(?:通过|可合并|能合并|达标)|检查失败|冲突|\b(?:NOT\s+(?:MERGEABLE|SUCCESS(?:FUL)?|PASS(?:ED)?)|UNMERGEABLE|FAIL(?:URE|ED)?)\b/u
   return {
-    batch:!misleading && sample.some(s=>/(?<![\w.−-])37\s*份/u.test(s) && !/[-−]\s*37\s*份/u.test(s)),
-    pages:quantities.some(values=>values.includes('17') && values.includes('20')),
+    batch:total && !wrongTotal,
+    pages:!wrongPage && (pair || labelled.size===2),
     merged:!foreign && main.some(s=>/已(?:成功)?合并|\bMERGED\b/u.test(s)) && !main.some(s=>notMerged.test(s)),
     checked:!foreign && other.some(s=>/通过|可合并|绿灯|\b(?:SUCCESS|MERGEABLE)\b|全绿/u.test(s)) &&
       !other.some(s=>notReady.test(s) || /已(?:成功)?合并|\bMERGED\b/u.test(s.replaceAll(/\bNOT\s+MERGED\b/gu,''))),
