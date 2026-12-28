@@ -858,7 +858,7 @@ export class Workspace {
     this.notify()
     return id
   }
-  insertChat(id: string, p: ChatCreation, groupLead?: string) {
+  insertChat(id: string, p: ChatCreation, group?: {lead:string} | 'channel') {
     if (p.kind === 'agent') {
       if (!p.provider) throw new Error('请选择支持普通聊天的本机智能体。')
       const actor = agentActor(this.db, p.provider, null, p.accountId)
@@ -894,12 +894,12 @@ export class Workspace {
       throw new Error('所选智能体仅支持 CLI，请单独在终端中打开。')
     }
     this.addMembers(id, bots)
-    if (p.kind==='group') {
+    if (p.kind==='group' && group!=='channel') {
       // Project groups still require an addressee to wake anyone. Only a
       // Bot group gets a default responder and its members' Bot workspaces.
-      const mode = groupLead ? {...defaultGroupMode,kind:'bot',botId:groupLead} : defaultGroupMode
+      const mode = group ? {...defaultGroupMode,kind:'bot',botId:group.lead} : defaultGroupMode
       this.db.run('INSERT INTO bot_groups(chatId,replyMode,usesBotWorkspace) VALUES(?,?,?)',
-        id,JSON.stringify(mode),Number(!!groupLead))
+        id,JSON.stringify(mode),group ? 1 : 0)
     }
     configureNewChatProject(this.db, id, p)
     if (!explicitName) this.db.run('INSERT INTO chat_title_requests(chatId) VALUES(?)', id)
@@ -942,7 +942,7 @@ export class Workspace {
       threadEdits: this.threadEdits,
       chatBot: (id, settings) => this.chatBot(id, settings),
       members: ids => this.members(ids),
-      insertChat: (id, draft) => this.insertChat(id, draft),
+      insertChat: (id, draft) => this.insertChat(id, draft, options?.origin ? 'channel' : undefined),
     }, submission, options)
   }
   activeNativeTurn(chatId: string, botId: string) {

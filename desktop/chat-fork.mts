@@ -5,6 +5,7 @@ import type { ChatParticipants, WorkspaceResources } from './workspace-resources
 import type { Actor } from './workspace-types.mts'
 import type { ChatActivity } from './chat-management.mts'
 import type { Accounts } from './accounts.mts'
+import type { BotProfiles } from './bot-profiles.mts'
 import type { ChatRow } from './rows.mts'
 import { composerTable, forkContextTable } from './agent-sessions.mts'
 import { randomUUID } from 'node:crypto'
@@ -15,6 +16,7 @@ import { requireSettledBotDelegations } from './chat-management.mts'
 
 type ForkContext = ChatActivity & ChatParticipants & Pick<WorkspaceResources, 'root' | 'lifetime' | 'notify' | 'adapters'> & {
   accounts: Pick<Accounts, 'updating'>
+  botProfiles: Pick<BotProfiles, 'groupMode' | 'editGroup'>
   ensureChatDirectory(chatId: string, bot: Actor): Promise<string>
   addMembers(chatId: string, bots: Actor[], sourceChatId?: string): void
   nativeScope(input: {chatId: string; botId: string}): Promise<AgentScope>
@@ -126,6 +128,12 @@ export async function forkConversation(workspace: ForkContext, sourceId: string,
     db.transaction(() => {
       db.run('INSERT INTO chats VALUES(?,?,?,?)', chatId, source.kind, source.name + ' · 分支', new Date().toISOString())
       workspace.addMembers(chatId, members, sourceId)
+      // Inherit collaboration choices without inheriting a broadcast or Bot workspaces.
+      const mode = source.kind === 'group' && workspace.botProfiles.groupMode(sourceId)
+      if (mode) {
+        const {proactiveDelegation,autoRelay,workerConcurrency} = mode
+        workspace.botProfiles.editGroup({id:chatId, replyMode:{kind:'mentions',proactiveDelegation,autoRelay,workerConcurrency}})
+      }
       db.run('INSERT INTO chat_forks VALUES(?,?)', chatId, sourceId)
       inheritProject(db, sourceId, chatId, first ? worktrees?.directories.get(first.id) : undefined)
       const settings = source.kind === 'agent' && first ? composerTable(first) : 'composer_settings'

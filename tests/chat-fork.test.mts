@@ -102,6 +102,8 @@ test('a group fork remaps quotes, transfers native delivery and starts independe
   const f = await fixture(t)
   const { codex, claude } = f.bots, members = [codex, claude]
   const parent = await f.ws.handle('createChat', { kind: 'group', name: '评审', members })
+  const policy = { proactiveDelegation: true, autoRelay: false, workerConcurrency: 2 }
+  await f.ws.handle('botSetGroupReply',{ id: parent, replyMode: { kind: 'all', ...policy } })
   await f.send(parent, [codex], 'prior marker')
   const reply = f.messages(parent).at(-1)!
   const review = await f.send(parent, [claude], 'review')
@@ -112,6 +114,8 @@ test('a group fork remaps quotes, transfers native delivery and starts independe
   assert.ok(chat)
   assert.equal(chat.sourceChatId, parent)
   assert.equal(chat.kind, 'group')
+  assert.deepEqual(chat.replyMode, {kind:'mentions', ...policy})
+  assert.equal(chat.botGroup,false)
   assert.deepEqual(chat.members, members)
   const copied = f.messages(child)
   assert.equal(copied[2]!.replyToMessageId, copied[1]!.id)

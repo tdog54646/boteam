@@ -1,4 +1,5 @@
 import type { Bot } from '../shared/renderer-models.mts'
+import { defaultGroupMode } from '../shared/initial-recipients.mts'
 import type { AccountOperations, ActorDirectory, TaskControl, WorkspaceResources } from './workspace-resources.mts'
 import type { Accounts } from './accounts.mts'
 import type { PatrolSource } from './bot-service-types.mts'
@@ -46,7 +47,7 @@ type ProfileContext = AccountOperations & Pick<ActorDirectory, 'bot' | 'chatBot'
     usageLimits: Pick<UsageLimitRuns, 'itemsChanged'>
     members(ids: string[]): BotRow[]
     agentPermission(provider: string): string
-    insertChat(id: string, data: ChatCreation, groupLead?: string): void
+    insertChat(id: string, data: ChatCreation, group?: {lead:string}): void
   }
 
 const invalid = () => new Error('Bot 设置无效，请检查选项。')
@@ -104,7 +105,15 @@ export class BotProfiles {
       try { this.home(id) }
       catch (error) { this.homeErrors.set(id,errorMessage(error).slice(0,350)) }
     }
-    this.db.transaction(() => this.detachArchivedBots())
+    this.db.transaction(() => {
+      // Only backfill pre-policy local groups once. A later policy removal
+      // must not re-enable delegation when the workspace reopens.
+      if (this.db.run("INSERT OR IGNORE INTO settings(key,value) VALUES('group-collaboration-defaults','1')").changes)
+        this.db.run(`INSERT OR IGNORE INTO bot_groups(chatId,replyMode,usesBotWorkspace)
+          SELECT c.id,?,0 FROM chats c WHERE c.kind='group'
+            AND NOT EXISTS(SELECT 1 FROM channel_chats cc WHERE cc.chatId=c.id)`,JSON.stringify(defaultGroupMode))
+      this.detachArchivedBots()
+    })
     this.soulSetup = new BotSoulSetup(this)
   }
   detachArchivedBots() {
@@ -365,7 +374,7 @@ export class BotProfiles {
     }
     return this.db.transaction(()=>{
       const id = randomUUID()
-      this.workspace.insertChat(id,{kind:'group',members:bots.map((b: { id: string })=>b.id),name},first.id)
+      this.workspace.insertChat(id,{kind:'group',members:bots.map((b: { id: string })=>b.id),name},{lead:first.id})
       if (remotes.length) this.workspace.peerGroups.save(id,remotes)
       if (replyMode !== undefined) this.editGroup({id,replyMode})
       return id

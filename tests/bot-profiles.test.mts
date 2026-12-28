@@ -486,6 +486,9 @@ test('upgrading an old database or restoring its backup preserves Bot-group owne
   const {workspace:w,create,root} = await fixture(t)
   const a = await create('Former A'), b = await create('Former B')
   const group = await w.handle('botCreateGroup',{name:'Old Bots',members:[a,b],replyMode:{kind:'all'}})
+  const legacy = await w.handle('createChat',{kind:'group',name:'Original project',members:[a,b]})
+  w.db.run("DELETE FROM settings WHERE key='group-collaboration-defaults'")
+  w.db.run('DELETE FROM bot_groups WHERE chatId=?',legacy)
   w.db.run('UPDATE bot_groups SET replyMode=? WHERE chatId=?',JSON.stringify({kind:'all'}),group)
   w.db.db.exec('ALTER TABLE bot_groups DROP COLUMN usesBotWorkspace')
   w.db.db.exec(`DROP TABLE bot_item_requests; DROP TABLE bot_item_events; DROP TABLE bot_items;
@@ -510,6 +513,8 @@ test('upgrading an old database or restoring its backup preserves Bot-group owne
       const chat = workspace.snapshot().chats.find(chat=>chat.id===group)!
       assert.equal(chat.botGroup,true)
       assert.deepEqual(chat.replyMode,{kind:'all',...groupDefaults})
+      assert.deepEqual(workspace.botProfiles.groupMode(legacy),{kind:'mentions',...groupDefaults})
+      assert.equal(workspace.botProfiles.ownedDirectory(legacy,a),null)
       assert.equal(workspace.botProfiles.ownedDirectory(group,a),(await workspace.handle('botFiles',{id:a})).homePath)
     } finally { await workspace.close() }
   }

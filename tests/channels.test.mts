@@ -766,6 +766,8 @@ test('Discord checks group mentions and members before reactions or native tasks
   assert.equal(f.ws.snapshot().tasks.length, 0)
   assert.deepEqual(acknowledgements, [])
   await incoming('allowed', 'member', 'room', 'hey bot🙂')
+  const groupId = f.ws.snapshot().tasks[0]!.chatId
+  assert.equal(f.ws.botProfiles.groupMode(groupId),null)
   assert.deepEqual(acknowledgements, ['✅'])
   assert.match(replies.map(([text]) => text).join(''), /member[^\n]*\nhey bot🙂$/)
   assert.ok(replies.every(([text], i) => text.length <= 3 && replies[i]![1] === (i === 0)))
@@ -778,6 +780,9 @@ test('Discord checks group mentions and members before reactions or native tasks
   assert.deepEqual(channel(f.ws).access.groups, [])
   incoming('changed-identity', 'member', 'room', 'hey bot')
   assert.equal(f.ws.snapshot().tasks.length, 2)
+  f.ws.db.run("DELETE FROM settings WHERE key='group-collaboration-defaults'")
+  await f.restart()
+  assert.equal(f.ws.botProfiles.groupMode(groupId),null)
 })
 
 test('members share a group conversation scoped to room, account and native Bot, with explicit authors and no old private history', async t => {

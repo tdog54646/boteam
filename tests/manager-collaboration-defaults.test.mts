@@ -75,6 +75,29 @@ test('project groups default to local collaboration without changing who receive
   assert.deepEqual(f.turns.map(turn=>turn.bot.id),[f.lead,f.qa])
 })
 
+test('one upgrade backfills unconfigured local groups and respects existing and later opt-outs',async t=>{
+  const f=await managerFixture(t,turn=>turn.bot.id===f.lead?'请 @QA 补充':'收到')
+  const members=[f.lead,f.qa]
+  const legacy=await f.ws.handle('createChat',{kind:'group',members,name:'Legacy'})
+  const mode=()=>f.ws.botProfiles.groupMode(legacy)
+  // Recreate a workspace saved before project groups had collaboration settings.
+  f.ws.db.run("DELETE FROM settings WHERE key='group-collaboration-defaults'")
+  f.ws.db.run('DELETE FROM bot_groups WHERE chatId=?',legacy)
+  f.ws.db.run('UPDATE bot_groups SET replyMode=? WHERE chatId=?',JSON.stringify({kind:'all',autoRelay:false}),f.group)
+  await f.restart()
+  assert.deepEqual(mode(),{kind:'mentions',proactiveDelegation:true,autoRelay:true})
+  assert.deepEqual(f.ws.botProfiles.groupMode(f.group),{kind:'all',proactiveDelegation:true,autoRelay:false})
+  assert.equal(f.ws.botProfiles.ownedDirectory(legacy,f.lead),null)
+  assert.equal(f.turns.length,0)
+  await f.ws.handle('send',{chatId:legacy,recipients:[f.lead],text:'查看清单'})
+  await f.drain()
+  assert.ok(names(f.turns[0]!).includes('bot_list'))
+  assert.deepEqual(f.turns.map(turn=>turn.bot.id),[f.lead,f.qa])
+  f.ws.db.run('DELETE FROM bot_groups WHERE chatId=?',legacy)
+  await f.restart()
+  assert.equal(mode(),null)
+})
+
 test('the first draft preview and delivery agree when the lead should consult QA later',async t=>{
   const f=await managerFixture(t,()=> 'ok')
   const draft={id:randomUUID(),kind:'group' as const,members:[f.lead,f.qa],name:'Draft'}
