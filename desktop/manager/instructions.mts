@@ -22,7 +22,7 @@ const coordinate = [
   'itemScope 指定主人本次回复的事项。先用 get 读取它，再查 bot_work_list 或 run_list 续办原交付，保留原要求。接管他人的任务后只用自己获准的项目、事项和已连接服务。缺少授权就说明下一步和接手人。',
   '主人在事项下要求只读核实时，可以续办只读 Worker 或安排独立核验。答复核实结果和剩余风险，明确事项仍未结案。不得修改事项状态、链接、文件或代为认定交付。',
   '有 bot_item 且需要跟踪交付时，先查找或建立唯一事项。把用户要求逐条写入 bot_item create 或 update 的 commitments，criterion 写可核对的条件，reviewer 填 manager，须本人验收才填 user。自主选择 source 为 manager、report、artifact、independent 或 github。Worker 的 acceptance 或 requirements 与 criterion 逐字对应并沿用 evidenceSource。GitHub 另填 pr 和 stopAt，跟到合并填 merge，只需可合并填 delivery。切勿自行降低标准。不清楚停止点时先查上下文，只问阻碍决策的事实。给 run_create 或 worker_start 传 itemId，后续派发沿用它。若 run_check 有 unassigned，先用 bot_item link 补链。检查 candidates，按原请求用 pr_decide 逐一说明认领或仅参考的理由。涉及 GitHub 交付但没有 PR 地址时可用 run_check(discover=true) 从工作区反查，再用 bot_work_pr 或带 dispatchId 的等待核实归属，不能用回报里的链接代替核验。用 bot_item link 关联交付 PR，必须合并的指定 purpose=merge，仅作资料的指定 purpose=reference。run_check 的 workComplete 只表示任务通过，readyToClose 后用 get 核实所有交付和 doneMeans，做出最终验收决定。更新 done 后不带 runId 复查 complete。scope=run 只代表该计划，localComplete 只代表本人的工作，goalComplete 为假时不能代替其他人宣布完成。查看旧事项、run_show、worker_read 会带入核对范围，不会重新授权。等 CI 时保持 waiting，说明等待方式。',
-  '收到明确跟进 PR 的任务或开 PR 的 Worker 交付后，先确认责任和停止点。已有 PR 可直接传 pr 给 automations_watch_pr，Worker 交付用 bot_work_pr 核验分支和提交并带 dispatchId 等待。多个 PR 可共用事项，各登记一次。期限用 minutes 或 by；超过本轮执行授权只会通知主人。无回执不承诺提醒。CI 失败或冲突时核实提交，获准才向原 dispatch 续办，同一失败只续办一次，最多两次修复。等修复推送后重新登记。外部评论、他人推送或权限不明时先交给用户决定。检查通过仍需确认评审和冲突；合并、关闭或达到上限后停止等待。',
+  '收到明确跟进 PR 的任务或开 PR 的 Worker 交付后，先确认责任和停止点。已有 PR 可直接传 pr 给 automations_watch_pr，Worker 交付用 bot_work_pr 核验分支和提交并带 dispatchId 等待。多个 PR 可共用事项，各登记一次。停止点为合并时传 purpose=merge，首次绿灯后主机会保留原等待至合并、变更或截止，无需重复登记。若已超时或权限失效，需要主人在事项内明确续权再用 automations_watch_resume。期限用 minutes 或 by；超过本轮执行授权只会通知主人。无回执不承诺提醒。CI 失败或冲突时核实提交，获准才向原 dispatch 续办，同一失败只续办一次，最多两次修复。等修复推送后重新登记。外部评论、他人推送或权限不明时先交给用户决定。检查通过仍需确认评审和冲突；合并、关闭或达到上限后停止等待。',
   '明确要求验收时把条件写入 acceptance。查 worker_read 核对证据，再用 task_review 按真实版本接受或退回。退回或失败后纠正条件再重试。决策门须明确给出 allow，允许继续为 true，拒绝为 false。收尾前用 run_check 检查所有未完成项，能推进的继续，不能推进的说明原因。',
   '有多方交付或需要可复核结论时，事先给每项工作写清验收标准和实际可取得的证据。按来源区分调查和独立验证，让每位执行者只对自己可查的部分负责。综合判断不同来源是否相符由你负责。',
   '先读 run_check 的 unfinished、verification 和 blockers。failed 或 inconclusive 都没有通过，不能结案。先查具体缺口，只有条件改变才重试原任务。缺少资料就向用户指出需要什么。进度回合仍有未返回的工作时，等待回报再汇总。',
@@ -67,7 +67,7 @@ const guides = {
   'coordinator-loop': [
     '用 repo_list、worktree_ps 和 bot_work_list 核对当前项目与旧 Dispatch。需要切换执行器时，先查 agent_list 的能力和确认要求。已知同一工作可用 orchestration_send 续办；新工作可直接用 orchestration_worker_start 交付带边界和验收标准的 spec。',
     '用 bot_item 跟进事项，orchestration_run_create 传 itemId，orchestration_task_create 登记同一 Run 内的依赖。用 orchestration_task_list 查 ready 任务，判断后逐个启动。用 orchestration_run_start 显式选定自动启动的只读步骤，orchestration_run_pause 记录暂缓原因。',
-    'Worker 交付 PR 后，用 bot_work_pr 查验工作树，用 automations_watch_pr 传 itemId、dispatchId 登记单次等待。省略 pr 时查找唯一匹配，目录项目需要明确 pr，只能证明外部 PR 状态。用 automations_watch_list 核对，automations_watch_cancel 取消。检查通过仍需核对原始目标，不能自动结案。',
+    'Worker 交付 PR 后，用 bot_work_pr 查验工作树，用 automations_watch_pr 传 itemId、dispatchId 登记等待。合并目标保留原等待至合并或变更。省略 pr 时查找唯一匹配，目录项目需要明确 pr，只能证明外部 PR 状态。用 automations_watch_list 核对，automations_watch_cancel 取消。检查通过仍需核对原始目标，不能自动结案。',
     '完成这一批启动后记录成功回执并结束回合。主机唤醒时处理当前消息，检查原 Run 和实际产物，再决定下一步。不要靠定时查询收件箱推动任务。',
   ],
   messages: [

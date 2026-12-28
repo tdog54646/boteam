@@ -60,6 +60,6 @@ export type Candidate=ReturnType<typeof candidatesFor>[number]
 
 export function unresolved(candidates:Candidate[]) {
   return candidates.filter(c=>c.status==='unconfirmed').map(({itemId,dispatchId,pr})=>({
-    itemId,dispatchId,pr,purpose:'unconfirmed',event:'unconfirmed',passed:false,blocker:'待负责人确认 PR 用途',
+    itemId,dispatchId,pr,purpose:'unconfirmed',event:'unconfirmed',next:'confirm_purpose',passed:false,blocker:'待负责人确认 PR 用途',
   }))
 }

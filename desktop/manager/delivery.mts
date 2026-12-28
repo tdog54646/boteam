@@ -80,7 +80,7 @@ export function runItems(db:Database,runId:string,actorId:string,chatId:string) 
       JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?)`,actorId,chatId,runId,runId).map(row=>row.id)
 }
 
-type Check={bound:string|null;pr:string;purpose:string;dispatchId:string|null;event:string|null;snapshot:string|null;
+type Check={watchId:string|null;milestone:number|null;bound:string|null;pr:string;purpose:string;dispatchId:string|null;event:string|null;snapshot:string|null;
   batchId:string|null;batchState:string|null;revision:string|null;binding:string|null;head:string|null}
 
 export function deliveryChecks(db:Database,itemId:string) {
@@ -93,7 +93,7 @@ export function deliveryChecks(db:Database,itemId:string) {
     SELECT ref FROM bot_item_links WHERE kind='pr' AND itemId=?
     UNION SELECT pr FROM orchestration_pr_watches WHERE itemId=?
     UNION SELECT pr FROM worker
-  ) SELECT x.pr,CASE WHEN pending.ref IS NOT NULL THEN 'unconfirmed'
+  ) SELECT x.pr,w.watchId,milestone.checkedAt AS milestone,CASE WHEN pending.ref IS NOT NULL THEN 'unconfirmed'
       WHEN p.dispatchId IS NOT NULL AND use.purpose='reference' THEN 'delivery'
       ELSE coalesce(use.purpose,'delivery') END AS purpose,p.dispatchId AS bound,w.dispatchId,w.event,w.snapshot,w.batchId,
     w.revision,b.state AS batchState,b.binding,p.head
@@ -101,6 +101,7 @@ export function deliveryChecks(db:Database,itemId:string) {
     LEFT JOIN bot_item_unconfirmed_prs pending ON pending.itemId=use.itemId AND pending.ref=x.pr
     LEFT JOIN orchestration_pr_watches w ON w.rowid=(SELECT max(w2.rowid) FROM orchestration_pr_watches w2
       WHERE w2.itemId=? AND w2.pr=x.pr)
+    LEFT JOIN orchestration_pr_milestones milestone ON milestone.watchId=w.watchId
     LEFT JOIN worker_batches b ON b.id=w.batchId
     LEFT JOIN worker p ON p.ordinal=(SELECT max(ordinal) FROM worker WHERE pr=x.pr)
     WHERE use.purpose IS NOT 'reference' OR w.batchId IS NOT NULL OR p.dispatchId IS NOT NULL
@@ -111,7 +112,10 @@ export function deliveryChecks(db:Database,itemId:string) {
     const observed=event==='ci_passed' || event==='merged'
     const blocker=row.purpose==='unconfirmed' ? '未核实 PR 停止点，请确认用途' : observed && parsed.success ? snapshotBlocker(parsed.data,row.purpose==='merge') : undefined
     const passed=valid && parsed.success && observed && (!row.head || parsed.data.head===row.head) && !blocker
-    return {...row,dispatchId:row.bound ?? row.dispatchId,pr:valid?row.pr:'invalid',event,blocker,passed,expected:parsed.success?parsed.data:undefined}
+    const next=passed?'verify':row.purpose==='unconfirmed'?'confirm_purpose':event==='waiting'?
+      row.milestone?'await_merge':'await_checks':['timeout','expired','revoked','unavailable'].includes(event)?
+      'ask_owner':['ci_failed','conflict','review'].includes(event)?'review_repair':event==='unverified'?'watch':'inspect'
+    return {...row,next,dispatchId:row.bound ?? row.dispatchId,pr:valid?row.pr:'invalid',event,blocker,passed,expected:parsed.success?parsed.data:undefined}
   })
 }
 
@@ -164,8 +168,8 @@ function localDelivery(db:Database,itemId:string,refresh=false) {
   const states=tasks.map(t=>taskOutcome(db,t))
   const candidates=candidatesFor(db,itemId,tasks.map(t=>t.id))
   const checks=deliveryChecks(db,itemId)
-  const pullRequests=[...checks.map(({pr,event,passed,purpose,dispatchId,blocker})=>
-    ({itemId,pr,event,passed,purpose,dispatchId,blocker})),...unresolved(candidates)]
+  const pullRequests=[...checks.map(({pr,event,passed,purpose,dispatchId,blocker,next,watchId})=>
+    ({itemId,pr,event,passed,purpose,dispatchId,blocker,next,watchId})),...unresolved(candidates)]
   const running=states.some(state=>state==='dispatched' || state==='stopping') || executing(db,itemId,tasks)
   const active=running || pullRequests.some(p=>p.event==='waiting')
   const workComplete=!running && states.every(state=>state==='succeeded')

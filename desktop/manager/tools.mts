@@ -17,7 +17,7 @@ import { managerInstructions, type ManagerRole } from './instructions.mts'
 import { beforeClose } from './final-review.mts'
 import { startTool } from './launch.mts'
 import { returnItems } from './items.mts'
-import { prTools } from './pr-watches.mts'
+import { followRepairs, prTools } from './pr-watches.mts'
 import { answeredQuestions, inboxTools, incoming, replyTool, reportingTools, sendTool, verifyReply } from './messages.mts'
 import { questionFor } from './store.mts'
 
@@ -95,10 +95,14 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     itemTool:managed && role==='coordinator' && enabled && allowed ? returnItems(ctx,chain) : undefined,
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
     managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name),managed==='progress')+'\n本轮主机上下文 '+JSON.stringify(facts),
-    verify:()=>{
+    verify:async()=>{
       if (transferStopped(ctx)) return '原事项已关闭或取消，接管已停止。'
       verifyReply(ctx)
-      return enabled && allowed ? coordinate(ctx) : undefined
+      if (enabled && allowed) {
+        await followRepairs(ctx)
+        return coordinate(ctx)
+      }
+      return undefined
     },
   }
 }

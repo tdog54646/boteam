@@ -117,7 +117,7 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
   const orphanCandidates=candidatesFor(db,null,unassigned.map(u=>u.taskId))
   const candidates=[...records.flatMap(record=>record.candidates),...orphanCandidates]
   const pullRequests=[...records.flatMap(record=>record.pullRequests),...unresolved(orphanCandidates),...unlinked.map(p=>({
-    ...p,itemId:null,purpose:'delivery',event:'unverified',passed:false,blocker:undefined,
+    ...p,itemId:null,purpose:'delivery',event:'unverified',next:'link_item',passed:false,blocker:undefined,
   }))]
   const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
     runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
@@ -154,7 +154,7 @@ export async function checkedRun(ctx:Manager,runId?:string) {
       item.readyToClose=item.complete=false
     for (const pr of current.pullRequests) {
       const issue=blockers.find(b=>!b.taskId && (!b.pr || b.pr===pr.pr && b.itemId===pr.itemId))
-      if (issue) { pr.passed=false; pr.event=issue.event ?? 'unverified' }
+      if (issue) { pr.passed=false; pr.event=issue.event ?? 'unverified'; pr.next='inspect' }
     }
   }
   for (const item of current.items) {
@@ -195,7 +195,7 @@ export async function completionNotice(ctx: Manager) {
   const detail=decisions.size?'\n'+[...decisions].slice(0,5).map(msg=>msg.slice(0,500)).join('\n'):''
   const blocked=pullRequests.filter(p=>!p.passed)
   if (blocked.length) {
-    const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.blocker ?? (p.event==='unverified'?'未核实':p.event==='waiting'?'等待检查':p.event))+'）')
+    const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.blocker ?? (p.event==='unverified'?'未核实':p.event==='waiting'?p.next==='await_merge'?'检查通过，等待合并':'等待检查':p.event))+'）')
     return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'+detail
   }
   if (items.length && unassigned.length) return 'BoTeam 还有 '+unassigned.length+' 次派发需要确认关联事项。'

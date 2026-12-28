@@ -457,7 +457,7 @@ test('a shared item never makes one explicitly addressed PR an alias for its sib
   assert.equal(f.jobs().length,3)
 })
 
-test('a real worktree survives a failed check, rework of the same task and a new passing commit',async t=>{
+for (const automatic of [false,true]) test('a real worktree survives a failed check, rework of the same task and a new passing commit · auto='+automatic,async t=>{
   const cwd=await repository(t)
   let stage=0,dispatchId='',taskId='',itemId='',branch='',head='',ci='PENDING',first=''
   const f=await managerFixture(t,async turn=>{
@@ -472,7 +472,8 @@ test('a real worktree survives a failed check, rework of the same task and a new
       dispatchId=id(start.dispatchId)
       taskId=id(start.taskId)
     } else if (stage===2 || stage===4) {
-      assert.equal((await invoke(turn,'automations_watch_pr',{dispatchId,pr:'example/demo#79'})).head,head)
+      if (!automatic || stage===2)
+        assert.equal((await invoke(turn,'automations_watch_pr',{dispatchId,pr:'example/demo#79'})).head,head)
       if (stage===2) first=head
       else assert.notEqual(head,first)
     } else {
@@ -500,6 +501,13 @@ test('a real worktree survives a failed check, rework of the same task and a new
   for (const outcome of ['FAILURE','SUCCESS']) {
     await f.restart()
     ci=outcome
+    if (automatic && ci==='SUCCESS') {
+      const records=f.ws.db.all('SELECT dispatchId,event,expiresAt FROM orchestration_pr_watches ORDER BY rowid')
+      assert.equal(records.length,2)
+      assert.equal(records[1]?.dispatchId,dispatchId)
+      assert.equal(records[0]?.expiresAt,records[1]?.expiresAt)
+      assert.equal(records[1]?.event,null)
+    }
     f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
     await f.ws.workers.checkPullRequests()
     await f.drain()

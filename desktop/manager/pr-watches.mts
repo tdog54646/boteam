@@ -29,7 +29,8 @@ type Watch={watchId:string;batchId:string;itemId:string;itemVersion:number;dispa
 
 function visible(ctx:Manager) {
   const {db}=ctx.ws
-  return db.all<Watch & {state:string}>(`SELECT w.*,b.state FROM orchestration_pr_watches w
+  return db.all<Watch & {state:string;rootId:string;continuing:number}>(`SELECT w.*,b.state,b.rootId,
+    EXISTS(SELECT 1 FROM orchestration_pr_milestones m WHERE m.watchId=w.watchId) AS continuing FROM orchestration_pr_watches w
     JOIN worker_batches b ON w.batchId=b.id JOIN bot_items i ON i.id=w.itemId AND i.botId=b.actorId AND i.chatId=b.chatId
     WHERE b.actorId=? AND b.binding=? AND b.chatId=? AND (? IS NULL OR w.itemId=?)
     ORDER BY w.rowid DESC LIMIT 100`,ctx.actorId,ctx.binding,ctx.chatId,ctx.itemScope ?? null,ctx.itemScope ?? null)
@@ -169,6 +170,50 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
   }}
 }
 
+function existingMergeWait(ctx:Manager,args:z.output<typeof argumentsSchema>) {
+  if (ctx.attempt.task.managed!=='summary' || args.minutes || args.by || args.purpose==='delivery') return
+  const pr=explicitPr(args.pr)
+  if (!pr && !args.dispatchId) return
+  const matches=visible(ctx).filter(w=>w.rootId===ctx.rootId && !w.event && w.continuing && w.state==='returning' &&
+    (!pr || w.pr===pr) && (!args.itemId || args.itemId===w.itemId) && (args.dispatchId ?? null)===w.dispatchId)
+  const watch=matches.length===1 && matches[0]
+  if (!watch) return
+  const chain=authority(ctx)
+  const current=openItem(ctx,watch.itemId)
+  if (watch.revision!==connected(ctx.ws,ctx.actorId) || current.status!=='waiting' || current.version!==watch.itemVersion ||
+      watch.expiresAt<=Date.now()) throw new Error('原等待已变更，请核对事项及授权。')
+  return {watchId:watch.watchId,itemId:watch.itemId,dispatchId:watch.dispatchId,pr:watch.pr,status:'waiting',
+    reused:true,expiresAt:watch.expiresAt,authorizationUntil:chain.policy.manager?.deadline,next:'await_merge'}
+}
+
+async function resumeWatch(ctx:Manager,args:{watchId:string;minutes?:number;by?:string}) {
+  const {db}=ctx.ws
+  const check=()=>{
+    const chain=authority(ctx)
+    const w=visible(ctx).find(w=>w.watchId===args.watchId)
+    if (chain.kind!=='initial' || !ctx.itemScope || ctx.itemScope!==w?.itemId || w.rootId===ctx.rootId)
+      throw new Error('需要主人在原事项中新发评论，按决定重新授权。')
+    if (!w.event || !['timeout','expired','unavailable','revoked','ci_passed','merged','comment','review'].includes(w.event) ||
+        db.get(`SELECT 1 FROM orchestration_pr_watches n WHERE n.itemId=? AND n.pr=? AND
+          n.rowid>(SELECT rowid FROM orchestration_pr_watches WHERE watchId=?)`,w.itemId,w.pr,w.watchId) ||
+        db.get('SELECT 1 FROM orchestration_pr_resumptions WHERE priorId=?',w.watchId))
+      throw new Error('只能恢复最新的中断等待，不能重复恢复。')
+    const current=openItem(ctx,w.itemId)
+    if (current.status!=='working' || current.ask || current.questionsUnavailable)
+      throw new Error('请先核实主人对本事项的决定。')
+    return w
+  }
+  const prior=check()
+  const wait=await arm(ctx,{itemId:prior.itemId,dispatchId:prior.dispatchId ?? undefined,pr:prior.pr,
+    minutes:args.minutes,by:args.by})
+  return {commit:()=>{
+    check()
+    const receipt=wait.commit()
+    db.run('INSERT INTO orchestration_pr_resumptions(priorId,watchId) VALUES(?,?)',prior.watchId,receipt.watchId)
+    return {...receipt,resumedFrom:prior.watchId}
+  }}
+}
+
 export function prTools(ctx:Manager) {
   const {ws}=ctx
   return [
@@ -181,18 +226,28 @@ export function prTools(ctx:Manager) {
       }),
     tool(ctx,'automations_watch_pr','等待一个 GitHub PR。已有 PR 只需 pr，已派发工作传 dispatchId，沿用同一 itemId 可等待多个 PR。可选 minutes 或 ISO 时间 by，默认两小时，超过执行期限只通知主人。',
       argumentsSchema,args=>once(ctx,'watch_pr',args,async op=>{
+        const existing=existingMergeWait(ctx,args)
+        if (existing) return ws.db.transaction(()=>op.save(existing))
         const wait=await arm(ctx,args)
         return ws.db.transaction(()=>op.save(wait.commit()))
       })),
+    tool(ctx,'automations_watch_resume','仅在主人对原事项明确要求继续时，用当前评论的新授权恢复中断或超时的观察。',z.strictObject({
+      watchId:ref,minutes:argumentsSchema.shape.minutes,by:argumentsSchema.shape.by,...request,
+    }),args=>once(ctx,'watch_resume',args,async op=>{
+      const wait=await resumeWatch(ctx,args)
+      return ws.db.transaction(()=>op.save(wait.commit()))
+    })),
     tool(ctx,'automations_watch_list','查看本聊天、本负责人已登记的 PR 等待及事件。',z.strictObject({}),()=>{
       authority(ctx)
       return {watches:visible(ctx).map(w=>({watchId:w.watchId,pr:w.pr,dispatchId:w.dispatchId,itemId:w.itemId,
-        expiresAt:w.expiresAt,event:w.event ?? (w.state==='cancelled'?'cancelled':null)}))}
+        expiresAt:w.expiresAt,next:w.event || w.state==='cancelled'?'inspect':w.continuing?'await_merge':'await_checks',
+        event:w.event ?? (w.state==='cancelled'?'cancelled':null)}))}
     }),
     tool(ctx,'automations_watch_cancel','取消指定的 PR 等待，不修改 GitHub。',z.strictObject({watchId:ref,...request}),
       args=>update(ctx,'watch_cancel',args,()=>{
         const watch=visible(ctx).find(w=>w.watchId===args.watchId)
-        if (!watch || watch.event || !['waiting','active'].includes(watch.state)) throw new Error('没有可取消的 PR 等待。')
+        if (!watch || watch.event || !['waiting','active'].includes(watch.state) &&
+            !(watch.continuing && watch.state==='returning' && watch.rootId===ctx.rootId)) throw new Error('没有可取消的 PR 等待。')
         openItem(ctx,watch.itemId)
         endWatch(ws,watch,'cancelled')
         return {watchId:watch.watchId,status:'cancelled'}
@@ -323,6 +378,36 @@ function verifyWatch(ws:WorkerContext,w:Watch) {
   return {b,owner}
 }
 
+// A green check is a milestone, not a new lease. Keep the original watch
+// alive and let the existing return lane carry it across worker summaries.
+function waitForMerge(ws:WorkerContext,w:Watch,snapshot:PullRequestState) {
+  const {db}=ws
+  if (!db.get("SELECT 1 FROM bot_item_pr_purposes WHERE itemId=? AND ref=? AND purpose='merge'",w.itemId,w.pr))
+    return false
+  const {b}=verifyWatch(ws,w)
+  const now=Date.now()
+  const first=db.run(`INSERT OR IGNORE INTO orchestration_pr_milestones(watchId,head,checkedAt) VALUES(?,?,?)`,
+    w.watchId,snapshot.head,now).changes
+  db.run(`UPDATE orchestration_pr_watches SET snapshot=?,nextCheck=?,failures=0 WHERE watchId=? AND event IS NULL`,
+    JSON.stringify(snapshot),Math.min(w.expiresAt,now+minute),w.watchId)
+  if (!first) return true
+  const chain=collaboration(db,b.parentTaskId)
+  if (chain?.policy.manager && chain.policy.manager.deadline>now) {
+    const detail={watchId:w.watchId,pr:w.pr,itemId:w.itemId,event:'ci_passed',next:'await_merge',
+      expiresAt:w.expiresAt,observed:snapshot,...(w.dispatchId && {to:'dispatch:'+w.dispatchId})}
+    db.run(`UPDATE orchestration_followups SET detail=json_insert(coalesce(nullif(detail,''),'[]'),'$[#]',json(?))
+      WHERE batchId=? AND kind='pr'`,JSON.stringify(detail),w.batchId)
+  }
+  const current=ws.botProfiles.items.row(b.actorId,w.itemId)
+  const pending=pendingPrs(db,w.itemId,current.version)
+  const updated=ws.botProfiles.items.update({botId:b.actorId,itemId:w.itemId,taskId:b.parentTaskId,
+    status:'waiting',version:current.version,waitNote:pending.length===1 && w.pr.length<155 ?
+      'GitHub '+w.pr+' 检查已通过，继续等待合并或其他变更。':waitNote(pending)})
+  advanceWaitingVersion(db,w.itemId,current.version,updated.version)
+  notify(ws,b.actorId)
+  return true
+}
+
 async function checkWatch(ws:WorkerContext,w:Watch) {
   const {db}=ws
   const {b,owner}=verifyWatch(ws,w)
@@ -373,6 +458,7 @@ async function checkWatch(ws:WorkerContext,w:Watch) {
   const reason=event
   db.transaction(()=>{
     verifyWatch(ws,w)
+    if (reason==='ci_passed' && waitForMerge(ws,w,snapshot)) return
     endWatch(ws,w,reason,snapshot)
   })
 }
@@ -388,6 +474,46 @@ export async function checkWatches(ws:WorkerContext) {
     try {await checkWatch(ws,w)} catch {
       if (ws.closed) return
       db.transaction(()=>endWatch(ws,w,'revoked'))
+    }
+  }
+}
+
+// A repair inherits only the remaining observation budget. The owner
+// has already elected, approved and commissioned this exact correction.
+// A general investigation or a bare PR in prose cannot trigger a read.
+export async function followRepairs(ctx:Manager) {
+  const {ws,attempt:{task}}=ctx
+  if (ctx.role!=='coordinator' || task.managed!=='summary') return
+  const {db}=ws
+  const repairs=()=>db.all<{dispatchId:string;itemId:string;pr:string;expiresAt:number;revision:string;watchId:string}>(`
+    SELECT r.dispatchId,w.itemId,w.pr,w.expiresAt,w.revision,w.watchId
+    FROM orchestration_pr_repairs r JOIN orchestration_pr_watches w ON w.watchId=r.watchId
+    JOIN worker_batches original ON original.id=w.batchId
+    JOIN orchestration_worker_prs p ON p.dispatchId=w.dispatchId AND p.pr=w.pr
+    JOIN orchestration_dispatches d ON d.id=r.dispatchId AND d.priorId=w.dispatchId AND d.writeApproved=1
+    JOIN worker_jobs j ON j.id=d.id AND j.state='succeeded' AND j.artifact IS NOT NULL
+    JOIN worker_batches b ON b.id=j.batchId AND b.rootId=original.rootId
+    JOIN orchestration_report_heads h ON h.dispatchId=d.id AND h.repository=p.repository AND h.branch=p.branch AND h.head<>p.head
+    JOIN bot_items i ON i.id=w.itemId AND i.botId=b.actorId AND i.chatId=b.chatId AND i.status IN ('working','waiting')
+    WHERE b.resumeTaskId=? AND b.rootId=? AND b.binding=? AND b.chatId=? AND b.actorId=? AND w.expiresAt>?
+      AND original.binding=b.binding AND original.actorId=b.actorId AND original.chatId=b.chatId
+      AND NOT EXISTS(SELECT 1 FROM orchestration_pr_watches newer WHERE newer.pr=w.pr AND newer.itemId=w.itemId AND newer.rowid>w.rowid)
+      AND NOT EXISTS(SELECT 1 FROM bot_item_events e WHERE e.itemId=i.id AND e.actor='user' AND e.createdAt>=w.createdAt)
+      AND NOT EXISTS(SELECT 1 FROM orchestration_coordination c JOIN orchestration_tasks t ON t.runId=c.runId
+        WHERE t.id=d.taskId AND c.rootId=b.rootId AND c.paused IS NOT NULL)`,task.id,ctx.rootId,ctx.binding,ctx.chatId,ctx.actorId,Date.now())
+  for (const row of repairs()) {
+    try {
+      if (connected(ws,ctx.actorId)!==row.revision) continue
+      const wait=await arm(ctx,{pr:row.pr,dispatchId:row.dispatchId,itemId:row.itemId,by:new Date(row.expiresAt).toISOString()})
+      db.transaction(()=>{
+        if (!repairs().some(r=>r.watchId===row.watchId) || connected(ws,ctx.actorId)!==row.revision) return
+        const started=wait.commit()
+        db.run('INSERT INTO orchestration_pr_resumptions(priorId,watchId) VALUES(?,?)',row.watchId,started.watchId)
+      })
+    } catch {
+      ctx.attempt.state.controller.signal.throwIfAborted()
+      // The original failure remains visible and still gates acceptance.
+      // Never broaden the scope, re-dispatch work or extend the deadline.
     }
   }
 }

@@ -92,6 +92,14 @@ export function initManagerTables(db: Database) {
   );
   CREATE INDEX IF NOT EXISTS orchestration_attempts ON orchestration_dispatches(taskId);
   CREATE INDEX IF NOT EXISTS orchestration_prior ON orchestration_dispatches(priorId);
+  CREATE TABLE IF NOT EXISTS orchestration_pr_milestones(
+    watchId TEXT PRIMARY KEY REFERENCES orchestration_pr_watches(watchId) ON DELETE CASCADE,
+    head TEXT NOT NULL,checkedAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_pr_resumptions(
+    priorId TEXT PRIMARY KEY REFERENCES orchestration_pr_watches(watchId) ON DELETE CASCADE,
+    watchId TEXT UNIQUE NOT NULL REFERENCES orchestration_pr_watches(watchId) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS orchestration_pr_repairs(
     watchId TEXT PRIMARY KEY REFERENCES orchestration_pr_watches(watchId) ON DELETE CASCADE,
     dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE
