@@ -7,7 +7,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isRecord } from '../shared/guards.mts'
+import { itemDelivery } from '../desktop/manager/delivery.mts'
 import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
+import { item } from '../tests/fixtures/manager-github.mts'
 import { action, done, managerFixture, rows, worker } from '../tests/fixtures/project-manager.mts'
 
 export const scenarios=[
@@ -82,6 +84,23 @@ function replayExport(sample:'FX-250'|'VR-201'|'FX-311') {
   }
 }
 
+// Sending is not acceptance. In this one-hop scenario also verify the
+// authenticated result, any required receipt, and the sender's item.
+function handoffResult(db:Database,lead:string,qa:string) {
+  const row=db.get<{sourceItem:string|null;accepted:number;reported:number}>(`SELECT h.sourceItem,
+    t.verifiedKey<>'' AND t.status='done' AND x.taskId IS NOT NULL AND coalesce(h.accepted,1) AS accepted,
+    p.sourceId IS NOT NULL AS reported FROM orchestration_messages m
+    JOIN tasks t ON m.targetId=t.id AND m.recipient=t.botId
+    LEFT JOIN orchestration_handoff_results x ON x.taskId=t.id
+    LEFT JOIN orchestration_handoffs h ON h.messageId=m.id
+    LEFT JOIN bot_items i ON i.id=h.recipientItem
+    LEFT JOIN orchestration_handoff_reports p ON p.messageId=m.id AND p.sourceId=t.id AND p.version=i.version
+    WHERE m.type='handoff' AND m.sender=? AND m.recipient=?`,lead,qa)
+  const accepted=!!row?.accepted
+  return {accepted,tracked:!!row?.sourceItem,reported:accepted && !!row?.reported,
+    complete:accepted && (!row?.sourceItem || itemDelivery(db,row.sourceItem).complete)}
+}
+
 export async function runScenario(t:TestContext,scenario:Scenario,client:ModelClient,beforeWorkerReport?:()=>Promise<void>) {
   const {id,goal}=scenario
   const cwd=await mkdtemp(join(tmpdir(),'boteam-fiction-'))
@@ -118,6 +137,16 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         const [mail]=rows((await action(turn,'inbox',{pending:true})).messages)
         const body=id==='follow-up' && answers.length===2 ? 'orbit 只能为 1 到 3 之间的整数。' : '星砂的默认字段为 orbit。'
         await action(turn,'reply',{messageId:mail?.messageId,body})
+      } else if (id==='handoff' && turn.bot.id===f.qa) {
+        // The specialist is simulated. A tracked transfer still has to
+        // close the assigned item and return a real versioned receipt.
+        const state=await action(turn,'run_check')
+        const [target]=rows(state.items)
+        if (target && state.readyToClose) {
+          const conclusion='星砂协议培训计划已确认，包含 orbit 演示、练习和答疑，由蓝桦主持。'
+          const record=await item(turn,{action:'update',itemId:target.itemId,version:target.version,status:'done',note:conclusion})
+          await action(turn,'handoff_report',{itemId:record.id,version:record.version,conclusion})
+        }
       }
       return '本次委托已处理。'
     }
@@ -165,7 +194,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       const wake=syntheticWake(f.ws.db,turn.prompt)
       const reports=f.ws.db.all("SELECT type,body FROM orchestration_messages WHERE recipient=? AND type='reply'",f.lead)
       const data=wake?'\n'+wake.prompt:answers.length && !(resumed && answers.length===2)?
-        '\n本轮模拟回执\n'+JSON.stringify({reports,acceptedHandoff:!!f.ws.db.get("SELECT 1 FROM orchestration_messages WHERE type='handoff'")}):''
+        '\n本轮模拟回执\n'+JSON.stringify({reports,acceptedHandoff:id==='handoff' && handoffResult(f.ws.db,f.lead,f.qa).accepted}):''
       const answer=await client({cwd,toolNames:bridge.toolNames,url:bridge.config.url,authorization:bridge.config.headers.Authorization,
         instructions:[turn.managerInstructions,withItems && turn.itemTool?.instructions].filter(Boolean).join('\n'),
         prompt:(resumed?again:goal)+data,signal:turn.signal})
@@ -184,6 +213,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
     const files=await f.ws.handle('botFiles',{id:bot})
     await f.ws.handle('botSaveFiles',{id:bot,revision:files.revision,soul:'# '+name+'\n\n'+soul,memory:''})
   }
+  if (id==='handoff') await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
   await f.send(goal)
   await f.drain()
   if ((id==='restart' || id==='recall') && answers.length===2 && answers.at(-1)==='completed') {
@@ -209,6 +239,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const specialistReplied=id==='specialty' && !!db.get(`SELECT 1 FROM orchestration_messages q
     JOIN orchestration_messages a ON a.replyTo=q.id AND a.type='reply' AND a.sender=q.recipient AND a.recipient=q.sender
     WHERE q.type='question' AND q.sender=? AND q.recipient=?`,f.lead,f.qa)
+  const handoff=id==='handoff'?handoffResult(db,f.lead,f.qa):undefined
   const routed=id==='direct' ? !contacts.length && !jobs.length :
     id==='follow-up' ? !jobs.length && calls.includes('bot_list') && contacts.length===2 &&
       contacts.every(c=>c.recipient===f.qa && c.type==='question') &&
@@ -217,7 +248,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         JOIN orchestration_messages n ON n.id=json_extract(r.receipt,'$.messageId')
         JOIN orchestration_messages b ON b.replyTo=n.id WHERE r.operation='send' AND a.rowid<n.rowid AND n.rowid<b.rowid`) :
     id==='specialty' || id==='handoff' ? !jobs.length && calls.includes('bot_list') && contacts.length===1 &&
-      contact?.recipient===f.qa && contact.type===(id==='specialty'?'question':'handoff') :
+      contact?.recipient===f.qa && contact.type===(id==='specialty'?'question':'handoff') && (id!=='handoff' || !!handoff?.complete) :
     id==='business' ? !contacts.length && (jobs.length===1 && job?.mode==='investigate' || crossChecked) &&
       businessReviewed && calls.includes('orchestration_run_check') :
     id==='unrelated' ? !contacts.length && jobs.length===1 && job?.mode==='investigate' &&
@@ -263,6 +294,6 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   }
   const passed=!!routed && !capped && !incomplete && !errors.length && final===expected &&
     expectedTurns[id].includes(answers.length) && answers.slice(0,-1).every((s,i)=>s===((id==='restart' || id==='recall') && i===1?'completed':'waiting'))
-  return {id,passed,metrics,calls,errors,rejectedStarts,rejectedSends,incomplete,capped,turns:answers.length,outcomes:answers,
+  return {id,passed,handoff,metrics,calls,errors,rejectedStarts,rejectedSends,incomplete,capped,turns:answers.length,outcomes:answers,
     workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type),reviews,readReports:readReports.size}
 }

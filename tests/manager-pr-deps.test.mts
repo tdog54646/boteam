@@ -128,7 +128,7 @@ test('accepted version and owner decision are cumulative and rechecked against a
   assert.equal(f.jobs().length,1)
 })
 
-for (const variant of ['unrelated','similar','conflict','matched'] as const)
+for (const variant of ['unrelated','similar','conflict','partial-id','partial-amount','decimal','negative','attached-unit','matched'] as const)
   test('evidence with fixed identifiers and independent observations · '+variant,async t=>{
     let taskId='',dispatchId='',reviewDispatchId='',stage=0
     const f=await managerFixture(t,async turn=>{
@@ -137,10 +137,17 @@ for (const variant of ['unrelated','similar','conflict','matched'] as const)
         const receipt=primary && variant==='similar'?'ORDER-124':'ORDER-123'
         const total=!primary && variant==='conflict'?'9610':'9600'
         const facts=[{key:'order',value:receipt,evidenceIndex:1},{key:'cents',value:total,evidenceIndex:1}]
+        const line=receipt+' 应收 '+total+' 分'
+        const evidence=variant==='attached-unit'?'订单ORDER-123应收9600分。':
+          primary && variant==='unrelated'?'今天天气晴朗':
+          primary && variant==='partial-id'?'ORDER-1234 应收 9600 分':
+          !primary && variant==='partial-amount'?'ORDER-123 应收 19600 分':
+          primary && variant==='decimal'?'ORDER-123 应收 9600.55 分':
+          !primary && variant==='negative'?'ORDER-123 应收 -9600 分':line
         assert.ok(turn.prompt.includes('cents'))
         assert.ok(!turn.prompt.includes('ORDER-123'))
         await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
-          body:'汇总',evidence:primary && variant==='unrelated'?['今天天气晴朗']:[receipt+' 应收 '+total+' 分'],facts})
+          body:'汇总',evidence:[evidence],facts})
       } else if (++stage===1) {
         const requiredFacts=[{key:'order',expected:'ORDER-123'},{key:'cents'}]
         const job=await action(turn,'worker_start',{spec:'计算本期实收',requiredFacts,evidenceSource:'independent'})
@@ -154,12 +161,13 @@ for (const variant of ['unrelated','similar','conflict','matched'] as const)
       } else {
         await action(turn,'worker_read',{dispatchId:reviewDispatchId})
         const accept=action(turn,'task_review',{taskId,dispatchId,reviewDispatchId,verdict:'accept',reason:'再次核实订单与金额'})
-        if (variant==='matched') await accept
+        const valid=variant==='matched' || variant==='attached-unit'
+        if (valid) await accept
         else {
           await assert.rejects(accept,/事实|独立|证据/)
           await action(turn,'task_review',{taskId,dispatchId,verdict:'rework',reason:'原始依据与本次订单不一致'})
         }
-        assert.equal((await action(turn,'run_check')).complete,variant==='matched')
+        assert.equal((await action(turn,'run_check')).complete,valid)
       }
       return '核对中'
     })

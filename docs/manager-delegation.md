@@ -6,7 +6,7 @@
 
 例如，主人在群里要求「请找负责发版的同事验收归档。甲 PR 要合并，乙 PR 可合并就行。你最后核对后回复我」。
 
-1. 首轮负责人用 `bot_list` 核对公开专长、项目、可用服务和在途工作，自主决定由谁接管。正式移交时给 `orchestration_send` 传 `to=bot:ID`、`type=handoff`、可共享的目标和 `requireReport=true`。有原事项时传 `itemId`，多份在办工作不能猜选。给接手人的公开条件可以直接放在 `orchestration_send` 的 `commitments` 中，格式与下文相同。主机随移交登记到接手事项，自动要求回执。也可用 `question` 只问意见。
+1. 首轮负责人用 `bot_list` 核对公开专长、项目、可用服务和在途工作，自主决定由谁接管。正式移交时给 `orchestration_send` 传 `to=bot:ID`、`type=handoff`、可共享的目标和 `requireReport=true`。有原事项时传 `itemId`，多份在办工作不能猜选。给接手人的公开条件可以直接放在 `orchestration_send` 的 `commitments` 中，格式与下文相同。主机随移交登记到接手事项，自动要求回执。也可用 `question` 只问意见。`canTrackHandoff` 表示本轮可带事项或回执。私聊中接管人的主动委派须开启，群聊依群设置。只读接管人不能代签。投递时主机会再次核实权限。
 2. 原负责人保留自己的验收义务。若只需核实交付回执，原事项的要求用 `source=manager`。原已承担的 PR 和工作条件不会因移交消失。接手人通过身份核验后，在自己的 `goal.itemId` 下核对或补充归档证据和两个 PR 的不同停止点。两人看到相同的 `goalId`。接管人的账号、聊天、私有记录和工作区权限各自独立。
 3. 接手人派 Worker 核对归档，取得失败回报时查清原因，条件改变后按原任务重试。读报告并登记验收后，分别跟进两个 PR。检查通过时，甲仍在等待，乙须通过冲突和评审检查。需要主人续权时在原事项里处理。
 4. 接手人核实本人的事项并结案，使用 `orchestration_handoff_report` 传该事项的 `itemId`、最新 `version` 和可共享的 `conclusion`。主机只向直接交接人提供这段明确提交的结论，不把私有笔记、执行者原文或草稿用作回执。
@@ -65,7 +65,7 @@
 | `github` | 关联该 Worker 的提交并等待 PR 通过，验收时重新读取 |
 | `independent` | 在同一 Run 以原任务为 `parentId` 新建只读 `verify` 或 `review`，核验写入产物时传原派发 `artifactFrom`。读两份报告后在验收时传 `reviewDispatchId`。不能让复核任务依赖尚待它证明的验收结果 |
 
-有验收标准的交付必须核对 `verification=passed`。已知关键事实用 `requiredFacts` 声明 `key` 和 `expected`。未知值要求 `independent` 复核。执行者只收到字段名，用 `facts` 提交 `key`、`value` 和从 1 开始的 `evidenceIndex`，所引证据必须包含原值。多方的独立观察必须一致。
+有验收标准的交付必须核对 `verification=passed`。已知关键事实用 `requiredFacts` 声明 `key` 和 `expected`。未知值要求 `independent` 复核。执行者只收到字段名，用 `facts` 提交 `key`、`value` 和从 1 开始的 `evidenceIndex`，所引证据必须完整引用原值。较长编号的片段、负数中的绝对值和小数中的整数部分都不能用作相同事实。多方的独立观察必须一致。
 
 没有登记任何验收要求的一般调查仍可按成功回报结算。主机能验证来源、版本和关联性。自然语言证据是否足以证明业务结论由负责人判断。不同会话也可能使用同一底层模型。
 

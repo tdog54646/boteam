@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { action, id, managerFixture, names, rows } from './fixtures/project-manager.mts'
+import { action, id, invoke, managerFixture, names, rows } from './fixtures/project-manager.mts'
 import { item } from './fixtures/manager-github.mts'
 
 for (const group of [false,true]) for (const blocked of [false,true])
@@ -156,4 +156,78 @@ test('an unstarted plan still belongs to the sender when handing off',async t=>{
   await f.drain()
   assert.equal(lead,2)
   assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('看起来全部达成')))
+})
+
+test('a private assignee without management rights can receive a message but cannot strand a tracked delivery',async t=>{
+  let lead=0,qa=0
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.qa) {
+      qa++
+      assert.ok(!names(turn).includes('orchestration_worker_start'))
+      return '收到单次委托'
+    }
+    if (++lead===1) {
+      const [target]=rows((await invoke(turn,'bot_list')).bots).filter(b=>b.id===f.qa)
+      const msg={to:'bot:QA',type:'handoff',body:'核实培训安排'}
+      await assert.rejects(action(turn,'send',{...msg,requireReport:true}),/接管|主动委派|验收/)
+      assert.equal(target?.canTrackHandoff,false)
+      assert.equal(f.ws.db.all('SELECT * FROM orchestration_messages').length,0)
+      assert.equal(f.ws.db.all('SELECT * FROM bot_items').length,0)
+      assert.equal(f.used(),0)
+      await action(turn,'send',msg)
+    }
+    return '处理培训'
+  })
+  await f.send()
+  await f.drain()
+  assert.deepEqual([lead,qa],[2,1])
+})
+
+test('group handoff capability reflects item write permission before and during dispatch',async t=>{
+  let lead=0
+  const f=await managerFixture(t,async turn=>{
+    assert.equal(turn.bot.id,f.lead)
+    lead++
+    const available=async()=>rows((await invoke(turn,'bot_list')).bots).find(row=>row.id===f.qa)?.canTrackHandoff
+    assert.equal(await available(),true)
+    await f.ws.handle('setComposerSettings',{chatId:f.group,botId:f.qa,permission:'read-only'})
+    assert.equal(await available(),false)
+    await assert.rejects(action(turn,'send',{to:'bot:QA',type:'handoff',requireReport:true,body:'核实培训安排'}),/接管|主动委派|验收/)
+    assert.equal(f.ws.db.all('SELECT * FROM orchestration_messages').length,0)
+    assert.equal(f.ws.db.all('SELECT * FROM bot_items').length,0)
+    assert.equal(f.used(),0)
+    return '请确认接管权限'
+  })
+  await f.send('@Lead 请安排培训',f.group)
+  await f.drain()
+  assert.equal(lead,1)
+})
+
+test('a named group participant can sign off only the work they transferred',async t=>{
+  let lead=0,dev=0
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.qa) {
+      assert.ok(!names(turn).includes('orchestration_handoff_review'))
+      return '独立说明'
+    }
+    if (turn.bot.id===f.lead && ++lead===1) {
+      await action(turn,'send',{to:'bot:Dev',type:'handoff',requireReport:true,body:'核实培训安排'})
+      return '已安排'
+    }
+    const check=await action(turn,'run_check')
+    const {itemId,version}=rows(check.items)[0]!
+    if (turn.bot.id===f.dev) {
+      dev++
+      const result=await item(turn,{action:'update',itemId,version,status:'done',note:'已复核'})
+      await action(turn,'handoff_report',{itemId,version:result.version,conclusion:'培训下周一举行'})
+    } else {
+      assert.equal(rows(check.handoffs)[0]?.conclusion,'培训下周一举行')
+      await action(turn,'handoff_review',{itemId,version,reason:'接管方已提交日期'})
+      assert.equal((await action(turn,'run_check')).goalComplete,true)
+    }
+    return '已核对培训日期'
+  })
+  await f.send('@Lead 和 @QA 分别核对培训',f.group)
+  await f.drain()
+  assert.deepEqual([lead,dev],[2,1])
 })

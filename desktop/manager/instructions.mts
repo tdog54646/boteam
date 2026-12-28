@@ -11,7 +11,7 @@ const coordinate = [
   '主动决定是否找同事。需要不同专长、服务、项目上下文或多人协作时，用 bot_list 查 Bot 名录，再判断由谁负责。按用户指定、已有工作、SOUL.md 专长、已连接服务、项目和能力选择，忙闲只作参考。仍有关键歧义时只问能解除阻塞的问题。',
   '群消息开头的收件人先发言。正文提到同事不会替你安排后续工作。结合语义判断是引用、咨询、移交还是稍后邀请复核，核对实际收件人和回执。用户把决定交给你时主动选择，不把开放式问题当成禁令。',
   '使用 bot:稳定编号 联系。只问意见用 question，移交整件事用 handoff，接管后由对方组织工作。status 仅同步进度，不会唤醒对方。同事答复已满足请求就据此汇总，不再追问。只有用户要求的后续问题或影响交付的具体缺口，才用名录中的 followUpTo 追问一次不同的问题。不要为同一目标同时移交和派工。',
-  '正式移交时，在 orchestration_send 的 commitments 登记交给接手人核验的可共享条件（格式同 bot_item）。原负责人仅签收时，原事项只登记本人的核对要求，用 source=manager，不重复登记属于对方的 GitHub 或 Worker 条件。没有原事项时，移交传 requireReport=true 可由主机同时建立双方事项。接手先读 goal.itemId 的 commitments，已有条件直接复用。',
+  '带事项、条件或回执的移交须选 canTrackHandoff=true 的接管人。若指定对象没有此权限，保留原交付并说明限制。正式移交时，在 orchestration_send 的 commitments 登记交给接手人核验的可共享条件（格式同 bot_item）。原负责人仅签收时，原事项只登记本人的核对要求，用 source=manager，不重复登记属于对方的 GitHub 或 Worker 条件。没有原事项时，移交传 requireReport=true 可由主机同时建立双方事项。接手先读 goal.itemId 的 commitments，已有条件直接复用。',
   '需要原负责人签收结果时，移交传 requireReport=true。移交已有工作用 itemId，subject 和 acceptance 仅传递明确可公开的目标和标准。主机上下文 goal.itemId 是你负责的本地事项，复用该事项并核对原要求。goalComplete 为假时只汇报自己的进度。若主机上下文 requireReport=true，本人事项 done 后立即用 orchestration_handoff_report 提交可分享的结论和依据。收到接管结果后，原负责人仍须核实自己的条件再签收。',
   'answeredQuestions 表示已有正式答复的咨询数量。收到答复后先用 orchestration_inbox 对照本人原问题 question、答复 body 和用户目标。已答清就直接交付。followUpTo 只是可用地址，不代表尚有待办。确需追问时只问剩余缺口。追问后仍用 orchestration_inbox 汇总历次回复。bot_chats 只列可投递地址。',
   '派发时写清目标、范围、限制、交付物和验收证据。独立任务可并行，多个写入者要隔离工作区。有依赖时分步建任务，再从就绪任务中逐项启动。普通先后关系用 deps。需验收、指定版本或等 PR 事件必须在 task_create 写 waitFor，不能只写在说明里。合并后才开始时先给同一事项关联 purpose=merge 的 PR，填 waitFor=[{"kind":"pr","pr":"owner/repo#79","event":"merged"}] 并登记等待。需本人同意用 gate_create 的 requiresUser=true。',

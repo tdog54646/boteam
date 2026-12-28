@@ -2,6 +2,7 @@ import { platforms, platformType } from '../../shared/channel-catalog.mts'
 import { z } from 'zod'
 import { sameWork } from '../../shared/work-references.mts'
 import { pullRequest } from '../bot-item-links.mts'
+import { isReadOnlyItemRun } from '../bot-item-tool.mts'
 import { answeredQuestion, botPolicy, nativeDispatchProviders, workReference } from '../collaboration.mts'
 import { errorCode } from '../errors.mts'
 import { activeItems, projectKey } from './activity.mts'
@@ -59,6 +60,9 @@ function roster(ctx: Manager, details=false) {
     return {id:b.id,name:b.name,agent:b.provider,provider:b.provider,specialty,linked:details ? linkedServices(ctx,b.id) : [],
       // Preserve the P4 field name without reviving a stale manually entered role.
       publicRole:specialty ?? '',self,paused,
+      canTrackHandoff:actions.includes('handoff') && !chain.policy.readOnly &&
+        (chain.policy.group || !!profile?.proactiveDelegation) && !isReadOnlyItemRun(ctx.attempt.task) &&
+        !isReadOnlyItemRun(ctx.ws.composer.read(chain.policy.group?chatId:null,ctx.ws.chatBot(b.id))),
       followUpTo:prior && actions.length ? prior.id : undefined,
       busy:!!offer?.busy,projectMatch:!!offer?.projectMatch,actions,
       chats:actions.length ? [{chatId:address,to:'bot:'+b.id,route:chain.policy.group?'group':'isolated'}] : []}
@@ -277,7 +281,7 @@ export function discoveryTools(ctx: Manager) {
     tool(ctx,'agent_list','列出当前可选本机执行器和读写能力。指定 agent 切换服务会请求用户确认。',z.strictObject({}),()=>({
       agents:executors(ctx).map(e=>e.info),
     })),
-    tool(ctx,'bot_list','刷新 Bot 的 SOUL.md 专长、已连接服务类型、当前项目匹配、可投递地址及可用动作。按职责选择，使用稳定 ID。',z.strictObject({}),()=>{
+    tool(ctx,'bot_list','刷新 Bot 的 SOUL.md 专长、已连接服务类型、当前项目匹配、可投递地址及可用动作。canTrackHandoff 表示支持带事项和回执的移交。按职责选择，使用稳定 ID。',z.strictObject({}),()=>{
       const {bots,bindings,version}=roster(ctx,true)
       ctx.observed=bindings
       return {bots,version}

@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { ItemCommitment } from '../../shared/contracts/bot-items.mts'
 import { readCommitments } from '../bot-item-commitments.mts'
-import { handoffNotice, maxHandoffs } from '../collaboration.mts'
+import { isReadOnlyItemRun } from '../bot-item-tool.mts'
+import { turnSettings } from '../turn-data.mts'
+import { collaboration, handoffNotice, maxHandoffs } from '../collaboration.mts'
 import { active, body, once, ref, request, tool, type Manager } from './context.mts'
 import { itemDelivery } from './delivery.mts'
 import { writeScope } from './executors.mts'
@@ -26,6 +28,9 @@ export function bindHandoff(ctx:Manager,messageId:string,childId:string,
   const requireReport=!!(input.requireReport || input.commitments)
   if (!source && !input.acceptance && !requireReport && !standalone.length) return
   if (!writeScope(ctx,chain) || chain.policy.reviewers?.includes(actorId)) throw new Error('只读回合不能移交事项。')
+  const child=db.required<{runSettings:string}>('SELECT runSettings FROM tasks WHERE id=?',childId)
+  if (!collaboration(db,childId)?.proactive || isReadOnlyItemRun(turnSettings(child.runSettings)))
+    throw new Error('此接管人没有主动委派或事项验收权限。请保留原交付，查询 bot_list 选择可接管的成员。')
   const title=input.subject?.slice(0,200) || '接管交付'
   const doneMeans=input.acceptance ?? ''
   if (!source) {

@@ -39,10 +39,26 @@ export function factKeys(db:Database,taskId:string) {
   return [...new Set([...(own ?? []),...(target ?? [])].map(f=>f.key))]
 }
 
+// The quote must contain the whole value. Word boundaries retain units
+// such as “9600分” but exclude 19600 and 9600.55. ICU separates signs and
+// hyphens, so also reject fragments of signed amounts and compound IDs.
+const words=new Intl.Segmenter('zh-CN',{granularity:'word'})
+function quotesValue(evidence:string|undefined,value:string) {
+  if (!evidence || !value) return false
+  const segments=words.segment(evidence)
+  for (let start=evidence.indexOf(value);start>=0;start=evidence.indexOf(value,start+1)) {
+    const end=start+value.length
+    if (segments.containing(start)?.index!==start || end<evidence.length && segments.containing(end)?.index!==end) continue
+    if ('-+−－＋'.includes(evidence[start-1] ?? ' ') || '-－'.includes(evidence[end] ?? ' ')) continue
+    return true
+  }
+  return false
+}
+
 function observed(report:Report,key:string) {
   const entries=report.facts?.filter(o=>keyOf(o.key)===keyOf(key))
   const fact=entries?.[0]
-  if (!fact || entries?.length!==1 || !report.evidence?.[fact.evidenceIndex-1]?.includes(fact.value))
+  if (!fact || entries?.length!==1 || !quotesValue(report.evidence?.[fact.evidenceIndex-1],fact.value))
     throw new Error('事实缺失、冲突或引用的证据中没有原值。请核对 '+key)
   return fact.value
 }

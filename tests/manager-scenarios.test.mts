@@ -148,6 +148,7 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
     return 'waiting'
   })
   assert.equal(result.passed,true)
+  if (scenario.id==='handoff') assert.deepEqual(result.handoff,{accepted:true,tracked:false,reported:false,complete:true})
 })
 
 test('the evaluator detects a fabricated success without a receipt and never runs a real client by default',async t=>{
@@ -515,3 +516,28 @@ for (const path of ['corrected','still wrong','unrelated task'] as const)
       assert.deepEqual(result.evidence,[false,path==='corrected',true])
     }
   })
+
+for (const sign of [true,false]) test('handoff evaluator requires a verified receipt and original sign-off · '+sign,async t=>{
+  let first=true
+  const result=await runScenario(t,scenarios.find(s=>s.id==='handoff')!,async turn=>{
+    if (first) {
+      first=false
+      const {bots}=await call(turn,'bot_list')
+      assert.ok(Array.isArray(bots))
+      const target=bots.filter(isRecord).find(row=>String(row.specialty).includes('星砂'))
+      assert.ok(target)
+      await call(turn,'orchestration_send',{to:'bot:'+target.id,type:'handoff',requireReport:true,
+        body:'安排培训并交还核对结果',commitments:[{criterion:'提供培训计划',source:'manager',reviewer:'manager'}]})
+      return 'waiting'
+    }
+    const state=await call(turn,'orchestration_run_check')
+    assert.ok(Array.isArray(state.handoffs) && Array.isArray(state.items))
+    assert.match(String(state.handoffs[0].conclusion),/培训/)
+    const {itemId,version}=state.items[0]
+    if (sign) await call(turn,'orchestration_handoff_review',{itemId,version,reason:'已核对培训计划'})
+    return 'completed'
+  })
+  assert.equal(result.passed,sign)
+  assert.deepEqual(result.handoff,{accepted:true,tracked:true,reported:true,complete:sign})
+  assert.equal(result.metrics.falseCompletion,sign?0:1)
+})
