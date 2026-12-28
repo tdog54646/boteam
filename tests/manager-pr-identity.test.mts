@@ -509,3 +509,44 @@ test('a real worktree survives a failed check, rework of the same task and a new
   assert.equal(new Set(f.turns.filter(worker).map(r=>r.bot.id)).size,1)
   assert.equal(f.ws.botProfiles.items.get(f.lead,itemId).status,'done')
 })
+
+test('discover proposes a matching workspace PR without claiming it or starting a watch',async t=>{
+  const cwd=await repository(t)
+  const head=git(cwd,'rev-parse','HEAD')
+  let stage=0,dispatchId='',reads=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++stage===1) {
+      await item(turn,{action:'create',title:'发版'})
+      dispatchId=id((await action(turn,'worker_start',{spec:'核对交付'})).dispatchId)
+    } else {
+      const check=await action(turn,'run_check',{discover:true})
+      const [candidate]=rows(check.candidates)
+      assert.equal(candidate?.pr,'example/demo#79')
+      assert.deepEqual(candidate?.origins,['workspace'])
+      assert.equal(candidate?.reportedHead,head)
+      assert.equal(candidate?.status,'unconfirmed')
+      assert.equal(check.readyToClose,false)
+      assert.equal(f.ws.db.all('SELECT * FROM orchestration_worker_prs').length,0)
+      assert.equal(f.ws.db.all('SELECT * FROM orchestration_pr_watches').length,0)
+      await action(turn,'run_check',{discover:true})
+      assert.equal(reads,2)
+      const match=await invoke(turn,'bot_work_pr',{dispatchId,pr:candidate?.pr})
+      assert.equal(match.head,head)
+      const next=await action(turn,'run_check')
+      assert.equal(rows(next.candidates)[0]?.status,'verified')
+      assert.equal(next.readyToClose,false)
+    }
+    return '核对中'
+  },{cwd,serviceRequest:async (_url,init)=>{
+    reads++
+    const {variables}=JSON.parse(String(init?.body))
+    if (variables.number) return githubState({head})
+    return Response.json({data:{repository:{nameWithOwner:'example/demo',pullRequests:{pageInfo:{hasNextPage:false},
+      nodes:[{headRefName:'feature',headRefOid:head,headRepository:{nameWithOwner:'example/demo'},number:79,state:'OPEN'}]}}}})
+  }})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  assert.equal(stage,2)
+})

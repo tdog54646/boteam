@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { sameWork } from '../../shared/work-references.mts'
+import { checkWorkPr, inspectWorkerPr } from './pr-discovery.mts'
 import { storedJson } from '../../shared/guards.mts'
 import { needsPurpose } from '../bot-item-commitments.mts'
 import { pullRequest } from '../bot-item-links.mts'
@@ -16,7 +16,7 @@ import { deliveryChecks, eventOf, snapshotPasses, type PrEvent as Event } from '
 import { workHistory } from './directory.mts'
 import { connected, rememberPr, resolveDelivery } from './pr-identity.mts'
 import { writeScope } from './executors.mts'
-import { advanceWaitingVersion, attachWork, openItem } from './items.mts'
+import { advanceWaitingVersion, attachWork, openItem, uniqueItem } from './items.mts'
 import { project } from './projects.mts'
 
 const minute=60_000
@@ -60,11 +60,6 @@ function waitNote(prs:string[]) {
   return full.length<=200 ? full : '正在等待 '+prs.length+' 个 GitHub PR，详情见关联记录'+suffix
 }
 
-function checkWorkPr(workRef?:string|null,pr?:string) {
-  if (pr && workRef?.startsWith('pr:') && !sameWork('pr:'+pr,workRef))
-    throw new Error('该 PR 与此 Worker 的原始工作标识不符。')
-}
-
 async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
   const {ws,attempt,actorId,chatId,rootId}=ctx
   const {db}=ws
@@ -92,7 +87,7 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
         AND p.purpose IS NOT 'reference' LIMIT 2`,
       pr,chatId,actorId) : []
     if (linked.length>1) throw new Error('找到多个关联事项，请明确指定 itemId。')
-    const target=selected ?? linked[0]?.id
+    const target=selected ?? linked[0]?.id ?? (pr ? uniqueItem(ctx,pr) : undefined)
     const item=target ? openItem(ctx,target) : undefined
     if (item && pr && !args.purpose && needsPurpose(db,item.id,pr))
       throw new Error('有明确验收要求，请用 purpose 指定 PR 停止点为 delivery 或 merge。')
@@ -179,21 +174,8 @@ export function prTools(ctx:Manager) {
   return [
     tool(ctx,'bot_work_pr','用 Worker 的 GitHub 仓库、分支和提交查验 PR。省略 pr 时查找唯一匹配。不会创建 PR 或设置等待。',
       z.strictObject({dispatchId:ref,pr:prInput.optional()}),async ({dispatchId,pr})=>{
-        const revision=connected(ws,ctx.actorId)
-        const {source,sourceIdentity,main}=await project(ctx,undefined,dispatchId)
-        const check=(target?:string)=>{
-          authority(ctx)
-          verifyProjectFolder(ws.db,dispatchId,ctx.chatId,source,main.source)
-          const work=workHistory(ctx,source,sourceIdentity,dispatchId)[0]
-          if (connected(ws,ctx.actorId)!==revision || !work?.canContinue || work.status!=='succeeded')
-            throw new Error('需要当前项目中可核验的最新 Worker 交付。')
-          checkWorkPr(work.workRef,target)
-        }
-        const target=explicitPr(pr)
-        check(target)
-        const match=await resolveDelivery(ws,ctx.actorId,revision,ctx.attempt.state.controller.signal,dispatchId,target)
-        check(match.pr)
-        if (!match.local) throw new Error('目录工作没有可核验的 GitHub 仓库。')
+        const match=await inspectWorkerPr(ctx,dispatchId,explicitPr(pr))
+        match.confirm()
         rememberPr(ws.db,dispatchId,match.pr,match.local)
         return {dispatchId,pr:match.pr,...match.local,state:match.snapshot.state,checks:match.snapshot.checks}
       }),

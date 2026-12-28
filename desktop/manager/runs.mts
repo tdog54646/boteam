@@ -5,7 +5,7 @@ import { identity, sourceDirectory, verifyPath } from '../workers/directory.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { active, authority, body, hash, once, ref, request, tool, type Manager } from './context.mts'
 import type { Run } from './store.mts'
-import { bindRunItem, runItem } from './items.mts'
+import { bindRunItem, runItem, uniqueItem } from './items.mts'
 
 export function currentRun(ctx: Manager) {
   return ctx.ws.db.get<Run>(`SELECT * FROM orchestration_runs
@@ -105,7 +105,7 @@ export function runTools(ctx:Manager, tasks:(ctx:Manager,runId:string)=>unknown[
         const key=await scope(ctx,true)
         return db.transaction(()=>{
           authority(ctx)
-          const run=createRun(ctx,args.objective,key,args.itemId)
+          const run=createRun(ctx,args.objective,key,args.itemId ?? uniqueItem(ctx))
           return op.save(runView(ctx,run))
         })
       })),

@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
+import { pullRequest } from '../../shared/pull-request-ref.mts'
+import { writeScope } from './executors.mts'
 import { workReference } from '../collaboration.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { jobFor } from '../workers/store.mts'
 import { criteria, decision, evidenceChecks, evidenceSource, proofSource, reportVerification, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
+import { candidatesFor, unassignedWork, unresolved } from './associations.mts'
 import { deliveryScope, goalFor } from './scope.mts'
 import { itemDelivery, taskOutcome } from './delivery.mts'
 import { finalReview, githubProof, type Blocker } from './final-review.mts'
+import { discoverPrs } from './pr-discovery.mts'
 import { createRun, currentRun, findRun, runTools } from './runs.mts'
 import type { Gate, OrchestrationDispatch, Task } from './store.mts'
 
@@ -108,7 +112,10 @@ export function runCheck(ctx:Manager, runId?:string) {
     FROM orchestration_worker_prs p JOIN orchestration_dispatches d ON d.id=p.dispatchId
     JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?
       AND NOT EXISTS(SELECT 1 FROM bot_item_links l WHERE l.kind='dispatch' AND l.ref=d.id)`,run.id))
-  const pullRequests=[...records.flatMap(record=>record.pullRequests),...unlinked.map(p=>({
+  const unassigned=unassignedWork(db,runs.map(r=>r.id))
+  const orphanCandidates=candidatesFor(db,null,unassigned.map(u=>u.taskId))
+  const candidates=[...records.flatMap(record=>record.candidates),...orphanCandidates]
+  const pullRequests=[...records.flatMap(record=>record.pullRequests),...unresolved(orphanCandidates),...unlinked.map(p=>({
     ...p,itemId:null,purpose:'delivery',event:'unverified',passed:false,blocker:undefined,
   }))]
   const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
@@ -120,12 +127,12 @@ export function runCheck(ctx:Manager, runId?:string) {
   const items=records.map(({itemId,status,criteria,workComplete,readyToClose,complete})=>({itemId,status,criteria,workComplete,readyToClose,complete,
     version:db.required<{version:number}>('SELECT version FROM bot_items WHERE id=?',itemId).version}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
-  const readyToClose=workComplete && !unlinked.length && items.every(i=>i.readyToClose)
+  const readyToClose=workComplete && (!items.length || !unassigned.length) && pullRequests.every(p=>p.passed) && items.every(i=>i.readyToClose)
   const complete=readyToClose && items.every(i=>i.complete)
   const goal=!runId && goalFor(ctx)
   const goalComplete=complete && (!goal || !db.get(`SELECT 1 FROM orchestration_handoffs h
     LEFT JOIN bot_items i ON i.id=h.sourceItem WHERE h.goalId=? AND i.status IS NOT 'done'`,goal.goalId))
-  return {...(goal && {goalId:goal.goalId,goalComplete}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,runIds:runs.map(r=>r.id)}
+  return {...(goal && {goalId:goal.goalId,goalComplete}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
 }
 
 export async function checkedRun(ctx:Manager,runId?:string) {
@@ -154,7 +161,7 @@ export async function checkedRun(ctx:Manager,runId?:string) {
 export async function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
   if (ctx.role!=='coordinator' && ctx.role!=='handoff' && !(ctx.role==='summary' && goalFor(ctx)) || task.managed==='progress') return
-  const {unfinished,items,pullRequests,blockers}=await checkedRun(ctx)
+  const {unfinished,items,pullRequests,blockers,unassigned}=await checkedRun(ctx)
   if (blockers.length) return 'BoTeam 暂不能确认交付。'+blockers.map(b=>b.message).slice(0,5).join('')
   // Communicate the manager's explicit next decision. Do not replay the
   // model's draft, a worker's private report or an external comment.
@@ -180,6 +187,7 @@ export async function completionNotice(ctx: Manager) {
     const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.blocker ?? (p.event==='unverified'?'未核实':p.event==='waiting'?'等待检查':p.event))+'）')
     return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'+detail
   }
+  if (items.length && unassigned.length) return 'BoTeam 还有 '+unassigned.length+' 次派发需要确认关联事项。'
   const pendingCriteria=items.flatMap(i=>i.criteria).filter(c=>!c.ready)
   if (pendingCriteria.length) return 'BoTeam 仍有 '+pendingCriteria.length+' 项验收条件待确认。'+
     (pendingCriteria.some(c=>!c.approved)?'需要主人验收。':'需核对约定的证据。')+detail
@@ -212,10 +220,32 @@ export function boardTools(ctx: Manager) {
   const listRunId=(id?:string)=>id ? findRun(ctx,id).id : currentRun(ctx)?.id
   return [
     ...runTools(ctx,tasks),
-    tool(ctx,'orchestration_run_check','收尾前核对任务、关联事项与 PR。workComplete 仅表示工作通过，readyToClose 可进入最终验收，核对后逐项结案再查 complete。',z.strictObject(runArgs),args=>{
+    tool(ctx,'orchestration_run_check','收尾前核对任务、关联事项与 PR。workComplete 仅表示工作通过，readyToClose 可进入最终验收，核对后逐项结案再查 complete。discover=true 通过授权 GitHub 按本地版本反查候选，不会自动认领。',z.strictObject({...runArgs,discover:z.boolean().optional()}),async args=>{
       if (args.runId) findRun(ctx,args.runId)
-      return checkedRun(ctx,args.runId)
+      const discovery=args.discover ? await discoverPrs(ctx,args.runId) : undefined
+      return {...await checkedRun(ctx,args.runId),discovery}
     }),
+    ...(!ctx.job ? [tool(ctx,'orchestration_pr_decide','对 run_check 的待确认 PR 指明用途及理由。交付 PR 还需单独核实并跟踪，不会因认领而自动通过。',
+      z.strictObject({pr:ref,dispatchId:ref.optional(),itemId:ref.optional(),
+        purpose:z.enum(['delivery','merge','reference']),reason:body(800),...request}),args=>
+        update(ctx,'pr_decide',args,()=>{
+          const live=authority(ctx)
+          if (!writeScope(ctx,live) || live.policy.reviewers?.includes(ctx.actorId)) throw new Error('只读回合不能确认交付关系。')
+          const {db,botProfiles:{items}}=ctx.ws
+          const pr=pullRequest(args.pr)?.ref
+          const candidate=runCheck(ctx).candidates.find(c=>c.pr===pr && c.status==='unconfirmed' &&
+            c.itemId===(args.itemId ?? null) && c.dispatchId===(args.dispatchId ?? null))
+          if (!candidate || !pr) throw new Error('请核实本轮尚未确认的 PR 候选及其归属。')
+          if (candidate.itemId) {
+            const item=items.row(ctx.actorId,candidate.itemId)
+            if (item.chatId!==ctx.chatId || ctx.itemScope && ctx.itemScope!==item.id) throw new Error('要核实的事项已超出授权。')
+            items.link({botId:ctx.actorId,taskId:ctx.attempt.task.id,itemId:item.id,refs:[pr],purpose:args.purpose})
+            db.afterCommit(()=>{items.afterWrite?.(ctx.actorId);ctx.ws.notify()})
+          } else if (args.purpose!=='reference') throw new Error('请先为交付派发关联事项。')
+          db.run(`INSERT INTO orchestration_pr_decisions(dispatchId,itemId,pr,purpose,sourceId,reason,createdAt)
+            VALUES(?,?,?,?,?,?,?)`,candidate.dispatchId,candidate.itemId,pr,args.purpose,ctx.attempt.task.id,args.reason,Date.now())
+          return {pr,status:args.purpose,reason:args.reason}
+        }))] : []),
     tool(ctx,'orchestration_task_create','登记任务与同一 Run 内的依赖。单个标准用 acceptance，多项验收用 requirements 数组，均须明确验收后才满足依赖。',taskSchema,
       args=>update(ctx,'task_create',args,()=>taskView(ctx,createTask(ctx,args)))),
     tool(ctx,'orchestration_task_list','查看任务与阻塞原因。ready=true 仅列出可启动任务。',z.strictObject({

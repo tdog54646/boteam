@@ -10,6 +10,7 @@ import { authority, body, once, ref, request, tool, type Manager, type Request }
 import { workHistory } from './directory.mts'
 import { project } from './projects.mts'
 import { selectExecutor } from './executors.mts'
+import { recordHint } from './associations.mts'
 import { attachWork, claimRepair } from './items.mts'
 import { scopeKey } from './runs.mts'
 import { verifyArtifactGrant, type Task } from './store.mts'
@@ -226,6 +227,8 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
         db.run('INSERT INTO orchestration_notes(taskId,sourceId,note,createdAt) VALUES(?,?,?,?)',
           assigned.id,attempt.task.id,note,Date.now())
       const itemId=attachWork(ctx,dispatchId,args.itemId)
+      if (!ctx.job && !ctx.question && reference?.startsWith('pr:'))
+        recordHint(db,dispatchId,declared || args.workRef?'workRef':'request',reference.slice(3))
       if (itemId && (mode==='investigate' || mode==='implement')) claimRepair(ctx,itemId,dispatchId,follow ?? args.retryOf)
       return op.save({runId:assigned.runId,taskId:assigned.id,dispatchId,agent,worktree:placement,status:'queued',itemId,
         ...(prior && {priorDispatchId:prior.dispatchId,delivery:terminalStates.has(prior.status)?'reopen':'queued'}),

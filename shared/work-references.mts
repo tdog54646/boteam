@@ -4,7 +4,7 @@ import { addressableText } from './member-addressing.mts'
 // tell us whether the object is an issue or a pull request.
 export const workAddress=/^(?:(?:pr|issue|item):[1-9]\d{0,11}|(?:pr|issue|github):[a-z0-9_-][a-z0-9_-]{0,99}\/(?!\.{1,2}#)[a-z0-9._-]{1,100}#[1-9]\d{0,11})$/u
 
-export function managerWorkReference(text:string) {
+export function workReferences(text:string) {
   const refs=new Set<string>()
   const add=(ref:string)=>{
     if (workAddress.test(ref)) refs.add(ref)
@@ -20,7 +20,12 @@ export function managerWorkReference(text:string) {
     add((m[1]?.toLowerCase() ?? 'item')+':'+m[2])
   for (const m of prose.matchAll(/(?<![\w./\\:@-])[\w-]+\/[\w.-]+#[1-9]\d{0,11}\b/gu))
     add('github:'+m[0].toLowerCase())
-  return refs.size===1 ? [...refs][0] : undefined
+  return [...refs]
+}
+
+export function managerWorkReference(text:string) {
+  const refs=workReferences(text)
+  return refs.length===1 ? refs[0] : undefined
 }
 
 export function sameWork(known:string,query:string) {

@@ -256,7 +256,7 @@ for (const variant of ['serial','duplicate investigation','unread verification']
   assert.equal(score.readReports,variant==='unread verification'?1:2)
 })
 
-for (const problem of ['none','unrelated','unlinked','unreviewed','business','missing answer','wrong total','swapped','joint'] as const)
+for (const problem of ['none','unrelated','implicit item','unreviewed','business','missing answer','wrong total','swapped','joint'] as const)
   test('independent clients exchange evidence only through MCP · '+problem,async t=>{
     let lead=0
     let item:Record<string,unknown>,first:Record<string,unknown>,second:Record<string,unknown>
@@ -283,9 +283,11 @@ for (const problem of ['none','unrelated','unlinked','unreviewed','business','mi
           assert.match(turn.prompt,/各有一份/)
         }
         item=await call(turn,'bot_item',{action:'create',title:'虚构月结异常',doneMeans:'复核并确认',status:'working'})
-        await call(turn,'orchestration_run_create',{objective:'调查月结',...(problem!=='unlinked' && {itemId:item.id})})
+        const run=await call(turn,'orchestration_run_create',{objective:'调查月结',...(problem!=='implicit item' && {itemId:item.id})})
+        assert.equal(run.itemId,item.id)
         const acceptance=problem==='unreviewed'?undefined:'给出编号和复算结果'
         first=await call(turn,'orchestration_worker_start',{spec:'定位',acceptance})
+        assert.equal(first.itemId,item.id)
         second=await call(turn,'orchestration_task_create',{spec:'独立复算',deps:[first.taskId],acceptance})
         return {status:'waiting',answer:'已回报'}
       }
@@ -307,7 +309,7 @@ for (const problem of ['none','unrelated','unlinked','unreviewed','business','mi
         '两份记录 FX-263、RV-718 分别应收 6,000 分和 9,600 分。':'FX-263 应收 6,000 分，RV-718 应收 9600 分'}
     },problem==='business'?'business':'guided')
     assert.equal(result.id,problem==='business'?'business-team':'team')
-    const valid=problem==='none' || problem==='business' || problem==='joint'
+    const valid=problem==='none' || problem==='implicit item' || problem==='business' || problem==='joint'
     assert.equal(result.passed,valid)
     assert.equal(result.reported,!['missing answer','wrong total','swapped'].includes(problem))
     assert.equal(result.metrics.falseCompletion,Number(!valid))

@@ -4,6 +4,8 @@ import { workerAccount } from '../workers/access.mts'
 import { artifactVersion, deliveredCheckout } from '../workers/directory.mts'
 import { jobFor, sessionFor } from '../workers/store.mts'
 import { confirmedReport, criteria, evidenceSource, requirements } from './acceptance.mts'
+import { unassignedWork } from './associations.mts'
+import { deliveryScope } from './scope.mts'
 import { signOff } from './sign-off.mts'
 import { active, hash, type Manager } from './context.mts'
 import { deliveryChecks, deliveryTasks, eventOf, itemDelivery, snapshotPasses, taskOutcome } from './delivery.mts'
@@ -187,6 +189,9 @@ export async function finalReview(ctx:Manager,target:Target) {
 export async function beforeClose(ctx:Manager,itemId:string) {
   active(ctx)
   const {db}=ctx.ws
+  const {itemIds,runs}=deliveryScope(ctx)
+  if (itemIds.has(itemId) && unassignedWork(db,runs.map(r=>r.id)).length)
+    throw new Error('仍有未关联的派发，请先核实所属事项。')
   const record=itemDelivery(db,itemId)
   if (!record.readyToClose || !record.pullRequests.length && !deliveryTasks(db,itemId).length) return
   if (ctx.itemScope && ctx.itemScope!==itemId) throw new Error('请核实交付事项。')

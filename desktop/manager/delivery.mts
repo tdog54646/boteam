@@ -1,5 +1,6 @@
 import { storedJson } from '../../shared/guards.mts'
 import { pullRequest } from '../../shared/pull-request-ref.mts'
+import { candidatesFor, unresolved } from './associations.mts'
 import { commitments } from '../bot-item-commitments.mts'
 import type { Database } from '../database.mts'
 import { prSnapshot, type PullRequestState } from '../github-pr-state.mts'
@@ -148,7 +149,9 @@ function localDelivery(db:Database,itemId:string) {
   const {status}=db.required<{status:string}>('SELECT status FROM bot_items WHERE id=?',itemId)
   const tasks=deliveryTasks(db,itemId)
   const states=tasks.map(t=>taskOutcome(db,t))
-  const pullRequests=deliveryChecks(db,itemId).map(({pr,event,passed,purpose,dispatchId,blocker})=>({itemId,pr,event,passed,purpose,dispatchId,blocker}))
+  const candidates=candidatesFor(db,itemId,tasks.map(t=>t.id))
+  const pullRequests=[...deliveryChecks(db,itemId).map(({pr,event,passed,purpose,dispatchId,blocker})=>
+    ({itemId,pr,event,passed,purpose,dispatchId,blocker})),...unresolved(candidates)]
   const running=states.some(state=>state==='dispatched' || state==='stopping') || executing(db,itemId,tasks)
   const active=running || pullRequests.some(p=>p.event==='waiting')
   const workComplete=!running && states.every(state=>state==='succeeded')
@@ -165,5 +168,5 @@ function localDelivery(db:Database,itemId:string) {
     return {...c,evidence:!!evidence,approved,ready:!!evidence && approved}
   })
   const readyToClose=status!=='canceled' && workComplete && pullRequests.every(p=>p.passed) && criteria.every(c=>c.ready)
-  return {itemId,status,criteria,pullRequests,active,workComplete,readyToClose,complete:readyToClose && status==='done'}
+  return {itemId,status,criteria,candidates,pullRequests,active,workComplete,readyToClose,complete:readyToClose && status==='done'}
 }

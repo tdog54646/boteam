@@ -1,9 +1,22 @@
 import { isItemClosed } from '../../shared/bot-item-status.mts'
 import { dispatchItem } from '../bot-item-links.mts'
 import { botItemTool } from '../bot-item-tool.mts'
-import { authority, type Manager } from './context.mts'
+import { deliveryScope } from './scope.mts'
+import { active, authority, type Manager } from './context.mts'
 import { beforeClose } from './final-review.mts'
 import { writeScope } from './executors.mts'
+
+// Infer only from the present authenticated scope, never from the most
+// recent chat item or a similar-looking title.
+export function uniqueItem(ctx:Manager,pr?:string) {
+  if (ctx.itemScope) return ctx.itemScope
+  if (ctx.job || ctx.question || !writeScope(ctx,active(ctx))) return
+  const candidates=[...deliveryScope(ctx).itemIds].filter(id=>
+    !isItemClosed(ctx.ws.botProfiles.items.row(ctx.actorId,id).status) &&
+    !(pr && ctx.ws.db.get("SELECT 1 FROM bot_item_pr_purposes WHERE itemId=? AND ref=? AND purpose='reference'",id,pr)))
+  if (candidates.length>1) throw new Error('有多个交付事项，请用 itemId 选择本次工作归属。')
+  return candidates[0]
+}
 
 export function runItem(ctx:Manager, runId:string) {
   return ctx.ws.db.get<{itemId:string}>('SELECT itemId FROM orchestration_run_items WHERE runId=?',runId)?.itemId
@@ -41,7 +54,7 @@ export function advanceWaitingVersion(db:Manager['ws']['db'],itemId:string,previ
 export function attachWork(ctx:Manager, dispatchId:string, requested?:string) {
   const {db,botProfiles:{items}}=ctx.ws
   const existing=dispatchItem(db,dispatchId)
-  const ref=requested ?? existing ?? ctx.itemScope
+  const ref=requested ?? existing ?? uniqueItem(ctx)
   if (!ref) return
   const {item,readOnly}=scopedItem(ctx,ref,true)
   if (existing && existing!==item.id) throw new Error('不能将已有工作移到另一个事项。')

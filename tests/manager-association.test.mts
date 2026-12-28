@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { action, done, id, invoke, managerFixture, rows, worker } from './fixtures/project-manager.mts'
+import { connectGitHub, githubState, item } from './fixtures/manager-github.mts'
+
+for (const via of ['run','direct','late'] as const)
+  test('a failed Worker cannot fall out of a unique item · '+via,async t=>{
+    let phase=0,itemId='',dispatchId=''
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) {await done(turn,'无法完成','failed');return '失败'}
+      if (++phase===1) {
+        if (via!=='late') itemId=id((await item(turn,{action:'create',title:'导出'})).id)
+        if (via==='run') {
+          const run=await action(turn,'run_create',{objective:'导出工作'})
+          assert.equal(run.itemId,itemId)
+        }
+        const receipt=await action(turn,'worker_start',{spec:'核对导出'})
+        dispatchId=id(receipt.dispatchId)
+        if (via!=='late') assert.equal(receipt.itemId,itemId)
+      } else {
+        if (via==='late') {
+          const fresh=await item(turn,{action:'create',title:'回报后建档'})
+          itemId=id(fresh.id)
+          await assert.rejects(item(turn,{action:'update',itemId,version:fresh.version,status:'done',note:'没有关联'}),/派发|关联/)
+          const pending=rows((await action(turn,'run_check')).unassigned)
+          assert.equal(pending[0]?.dispatchId,dispatchId)
+          await item(turn,{action:'link',itemId,refs:['dispatch:'+dispatchId]})
+        }
+        const current=await item(turn,{action:'get',itemId})
+        assert.equal(rows(current.links).find(l=>l.kind==='dispatch')?.ref,dispatchId)
+        await assert.rejects(item(turn,{action:'update',itemId,version:current.version,status:'done',note:'不能漏项'}),/关联工作/)
+      }
+      return '核实'
+    })
+    await f.send()
+    await f.drain()
+    assert.equal(phase,2)
+    assert.notEqual(f.ws.botProfiles.items.get(f.lead,itemId).status,'done')
+  })
+
+test('ambiguous item assignment is rejected atomically and an explicit choice leaves the other item alone',async t=>{
+  let phase=0
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++phase===1) {
+      const first=await item(turn,{action:'create',title:'资料'})
+      const second=await item(turn,{action:'create',title:'调查'})
+      await assert.rejects(action(turn,'worker_start',{spec:'调查数据'}),/itemId/)
+      assert.equal(f.jobs().length,0)
+      await action(turn,'worker_start',{spec:'调查数据',itemId:second.id})
+      await item(turn,{action:'update',itemId:first.id,version:first.version,status:'done',note:'资料齐备'})
+    }
+    return '等待核对'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(f.jobs().length,1)
+})
+
+for (const source of ['workRef','request','report','criterion','evidence','orphan'] as const)
+  test('a PR found via '+source+' is a proposal, never proof or permission to use a connector',async t=>{
+    let phase=0,itemId='',dispatchId='',reads=0
+    const url='https://github.com/Example/Server/pull/79',pr='example/server#79'
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) {
+        await action(turn,'send',{to:'coordinator',type:'worker_done',body:source==='report'?'已交付 '+url:'核对结束',
+          outcome:'succeeded',verification:'passed',evidence:[source==='evidence'?url:'见报告']})
+        return '回报'
+      }
+      if (++phase===1) {
+        if (source!=='orphan') itemId=id((await item(turn,{action:'create',title:'导出',
+          doneMeans:source==='criterion'?'跟进 '+url+'。':''})).id)
+        const workRef=source==='workRef'||source==='orphan'?'pr:'+pr:undefined
+        const job=await action(turn,'worker_start',{spec:'检查交付',workRef})
+        dispatchId=id(job.dispatchId)
+      } else {
+        const state=await action(turn,'run_check')
+        assert.equal(state.readyToClose,false)
+        const proposal=rows(state.candidates).find(c=>c.pr===pr)
+        assert.equal(proposal?.status,'unconfirmed')
+        assert.equal(rows(state.pullRequests)[0]?.passed,false)
+        assert.equal(reads,0)
+        if (itemId) {
+          const current=await item(turn,{action:'get',itemId})
+          await assert.rejects(item(turn,{action:'update',itemId,version:current.version,status:'done',note:'提前'}),/PR/)
+        }
+        const decision={pr,itemId:itemId||undefined,dispatchId:source==='criterion'?undefined:dispatchId,
+          purpose:'reference',reason:'交付对象为调研结论，这个链接为参考材料'}
+        await assert.rejects(action(turn,'pr_decide',{...decision,pr:'example/client#79'}),/候选/)
+        await action(turn,'pr_decide',decision)
+        const after=await action(turn,'run_check')
+        assert.equal(after.readyToClose,true)
+        assert.equal(rows(after.candidates)[0]?.status,'reference')
+        assert.equal(rows(after.candidates)[0]?.reason,decision.reason)
+      }
+      return '核对'
+    },{serviceRequest:async()=>{reads++;return githubState()}})
+    connectGitHub(f)
+    await f.send(source==='request'?'请检查 '+url:'请核对')
+    await f.drain()
+    assert.equal(phase,2)
+    assert.equal(reads,0)
+  })
+
+test('independent PRs in one report remain separate, with no confusion from quoted GitHub URLs',async t=>{
+  let phase=0,itemId=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn,'https://github.com/Example/Client/pull/79 和 https://github.com/example/server/pull/79\n> https://github.com/other/example/pull/2')
+      return '回报'
+    }
+    if (++phase===1) {
+      itemId=id((await item(turn,{action:'create',title:'联动'})).id)
+      await action(turn,'worker_start',{spec:'核实两端',itemId})
+    } else {
+      const list=rows((await action(turn,'run_check')).candidates)
+      assert.deepEqual(list.map(p=>p.pr).sort(),['example/client#79','example/server#79'])
+      await item(turn,{action:'link',itemId,refs:['example/client#79'],purpose:'reference'})
+      await item(turn,{action:'link',itemId,refs:['example/server#79'],purpose:'merge'})
+      const check=await action(turn,'run_check')
+      assert.deepEqual(rows(check.pullRequests).map(p=>[p.pr,p.purpose,p.passed]),[['example/server#79','merge',false]])
+      assert.equal((await invoke(turn,'bot_work_list')).work instanceof Array,true)
+    }
+    return '核实中'
+  })
+  await f.send()
+  await f.drain()
+})
+
+test('a PR-only follow-up reuses a single current commitment without guessing from chat history',async t=>{
+  let actual=''
+  const f=await managerFixture(t,async turn=>{
+    actual=id((await item(turn,{action:'create',title:'验收发布包'})).id)
+    const result=await invoke(turn,'automations_watch_pr',{pr:'example/demo#79',purpose:'merge'})
+    assert.equal(result.itemId,actual)
+    return '等待合并'
+  },{serviceRequest:async()=>githubState()})
+  connectGitHub(f)
+  f.ws.botProfiles.items.create({botId:f.lead,chatId:f.home,title:'旧事项'})
+  await f.send()
+  await f.drain()
+  assert.equal(f.ws.botProfiles.items.list(f.lead).length,2)
+  assert.equal(f.ws.botProfiles.items.get(f.lead,actual).status,'waiting')
+})

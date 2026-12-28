@@ -11,6 +11,7 @@ import { proofSource, requirementsSchema } from './acceptance.mts'
 import { authority, body, once, receipt, ref, request, tool, type Manager, type Request } from './context.mts'
 import { botAddress, workHistory } from './directory.mts'
 import { project } from './projects.mts'
+import { reportHints } from './associations.mts'
 import { reportHead } from './pr-identity.mts'
 import { bindHandoff } from './handoffs.mts'
 import { launch } from './launch.mts'
@@ -243,6 +244,8 @@ async function report(ctx: Manager, data: Report, op: Request) {
   return receiptTool(ws,attempt,ctx.cwd,job,()=>{
     if (head) db.run(`INSERT INTO orchestration_report_heads(dispatchId,attemptId,repository,branch,head)
       VALUES(?,?,?,?,?)`,job.id,attempt.task.id,head.repository,head.branch,head.head)
+    if (data.type==='worker_done' && !dispatch.questionId && job.depth===1)
+      reportHints(db,job.id,data.body,data.evidence ?? [],head?.repository)
     const messageId=deliver(ctx,{id:data.type==='ask'?attempt.task.id:undefined,
       recipient:batch.actorId,type:data.type,body:data.body,subject:data.subject,dispatchId:job.id,runId:dispatchRun(ctx,job.id)})
     return op.save({messageId,taskId:dispatch.taskId,dispatchId:job.id,attemptId:attempt.task.id,
