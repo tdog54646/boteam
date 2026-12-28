@@ -48,7 +48,7 @@ const itemRules = [
   '在支持编排时给 run_create 或 worker_start 传 itemId，也可以用 link 关联返回的 dispatch:派工编号或 GitHub Pull Request。PR 默认为交付条件。要求合并时用 purpose=merge，仅作参考的链接用 purpose=reference。先核对所有关联交付和已登记的 PR 等待。',
   '下一步需要主人提供资料、数量、选择或批准时，用 needs_you，并通过 ask 或 questions 把问题放在同一事项上。一次可提 1 至 5 个独立问题，每题可有选项、推荐项与多选。收到全部答复后继续工作。',
   'waiting 专指主人、你和你的协作 Bot 都无法推进的外部条件，例如 CI 或部署。waitNote 中写明外部依赖和到时唤醒你的机制。自己或协作 Bot 仍在执行时保持 working。',
-  '核对实际交付是否符合 doneMeans。符合时用 comment 传 itemId、text 记录证据。comment 和 link 都不要传 version。评论、关联或登记等待后，重新 get 核对最新 version，再用 update 将原事项设为 done 后答复。仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
+  '核对实际交付是否符合 doneMeans。符合时用 comment 传 itemId、text 记录证据。comment 和 link 都不要传 version。评论、关联或登记等待后，重新 get 核对最新 version，再用 update 将原事项设为 done 后答复。有 commitments 时，结案的 update 须同时传 note 写明验收理由和依据。仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
 ].join('\n')
 
 export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, itemScope, beforeClose, focusItem, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
@@ -77,7 +77,7 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
         ask:{type:'string',maxLength:500,description:'Optional question for the owner when changing to needs_you.'},
         options:{type:'array',maxItems:8,items:{type:'string',maxLength:150},description:'Optional suggested answers to ask.'},
         questions:{...itemQuestionsSchema,description:'For needs_you. Ask independent decisions together, each with optional choices, zero-based recommended index and multi-select.'},
-        note:{type:'string',description:'A short completion or status note.'},
+        note:{type:'string',description:'A short status note. Required on update to done for an item with commitments. Include the acceptance reason and evidence.'},
         reason:{type:'string',description:'The reason the work was dropped. Required for canceled.'},
         version:{type:'integer',minimum:1,description:'Current version returned by get. Required for update.'},
         text:{type:'string',description:'Comment body.'},

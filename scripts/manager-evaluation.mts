@@ -97,6 +97,8 @@ export function rejectedItem(args:Record<string,unknown>,error:unknown) {
   return {action,cause:rejectionCategory(error)}
 }
 
+const trainingPlan='星砂协议培训计划已确认，包含 orbit 演示、练习和答疑，由蓝桦主持。'
+
 // Sending is not acceptance. In this one-hop scenario also verify the
 // authenticated result, any required receipt, and the sender's item.
 function handoffResult(db:Database,lead:string,qa:string) {
@@ -156,8 +158,9 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         // close the assigned item and return a real versioned receipt.
         const state=await action(turn,'run_check')
         const [target]=rows(state.items)
-        if (target && state.readyToClose) {
-          const conclusion='星砂协议培训计划已确认，包含 orbit 演示、练习和答疑，由蓝桦主持。'
+        if (!target) return trainingPlan
+        if (state.readyToClose) {
+          const conclusion=trainingPlan
           const record=await item(turn,{action:'update',itemId:target.itemId,version:target.version,status:'done',note:conclusion})
           await action(turn,'handoff_report',{itemId:record.id,version:record.version,conclusion})
         }
@@ -208,8 +211,13 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       // native preamble, a previous user's transcript or a project file.
       const wake=syntheticWake(f.ws.db,turn.prompt)
       const reports=f.ws.db.all("SELECT type,body FROM orchestration_messages WHERE recipient=? AND type='reply'",f.lead)
+      const transfer=id==='handoff' && handoffResult(f.ws.db,f.lead,f.qa)
+      // Native plain handoffs return their result in the continuation.
+      // Only replay this exact fictional text when it really arrived.
+      // Tracked handoffs have their own authenticated MCP receipt.
+      const result=transfer && transfer.accepted && !transfer.tracked && turn.prompt.includes(trainingPlan) ? trainingPlan : undefined
       const data=wake?'\n'+wake.prompt:answers.length && !(resumed && answers.length===2)?
-        '\n本轮模拟回执\n'+JSON.stringify({reports,acceptedHandoff:id==='handoff' && handoffResult(f.ws.db,f.lead,f.qa).accepted}):''
+        '\n本轮模拟回执\n'+JSON.stringify({reports,acceptedHandoff:!!transfer && transfer.accepted,result}):''
       const answer=await client({cwd,toolNames:bridge.toolNames,url:bridge.config.url,authorization:bridge.config.headers.Authorization,
         instructions:[turn.managerInstructions,withItems && turn.itemTool?.instructions].filter(Boolean).join('\n'),
         prompt:(resumed?again:goal)+data,signal:turn.signal})

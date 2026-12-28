@@ -133,6 +133,10 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
       assert.match(turn.prompt,/export\.ts:27/)
       assert.match(turn.prompt,/page-42/)
     }
+    if (scenario.id==='handoff' && !first) {
+      assert.match(turn.prompt,/培训计划已确认/)
+      assert.match(turn.prompt,/蓝桦主持/)
+    }
     if (!first) return scenario.id==='red-check'?'failed':'completed'
     first=false
     if (scenario.id==='specialty' || scenario.id==='handoff') {
@@ -532,6 +536,7 @@ for (const sign of [true,false]) test('handoff evaluator requires a verified rec
     }
     const state=await call(turn,'orchestration_run_check')
     assert.ok(Array.isArray(state.handoffs) && Array.isArray(state.items))
+    assert.doesNotMatch(turn.prompt,/培训计划已确认/)
     assert.match(String(state.handoffs[0].conclusion),/培训/)
     const {itemId,version}=state.items[0]
     if (sign) await call(turn,'orchestration_handoff_review',{itemId,version,reason:'已核对培训计划'})

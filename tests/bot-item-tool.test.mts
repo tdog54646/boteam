@@ -40,6 +40,7 @@ test('native item calls stay within one chat, survive retries and attach actual 
   assert.match(definition.description,/comment\(itemId, text, attachmentIds, files\)/)
   assert.match(definition.description,/update\(itemId, version,/)
   assert.match(definition.description,/list\(all\)/)
+  assert.match(definition.inputSchema.properties.note.description,/required.*done.*commitments/i)
   const args = {action:'create',title:'Draft a report',doneMeans:'Publish the report'}
   const item = await call(args)
   assert.deepEqual(await call(args),item)
