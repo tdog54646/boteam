@@ -38,7 +38,8 @@ export function transferStopped(ctx:Manager) {
   return !!ctx.ws.db.get(`SELECT 1 FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId
     JOIN orchestration_handoffs upstream ON upstream.goalId=h.goalId AND upstream.rowid<=h.rowid
     JOIN bot_items s ON s.id=upstream.sourceItem
-    WHERE m.rootId=? AND m.recipient=? AND s.status IN ('done','canceled')`,ctx.rootId,ctx.actorId)
+    WHERE (m.rootId=? OR h.recipientItem=?) AND m.recipient=? AND s.status IN ('done','canceled')`,
+    ctx.rootId,ctx.itemScope ?? null,ctx.actorId)
 }
 
 export function active(ctx: Manager) {

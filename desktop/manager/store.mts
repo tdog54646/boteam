@@ -211,10 +211,23 @@ export function initManagerTables(db: Database) {
     goalId TEXT NOT NULL, messageId TEXT UNIQUE REFERENCES orchestration_messages(id) ON DELETE SET NULL,
     sourceItem TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
     recipientItem TEXT UNIQUE REFERENCES bot_items(id) ON DELETE SET NULL,
-    binding TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL
+    binding TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL,
+    requireReport INTEGER NOT NULL DEFAULT 0 CHECK(requireReport IN (0,1))
   );
   CREATE INDEX IF NOT EXISTS orchestration_handoff_origin ON orchestration_handoffs(sourceItem);
   CREATE INDEX IF NOT EXISTS orchestration_handoff_goal ON orchestration_handoffs(goalId);
+  CREATE TABLE IF NOT EXISTS orchestration_handoff_contracts(
+    messageId TEXT PRIMARY KEY REFERENCES orchestration_messages(id) ON DELETE CASCADE, criteria TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_handoff_signoffs(
+    sourceItem TEXT PRIMARY KEY REFERENCES bot_items(id) ON DELETE CASCADE, evidenceVersion TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_handoff_reports(
+    messageId TEXT NOT NULL REFERENCES orchestration_messages(id) ON DELETE CASCADE,
+    sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, version INTEGER NOT NULL,
+    evidenceVersion TEXT NOT NULL, conclusion TEXT NOT NULL, createdAt INTEGER NOT NULL,
+    PRIMARY KEY(messageId,version)
+  );
   CREATE TABLE IF NOT EXISTS orchestration_artifacts(
     messageId TEXT PRIMARY KEY REFERENCES orchestration_messages(id) ON DELETE CASCADE,
     dispatchId TEXT NOT NULL REFERENCES worker_jobs(id) ON DELETE CASCADE,
@@ -243,6 +256,8 @@ export function initManagerTables(db: Database) {
   );
   CREATE VIEW IF NOT EXISTS worker_session_jobs AS SELECT j.*,coalesce(l.originalId,j.sessionId) AS nativeSessionId
     FROM worker_jobs j LEFT JOIN orchestration_sessions l ON l.sessionId=j.sessionId;`)
+  if (!db.all('PRAGMA table_info(orchestration_handoffs)').some(c=>c.name==='requireReport'))
+    db.db.exec('ALTER TABLE orchestration_handoffs ADD COLUMN requireReport INTEGER NOT NULL DEFAULT 0 CHECK(requireReport IN (0,1))')
 }
 
 export interface Run {

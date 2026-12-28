@@ -6,6 +6,7 @@ import { botDispatchIntent, groupDispatchIntent } from '../../shared/bot-dispatc
 import { annotationMessage } from '../../shared/chat-annotations.mts'
 import type { Submission } from '../../shared/chat-commands.mts'
 import type { Accounts } from '../accounts.mts'
+import { outstandingReport } from '../manager/transfer.mts'
 import { botPolicy } from '../collaboration.mts'
 import { agentActor } from '../agent-sessions.mts'
 import { readAgentSettings } from '../agent-settings.mts'
@@ -139,12 +140,13 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
   // An owner comment already has exactly one authenticated addressee.
   // Body mentions are context for that lead, never additional recipients.
   if (source && itemComment && !actor && !edit && !mentionedBotIds.length && recipients?.length===1 &&
-      recipients[0]===itemComment.botId && members.has(itemComment.botId) &&
-      db.get("SELECT 1 FROM bot_items WHERE id=? AND botId=? AND chatId=? AND status NOT IN ('done','canceled')",
-        itemComment.id,itemComment.botId,chatId)) {
+      recipients[0]===itemComment.botId && members.has(itemComment.botId)) {
+    const target=db.get<{status:string}>("SELECT status FROM bot_items WHERE id=? AND botId=? AND chatId=? AND status<>'canceled'",
+      itemComment.id,itemComment.botId,chatId)
+    const reportOnly=target?.status==='done' && outstandingReport(db,itemComment.id)
     const group=chat.kind==='group' ? ctx.botProfiles.groupMode(chatId) : null
     const room=managerRoster(ctx,chatId,privateOwner,group)
-    if (room?.some(m=>m.id===itemComment.botId)) {
+    if (target && (target.status!=='done' || reportOnly) && room?.some(m=>m.id===itemComment.botId)) {
       const bot=ctx.chatBot(itemComment.botId,readAgentSettings(db))
       const account=db.account(bot.accountId)
       if (localManagerProvider(account) && !account.gateway && ctx.accounts.adapter(account.provider).managerTools) {
@@ -152,7 +154,7 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
         const candidates=db.all<{id:string;name:string}>('SELECT id,name FROM bots WHERE archived=0')
         const caps=delegationLimits(prose,candidates,group?room:[])
         return {bots:[bot],peerTargets:[],mentions:new Set<string>(),references:undefined,limits:{...caps,managerRouting:true,
-          itemScope:itemComment.id,worker:managerWorkerLimits(prose,input.text)},reference:false,
+          itemScope:itemComment.id,worker:managerWorkerLimits(prose,input.text),...(reportOnly && {reportOnly})},reference:false,
           dispatchIntent:undefined,chat,owner,members,channel,session,privateOwner}
       }
     }

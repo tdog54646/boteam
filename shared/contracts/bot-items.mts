@@ -66,6 +66,8 @@ export interface DeliveryVerdict {
   workComplete:boolean
   readyToClose:boolean
   complete:boolean
+  goalComplete?:boolean
+  reportDue?:boolean
   needsReview:boolean
   blockers:string[]
   checkedAt:number|null

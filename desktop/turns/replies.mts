@@ -172,7 +172,7 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
     JOIN orchestration_messages m ON m.rootId=c.rootId AND m.recipient=c.actorId AND m.type='handoff'
     JOIN orchestration_handoffs h ON h.messageId=m.id JOIN orchestration_handoffs p ON p.goalId=h.goalId
     JOIN bot_items i ON i.id=p.sourceItem WHERE c.taskId=? AND c.kind IN ('handoff','return') AND i.status<>'done'`,id)
-  if (partial) {
+  if (partial || !state.deliveryNotice && db.get(`SELECT 1 FROM orchestration_handoff_reports WHERE sourceId=?`,id)) {
     text='已提交本环节结果，仍待原负责人核对交付条件。'
     savedSegments=null
   }

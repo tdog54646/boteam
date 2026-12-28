@@ -157,6 +157,7 @@ function archiveRow(name: string, cells: unknown): RawRow {
   const row = archivedJSON(cells)
   if (!scalarRow(row)) throw corrupt()
   if (name==='orchestration_handoffs' && (row.binding!=='' || row.messageId!==null ||
+      row.requireReport!==undefined && row.requireReport!==0 && row.requireReport!==1 ||
       row.accepted!==0 && row.accepted!==1 || !Number.isSafeInteger(row.createdAt) ||
       typeof row.goalId!=='string' || !row.goalId || typeof row.sourceItem!=='string' || !row.sourceItem ||
       row.recipientItem!==null && typeof row.recipientItem!=='string')) throw corrupt()

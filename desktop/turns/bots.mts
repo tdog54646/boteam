@@ -84,11 +84,12 @@ async function itemTools(ctx: BotContext, {task, state, isActive}: TurnAttempt, 
   }
   const itemCwd = await realpath(cwd)
   controller.signal.throwIfAborted()
-  const readOnly = isReadOnlyItemRun({permission,planMode})
+  const policy=linkedId ? collaboration(db,id)?.policy : undefined
+  const readOnly = !!policy?.reportOnly || isReadOnlyItemRun({permission,planMode})
   const ownerPrivate = !guest && !relation && !botDelegation && !linkedId &&
     ctx.botProfiles.workspaceKind(chatId,bot.id) === 'private'
   const itemTool = botItemTool(items, {beforeClose,focusItem,botId:bot.id, chatId, taskId:id, replyId,
-    itemScope:linkedId && collaboration(db,id)?.policy.itemScope===linkedId ? linkedId : undefined,
+    itemScope:linkedId && policy?.itemScope===linkedId ? linkedId : undefined,
     canAccessOwnerChat:ownerPrivate ? target => ctx.botProfiles.workspaceKind(target,bot.id) === 'private' : undefined,
     attachFiles: readOnly ? undefined : (paths,record) => ctx.attachments.attachBotFiles({chatId,replyId,cwd:itemCwd},paths,record),
     readOnly:readOnly &&
@@ -101,7 +102,7 @@ async function itemTools(ctx: BotContext, {task, state, isActive}: TurnAttempt, 
     },
     notify: () => ctx.notify(),
   })
-  if (!guest) {
+  if (!guest && !policy?.reportOnly) {
     const verify=()=>{
       controller.signal.throwIfAborted()
       if (!isActive() || !state.verified || ctx.botAccount(bot.id) !== account.id || !db.get(
@@ -161,7 +162,7 @@ export async function prepareBot(ctx: BotContext, attempt: TurnAttempt, session:
     catch (error) { ctx.event(id,'无法加载 Bot 的本地技能：' + redact(errorMessage(error)).slice(0,240)) }
     controller.signal.throwIfAborted()
     prompt = botSkillPrompt(turnSkills,account.provider,prompt)
-    if (!origin && !guest && toolProviders.includes(account.provider) && !isReadOnlyItemRun({permission,planMode})) {
+    if (!origin && !guest && !(item?.chatItemId && collaboration(ctx.db,id)?.policy.reportOnly) && toolProviders.includes(account.provider) && !isReadOnlyItemRun({permission,planMode})) {
       try {
         const config = ctx.botOwnTools.read(bot.id,home)
         if (config.active) activity.relay = await ctx.botServices.native(bot.id,config.servers,controller.signal)

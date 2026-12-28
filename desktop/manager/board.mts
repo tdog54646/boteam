@@ -11,6 +11,7 @@ import { requestedFacts, requiredFacts, requireFacts } from './facts.mts'
 import { conditionView, prerequisites, registerConditions, verifyConditions } from './conditions.mts'
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
 import { candidatesFor, unassignedWork, unresolved } from './associations.mts'
+import { handoffSummaries, reportTarget } from './handoffs.mts'
 import { deliveryScope, goalFor } from './scope.mts'
 import { deliveryVerdict, itemDelivery, relatedGoals, taskOutcome } from './delivery.mts'
 import { finalReview, githubProof, type Blocker } from './final-review.mts'
@@ -136,7 +137,7 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
     verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
       reportVerification(db,t.dispatchId) : undefined,
   }))
-  const items=records.map(r=>({...deliveryVerdict(r),itemId:r.itemId,status:r.status,criteria:r.criteria,version:r.version}))
+  const items=records.map(r=>({...deliveryVerdict(db,r),itemId:r.itemId,status:r.status,criteria:r.criteria,version:r.version}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=workComplete && (!items.length || !unassigned.length) && pullRequests.every(p=>p.passed) && items.every(i=>i.readyToClose)
   const localComplete=readyToClose && items.every(i=>i.complete)
@@ -145,7 +146,8 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
   const complete=runId?localComplete:goalComplete
   const scope=runId?'run':goals.length?'goal':ctx.itemScope?'item':'request'
   const evidenceVersion=hash([scope,runs,items.map(i=>i.evidenceVersion),all.map(t=>t.evidenceVersion),pullRequests])
-  return {scope,evidenceVersion,localComplete,...(goals.length?{goals,goalId:goals.length===1?goals[0]?.goalId:undefined,goalComplete}:{}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
+  const handoffs=handoffSummaries(ctx,[...itemIds])
+  return {scope,evidenceVersion,localComplete,...(handoffs.length && {handoffs}),...(goals.length?{goals,goalId:goals.length===1?goals[0]?.goalId:undefined,goalComplete}:{}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
 }
 
 export async function checkedRun(ctx:Manager,runId?:string) {
@@ -161,12 +163,18 @@ export async function checkedRun(ctx:Manager,runId?:string) {
   if (blockers.length) {
     current.localComplete=current.readyToClose=current.complete=false
     if (current.goals) current.goalComplete=false
-    for (const item of current.items) if (blockers.some(b=>!b.itemId || b.itemId===item.itemId))
+    for (const item of current.items) if (blockers.some(b=>!b.itemId || b.itemId===item.itemId)) {
       item.readyToClose=item.complete=false
+      if (item.goalComplete!==undefined) item.goalComplete=item.reportDue=false
+    }
     for (const pr of current.pullRequests) {
       const issue=blockers.find(b=>!b.taskId && (!b.pr || b.pr===pr.pr && b.itemId===pr.itemId))
       if (issue) { pr.passed=false; pr.event=issue.event ?? 'unverified'; pr.next='inspect' }
     }
+  }
+  for (const pr of current.pullRequests) {
+    if (pr.event==='revoked' && pr.itemId && !blockers.some(b=>b.itemId===pr.itemId && b.pr===pr.pr))
+      blockers.push({itemId:pr.itemId,pr:pr.pr,event:pr.event,message:'PR '+pr.pr+' 的 GitHub 授权已变化，请核实后恢复观察。'})
   }
   for (const item of current.items) {
     const latest=itemDelivery(ctx.ws.db,item.itemId)
@@ -184,7 +192,13 @@ export async function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
   if (ctx.role!=='coordinator' && ctx.role!=='handoff' && !(ctx.role==='summary' && goalFor(ctx)) || task.managed==='progress') return
   const {unfinished,items,pullRequests,blockers,unassigned,localComplete,goalComplete}=await checkedRun(ctx)
-  if (localComplete && goalComplete===false && !goalFor(ctx)) return '本环节已完成，整体交付仍待其他负责人核对。'
+  const report=localComplete && reportTarget(ctx)
+  if (report && report.requireReport && !report.sent) return '本环节已验收，仍需向原负责人提交交付结论。'
+  // A later comment has a new root. Its local success can never replace
+  // the original owner's sign-off or start a relay from the model's draft.
+  if (localComplete && goalComplete===false && (!goalFor(ctx) ||
+      ctx.itemScope && !db.get('SELECT 1 FROM orchestration_handoff_reports WHERE sourceId=?',task.id)))
+    return '本环节已完成，整体交付仍待其他负责人核对。'
   if (blockers.length) return 'BoTeam 暂不能确认交付。'+blockers.map(b=>b.message).slice(0,5).join('')
   // Communicate the manager's explicit next decision. Do not replay the
   // model's draft, a worker's private report or an external comment.

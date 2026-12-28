@@ -6,6 +6,7 @@ import { identity } from '../workers/directory.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { completionNotice, findTask, runCheck } from './board.mts'
 import { active, authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
+import { reportTarget } from './handoffs.mts'
 import { launch } from './launch.mts'
 import { findRun, plannedStep } from './runs.mts'
 import type { Database } from '../database.mts'
@@ -123,7 +124,8 @@ async function reconcile(ctx:Manager) {
   const config=schedules(ctx)
   // Historical inspection adds evidence to the answer, never a wake or
   // an election. Only explicitly bound runs can spend the current budget.
-  const open=runCheck(ctx).unfinished.filter(t=>!config.some(c=>c.runId===t.runId && c.paused) &&
+  const check=runCheck(ctx)
+  const open=check.unfinished.filter(t=>!config.some(c=>c.runId===t.runId && c.paused) &&
     db.get('SELECT 1 FROM orchestration_runs WHERE id=? AND rootId=?',t.runId,ctx.rootId))
   let started=0
   for (const schedule of config) {
@@ -145,9 +147,15 @@ async function reconcile(ctx:Manager) {
   }
   if (started) return '已按计划安排 '+started+' 项只读工作，等待回报。'
   if (task.managed && task.managed!=='summary') return notice
-  const missing=open.filter(t=>t.next==='review' || t.status==='ready' && chain.policy.worker && !chain.policy.worker.reuseOnly)
+  const ready=open.filter(t=>t.next==='review' || t.status==='ready' && chain.policy.worker && !chain.policy.worker.reuseOnly)
+  // A closed item is not a hand-back. One bounded reminder per version
+  // asks the same authorized recipient to choose what may be shared.
+  const report=check.localComplete && reportTarget(ctx)
+  const outstanding=report && report.requireReport && !report.sent ?
+    {itemId:report.itemId,status:'awaiting_report',version:report.version} : undefined
+  const missing=outstanding ? [outstanding] : ready
   if (!missing.length) return notice
-  const key=hash(missing.map(t=>[t.taskId,t.status,t.dispatchId]))
+  const key=hash(outstanding ?? ready.map(t=>[t.taskId,t.status,t.dispatchId]))
   const inode=await identity(ctx.cwd)
   return db.transaction(()=>{
     const live=authority(ctx)

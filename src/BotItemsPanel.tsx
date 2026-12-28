@@ -219,7 +219,8 @@ export function BotItemsHome({bot,members,chats,needsYouOnly,onOpenItem,act,busy
             </label>
             <button type="button" className="item-open" title={[owner?.name,place,item.waitNote || item.ask || item.title].filter(Boolean).join(" · ")} onClick={() => onOpenItem(item.id,rows.map(row => row.id))}>
               {owner && <BotAvatar bot={owner} size={16}/>}
-              <span className="item-number">#{item.number}</span><span className="item-row-title">{item.delivery?.needsReview && <strong>{t("需复核","Recheck")} · </strong>}{item.title}</span>
+              <span className="item-number">#{item.number}</span><span className="item-row-title">{item.delivery?.needsReview ? <strong>{t("需复核","Recheck")} · </strong> :
+                item.delivery?.reportDue ? <strong>{t("待回报","Report due")} · </strong> : null}{item.title}</span>
             </button>
             <small className="item-age" title={timeLabel(key === "snoozed" ? item.snoozedUntil! : item.updatedAt,t)}>
               {key === "snoozed" ? timeLabel(item.snoozedUntil!,t) : ageLabel(item.updatedAt,now,t)}</small>
@@ -390,7 +391,11 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
           {chat.homeBotId === bot.id ? <House size={13}/> : <MessageSquare size={13}/>} {chatLabel} <ExternalLink size={12}/></button></dd></>}
         {item.delivery && <><dt>{t("交付核对","Delivery")}</dt><dd role="status">
           {item.delivery.needsReview ? <strong>{t("已结案，当前证据需复核","Closed, evidence needs review")}</strong> :
+            item.delivery.reportDue ? t("本环节已验收，仍需向原负责人回报。可在下方评论要求补交结论。","Accepted locally. Ask in a comment to send the outstanding report.") :
+            item.delivery.complete && item.delivery.goalComplete===false ? t("本环节已通过，整体交付仍待验收","Accepted locally, overall review pending") :
+            item.delivery.complete && item.delivery.goalComplete ? t("整体交付已通过验收","Overall delivery accepted") :
             item.delivery.complete ? t("已通过验收","Accepted") :
+            item.delivery.blockers.includes("handoff_pending") ? t("等待接管方交付","Waiting for the assignee") :
             item.delivery.active ? t("正在执行或等待外部结果","Running or waiting for an external result") :
             item.delivery.readyToClose ? t("等待负责人最终确认","Ready for final review") :
             t("仍有未满足的条件","Conditions remain unmet")}

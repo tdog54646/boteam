@@ -41,7 +41,7 @@ function executorLock(text:string) {
 // logs") and references to someone else's session ("logs from another thread").
 function requiresReuse(clause:string) {
   const request=clause.replace(/^(?:[@＠]\S+\s+)?(?:请你|请|please )?\s*/u,'')
-  const verbs=['只用','仅用','继续使用','使用','用','复用','沿用','让','reuse ','use ','continue with ','stay with ']
+  const verbs=['只用','仅用','继续使用','继续用','使用','用','复用','沿用','让','reuse ','use ','continue with ','continue ','stay with ']
   const verb=verbs.find(v=>request.startsWith(v))
   if (!verb) return false
   const rest=request.slice(verb.length).trimStart()
@@ -82,7 +82,7 @@ function isolatedSession(text:string) {
 // a request for a fresh executor. Stop at an unrelated word or clause.
 const vetoModifiers=['复用','沿用','继续','原来的','同一个','原','重新开','另开','新建','新开','新的','新','再','使用','启动','启用','派','创建','委派','给','调用','用','让',
   '开启','开','受管','只读','其他','任何','一个','一位','个','位','start','use','launch','create','run','spawn','open',
-  'any','a','new','fresh','managed','read-only','reuse','the','same','existing']
+  'any','a','new','fresh','managed','read-only','reuse','the','same','existing','original']
 const vetoTargets=['worker','子智能体','子代理','subagent','sub-agent',...executorNames]
 const sessionNames=['worker','子智能体','子代理','subagent','sub-agent','会话','线程','session','thread']
 const newOnly=new Set(['重新开','另开','新建','新开','新的','新','new','fresh'])
@@ -106,11 +106,13 @@ function workerVeto(text:string) {
 }
 
 export function managerWorkerLimits(prose:string,original=prose) {
-  const text=constraintText(prose).toLowerCase()
-  const veto=workerVeto(text.replaceAll('’',"'"))
+  const text=constraintText(prose).toLowerCase().replaceAll('’',"'")
+  const veto=workerVeto(text)
   const clauses=directiveClauses(text)
   const reuseOnly=!veto.disabled && (veto.reuseOnly || clauses.some(requiresReuse))
-  const fresh=!veto.reuseOnly && clauses.some(isolatedSession)
+  // Vetoed words cannot elect a fresh session. An independent, conflicting
+  // directive locks both paths until the user clarifies the scope.
+  const fresh=clauses.some(c=>isolatedSession(c) && !workerVeto(c).reuseOnly)
   const disabled=veto.disabled || reuseOnly && fresh
   return {disabled,...(reuseOnly && {reuseOnly}),provider:disabled?undefined:executorLock(text),workRef:managerWorkReference(original),
     fresh:!disabled && !reuseOnly && fresh,concurrency:serial.test(text)?1:undefined,

@@ -10,7 +10,8 @@ test('session constraints are vetoes and do not turn a question, an example or a
   const route=(text:string)=>messageInput(f.ws,{chatId:f.group,text},{})
   for (const text of ['不要新开 Worker','不需要开新的 Worker，继续 issue #79','没必要另开一个 Worker',
     '请用同一个 Worker 继续处理 issue #79','请复用原来的 Worker','Use the same worker for issue #79',
-    'No need to start a new worker','继续处理，不需要新开一个只读 Worker']) {
+    'No need to start a new worker','Continue the same worker on this issue','请继续用原来的 Worker 处理',
+    '继续处理，不需要新开一个只读 Worker']) {
     const input=route(text)
     assert.equal(input.limits?.worker?.reuseOnly,true,text)
     assert.equal(input.limits?.worker?.fresh,false,text)
@@ -27,6 +28,11 @@ test('session constraints are vetoes and do not turn a question, an example or a
     assert.equal(route(text).limits?.readOnly,true,text)
   assert.equal(route('请用同一个 Worker，但不允许使用 Worker').limits?.worker?.disabled,true)
   assert.equal(route('不用新开 Worker，也不要复用原来的 Worker').limits?.worker?.disabled,true)
+  for (const text of ['不要新开 Worker，另开一个 Worker 作盲审','不要新开 Worker，但也不要复用原来的 Worker',
+    'Do not start a new worker. Do not reuse the original worker.',"Don't start a fresh worker, use a new worker instead"]) {
+    const restriction=route(text).limits?.worker
+    assert.ok(restriction?.disabled && !restriction.fresh,text)
+  }
   assert.deepEqual(route('@Lead 不需要联系 @QA，只看 @Dev 的结论').limits?.excluded,[f.qa])
 })
 

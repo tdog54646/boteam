@@ -4,6 +4,8 @@ import { candidatesFor, unresolved } from './associations.mts'
 import { commitments } from '../bot-item-commitments.mts'
 import type { Database } from '../database.mts'
 import { prSnapshot, type PullRequestState } from '../github-pr-state.mts'
+import { grantRevision } from './pr-grants.mts'
+import { boundTransfer, maxHandoffs, outstandingReport } from './transfer.mts'
 import { hash } from './version.mts'
 import type { DeliveryVerdict } from '../../shared/contracts/bot-items.mts'
 import type { Task } from './store.mts'
@@ -86,7 +88,7 @@ type Check={watchId:string|null;milestone:number|null;bound:string|null;pr:strin
 export function deliveryChecks(db:Database,itemId:string) {
   // Key by the stable commitment. run_use changes the root, never the
   // identity of a PR or its latest observed state.
-  return db.all<Check>(`WITH worker AS (
+  const rows=db.all<Check>(`WITH worker AS (
     SELECT p.*,p.rowid AS ordinal FROM orchestration_worker_prs p JOIN bot_item_links l ON l.ref=p.dispatchId
       AND l.kind='dispatch' WHERE l.itemId=?
   ),targets(pr) AS (
@@ -105,9 +107,13 @@ export function deliveryChecks(db:Database,itemId:string) {
     LEFT JOIN worker_batches b ON b.id=w.batchId
     LEFT JOIN worker p ON p.ordinal=(SELECT max(ordinal) FROM worker WHERE pr=x.pr)
     WHERE use.purpose IS NOT 'reference' OR w.batchId IS NOT NULL OR p.dispatchId IS NOT NULL
-    ORDER BY x.pr`,itemId,itemId,itemId,itemId,itemId).map(row=>{
+    ORDER BY x.pr`,itemId,itemId,itemId,itemId,itemId)
+  const verified=rows.some(row=>row.event==='ci_passed' || row.event==='merged')
+  const revision=verified ? grantRevision(db,db.required<{botId:string}>('SELECT botId FROM bot_items WHERE id=?',itemId).botId) : undefined
+  return rows.map(row=>{
     const parsed=prSnapshot.safeParse(storedJson(row.snapshot))
-    const event=row.bound && row.dispatchId!==row.bound ? 'unverified' : row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
+    const revoked=(row.event==='ci_passed' || row.event==='merged') && (!revision || revision!==row.revision)
+    const event=revoked?'revoked':row.bound && row.dispatchId!==row.bound ? 'unverified' : row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
     const valid=typeof row.pr==='string' && pullRequest(row.pr)?.ref===row.pr
     const observed=event==='ci_passed' || event==='merged'
     const blocker=row.purpose==='unconfirmed' ? '未核实 PR 停止点，请确认用途' : observed && parsed.success ? snapshotBlocker(parsed.data,row.purpose==='merge') : undefined
@@ -135,33 +141,64 @@ function executing(db:Database,itemId:string,tasks:Task[]) {
 
 // Walk persisted item edges even after the original coordination window
 // has expired. A cycle or missing destination can never prove completion.
-function transferred(db:Database,itemId:string) {
-  const rows=db.all<{id:string|null;accepted:number;status:string|null}>(`WITH RECURSIVE links(source,id,accepted) AS (
-    SELECT sourceItem,recipientItem,accepted FROM orchestration_handoffs WHERE sourceItem=?
-    UNION SELECT h.sourceItem,h.recipientItem,h.accepted FROM links l JOIN orchestration_handoffs h ON h.sourceItem=l.id
-  ) SELECT l.id,l.accepted,i.status FROM links l LEFT JOIN bot_items i ON i.id=l.id`,itemId)
-  const children=rows.map(row=>row.id && row.id!==itemId && row.status && row.accepted===1 ? localDelivery(db,row.id) : undefined)
-  return {complete:children.every(c=>c?.complete),active:children.some(c=>c?.active),count:rows.length}
+type Transfer={complete:boolean;active:boolean;count:number;signature?:string}
+function transferred(db:Database,itemId:string,remaining:number):Transfer {
+  const rows=db.all<{id:string|null;messageId:string|null;version:number;requireReport:number;receipt:string|null;sourceId:string|null}>(`
+    SELECT h.recipientItem AS id,h.messageId,h.requireReport,i.version,p.sourceId,
+      CASE WHEN t.status='done' AND t.verifiedKey<>'' AND x.taskId IS NOT NULL THEN p.evidenceVersion END AS receipt
+    FROM orchestration_handoffs h LEFT JOIN bot_items i ON i.id=h.recipientItem
+    LEFT JOIN orchestration_handoff_reports p ON p.messageId=h.messageId AND p.version=i.version
+    LEFT JOIN tasks t ON t.id=p.sourceId AND t.botId=i.botId AND t.chatId=i.chatId
+    LEFT JOIN orchestration_handoff_results x ON x.taskId=t.id WHERE h.sourceItem=? ORDER BY h.rowid LIMIT 2`,itemId)
+  if (!rows.length) return {complete:true,active:false,count:0}
+  const row=rows[0]!
+  // Each item may be transferred once. Treat malformed or cyclic history
+  // as outstanding, without recursing past the dispatch depth limit.
+  if (remaining<1 || rows.length!==1 || !row.id || row.id===itemId || !row.version)
+    return {complete:false,active:false,count:rows.length}
+  const child=projectDelivery(db,row.id,false,remaining-1)
+  const complete=child.complete && boundTransfer(db,row.messageId) &&
+    (!row.requireReport || row.receipt===child.evidenceVersion)
+  return {complete,active:child.active,count:1+child.handoff.count,
+    signature:hash([row.id,row.version,child.evidenceVersion,row.sourceId,row.receipt])}
 }
 
-export function itemDelivery(db:Database,itemId:string,refresh=false) {
-  const result=localDelivery(db,itemId,refresh)
-  const handoff=transferred(db,itemId)
-  const complete=result.complete && handoff.complete
+export function recordSignOff(db:Database,itemId:string) {
+  const handoff=transferred(db,itemId,maxHandoffs)
+  if (!handoff.count) return
+  db.run('DELETE FROM orchestration_handoff_signoffs WHERE sourceItem=?',itemId)
+  if (handoff.complete && handoff.signature) db.run(
+    'INSERT INTO orchestration_handoff_signoffs(sourceItem,evidenceVersion) VALUES(?,?)',itemId,handoff.signature)
+}
+
+function projectDelivery(db:Database,itemId:string,refresh:boolean,remaining:number) {
+  const handoff=transferred(db,itemId,remaining)
+  const result=localDelivery(db,itemId,refresh,handoff.signature)
+  const stale=result.status==='done' && handoff.signature && !db.get(
+    'SELECT 1 FROM orchestration_handoff_signoffs WHERE sourceItem=? AND evidenceVersion=?',itemId,handoff.signature)
+  const accepted=handoff.complete && !stale
+  const complete=result.complete && accepted
   const actor=result.status==='done' && db.get<{actor:string}>(`SELECT actor FROM bot_item_events
     WHERE itemId=? AND kind IN ('created','status') ORDER BY createdAt DESC,rowid DESC LIMIT 1`,itemId)?.actor
   const closedBy:DeliveryVerdict['closedBy']=actor==='bot'||actor==='user'?actor:undefined
-  const blockers=[...result.blockers,...(handoff.complete?[]:['handoff_pending'])]
-  return {...result,handoff,active:result.active || handoff.active,workComplete:result.workComplete && handoff.complete,
-    readyToClose:result.readyToClose && handoff.complete,complete,blockers,closedBy,needsReview:result.status==='done' && !complete}
+  const blockers=[...result.blockers,...(accepted?[]:[stale?'handoff_changed':'handoff_pending'])]
+  return {...result,handoff,active:result.active || handoff.active,workComplete:result.workComplete && accepted,
+    readyToClose:result.readyToClose && accepted,complete,blockers,closedBy,needsReview:result.status==='done' && !complete}
 }
 
-export function deliveryVerdict(record:ReturnType<typeof itemDelivery>):DeliveryVerdict {
+export function itemDelivery(db:Database,itemId:string,refresh=false) {
+  return projectDelivery(db,itemId,refresh,maxHandoffs)
+}
+
+export function deliveryVerdict(db:Database,record:ReturnType<typeof itemDelivery>):DeliveryVerdict {
   const {active,workComplete,readyToClose,complete,blockers,closedBy,needsReview,checkedAt,evidenceVersion}=record
-  return {scope:'item',active,workComplete,readyToClose,complete,blockers,closedBy,needsReview,checkedAt,evidenceVersion}
+  const goals=relatedGoals(db,[record.itemId])
+  const goal=goals.length ? {goalComplete:complete && goals.every(g=>g.othersComplete),
+    reportDue:complete && outstandingReport(db,record.itemId)} : undefined
+  return {scope:'item',active,workComplete,readyToClose,complete,...goal,blockers,closedBy,needsReview,checkedAt,evidenceVersion}
 }
 
-function localDelivery(db:Database,itemId:string,refresh=false) {
+function localDelivery(db:Database,itemId:string,refresh:boolean,recipient?:string) {
   const {status,version,doneMeans}=db.required<{status:string;version:number;doneMeans:string}>(
     'SELECT status,version,doneMeans FROM bot_items WHERE id=?',itemId)
   const tasks=deliveryTasks(db,itemId)
@@ -189,7 +226,7 @@ function localDelivery(db:Database,itemId:string,refresh=false) {
     LEFT JOIN worker_jobs j ON j.id=d.id LEFT JOIN orchestration_reviews v ON v.dispatchId=d.id
     WHERE d.taskId IN (SELECT value FROM json_each(?)) ORDER BY d.rowid`,JSON.stringify(tasks.map(t=>t.id))):[]
   const evidenceVersion=hash([itemId,doneMeans,criteria,tasks.map((t,i)=>[t.id,states[i],t.result]),dispatches,
-    checks.map(p=>[p.pr,p.purpose,p.event,p.dispatchId,p.bound,p.snapshot,p.head,p.revision,p.binding]),candidates])
+    checks.map(p=>[p.pr,p.purpose,p.event,p.dispatchId,p.bound,p.snapshot,p.head,p.revision,p.binding]),candidates,...(recipient?[recipient]:[])])
   const cached=!refresh && db.get<{checkedAt:number;blocker:string}>(`SELECT checkedAt,blocker
     FROM orchestration_verdicts WHERE itemId=? AND evidenceVersion=?`,itemId,evidenceVersion)
   // Keep the original receipt immutable, but project the same live result

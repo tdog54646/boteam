@@ -3,7 +3,7 @@ import { itemStatuses } from '../../shared/bot-item-status.mts'
 import { itemStaleAt } from '../../shared/workspace-deadlines.mts'
 import { botPolicy } from '../collaboration.mts'
 import { hash, type Manager } from './context.mts'
-import { itemDelivery } from './delivery.mts'
+import { deliveryVerdict, itemDelivery } from './delivery.mts'
 
 const rowSchema=z.object({id:z.uuid(),number:z.number().int().positive(),status:z.enum(itemStatuses),
   updatedAt:z.number().int().nonnegative(),snoozedUntil:z.number().int().nonnegative().nullable()})
@@ -28,7 +28,11 @@ export function activeItems(ctx:Manager,source:string,inode:string|null,limit:nu
           JOIN collaboration_roots c ON c.id=r.rootId AND c.stopped=0
           WHERE r.actorId=i.botId AND r.chatId=i.chatId AND r.binding=? AND s.projectKey=?
       ) OR i.id=?)
-      AND (i.status<>'done' OR EXISTS(SELECT 1 FROM orchestration_verdicts v WHERE v.itemId=i.id AND v.blocker<>''))
+      AND (i.status<>'done' OR EXISTS(SELECT 1 FROM orchestration_handoffs h WHERE h.sourceItem=i.id OR h.recipientItem=i.id AND h.requireReport=1)
+         OR EXISTS(SELECT 1 FROM orchestration_pr_watches w WHERE w.itemId=i.id AND w.event IN ('ci_passed','merged')
+           AND NOT EXISTS(SELECT 1 FROM bot_native_grants g WHERE g.botId=i.botId AND g.provider='github'
+             AND g.revision=w.revision AND g.state='connected' AND g.secret IS NOT NULL))
+         OR EXISTS(SELECT 1 FROM orchestration_verdicts v WHERE v.itemId=i.id AND v.blocker<>''))
     ORDER BY CASE i.status WHEN 'needs_you' THEN 0 WHEN 'done' THEN 1 WHEN 'working' THEN 2
       WHEN 'planned' THEN 4 ELSE 3 END,i.updatedAt,i.number`,
     actorId,chatId,now,ctx.itemScope ?? null,ctx.itemScope ?? null,key,projectKey(ctx,source,null),binding,key,ctx.itemScope ?? null)
@@ -42,8 +46,9 @@ export function activeItems(ctx:Manager,source:string,inode:string|null,limit:nu
     const overdue=staleAt!==null && staleAt<=now
     if (record.status==='planned' && !overdue || items.length>=limit) { more++; continue }
     const delivery=itemDelivery(db,record.id)
-    if (delivery.complete) continue
-    items.push({itemId:record.id,itemNumber:record.number,status:record.status,
+    const {goalComplete,reportDue}=deliveryVerdict(db,delivery)
+    if (delivery.complete && !reportDue) continue
+    items.push({itemId:record.id,itemNumber:record.number,status:record.status,goalComplete,reportDue,
       active:delivery.active,needsReview:delivery.needsReview,stale:overdue && !delivery.active,
       pullRequests:delivery.pullRequests.filter(p=>!p.passed).slice(0,8).map(p=>({pr:p.pr,event:p.event,next:p.next}))})
   }

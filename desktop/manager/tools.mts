@@ -5,10 +5,10 @@ import { accountBinding } from '../workers/access.mts'
 import { maxDepth } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, specsFor, type WorkerContext } from '../workers/store.mts'
 import { z } from 'zod'
-import { handoffReview } from './handoffs.mts'
+import { handoffReport, handoffReview, reportTarget } from './handoffs.mts'
 import { focus, goalFor } from './scope.mts'
 import { signOff } from './sign-off.mts'
-import { boardTools, checkedRun, runCheck } from './board.mts'
+import { boardTools, checkedRun, completionNotice, runCheck } from './board.mts'
 import { coordinate, coordinatorTools } from './coordinator.mts'
 import { workerViews } from './controls.mts'
 import { tool, transferStopped, type Manager } from './context.mts'
@@ -50,7 +50,11 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
   const worker=chain.policy.worker
   const launch=worker && !worker.reuseOnly && !chain.blocked
   if ((managed || question) && !enabled) throw new Error('本回合无法核验编排工具，请检查执行器和授权。')
-  if (managed==='answer') tools.push(replyTool(ctx))
+  const reportOnly=!!chain.policy.reportOnly
+  if (reportOnly) {
+    if (enabled && allowed && ctx.itemScope && role==='coordinator')
+      tools.push(tool(ctx,'orchestration_run_check','核对原接管事项和移交状态。',z.strictObject({}),()=>checkedRun(ctx)))
+  } else if (managed==='answer') tools.push(replyTool(ctx))
   else if (job) {
     tools.push(...reportingTools(ctx))
     const spec=specsFor(jobsFor(db,job.batchId)).get(job.key)
@@ -73,17 +77,19 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     if (launch && !chain.policy.reviewers?.includes(bot.id)) tools.push(startTool(ctx))
   }
   const goal=enabled && allowed && ['summary','handoff','coordinator'].includes(role) ? goalFor(ctx) : undefined
-  if (tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
+  if (!reportOnly && tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
   if (role==='summary' && goal && !goal.receiving && chain.kind==='return') {
     tools.push(tool(ctx,'orchestration_run_check','核对本人的原交付、接管结果和剩余验收义务。',z.strictObject({}),()=>{
       signOff(ctx)
       return checkedRun(ctx)
     }),handoffReview(ctx))
   }
+  const submission=goal && managed!=='progress' ? reportTarget(ctx) : undefined
+  if (submission && !chain.policy.readOnly && !chain.policy.reviewers?.includes(bot.id)) tools.push(handoffReport(ctx))
   const responsibility=role==='participant'?'own_part':
     role==='coordinator' || role==='handoff'?'delivery':role==='summary'?'sign_off':undefined
-  const facts={role,responsibility,goal,itemScope:ctx.itemScope,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
-    ...(enabled && allowed ? await currentWork(ctx,chain) : undefined),
+  const facts={role,responsibility,goal,requireReport:submission ? !!submission.requireReport && !submission.sent : undefined,itemScope:ctx.itemScope,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
+    ...(enabled && allowed && !reportOnly ? await currentWork(ctx,chain) : undefined),
     readOnlyReviewers:chain.policy.reviewers,reuseOnly:worker?.reuseOnly,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
     messageId:delivery?.id,artifactFrom:question?.dispatchId ?? undefined,
@@ -96,11 +102,13 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     beforeClose:enabled && allowed ? (id:string)=>beforeClose(ctx,id) : undefined,
     itemTool:managed && role==='coordinator' && enabled && allowed ? returnItems(ctx,chain) : undefined,
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
-    managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name),managed==='progress')+'\n本轮主机上下文 '+JSON.stringify(facts),
+    managerInstructions:managerInstructions(reportOnly?'report':role,tools.map(t=>t.definition.name),managed==='progress')+'\n本轮主机上下文 '+JSON.stringify(facts),
     verify:async()=>{
       if (transferStopped(ctx)) return '原事项已关闭或取消，接管已停止。'
       verifyReply(ctx)
       if (enabled && allowed) {
+        if (goal && chain.kind==='handoff') focus(ctx,goal.itemId)
+        if (reportOnly) return completionNotice(ctx)
         await followRepairs(ctx)
         return coordinate(ctx)
       }

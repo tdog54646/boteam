@@ -63,7 +63,7 @@ export function goalFor(ctx:Manager) {
     CASE WHEN m.sender=? THEN h.sourceItem ELSE h.recipientItem END AS itemId,m.recipient=? AS receiving
     FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId
     JOIN bot_items i ON i.id=CASE WHEN m.sender=? THEN h.sourceItem ELSE h.recipientItem END
-    WHERE m.rootId=? AND i.botId=? AND i.chatId=? AND (m.sender=? AND h.binding=? OR m.recipient=? AND m.targetBinding=?)
-    ORDER BY h.rowid DESC LIMIT 1`,ctx.actorId,ctx.actorId,ctx.actorId,ctx.rootId,ctx.actorId,ctx.chatId,
+    WHERE (m.rootId=? OR h.recipientItem=?) AND i.botId=? AND i.chatId=? AND (m.sender=? AND h.binding=? OR m.recipient=? AND m.targetBinding=?)
+    ORDER BY h.rowid DESC LIMIT 1`,ctx.actorId,ctx.actorId,ctx.actorId,ctx.rootId,ctx.itemScope ?? null,ctx.actorId,ctx.chatId,
     ctx.actorId,ctx.binding,ctx.actorId,ctx.binding)
 }

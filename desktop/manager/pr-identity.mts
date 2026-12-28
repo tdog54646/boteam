@@ -1,3 +1,4 @@
+import { grantRevision } from './pr-grants.mts'
 import { pullRequest } from '../bot-item-links.mts'
 import { worktreeGit } from '../chat-worktrees.mts'
 import { workspaceHead, type PullRequestState, type WorkspaceHead } from '../github-pr-state.mts'
@@ -6,11 +7,10 @@ import { jobFor, sessionFor, type WorkerContext } from '../workers/store.mts'
 import type { Database } from '../database.mts'
 
 export function connected(ws:WorkerContext,botId:string) {
-  const grants=ws.db.all<{revision:string}>(`SELECT revision FROM bot_native_grants WHERE botId=?
-    AND provider='github' AND state='connected' AND secret IS NOT NULL LIMIT 2`,botId)
-  if (grants.length!==1 || !grants[0]?.revision || !ws.botServices.config(botId).active)
+  const revision=grantRevision(ws.db,botId)
+  if (!revision || !ws.botServices.config(botId).active)
     throw new Error('请确认此 Bot 唯一可用的 GitHub 连接和工具设置。')
-  return grants[0].revision
+  return revision
 }
 
 function remoteName(value:string) {

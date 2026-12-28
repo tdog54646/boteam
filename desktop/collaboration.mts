@@ -12,6 +12,7 @@ import type {DispatchSettings, QueuedTurn, TurnSettings} from './workspace-types
 import type {AgentAdapters} from './adapters/types.mts'
 import type {ActorDirectory, WorkspaceResources} from './workspace-resources.mts'
 import {initWorkerTables} from './workers/store.mts'
+import {maxHandoffs} from './manager/transfer.mts'
 import {initManagerTables} from './manager/store.mts'
 import {maxParallel, maxSteps} from './workers/plan.mts'
 import {readAgentSettings} from './agent-settings.mts'
@@ -27,11 +28,11 @@ const workerPolicy = z.object({
 })
 const policySchema = z.object({
   manager:z.object({version:z.literal(1),deadline:z.number().int().positive()}).optional(),
-  itemScope:z.uuid().optional(),worker:workerPolicy.optional(), reviewers:z.array(z.string()).optional(),
+  itemScope:z.uuid().optional(),reportOnly:z.boolean().optional(),worker:workerPolicy.optional(), reviewers:z.array(z.string()).optional(),
   initiator:z.string(), group:z.boolean(), blocked:z.boolean(), excluded:z.array(z.string()), readOnly:z.boolean(),
   proactive:z.boolean(), relay:z.boolean(), explicit:z.boolean(),
 })
-type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'|'reviewers'> & {managerRouting?:boolean;itemScope?:string}
+type Limits = Pick<z.infer<typeof policySchema>, 'blocked'|'excluded'|'readOnly'|'worker'|'reviewers'> & {managerRouting?:boolean;itemScope?:string;reportOnly?:boolean}
 type Contact = DispatchMode | 'relay'
 interface Link {
   rootId: string
@@ -49,7 +50,7 @@ interface Link {
 }
 export const maxRelayMembers = 3
 export const maxHops = 3
-export const maxHandoffs = 2
+export { maxHandoffs }
 const maxActions = maxSteps
 
 export function initCollaboration(db: Database) {
@@ -106,8 +107,8 @@ export function startCollaboration(db: Database, turns: QueuedTurn[], limits: Li
     !bot.ordinary && (managerCapable || !reference) && !!botPolicy(db,bot.id)?.proactiveDelegation
   const manager = limits.managerRouting && proactive && !bot.ordinary && !dispatchIntent ?
     {version:1,deadline:Date.now()+2*60*60*1000} : undefined
-  const relay = !!settings?.autoRelay
-  const workers = !limits.worker?.disabled && !limits.blocked && (proactive || bot.ordinary && limits.worker?.explicit)
+  const relay = !limits.reportOnly && !!settings?.autoRelay
+  const workers = !limits.reportOnly && !limits.worker?.disabled && !limits.blocked && (proactive || bot.ordinary && limits.worker?.explicit)
   const worker = workers && limits.worker ? {...limits.worker,
     concurrency:Math.min(limits.worker.concurrency ?? maxParallel,(settings ?? botPolicy(db,bot.id))?.workerConcurrency ?? maxParallel)} : undefined
   if (!workers && !proactive && !relay && !limits.blocked && !limits.readOnly && !limits.excluded.length) return
@@ -383,6 +384,10 @@ interface Forwarded {
 }
 export function forwardedReport(db: Database, taskId: string, remaining=maxActions): Forwarded | undefined {
   if (remaining<0) return {status:'failed',error:'交接链超过协作上限。',text:'',segments:null}
+  // An interrupted observation is not a final answer. A scoped owner
+  // comment can renew the child's work, never the parent's authority.
+  const renewal=renewedHandoff(db,taskId)
+  if (renewal) return renewal
   const next = db.get<{stopped:number;resumeTaskId:string|null}>(`SELECT stopped,resumeTaskId FROM bot_delegations
     WHERE parentTaskId=? UNION ALL SELECT stopped,resumeTaskId FROM group_reviews WHERE parentTaskId=?
     UNION ALL SELECT state='cancelled',resumeTaskId FROM worker_batches WHERE parentTaskId=?`,taskId,taskId,taskId)
@@ -397,6 +402,32 @@ export function forwardedReport(db: Database, taskId: string, remaining=maxActio
   return reply
 }
 
+function renewedHandoff(db:Database,targetId:string):Forwarded|undefined {
+  const row=db.get<{source:string;result:string|null;status:string}>(`SELECT m.sourceId AS source,s.status,
+      CASE WHEN t.status='done' AND t.verifiedKey<>'' AND x.taskId IS NOT NULL AND i.status='done'
+        THEN p.sourceId END AS result
+    FROM orchestration_messages m JOIN orchestration_handoffs h ON h.messageId=m.id
+    JOIN bot_items i ON i.id=h.recipientItem AND i.botId=m.recipient
+    JOIN bot_items s ON s.id=h.sourceItem AND s.botId=m.sender
+    LEFT JOIN orchestration_handoff_reports p ON p.messageId=m.id AND p.version=i.version
+    LEFT JOIN tasks t ON t.id=p.sourceId AND t.botId=i.botId AND t.chatId=i.chatId
+    LEFT JOIN orchestration_handoff_results x ON x.taskId=t.id
+    WHERE m.targetId=? AND h.accepted=1 AND h.requireReport=1 AND EXISTS(
+      SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+      WHERE w.itemId=i.id AND b.rootId=m.rootId AND w.event IN ('expired','timeout','revoked','unavailable')
+    )`,targetId)
+  if (!row) return
+  // Closing the original item in the elected return must not turn the
+  // same verified receipt back into a wait during publication.
+  if (row.result && row.status!=='canceled' && (row.status!=='done' || db.get(`SELECT 1 FROM collaboration_turns c
+    JOIN tasks t ON t.id=c.taskId WHERE c.parentTaskId=? AND c.kind='return' AND t.status='running'`,row.source))) {
+    const chain=collaboration(db,row.source)
+    if (chain?.policy.manager && chain.proactive && chain.policy.manager.deadline>Date.now())
+      return {status:'done',settledTaskId:row.result,text:'接管方已提交核验结论，请读取交接回执。',segments:null}
+  }
+  return {status:'waiting_parent'}
+}
+
 // A previous owner may relay a settled handoff. Share a single host decision,
 // never the recipient's item data, GitHub grant or native conversation.
 export function handoffNotice(db:Database,taskId:string) {
@@ -407,8 +438,10 @@ export function handoffNotice(db:Database,taskId:string) {
   const result=offer.targetId && forwardedReport(db,offer.targetId)
   const id=result ? result.status==='done' && result.settledTaskId : offer.targetId
   if (!id || !db.get(`SELECT 1 FROM orchestration_handoff_results h JOIN tasks t ON t.id=h.taskId
-    JOIN collaboration_turns c ON c.taskId=h.taskId AND c.rootId=?
-    WHERE h.taskId=? AND t.status='done' AND t.verifiedKey<>''`,offer.rootId,id))
+    JOIN collaboration_turns c ON c.taskId=h.taskId
+    WHERE h.taskId=? AND t.status='done' AND t.verifiedKey<>'' AND (c.rootId=? OR EXISTS(
+      SELECT 1 FROM orchestration_handoff_reports p JOIN orchestration_messages m ON m.id=p.messageId
+      WHERE p.sourceId=t.id AND m.targetId=? AND m.rootId=? AND m.recipient=t.botId))`,id,offer.rootId,offer.targetId,offer.rootId))
     return 'BoTeam 接管方尚未确认交付，请核实接管回报中的阻塞和待办。'
   return undefined
 }
@@ -416,7 +449,8 @@ export function handoffNotice(db:Database,taskId:string) {
 export function confirmHandoffReply(db:Database,taskId:string) {
   db.run(`INSERT INTO orchestration_handoff_results(taskId)
     SELECT c.taskId FROM collaboration_turns c JOIN collaboration_roots r ON r.id=c.rootId
-    WHERE c.taskId=? AND c.kind IN ('handoff','return') AND r.handoffs>0 AND r.stopped=0
+    WHERE c.taskId=? AND r.stopped=0 AND (c.kind IN ('handoff','return') AND r.handoffs>0 OR
+      EXISTS(SELECT 1 FROM orchestration_handoff_reports WHERE sourceId=c.taskId))
       AND json_valid(r.policy) AND json_type(r.policy,'$.manager')='object'`,taskId)
 }
 
@@ -439,6 +473,11 @@ export function joinedWorkerBatch(db: Database, parentId: string) {
 }
 
 export function resumeContact(db: Database, id: string) {
+  const renewed=db.get<{targetId:string}>(`SELECT m.targetId FROM orchestration_handoff_reports p
+    JOIN orchestration_messages m ON m.id=p.messageId JOIN collaboration_turns c ON c.taskId=p.sourceId
+    JOIN orchestration_handoff_results h ON h.taskId=p.sourceId
+    WHERE p.sourceId=? AND m.rootId<>c.rootId AND m.recipient=c.actorId`,id)
+  if (renewed) return renewed.targetId
   // A coordinator wake may itself start another batch. Propagate the final
   // settlement to the original consultation or handoff, across every wake.
   return db.get<{taskId:string}>(`WITH RECURSIVE ancestors(taskId,rootId,kind,parentTaskId,depth) AS (

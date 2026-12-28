@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { accountBinding } from '../manager/version.mts'
 import { readAgentSettings } from '../agent-settings.mts'
 import { agentActor } from '../agent-sessions.mts'
 import { isReadOnlyItemRun } from '../bot-item-tool.mts'
@@ -10,9 +10,7 @@ import type { Actor, QueuedTurn, TurnAttempt, TurnSettings } from '../workspace-
 import type { WorkerStep } from './plan.mts'
 import { batchFor, checkedJobs, jobFor, sessionFor, specsFor, type Batch, type Dispatch, type Job, type WorkerContext } from './store.mts'
 
-export function accountBinding(account: StoredAccount) {
-  return createHash('sha256').update(JSON.stringify([account.id,account.provider,account.identity,account.gatewayUrl])).digest('hex')
-}
+export { accountBinding }
 
 export function workerAccount(ws: WorkerContext, id: string | null, expected?: string) {
   const account = ws.db.account(id)

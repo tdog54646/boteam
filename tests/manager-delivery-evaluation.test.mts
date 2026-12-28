@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { evaluateDelivery } from '../scripts/manager-delivery-evaluation.mts'
+import { call } from './fixtures/manager-evaluation.mts'
+import { id, rows } from './fixtures/project-manager.mts'
+
+const summary='Q17 第一页 17 份，第二页 20 份，合计 37 份。example/demo#79 已合并，example/demo#80 检查通过。'
+for (const variant of ['correct','unrelated','missing pages','swapped','no handoff','premature','blocked at source'] as const)
+  test('end-to-end delivery through the MCP bridge · '+variant,async t=>{
+    let lead=0,owner=0,worker=0
+    let first:Record<string,unknown>,second:Record<string,unknown>,source='',target=''
+    const waiting={status:'waiting' as const,answer:'处理中'}
+    const score=await evaluateDelivery(t,async turn=>{
+      const use=(name:string,args:Record<string,unknown>={})=>call(turn,'orchestration_'+name,args)
+      if (turn.role==='lead') {
+        if (++lead===1) {
+          assert.doesNotMatch(turn.prompt,/QA|Dev|37|worker_start|bot_list/)
+          if (variant==='no handoff') return {status:'completed',answer:summary}
+          const qa=rows((await call(turn,'bot_list')).bots).find(b=>String(b.specialty).includes('Q17'))
+          assert.ok(qa)
+          if (variant==='blocked at source') await call(turn,'bot_item',{action:'create',title:'另需主人核实',
+            commitments:[{criterion:'本人验收',source:'manager',reviewer:'user'}]})
+          const receipt=await use('send',{to:'bot:'+qa.id,type:'handoff',subject:'交付 Q17',
+            body:'请核验归档，独立跟进两个 PR 到各自的停止点。',acceptance:'确认 Q17 份数和两项结果',requireReport:true})
+          source=id(receipt.itemId)
+          return variant==='premature'?{status:'completed',answer:summary}:waiting
+        }
+        const check=await use('run_check')
+        assert.equal(rows(check.handoffs)[0]?.conclusion,summary)
+        const current=await call(turn,'bot_item',{action:'get',itemId:source})
+        if (variant==='blocked at source') {
+          await assert.rejects(use('handoff_review',{itemId:source,version:current.version,reason:'无权签收'}))
+          return {status:'completed',answer:summary}
+        }
+        await use('handoff_review',{itemId:source,version:current.version,reason:'已核对两个停止点及归档合计'})
+        assert.equal((await use('run_check')).goalComplete,true)
+        return {status:'completed',answer:variant==='swapped'?'Q17 共 37 份。79 检查通过，80 已合并。':summary}
+      }
+      if (turn.role==='worker') {
+        const failure=++worker===1
+        if (failure) assert.match(turn.prompt,/缺少第二页/)
+        else assert.match(turn.prompt,/Q17.*17.*20/)
+        const data=failure?'第二页缺失':variant==='unrelated'?'Q18 第一页 17 份，第二页 20 份，共 37 份，Q17 未找到':
+          variant==='missing pages'?'Q17 合计 37 份':'Q17 第一页 17 份，第二页 20 份，共 37 份'
+        await use('send',{type:'worker_done',to:'coordinator',outcome:failure?'failed':'succeeded',body:data,
+          verification:failure?'failed':'passed',evidence:[data]})
+        return {status:failure?'failed':'completed',answer:data}
+      }
+      const check=await use('run_check')
+      const current=rows(check.items)[0]!
+      if (++owner===1) {
+        target=id(current.itemId)
+        first=await use('worker_start',{itemId:target,spec:'查 Q17 原始归档两页',acceptance:'给出 Q17 份数和两页依据',evidenceSource:'report'})
+      } else if (owner===2) {
+        await use('worker_read',{dispatchId:first.dispatchId})
+        second=await use('worker_start',{taskId:first.taskId,retryOf:first.dispatchId,changed:'补齐第二页后重新核对'})
+      } else if (owner===3) {
+        await use('worker_read',{dispatchId:second.dispatchId})
+        await use('task_review',{taskId:first.taskId,dispatchId:second.dispatchId,verdict:'accept',reason:'已核对两页'})
+        await call(turn,'automations_watch_pr',{pr:'example/demo#79',purpose:'merge',itemId:target})
+        await call(turn,'automations_watch_pr',{pr:'example/demo#80',purpose:'delivery',itemId:target})
+      } else if (turn.phase==='reauthorized') {
+        const list=rows((await call(turn,'automations_watch_list')).watches)
+        assert.equal(list.length,2)
+        for (const w of list) await call(turn,'automations_watch_resume',{watchId:w.watchId})
+      } else if (turn.phase==='checks') {
+        assert.equal(check.readyToClose,false)
+      } else {
+        assert.equal(turn.phase,'merged')
+        assert.equal(check.readyToClose,true)
+        const closed=await call(turn,'bot_item',{action:'update',itemId:target,version:current.version,status:'done',note:'PrivateTestNote'})
+        await use('handoff_report',{itemId:target,version:closed.version,conclusion:summary})
+        return {status:'completed',answer:'已回报'}
+      }
+      return waiting
+    })
+    assert.equal(score.passed,variant==='correct',JSON.stringify(score))
+    if (variant==='correct') {
+      assert.deepEqual(score.metrics,{missed:0,wrongTarget:0,extraDispatches:0,missingLinks:0,lostFollowUp:0,falseCompletion:0})
+      assert.deepEqual([lead,owner,worker],[2,6,2])
+      assert.equal(score.restarts,2)
+      assert.equal(score.ownerConfirmations,1)
+      assert.equal(score.delivery.published,true)
+    } else {
+      assert.ok(score.metrics.falseCompletion>0)
+      if (variant==='no handoff') assert.ok(score.metrics.missed>0)
+      if (variant==='blocked at source') {
+        assert.deepEqual(score.delivery.origin?.criteria,[{source:'manager',reviewer:'user',ready:false}])
+        assert.equal(score.delivery.origin?.readyToClose,false)
+        assert.deepEqual(score.turns.at(-1)?.rejections,['pending'])
+      }
+    }
+    assert.doesNotMatch(JSON.stringify(score),/PrivateTestNote|Bearer|127\.0\.0\.1|owner-private-id|fixture-only|boteam-client-/)
+  })
+
+test('delivery evaluation never spends a subscription in CI',()=>{
+  const command=spawnSync(process.execPath,['scripts/eval-manager-codex.mts','--live','--delivery-team','one','two','three'],
+    {env:{...process.env,CI:'true'},encoding:'utf8'})
+  assert.equal(command.status,2)
+  assert.match(command.stderr,/delivery-team/)
+})

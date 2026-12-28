@@ -28,11 +28,11 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 | [选人和定位项目](../desktop/manager/directory.mts) | `bot_list`、`bot_chats`、`agent_list`、`repo_list`、`worktree_ps`、`bot_work_list`、`skills_get` | `specialty` 来自 SOUL 的安全简介，兼容字段 `publicRole` 也只返回该简介。`linked` 仅列服务种类。群内只看当前群，私聊邀请使用隔离会话 |
 | [咨询、移交、续办](../desktop/manager/messages.mts) | `orchestration_send`、`orchestration_ask`、`orchestration_reply` | `bot:ID` 接收 question、handoff 或被动 status。接管以原生身份核实为准。Worker 的 ask 只交给直属上级。对 `dispatch:ID` 续办时关联前次派发 |
 | [读取和重放](../desktop/manager/context.mts) | `orchestration_check`、`orchestration_inbox`、`orchestration_request_show` | check 默认领取未读，peek、all 和 inbox 只读。领取批次与 requestId 回执同事务保存。查回执核对根、成员、聊天和账号。相同编号更换参数或复用旧执行回报会被拒绝 |
-| [管理工作](../desktop/manager/board.mts) | `orchestration_run_create/current/list/show/use/check/start/pause`、`orchestration_task_create/list/update/review`、`orchestration_gate_create/list/resolve` | 斜线分隔同前缀的工具。查看不切换 Run。依赖只指向同一 Run 已有任务。涉及用户决策的门须通过真实审批 |
-| [关联事项](../desktop/manager/items.mts)和 [PR 跟进](../desktop/manager/pr-watches.mts) | `bot_item`、`bot_work_pr`、`automations_watch_pr/list/cancel` | 通过同一事项关联计划、真实派发和 GitHub PR。等待按原会话、身份、权限及期限结算 |
+| [管理工作](../desktop/manager/board.mts) | `orchestration_run_create/current/list/show/use/check/start/pause`、`orchestration_task_create/list/update/review`、`orchestration_gate_create/list/resolve` | 斜线分隔同前缀的工具。查看不切换 Run。任务依赖只指向同一 Run 已有任务，外部条件可约束已验收的版本或关联 PR 事件。涉及用户决策的门须通过真实审批 |
+| [关联事项](../desktop/manager/items.mts)和 [PR 跟进](../desktop/manager/pr-watches.mts) | `bot_item`、`bot_work_pr`、`orchestration_pr_decide`、`automations_watch_pr/list/cancel/resume` | 通过同一事项关联计划、真实派发和 GitHub PR。等待按原会话、身份、权限及期限结算 |
 | [启动](../desktop/manager/launch.mts)与[控制](../desktop/manager/controls.mts) | `orchestration_worker_start/list/show/read/stop/abandon/release` | 每次启动一个就绪任务或传入 spec。停止、放弃和释放分别审批。放弃撤销回报资格，释放保留工作树和交付记录 |
 
-[私聊](../desktop/bot-delegations.mts)和[群聊](../desktop/group-reviews.mts)沿用已有成员授权与回送通道。每次写操作重查当前权限。预约、扣额、写入业务记录和回执在一个事务里完成，提交后才通知和排队。多个独立调用分别返回结果。同一回合的多份咨询与 Worker 共享一个最终汇总。移交后原负责人只能转达结果。
+[私聊](../desktop/bot-delegations.mts)和[群聊](../desktop/group-reviews.mts)沿用已有成员授权与回送通道。每次写操作重查当前权限。预约、扣额、写入业务记录和回执在一个事务里完成，提交后才通知和排队。多个独立调用分别返回结果。同一回合的多份咨询与 Worker 共享一个最终汇总。[交接记录](../desktop/manager/handoffs.mts)用不透明的目标编号关联两边各自的事项。接手人本地验收后可用 `orchestration_handoff_report` 提交共享结论。原负责人在受限返回回合通过 `orchestration_handoff_review` 签收本人事项。签收绑定接管版本、证据和直接收件人，禁止借此恢复派工或获得对方私有权限。
 
 [中间唤醒](../desktop/workers/wakes.mts)由已结算的 Worker 和正式咨询回报驱动。75 毫秒内的相近事件会合并。仅当还有工作在途时，按批次和事件编号在事务内预约一次私有的 `progress` 回合。它沿用负责人原生线程，不能触发公开接力，可续办已有工作、派发就绪任务、查证据或请求停止。中间回合未能正常退出时，取消它登记但尚未启动的工作。普通状态消息和已确认取消的未派出步骤不触发唤醒。关闭主动委派会阻止尚未启动的中间回合。纯咨询沿用原回执，混合批次仅注入一次正式答复，全部结算后仍走一次最终回送。
 
@@ -57,7 +57,7 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 - 设置 `acceptance` 后，任务等待[显式验收](../desktop/manager/acceptance.mts)。协调者核对最新派发与有效证据。有产物时还需给出版本并重新计算指纹。退回保留判定理由，重试须引用最新失败派发并提交 `changed`，新执行者能看到修正要求。`orchestration_gate_resolve` 必须提供布尔值 `allow`。确认框显示允许继续或终止任务，`false` 取消任务，缺少该字段时决策门保持关闭。旧回执仍可按请求编号查询。
 - [交付状态](../desktop/manager/delivery.mts)按同一事项归集 Run、派发和目标 PR。任务通过、可结案、已完成分别对应 `workComplete`、`readyToClose`、`complete`。主机在 [最终核对](../desktop/manager/final-review.mts) 中重算产物版本、核对已读报告并复查远端状态。Bot 关闭事项的事务会在写入前再次确认记录和授权。
 - [PR 跟进](../desktop/manager/pr-watches.mts)可以独立登记，或绑定[可验证的工作树](../desktop/manager/pr-identity.mts)。多个等待可以并行，按事件交回负责人。每次注册最长 365 天，超出原根请求的两小时仅可执行有限状态读取和本地交还。升级时按原批次 ID 迁移单条等待。
-- `run_check` 列出当前范围内的未完成任务和已登记 PR 的最新事件。`next` 区分等待、决定下一步、验收、处理决策门及检查阻塞。负责人和接管方收尾时，主机按实际记录提示未完成项。关于跨轮续办、事项、PR 和验收的具体约束，见[项目经理协议](manager-delegation.md)。
+- [检查范围](../desktop/manager/scope.mts)覆盖本次请求和明确重新关注的交付。读取历史只加入核对范围。事项、巡视和汇总共用[交付判定](../desktop/manager/delivery.mts)，以证据版本区分历史签收和当前检查。`run_check` 列出当前范围内的未完成任务和已登记 PR 的最新事件。`next` 区分等待、决定下一步、验收、处理决策门及检查阻塞。负责人和接管方收尾时，主机按实际记录提示未完成项。关于跨轮续办、事项、PR 和验收的具体约束，见[项目经理协议](manager-delegation.md)。
 - [目录核验](../desktop/workers/directory.mts)绑定项目路径和文件系统身份。Git 写任务默认从 HEAD 创建工作树。当前本机实现中 `new-child` 与 `new-top-level` 均使用 BoTeam 管理的独立工作树，`current` 使用获准目录。同群咨询的 `artifactFrom` 只允许指定成员在全新只读会话核对授权版本。比较提交、索引、跟踪文件差异和未跟踪文件内容，Git 忽略的文件不在指纹内。
 - 每条公开回复最多邀请 3 位新成员，连续接力最多 3 跳，接管最多 2 次。联系、接力、Worker 派发、续办和安全重试共用 8 个名额。Worker 最深 4 层，最多同时执行 1 至 4 项，每个 Task 最多提问 2 次。单次尝试 30 分钟，根请求 2 小时。只有启动前临时资源错误会自动重试 1 次。显式重试要求最新失败派发、已变化的条件和有效授权，连续 3 次启动失败后拒绝。
 - [历史展示](../desktop/workers/views.mts)只读取当前页面的步骤，内部对话不重放给其他成员。恢复校验原始计划、目录、账号、线程、提示和期限。旧根沿用原有 `delegate_to_member` 和 `worker_plan` 路径。旧计划按批校验依赖并自动推进，不能与新协议同时接单。便携备份不迁移编排权限、执行会话和活动队列。

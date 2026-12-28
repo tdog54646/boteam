@@ -1,17 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import type { ItemCommitment } from '../../shared/contracts/bot-items.mts'
+import { readCommitments } from '../bot-item-commitments.mts'
 import { handoffNotice, maxHandoffs } from '../collaboration.mts'
 import { active, body, once, ref, request, tool, type Manager } from './context.mts'
 import { itemDelivery } from './delivery.mts'
 import { writeScope } from './executors.mts'
 import { finalReview } from './final-review.mts'
-import { deliveryScope, goalFor } from './scope.mts'
+import { deliveryScope, focus, goalFor } from './scope.mts'
+import { boundTransfer } from './transfer.mts'
 import { signOff } from './sign-off.mts'
 
 // This runs in the same transaction as both the invitation and the receipt.
 // A recipient gets a local item with only the explicitly shared fields.
 export function bindHandoff(ctx:Manager,messageId:string,childId:string,
-  input:{itemId?:string;subject?:string;acceptance?:string}) {
+  input:{itemId?:string;subject?:string;acceptance?:string;requireReport?:boolean;commitments?:ItemCommitment[]}) {
   const {ws:{db,botProfiles:{items}},actorId,chatId,binding,attempt:{task}}=ctx
   const chain=active(ctx)
   const {itemIds,runs}=deliveryScope(ctx)
@@ -20,12 +23,14 @@ export function bindHandoff(ctx:Manager,messageId:string,childId:string,
   let source=input.itemId ? items.row(actorId,input.itemId) : candidates[0]
   const standalone=runs.filter(r=>db.get(`SELECT 1 FROM orchestration_tasks t WHERE t.runId=?
     AND NOT EXISTS(SELECT 1 FROM orchestration_run_items WHERE runId=t.runId)`,r.id))
-  if (!source && !input.acceptance && !standalone.length) return
+  const requireReport=!!(input.requireReport || input.commitments)
+  if (!source && !input.acceptance && !requireReport && !standalone.length) return
   if (!writeScope(ctx,chain) || chain.policy.reviewers?.includes(actorId)) throw new Error('只读回合不能移交事项。')
   const title=input.subject?.slice(0,200) || '接管交付'
   const doneMeans=input.acceptance ?? ''
   if (!source) {
     source=items.row(actorId,items.create({botId:actorId,chatId,taskId:task.id,title,doneMeans,status:'working'}).id)
+    focus(ctx,source.id)
     for (const {id} of standalone)
       db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',id,source.id)
   }
@@ -42,9 +47,14 @@ export function bindHandoff(ctx:Manager,messageId:string,childId:string,
     ON m.targetId=t.id AND m.recipient=t.botId WHERE t.id=? AND m.id=?`,childId,messageId)
   if (db.get(`SELECT 1 FROM orchestration_handoffs h JOIN bot_items i ON i.id IN (h.sourceItem,h.recipientItem)
     WHERE h.goalId=? AND i.botId=?`,goalId,target.botId)) throw new Error('不能回派给此交付链上的成员。')
-  const recipient=items.create({...target,taskId:childId,title,doneMeans,status:'working'})
-  db.run(`INSERT INTO orchestration_handoffs(goalId,messageId,sourceItem,recipientItem,binding,createdAt)
-    VALUES(?,?,?,?,?,?)`,goalId,messageId,source.id,recipient.id,binding,Date.now())
+  const recipient=items.create({...target,taskId:childId,title,doneMeans,status:'working',
+    ...(input.commitments && {commitments:input.commitments})})
+  db.run(`INSERT INTO orchestration_handoffs(goalId,messageId,sourceItem,recipientItem,binding,createdAt,requireReport)
+    VALUES(?,?,?,?,?,?,?)`,goalId,messageId,source.id,recipient.id,binding,Date.now(),Number(requireReport))
+  // Record only the explicitly addressed criteria, never the recipient's
+  // later additions. Both copies are committed with the same invitation.
+  if (input.commitments) db.run('INSERT INTO orchestration_handoff_contracts(messageId,criteria) VALUES(?,?)',
+    messageId,JSON.stringify(input.commitments))
   db.afterCommit(()=>{items.afterWrite?.(target.botId);ctx.ws.notify()})
   return {itemId:source.id,goalId}
 }
@@ -75,4 +85,79 @@ export function handoffReview(ctx:Manager) {
       return op.save({itemId:item.id,status:item.status,version:item.version})
     })
   }))
+}
+
+// This is an explicit hand-back to one sender. Do not derive a shareable
+// conclusion from private notes, worker reports or an assistant draft.
+export function reportTarget(ctx:Manager) {
+  const goal=goalFor(ctx)
+  if (!goal) return
+  return ctx.ws.db.get<{messageId:string;itemId:string;requireReport:number;version:number;sent:number}>(`
+    SELECT h.messageId,i.id AS itemId,h.requireReport,i.version,EXISTS(
+      SELECT 1 FROM orchestration_handoff_reports p JOIN tasks t ON t.id=p.sourceId
+      WHERE p.messageId=h.messageId AND p.version=i.version AND
+        (t.id=? OR t.status='done' AND t.verifiedKey<>'')) AS sent
+      FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId
+      JOIN bot_items i ON i.id=h.recipientItem JOIN bot_items s ON s.id=h.sourceItem
+      JOIN collaboration_roots r ON r.id=m.rootId AND r.stopped=0
+      JOIN collaboration_roots a ON a.id=? AND a.stopped=0 AND json_valid(a.policy)
+      WHERE NOT EXISTS(SELECT 1 FROM json_each(a.policy,'$.excluded') WHERE value=m.sender)
+        AND (h.accepted=1 OR m.targetId=?) AND h.goalId=? AND h.recipientItem=? AND i.botId=? AND i.chatId=?
+        AND m.recipient=i.botId AND m.targetBinding=? AND s.status NOT IN ('done','canceled')`,
+    ctx.attempt.task.id,ctx.rootId,ctx.attempt.task.id,goal.goalId,goal.itemId,ctx.actorId,ctx.chatId,ctx.binding)
+}
+
+export function handoffReport(ctx:Manager) {
+  return tool(ctx,'orchestration_handoff_report','本环节验收并结案后，只向原交接人提交可共享的事实与结论，不发送私有记录。',
+    z.strictObject({itemId:ref,version:z.number().int().positive(),conclusion:body(1600),...request}),
+    args=>once(ctx,'handoff_report',args,async op=>{
+      const {db}=ctx.ws
+      const check=()=>{
+        const chain=signOff(ctx)
+        const target=reportTarget(ctx)
+        if (!target || !boundTransfer(db,target.messageId) || target.itemId!==args.itemId || !writeScope(ctx,chain) || chain.policy.reviewers?.includes(ctx.actorId))
+          throw new Error('没有本次接管的回报权限。')
+        if (target.version!==args.version || target.sent) throw new Error('版本已变化或已经提交结论。')
+        const item=itemDelivery(db,target.itemId)
+        if (!item.complete) throw new Error('请先按本环节要求验收并结案。')
+        return {messageId:target.messageId,evidenceVersion:item.evidenceVersion}
+      }
+      const before=check()
+      const reviewed=await finalReview(ctx,{itemIds:[args.itemId],runIds:[]})
+      return db.transaction(()=>{
+        const current=check()
+        reviewed.confirm()
+        if (before.messageId!==current.messageId || before.evidenceVersion!==current.evidenceVersion)
+          throw new Error('移交证据已变化，请重新核对。')
+        db.run(`DELETE FROM orchestration_handoff_reports WHERE messageId=? AND version=?
+          AND sourceId IN (SELECT id FROM tasks WHERE status IN ('failed','interrupted','cancelled'))`,current.messageId,args.version)
+        db.run(`INSERT INTO orchestration_handoff_reports(messageId,sourceId,version,evidenceVersion,conclusion,createdAt)
+          VALUES(?,?,?,?,?,?)`,current.messageId,ctx.attempt.task.id,args.version,current.evidenceVersion,args.conclusion,Date.now())
+        return op.save({itemId:args.itemId,version:args.version,status:'submitted'})
+      })
+    }))
+}
+
+export function handoffSummaries(ctx:Manager,itemIds:string[]) {
+  if (!itemIds.length || ctx.job || ctx.question) return []
+  const {db}=ctx.ws
+  const records=db.all<{messageId:string;criteria:string|null;itemId:string;goalId:string;recipientItem:string|null;requireReport:number;
+    evidenceVersion:string|null;conclusion:string|null;verified:number}>(`
+    SELECT m.id AS messageId,k.criteria,h.sourceItem AS itemId,h.goalId,h.recipientItem,h.requireReport,p.evidenceVersion,p.conclusion,
+      t.status='done' AND t.verifiedKey<>'' AND x.taskId IS NOT NULL AS verified FROM orchestration_handoffs h
+    JOIN orchestration_messages m ON m.id=h.messageId AND m.sender=?
+    JOIN bot_items i ON i.id=h.sourceItem AND i.botId=m.sender AND i.chatId=?
+    LEFT JOIN orchestration_handoff_contracts k ON k.messageId=m.id
+    LEFT JOIN bot_items child ON child.id=h.recipientItem AND child.botId=m.recipient
+    LEFT JOIN orchestration_handoff_reports p ON p.messageId=m.id AND p.version=child.version
+    LEFT JOIN tasks t ON t.id=p.sourceId AND t.botId=child.botId AND t.chatId=child.chatId
+    LEFT JOIN orchestration_handoff_results x ON x.taskId=t.id
+    WHERE h.binding=? AND h.sourceItem IN (SELECT value FROM json_each(?)) ORDER BY h.rowid`,
+    ctx.actorId,ctx.chatId,ctx.binding,JSON.stringify(itemIds))
+  return records.map(({messageId,criteria,itemId,goalId,recipientItem,requireReport,evidenceVersion,verified,conclusion})=>{
+    const item=recipientItem ? itemDelivery(db,recipientItem) : undefined
+    const current=item?.complete && verified && boundTransfer(db,messageId) && evidenceVersion===item.evidenceVersion
+    return {itemId,goalId,requireReport:!!requireReport,...(criteria && {commitments:readCommitments(criteria)}),
+      conclusion:current?conclusion:undefined}
+  })
 }

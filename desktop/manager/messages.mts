@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
+import { commitmentsSchema } from '../bot-item-commitments.mts'
 import { answeredQuestion } from '../collaboration.mts'
 import { accountBinding } from '../workers/access.mts'
 import { observations, parseReport, verification } from '../workers/plan.mts'
@@ -92,12 +93,12 @@ export function inboxTools(ctx: Manager) {
 const send=z.strictObject({
   to:ref.transform(v=>v.replace(/^bot:\s*/iu,'bot:')),type:z.enum(['question','handoff','status','dispatch','message','followup']).optional(),
   subject:body(240).optional(),body:body(),reason:body(240).optional(),
-  acceptance:body(1200).optional(),evidenceSource:proofSource.optional(),requirements:requirementsSchema.optional(),
+  requireReport:z.boolean().optional(),commitments:commitmentsSchema.optional(),acceptance:body(1200).optional(),evidenceSource:proofSource.optional(),requirements:requirementsSchema.optional(),
   runId:ref.optional(),itemId:ref.optional(),chatId:ref.optional(),artifactFrom:ref.optional(),followUpTo:ref.optional(),...request,
 })
 
 export function sendTool(ctx: Manager) {
-  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。移交时用 itemId 选原事项，subject 和 acceptance 只写可分享的标题及验收条件。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。若已退回，body 明确说明补证要求，将重试原任务。',
+  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。移交用 itemId 选原事项。subject、acceptance 和 commitments 只写可分享的目标。commitments 在接手人的本地事项登记，由对方核验并提交回执。仅需接收结论可用 requireReport=true。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。评审退回时用 body 明确补证要求，重试原任务。执行失败请改用 worker_start 和 retryOf。',
     send,args=>once(ctx,'send',args,async op=>{
       const {db}=ctx.ws
       if (ctx.attempt.task.managed==='progress' && !args.to.startsWith('dispatch:') && args.type!=='status')
@@ -106,6 +107,10 @@ export function sendTool(ctx: Manager) {
       if (peer && (!args.to.startsWith('bot:') || args.runId || args.artifactFrom ||
           args.type!=='question' && !(ctx.role==='participant' && args.type==='handoff')))
         throw new Error('群内参与者只能在本群咨询或移交，接力成员仅可咨询。')
+      if (args.commitments && (peer || args.type!=='handoff' || !args.to.startsWith('bot:') || args.requireReport===false))
+        throw new Error('交接条件仅限正式负责人移交给接管人，必须保留回执。')
+      if (args.requireReport!==undefined && (args.type!=='handoff' || !args.to.startsWith('bot:')))
+        throw new Error('只能要求接管人提交交付结论。')
       if (args.followUpTo && (args.type!=='question' || !args.to.startsWith('bot:')))
         throw new Error('追问只能关联同一成员的已答复咨询。')
       const chain=authority(ctx,args.type!=='status',peer)

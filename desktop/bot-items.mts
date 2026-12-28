@@ -8,7 +8,7 @@ import { decodeItem, decodeEvent } from './bot-item-data.mts'
 import { normalizeItemQuestions, answerItemQuestions } from '../shared/bot-item-questions.mts'
 import { randomUUID } from 'node:crypto'
 import { addCommitments, commitments } from './bot-item-commitments.mts'
-import { attachItemLinks, checkItemDelivery, linkItemRefs, recordItemWorker } from './bot-item-links.mts'
+import { attachItemLinks, checkItemDelivery, linkItemRefs, recordItemSignOff, recordItemWorker } from './bot-item-links.mts'
 
 type StatusDetails = Pick<ItemRecord, 'waitNote' | 'ask' | 'options'> & Partial<QuestionState> & { status: ItemStatus | null }
 
@@ -323,6 +323,7 @@ export class BotItems {
       if (statusChanged || (detailChanged && status === 'waiting')) {
         this.event(item,'status',{...source,text:detail.waitNote || note},actor,[{field:'status',before:beforeStatus,after:status}])
       }
+      if (statusChanged && status==='done') recordItemSignOff(this.db,item.id)
       if (status === 'needs_you' && detail.ask && detailChanged) {
         this.event(item,'comment',{...source,text:detail.ask,eventId:detail.askId},actor,askEventChanges(detail))
       }

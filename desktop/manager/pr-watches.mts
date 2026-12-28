@@ -201,7 +201,15 @@ async function resumeWatch(ctx:Manager,args:{watchId:string;minutes?:number;by?:
         db.get('SELECT 1 FROM orchestration_pr_resumptions WHERE priorId=?',w.watchId))
       throw new Error('只能恢复最新的中断等待，不能重复恢复。')
     const current=openItem(ctx,w.itemId)
-    if (current.status!=='working' || current.ask || current.questionsUnavailable)
+    // Further PRs of the same approved item share this one return. A
+    // waiting status from another grant or even another turn is insufficient.
+    const sibling=current.status==='waiting' && db.get(`SELECT 1 FROM orchestration_pr_resumptions r
+      JOIN orchestration_pr_watches next ON next.watchId=r.watchId
+      JOIN worker_batches b ON b.id=next.batchId
+      WHERE b.parentTaskId=? AND b.rootId=? AND b.actorId=? AND b.binding=? AND b.state='waiting'
+        AND next.itemId=? AND next.itemVersion=? AND next.event IS NULL`,
+      ctx.attempt.task.id,ctx.rootId,ctx.actorId,ctx.binding,w.itemId,current.version)
+    if (current.status!=='working' && !sibling || current.ask || current.questionsUnavailable)
       throw new Error('请先核实主人对本事项的决定。')
     return w
   }

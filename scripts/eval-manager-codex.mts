@@ -8,17 +8,19 @@ import { readFile, writeFile } from 'node:fs/promises'
 import test from 'node:test'
 import { z } from 'zod'
 import { outcomes, runScenario, scenarios, type ModelTurn } from './manager-evaluation.mts'
+import { evaluateDelivery } from './manager-delivery-evaluation.mts'
 import { evaluateTeam } from './manager-team-evaluation.mts'
 
 const args=process.argv.slice(2)
 const selected=scenarios.filter(s=>args.length===1 || args.slice(1).includes(s.id))
 const business=args[1]==='--business-team'
-const team=args[1]==='--team' || business
+const delivery=args[1]==='--delivery-team'
+const team=args[1]==='--team' || business || delivery
 const model=z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/i)
 const models=z.tuple([model,model,model]).refine(list=>new Set(list).size===3).safeParse(args.slice(2))
 if (args[0]!=='--live' || process.env.CI || (team ? !models.success :
     !selected.length || args.slice(1).some(id=>!selected.some(s=>s.id===id)))) {
-  process.stderr.write('Local opt-in only: node scripts/eval-manager-codex.mts --live [scenario ... | --team LEAD WORKER REVIEWER | --business-team LEAD WORKER REVIEWER]\n')
+  process.stderr.write('Local opt-in only: node scripts/eval-manager-codex.mts --live [scenario ... | --team LEAD WORKER REVIEWER | --business-team LEAD WORKER REVIEWER | --delivery-team LEAD OWNER WORKER]\n')
   process.exit(2)
 }
 
@@ -49,7 +51,8 @@ async function codex(turn:ModelTurn,modelId?:string) {
   child.stderr.on('data',(chunk:string)=>{ diagnostics=(diagnostics+chunk).slice(-12000) })
   child.stdin.on('error',()=>{})
   child.stdin.end(turn.prompt)
-  const [exit]=await once(child,'close')
+  const [exit,signal]=await once(child,'close')
+  if (signal==='SIGTERM' && !turn.signal.aborted) throw new Error('Codex turn timed out')
   if (exit!==0) {
     const cause=/unknown feature|unexpected argument|invalid value|config.*error/i.test(diagnostics)?'configuration':
       /unauthorized|sign in|not logged in/i.test(diagnostics)?'login':
@@ -62,7 +65,14 @@ async function codex(turn:ModelTurn,modelId?:string) {
   return parsed.data
 }
 
-if (team && models.success) test('Codex / independent clients',{timeout:1020000},async t=>{
+if (delivery && models.success) test('Codex / full delivery',{timeout:1770000},async t=>{
+  const [lead,owner,worker]=models.data
+  const roles={lead,owner,worker}
+  const score=await evaluateDelivery(t,turn=>codex(turn,roles[turn.role]))
+  t.diagnostic(JSON.stringify({...score,roles}))
+  if (!score.passed) throw new Error('Full delivery or independent evidence is incomplete.')
+})
+else if (team && models.success) test('Codex / independent clients',{timeout:1020000},async t=>{
   const [lead,worker,reviewer]=models.data
   const roles={lead,worker,reviewer}
   const score=await evaluateTeam(t,turn=>codex(turn,roles[turn.role]),business?'business':'guided')

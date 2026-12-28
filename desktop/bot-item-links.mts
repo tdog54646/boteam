@@ -4,7 +4,7 @@ import type { BotItem, ItemRow } from './bot-item-types.mts'
 
 import { needsPurpose, readCommitments } from './bot-item-commitments.mts'
 import { pullRequest } from '../shared/pull-request-ref.mts'
-import { deliveryTasks, deliveryVerdict, itemDelivery, taskOutcome } from './manager/delivery.mts'
+import { deliveryTasks, deliveryVerdict, itemDelivery, recordSignOff, taskOutcome } from './manager/delivery.mts'
 
 export { pullRequest }
 
@@ -30,6 +30,10 @@ export function dispatchItem(db:Database, dispatchId:string) {
 
 // An owner may close an item manually. An agent cannot certify pending work,
 // a failed verification or an unreviewed result as a finished commitment.
+export function recordItemSignOff(db:Database,itemId:string) {
+  if (has(db,'orchestration_handoffs')) recordSignOff(db,itemId)
+}
+
 export function checkItemDelivery(db:Database,itemId:string,status:'done'|'canceled',confirm?:()=>void) {
   if (!has(db,'orchestration_run_items')) return
   const record=itemDelivery(db,itemId)
@@ -156,7 +160,7 @@ export function attachItemLinks(db: Database, items: Map<string, BotItem>, filte
       UNION SELECT recipientItem FROM orchestration_handoffs WHERE recipientItem IS NOT NULL`).map(r=>r.id))
     for (const row of rows) if (row.kind==='pr') tracked.add(row.itemId)
     for (const item of items.values()) if (item.commitments || tracked.has(item.id))
-      item.delivery=deliveryVerdict(itemDelivery(db,item.id))
+      item.delivery=deliveryVerdict(db,itemDelivery(db,item.id))
   }
   for (const {itemId,kind,ref,purpose,status,chatId,name} of rows) {
     const item = items.get(itemId)

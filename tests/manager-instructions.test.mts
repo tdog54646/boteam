@@ -27,6 +27,7 @@ test('coordinators get actionable discovery, dispatch and wake guidance without 
   assert.match(prompt,/就绪/)
   assert.match(prompt,/taskId.*spec/)
   assert.match(prompt,/dispatched.*等待/)
+  assert.match(prompt,/执行失败.*worker_start.*retryOf.*changed/)
   assert.match(prompt,/artifactFrom.*写入/)
   for (const role of ['coordinator','handoff'] as const) {
     const instructions=managerInstructions(role,['orchestration_worker_start'])

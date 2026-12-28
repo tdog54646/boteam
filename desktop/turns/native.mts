@@ -4,7 +4,8 @@ import type { BotDelegations } from '../bot-delegations.mts'
 import { legacyBotFolder } from '../bot-home-storage.mts'
 import type { TurnSelection } from '../bot-memory-types.mts'
 import type { PluginTurns } from '../plugins/turns.mts'
-import { collaboration, hasDispatch, verifyContact, verifyExecutionWindow } from '../collaboration.mts'
+import { collaboration, hasDispatch, readOnlyMode, verifyContact, verifyExecutionWindow } from '../collaboration.mts'
+import { outstandingReport } from '../manager/transfer.mts'
 import { projectManager } from '../manager/tools.mts'
 import type { Database } from '../database.mts'
 import { turnMetadata } from '../turn-sql.mts'
@@ -114,9 +115,13 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     const adapter = ctx.accounts.adapter(account.provider)
     if (!task.managed || task.managed==='summary')
       verifyContact(db,task,adapter.permissionModes ?? [],ctx.currentBotAccount,bots.composer)
+    const reportOnly=item?.chatItemId && collaboration(db,id)?.policy.reportOnly
+    const effectivePermission=reportOnly ? readOnlyMode(adapter.permissionModes) : permission
+    if (!effectivePermission) throw new Error('本机执行器无法在只读模式补交回执。')
+    const supplement=reportOnly && item?.chatItemId && outstandingReport(db,item.chatItemId)
     const ownerReply=item?.chatItemId && db.get(`SELECT 1 FROM bot_item_events e JOIN bot_items i ON i.id=e.itemId
       WHERE e.taskId=? AND e.kind='comment' AND e.actor='user' AND i.id=? AND i.botId=? AND i.chatId=?
-      AND i.status NOT IN ('done','canceled')`,id,item.chatItemId,bot.id,chatId)
+      AND (i.status NOT IN ('done','canceled') OR (?=1 AND i.status='done'))`,id,item.chatItemId,bot.id,chatId,Number(!!supplement))
     const eligible=!tool && !session.side && !task.guest && !task.origin &&
       !slashCommand && !goalObjective && (!item?.chatItemId || !!ownerReply) && !task.channelInvitation
     const manager=await projectManager(ctx.workers,attempt,cwd,eligible,bindRequest=>{
@@ -147,15 +152,15 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       prompt:quotaResume && !quotaResume.switched ? 'Continue where you left off.' : managed.instructions+input.prompt,
       slashCommand,
       publicReview: publishReview,
-      permission,
-      planMode,
-      extensionIds,
+      permission:effectivePermission,
+      planMode:reportOnly?effectivePermission==='plan':planMode,
+      extensionIds:reportOnly?[]:extensionIds,
       goalObjective:quotaResume ? undefined : goalObjective,
       attachments,
       titleRequest: titleDescription ? () => isActive() &&
         db.get('SELECT 1 FROM chat_title_requests WHERE chatId=? AND messageId=? AND botId=?',
           chatId, messageId, bot.id) && titleDescription : undefined,
-      ...ctx.protections(account, permission),
+      ...ctx.protections(account, effectivePermission),
       adoptFork: history.adoptFork,
       sessionLifetime:separateSession ? undefined : manager && (task.managed==='work' || task.managed==='resume')
         ? ctx.workers.workers.sessionSignal(bot.id.slice('worker:'.length)) : ctx.lifetime,
