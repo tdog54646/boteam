@@ -19,7 +19,8 @@ import { advanceWaitingVersion, attachWork, openItem } from './items.mts'
 import { project } from './projects.mts'
 
 const minute=60_000
-const argumentsSchema=z.strictObject({pr:ref.optional(),itemId:ref.optional(),dispatchId:ref.optional(),
+const prInput=z.string().trim().min(1).max(500)
+const argumentsSchema=z.strictObject({pr:prInput.optional(),itemId:ref.optional(),dispatchId:ref.optional(),
   minutes:z.number().int().min(1).max(525600).optional(),by:z.iso.datetime({offset:true}).optional(),...request})
 type Watch={watchId:string;batchId:string;itemId:string;itemVersion:number;dispatchId:string|null;pr:string;revision:string;snapshot:string;
   expiresAt:number;nextCheck:number;failures:number;event:string|null}
@@ -40,8 +41,22 @@ function notify(ws:WorkerContext,actor:string) {
 function explicitPr(value?:string) {
   if (value===undefined) return
   const pr=pullRequest(value)?.ref
-  if (!pr) throw new Error('请提供 owner/repo#编号 或 GitHub PR 链接。')
+  if (!pr || pr.indexOf('#')>201 || !Number.isSafeInteger(Number(pr.split('#')[1])))
+    throw new Error('请提供 owner/repo#编号 或 GitHub PR 链接。')
   return pr
+}
+
+function pendingPrs(db:WorkerContext['db'],itemId:string,version:number) {
+  return db.all<{pr:string}>(`SELECT w.pr FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
+    JOIN collaboration_roots r ON r.id=b.rootId AND r.stopped=0
+    WHERE w.itemId=? AND w.itemVersion=? AND w.event IS NULL AND b.state<>'cancelled' ORDER BY w.rowid`,
+    itemId,version).map(w=>w.pr)
+}
+
+function waitNote(prs:string[]) {
+  const suffix='。事件或到期后跟进，原授权过期后通知主人。'
+  const full='等待 GitHub '+prs.join('、')+suffix
+  return full.length<=200 ? full : '正在等待 '+prs.length+' 个 GitHub PR，详情见关联记录'+suffix
 }
 
 function checkWorkPr(workRef?:string|null,pr?:string) {
@@ -131,7 +146,8 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     if (repairs.some(w=>prSnapshot.parse(storedJson(w.snapshot)).head===snapshot.head))
       throw new Error('请确认 Worker 已推送新的提交，避免重复等待失败的版本。')
     const item=live.item ?? ws.botProfiles.items.create({botId:actorId,chatId,taskId:attempt.task.id,
-      title:'跟进 PR '+pr,doneMeans:'核实目标提交、CI、冲突与评审，按原请求验收。',status:'working'})
+      title:pr.length<=190?'跟进 PR '+pr:'跟进 GitHub PR #'+pr.split('#')[1],
+      doneMeans:'核实目标提交、CI、冲突与评审，按原请求验收。',status:'working'})
     if (dispatchId) {
       if (local) rememberPr(db,dispatchId,pr,local)
       attachWork(ctx,dispatchId,item.id)
@@ -143,8 +159,7 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     const input={botId:actorId,itemId:item.id,taskId:attempt.task.id}
     const version=ws.botProfiles.items.row(actorId,item.id).version
     const linked=ws.botProfiles.items.link({...input,refs:[pr]})
-    const other=db.all<{pr:string}>('SELECT pr FROM orchestration_pr_watches WHERE itemId=? AND event IS NULL',item.id)
-    const note='等待 GitHub '+[...other.map(r=>r.pr),pr].join('、')+'。事件或到期后跟进，原授权过期后通知主人。'
+    const note=waitNote([...pendingPrs(db,item.id,version),pr])
     const updated=ws.botProfiles.items.update({...input,version:linked.version,status:'waiting',waitNote:note})
     advanceWaitingVersion(db,item.id,version,updated.version)
     db.run(`INSERT INTO orchestration_pr_watches(watchId,batchId,itemId,itemVersion,dispatchId,pr,revision,snapshot,expiresAt,nextCheck,createdAt)
@@ -160,7 +175,7 @@ export function prTools(ctx:Manager) {
   const {ws}=ctx
   return [
     tool(ctx,'bot_work_pr','用 Worker 的 GitHub 仓库、分支和提交查验 PR。省略 pr 时查找唯一匹配。不会创建 PR 或设置等待。',
-      z.strictObject({dispatchId:ref,pr:ref.optional()}),async ({dispatchId,pr})=>{
+      z.strictObject({dispatchId:ref,pr:prInput.optional()}),async ({dispatchId,pr})=>{
         const revision=connected(ws,ctx.actorId)
         const {source,sourceIdentity,main}=await project(ctx,undefined,dispatchId)
         const check=(target?:string)=>{
@@ -234,17 +249,16 @@ function endWatch(ws:WorkerContext,receipt:Pick<Watch,'watchId'|'batchId'>,event
   const item=db.get<{version:number}>(`SELECT version FROM bot_items WHERE id=? AND chatId=? AND botId=? AND status='waiting'
     AND version=?`,watch.itemId,batch.chatId,batch.actorId,watch.itemVersion)
   if (!item) return
-  const pending=db.get('SELECT 1 FROM orchestration_pr_watches WHERE itemId=? AND event IS NULL',watch.itemId)
+  const pending=pendingPrs(db,watch.itemId,item.version)
   const input={botId:batch.actorId,itemId:watch.itemId,taskId:batch.parentTaskId}
   const reason=event==='revoked'?'原授权、事项或工作区已改变':event==='expired' || event==='timeout'?'等待已到期':
     event==='unavailable'?'无法读取 GitHub 状态':'原请求执行期限已结束'
   const note='GitHub '+watch.pr+' · '+event
-  if (pending) {
-    if (!wake) {
-      const updated=ws.botProfiles.items.comment({...input,text:note+'。'+reason+'，请核实后继续。'})
-      advanceWaitingVersion(db,watch.itemId,item.version,updated.version)
-      notify(ws,batch.actorId)
-    }
+  if (pending.length) {
+    const waiting=ws.botProfiles.items.update({...input,status:'waiting',version:item.version,waitNote:waitNote(pending)})
+    const updated=wake ? waiting : ws.botProfiles.items.comment({...input,text:note+'。'+reason+'，请核实后继续。'})
+    advanceWaitingVersion(db,watch.itemId,item.version,updated.version)
+    notify(ws,batch.actorId)
     return
   }
   if (!wake && event!=='cancelled' || event==='unavailable' || event==='timeout')

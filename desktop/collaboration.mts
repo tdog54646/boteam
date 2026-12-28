@@ -337,6 +337,8 @@ export function stopCollaboration(db: Database, id: string) {
     if (!tasks.some(row=>['queued','running','approval','waiting_parent','quota'].includes(row.status)) &&
         !db.get("SELECT 1 FROM worker_batches WHERE rootId=? AND state IN ('waiting','active','returning')",root.rootId)) return
     db.run("UPDATE worker_batches SET state='cancelled' WHERE rootId=? AND state NOT IN ('closed','cancelled')",root.rootId)
+    db.run(`UPDATE orchestration_pr_watches SET event='cancelled' WHERE event IS NULL
+      AND batchId IN (SELECT id FROM worker_batches WHERE rootId=?)`,root.rootId)
     db.run("UPDATE worker_jobs SET state='cancelled',activeTaskId=NULL WHERE rootId=? AND state NOT IN ('succeeded','failed','blocked')",root.rootId)
     db.run('UPDATE collaboration_roots SET stopped=1 WHERE id=?',root.rootId)
     for (const table of ['group_reviews','bot_delegations']) {

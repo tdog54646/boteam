@@ -456,3 +456,56 @@ test('a shared item never makes one explicitly addressed PR an alias for its sib
   assert.equal(stage,4)
   assert.equal(f.jobs().length,3)
 })
+
+test('a real worktree survives a failed check, rework of the same task and a new passing commit',async t=>{
+  const cwd=await repository(t)
+  let stage=0,dispatchId='',taskId='',itemId='',branch='',head='',ci='PENDING',first=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      git(turn.cwd,'commit','--allow-empty','-qm','trial '+stage)
+      head=git(turn.cwd,'rev-parse','HEAD')
+      branch=git(turn.cwd,'branch','--show-current')
+      await done(turn,'提交 '+head)
+    } else if (++stage===1) {
+      itemId=id((await item(turn,{action:'create',title:'两次构建'})).id)
+      const start=await decide(f.ws,turn,action(turn,'worker_start',{itemId,spec:'修复',mode:'implement',evidenceSource:'github'}),true)
+      dispatchId=id(start.dispatchId)
+      taskId=id(start.taskId)
+    } else if (stage===2 || stage===4) {
+      assert.equal((await invoke(turn,'automations_watch_pr',{dispatchId,pr:'example/demo#79'})).head,head)
+      if (stage===2) first=head
+      else assert.notEqual(head,first)
+    } else {
+      const {version}=await action(turn,'worker_read',{dispatchId})
+      const review={dispatchId,taskId,version,verdict:'accept',reason:'通过'}
+      if (stage===3) {
+        await assert.rejects(action(turn,'task_review',review),/PR/)
+        await action(turn,'task_review',{...review,verdict:'rework',reason:'CI 未通过'})
+        ci='PENDING'
+        const retry=await decide(f.ws,turn,action(turn,'send',{to:'dispatch:'+dispatchId,body:'针对失败修正，交付新提交'}),true)
+        assert.equal(retry.taskId,taskId)
+        dispatchId=id(retry.dispatchId)
+      } else {
+        assert.equal((await action(turn,'task_review',review)).status,'completed')
+        const current=await item(turn,{action:'get',itemId})
+        await item(turn,{action:'update',version:current.version,itemId,status:'done',note:'复核成功'})
+        assert.equal((await action(turn,'run_check')).complete,true)
+      }
+    }
+    return 'ok'
+  },{cwd,serviceRequest:async()=>githubState({head,ci,branch})})
+  connectGitHub(f)
+  await f.send('核实 PR 并跟进交付')
+  await f.drain()
+  for (const outcome of ['FAILURE','SUCCESS']) {
+    await f.restart()
+    ci=outcome
+    f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+    await f.ws.workers.checkPullRequests()
+    await f.drain()
+  }
+  assert.equal(stage,5)
+  assert.equal(f.jobs().length,2)
+  assert.equal(new Set(f.turns.filter(worker).map(r=>r.bot.id)).size,1)
+  assert.equal(f.ws.botProfiles.items.get(f.lead,itemId).status,'done')
+})

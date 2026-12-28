@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { stopCollaboration } from '../desktop/collaboration.mts'
 import { action, done, id, invoke, managerFixture, rows, worker } from './fixtures/project-manager.mts'
 import { connectGitHub, githubState, item } from './fixtures/manager-github.mts'
 
@@ -71,6 +72,8 @@ for (const timing of ['simultaneous','staggered','cancel'] as const)
           assert.ok(turn.prompt.includes(a))
           assert.equal(status.readyToClose,false)
           assert.equal(events.find(r=>r.watchId===b)?.event,null)
+          const note=f.ws.botProfiles.items.get(f.lead,itemId).waitNote
+          assert.ok(!note.includes('demo#79') && note.includes('demo#80'))
         } else {
           assert.ok(turn.prompt.includes(b))
           if (timing==='simultaneous') assert.ok(turn.prompt.includes(a))
@@ -398,3 +401,111 @@ for (const when of ['queued','recovered','user edit'] as const)
     await f.drain(false)
     assert.equal(stage,1)
   })
+
+for (const result of ['passed','expired'] as const)
+  test('the 16 PR limit is independent of the wait-note length · '+result,async t=>{
+    let stage=0,itemId='',ready=false,reads=0
+    const refs=Array.from({length:16},(_,i)=>'example/demo#'+(100+i))
+    const f=await managerFixture(t,async turn=>{
+      if (++stage===1) {
+        itemId=id((await item(turn,{action:'create',title:'核对发布'})).id)
+        for (const pr of refs) await invoke(turn,'automations_watch_pr',{pr,itemId})
+        await assert.rejects(invoke(turn,'automations_watch_pr',{pr:'example/demo#116',itemId}),/上限/)
+        const current=f.ws.botProfiles.items.get(f.lead,itemId)
+        assert.ok(current.waitNote.length<=200)
+        assert.ok(current.waitNote.includes('16'))
+        assert.deepEqual(current.links.map(l=>l.ref).sort(),refs)
+      } else {
+        const view=await action(turn,'run_check')
+        assert.equal(rows(view.pullRequests).length,16)
+        if (view.readyToClose) {
+          const {version}=await item(turn,{action:'get',itemId})
+          await item(turn,{action:'update',itemId,version,status:'done',note:'全部已核实'})
+        }
+      }
+      return 'ok'
+    },{serviceRequest:async(_url,init)=>{
+      reads++
+      return githubState({number:JSON.parse(String(init?.body)).variables.number,ci:ready?'SUCCESS':'PENDING'})
+    }})
+    connectGitHub(f)
+    await f.send()
+    await f.drain()
+    assert.equal(reads,16)
+    await f.restart()
+    ready=true
+    if (result==='expired') {
+      f.ws.db.run('UPDATE worker_batches SET deadline=1')
+      f.ws.workers.advance()
+      assert.equal(stage,1)
+    } else {
+      await poll(f)
+      await poll(f)
+      assert.equal(stage,3)
+    }
+    const settled=f.ws.db.required('SELECT count(*) AS n FROM orchestration_pr_watches WHERE event=?',
+      result==='expired'?'expired':'ci_passed')
+    assert.equal(settled.n,16)
+    assert.equal(f.ws.botProfiles.items.get(f.lead,itemId).status,result==='expired'?'needs_you':'done')
+    assert.deepEqual(f.ws.db.all('PRAGMA foreign_key_check'),[])
+  })
+
+test('a valid long PR URL retains its exact identity even when the item needs a shorter label',async t=>{
+  const repo='a'.repeat(39)+'/'+'b'.repeat(100)
+  const pr=repo+'#123456'
+  const f=await managerFixture(t,async turn=>{
+    const receipt=await invoke(turn,'automations_watch_pr',{pr:'https://github.com/'+repo+'/pull/123456'})
+    assert.equal(receipt.pr,pr)
+    assert.equal(f.ws.botProfiles.items.get(f.lead,id(receipt.itemId)).links[0]?.ref,pr)
+    return 'ok'
+  },{serviceRequest:async()=>githubState({repository:repo,number:123456})})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  assert.equal(f.ws.db.required('SELECT pr FROM orchestration_pr_watches').pr,pr)
+})
+
+test('a stopped request leaves no phantom wait when the user restarts the same PR on the item',async t=>{
+  let stage=0,itemId='',ready=false
+  const f=await managerFixture(t,async turn=>{
+    if (++stage<=2) {
+      const result=await invoke(turn,'automations_watch_pr',{pr:'example/demo#79',...(itemId && {itemId})})
+      itemId=id(result.itemId)
+    }
+    return 'ok'
+  },{serviceRequest:async()=>githubState({ci:ready?'SUCCESS':'PENDING'})})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  const {parentTaskId}=f.ws.db.required<{parentTaskId:string}>('SELECT parentTaskId FROM worker_batches')
+  assert.ok(stopCollaboration(f.ws.db,parentTaskId))
+  await f.restart()
+  await f.send('重新跟进这个 PR')
+  await f.drain()
+  ready=true
+  await poll(f)
+  assert.equal(stage,3)
+  assert.equal(f.ws.botProfiles.items.get(f.lead,itemId).status,'working')
+})
+
+test('a scheduler tick between two GitHub replies cannot consume the batch before the poll finishes',async t=>{
+  let stage=0,ready=false,reads=0
+  const f=await managerFixture(t,async turn=>{
+    if (++stage===1) {
+      const {itemId}=await invoke(turn,'automations_watch_pr',{pr:'example/demo#79'})
+      await invoke(turn,'automations_watch_pr',{itemId,pr:'example/demo#80'})
+    }
+    return 'ok'
+  },{serviceRequest:async(_url,init)=>{
+    if (ready && ++reads===2) f.ws.workers.advance()
+    return githubState({number:JSON.parse(String(init?.body)).variables.number,ci:ready?'SUCCESS':'PENDING'})
+  }})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  ready=true
+  await poll(f)
+  const events=f.ws.db.all('SELECT event FROM orchestration_pr_watches ORDER BY pr').map(w=>w.event)
+  assert.deepEqual(events,['ci_passed','ci_passed'])
+  assert.equal(stage,2)
+})

@@ -141,7 +141,7 @@ function reserve(ws: WorkerContext, batch: Batch, job?: Job) {
   }
 }
 
-function transition(ws: WorkerContext, batch: Batch) {
+function transition(ws: WorkerContext, batch: Batch, checkingPrs:boolean) {
   const {db} = ws
   if (batch.state==='returning') {
     const task = db.required<TaskRow>('SELECT * FROM tasks WHERE id=?',batch.resumeTaskId)
@@ -175,6 +175,10 @@ function transition(ws: WorkerContext, batch: Batch) {
   if (blocked) return true
   if (jobs.every(job=>terminalStates.has(job.state))) {
     if (!jobs.length && db.get("SELECT 1 FROM orchestration_followups WHERE batchId=? AND kind='pr'",batch.id)) {
+      // A timer or a completed native turn may call advance between two
+      // network reads. Keep the return lane active until the poll settles
+      // every due receipt in its snapshot. Its finally block advances us.
+      if (checkingPrs) return false
       const watch=db.get<{detail:string}>(`SELECT detail FROM orchestration_followups f WHERE batchId=?
         AND EXISTS(SELECT 1 FROM orchestration_pr_watches w WHERE w.batchId=f.batchId)`,batch.id)
       if (!watch) {
@@ -320,7 +324,7 @@ export class ManagedWorkers {
         try {
           const moved = db.transaction(()=>{
             const current = batchFor(db,batch.id)
-            const moved=current.state===batch.state && transition(ws,current)
+            const moved=current.state===batch.state && transition(ws,current,!!this.checking)
             if (moved && db.get("SELECT 1 FROM worker_batches WHERE id=? AND state IN ('closed','cancelled')",batch.id))
               releaseWatches(ws,batch.id)
             return moved
