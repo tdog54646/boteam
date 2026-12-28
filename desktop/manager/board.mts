@@ -6,7 +6,8 @@ import { maxSteps } from '../workers/plan.mts'
 import { jobFor } from '../workers/store.mts'
 import { criteria, decision, evidenceChecks, evidenceSource, proofSource, reportVerification, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
-import { itemDelivery, runItems, taskOutcome } from './delivery.mts'
+import { deliveryScope, goalFor } from './scope.mts'
+import { itemDelivery, taskOutcome } from './delivery.mts'
 import { finalReview, githubProof, type Blocker } from './final-review.mts'
 import { createRun, currentRun, findRun, runTools } from './runs.mts'
 import type { Gate, OrchestrationDispatch, Task } from './store.mts'
@@ -100,27 +101,8 @@ function nextAction(task:ReturnType<typeof taskView>,observations:{dispatchId:st
 // tasks. New work still needs an explicit decision and a fresh tool receipt.
 export function runCheck(ctx:Manager, runId?:string) {
   const {db}=ctx.ws
-  const runs=db.all<{id:string}>(`SELECT id FROM orchestration_runs
-    WHERE rootId=? AND chatId=? AND actorId=? AND binding=? AND (? IS NULL OR id=?) ORDER BY rowid`,
-    ctx.rootId,ctx.chatId,ctx.actorId,ctx.binding,runId ?? null,runId ?? null)
+  const {runs,itemIds}=deliveryScope(ctx,runId)
   const all=runs.flatMap(r=>tasks(ctx,r.id))
-  const itemIds=new Set(runs.flatMap(r=>runItems(db,r.id,ctx.actorId,ctx.chatId)))
-  if (!runId) {
-    if (ctx.itemScope) itemIds.add(ctx.itemScope)
-    // A new item is itself a commitment. No Run, dispatch or PR is
-    // required. Keep historical items outside an unrelated new request.
-    for (const {id} of db.all<{id:string}>(`SELECT DISTINCT i.id FROM collaboration_turns c
-      JOIN bot_item_events e ON e.taskId=c.taskId AND e.actor='bot' AND e.kind IN ('created','linked')
-      JOIN bot_items i ON i.id=e.itemId AND i.botId=c.actorId
-      WHERE c.rootId=? AND c.actorId=? AND i.chatId=? AND (e.kind='created' OR EXISTS(
-        SELECT 1 FROM bot_item_links l LEFT JOIN bot_item_pr_purposes p ON p.itemId=l.itemId AND p.ref=l.ref
-        WHERE l.itemId=i.id AND l.kind='pr' AND p.purpose IS NOT 'reference'))`,ctx.rootId,ctx.actorId,ctx.chatId))
-      itemIds.add(id)
-    for (const {id} of db.all<{id:string}>(`SELECT DISTINCT w.itemId AS id FROM orchestration_pr_watches w
-      JOIN worker_batches b ON b.id=w.batchId JOIN bot_items i ON i.id=w.itemId AND i.botId=b.actorId AND i.chatId=b.chatId
-      WHERE b.actorId=? AND b.chatId=? AND b.binding=? AND b.rootId=?`,ctx.actorId,ctx.chatId,ctx.binding,ctx.rootId))
-      itemIds.add(id)
-  }
   const records=[...itemIds].map(id=>itemDelivery(db,id))
   const unlinked=runs.flatMap(run=>db.all<{pr:string;dispatchId:string}>(`SELECT p.pr,p.dispatchId
     FROM orchestration_worker_prs p JOIN orchestration_dispatches d ON d.id=p.dispatchId
@@ -135,14 +117,18 @@ export function runCheck(ctx:Manager, runId?:string) {
     verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
       reportVerification(db,t.dispatchId) : undefined,
   }))
-  const items=records.map(({itemId,status,workComplete,readyToClose,complete})=>({itemId,status,workComplete,readyToClose,complete}))
+  const items=records.map(({itemId,status,workComplete,readyToClose,complete})=>({itemId,status,workComplete,readyToClose,complete,
+    version:db.required<{version:number}>('SELECT version FROM bot_items WHERE id=?',itemId).version}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=workComplete && !unlinked.length && items.every(i=>i.readyToClose)
   const complete=readyToClose && items.every(i=>i.complete)
-  return {complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,runIds:runs.map(r=>r.id)}
+  const goal=!runId && goalFor(ctx)
+  const goalComplete=complete && (!goal || !db.get(`SELECT 1 FROM orchestration_handoffs h
+    LEFT JOIN bot_items i ON i.id=h.sourceItem WHERE h.goalId=? AND i.status IS NOT 'done'`,goal.goalId))
+  return {...(goal && {goalId:goal.goalId,goalComplete}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,runIds:runs.map(r=>r.id)}
 }
 
-async function checkedRun(ctx:Manager,runId?:string) {
+export async function checkedRun(ctx:Manager,runId?:string) {
   const {runIds,...current}=runCheck(ctx,runId)
   const blockers:Blocker[]=[]
   if (current.readyToClose) {
@@ -154,6 +140,7 @@ async function checkedRun(ctx:Manager,runId?:string) {
   }
   if (blockers.length) {
     current.readyToClose=current.complete=false
+    if (current.goalId) current.goalComplete=false
     for (const item of current.items) if (blockers.some(b=>!b.itemId || b.itemId===item.itemId))
       item.readyToClose=item.complete=false
     for (const pr of current.pullRequests) {
@@ -166,7 +153,7 @@ async function checkedRun(ctx:Manager,runId?:string) {
 
 export async function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
-  if ((ctx.role!=='coordinator' && ctx.role!=='handoff') || task.managed==='progress') return
+  if (ctx.role!=='coordinator' && ctx.role!=='handoff' && !(ctx.role==='summary' && goalFor(ctx)) || task.managed==='progress') return
   const {unfinished,items,pullRequests,blockers}=await checkedRun(ctx)
   if (blockers.length) return 'BoTeam 暂不能确认交付。'+blockers.map(b=>b.message).slice(0,5).join('')
   // Communicate the manager's explicit next decision. Do not replay the

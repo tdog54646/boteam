@@ -4,7 +4,8 @@ import { workerAccount } from '../workers/access.mts'
 import { artifactVersion, deliveredCheckout } from '../workers/directory.mts'
 import { jobFor, sessionFor } from '../workers/store.mts'
 import { confirmedReport, criteria, evidenceSource, requirements } from './acceptance.mts'
-import { authority, hash, type Manager } from './context.mts'
+import { signOff } from './sign-off.mts'
+import { active, hash, type Manager } from './context.mts'
 import { deliveryChecks, deliveryTasks, eventOf, itemDelivery, snapshotPasses, taskOutcome } from './delivery.mts'
 import { connected, matchesPr, reportedHead, workerHead } from './pr-identity.mts'
 import { project } from './projects.mts'
@@ -130,7 +131,7 @@ export async function finalReview(ctx:Manager,target:Target) {
   const turn=ctx.attempt.state.controller.signal
   const signal=AbortSignal.any([turn,AbortSignal.timeout(30_000)])
   const failed=(message:string)=>({blockers:[{message}],confirm:()=>{throw new Error(message)}})
-  authority(ctx)
+  signOff(ctx)
   let initial:ReturnType<typeof snapshot>
   try { initial=snapshot(ctx,target) }
   catch { return failed('验收报告、交付证据或授权发生变更，请重新核实。') }
@@ -138,7 +139,7 @@ export async function finalReview(ctx:Manager,target:Target) {
   for (const item of initial.items) for (const check of item.checks) {
     let event:string|undefined
     try {
-      authority(ctx)
+      signOff(ctx)
       signal.throwIfAborted()
       event=await inspectPr(ctx,check,signal)
       if (!event) continue
@@ -160,7 +161,7 @@ export async function finalReview(ctx:Manager,target:Target) {
     if (seen.has(key)) continue
     seen.add(key)
     try {
-      authority(ctx)
+      signOff(ctx)
       signal.throwIfAborted()
       await inspectArtifact(ctx,writer,job.artifact,signal)
     } catch {
@@ -170,7 +171,7 @@ export async function finalReview(ctx:Manager,target:Target) {
   }
   function confirm() {
     turn.throwIfAborted()
-    authority(ctx)
+    signOff(ctx)
     if (blockers.length) throw new Error(blockers[0]!.message)
     for (const item of initial.items) for (const check of item.checks)
       if (connected(ctx.ws,ctx.actorId)!==check.revision) throw new Error('GitHub PR 授权已变更。')
@@ -184,6 +185,7 @@ export async function finalReview(ctx:Manager,target:Target) {
 }
 
 export async function beforeClose(ctx:Manager,itemId:string) {
+  active(ctx)
   const {db}=ctx.ws
   const record=itemDelivery(db,itemId)
   if (!record.readyToClose || !record.pullRequests.length && !deliveryTasks(db,itemId).length) return

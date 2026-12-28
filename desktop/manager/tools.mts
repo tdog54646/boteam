@@ -4,10 +4,14 @@ import type { DelegationScope, DelegationTools, TurnAttempt } from '../workspace
 import { accountBinding } from '../workers/access.mts'
 import { maxDepth } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, specsFor, type WorkerContext } from '../workers/store.mts'
-import { boardTools, runCheck } from './board.mts'
+import { z } from 'zod'
+import { handoffReview } from './handoffs.mts'
+import { goalFor } from './scope.mts'
+import { signOff } from './sign-off.mts'
+import { boardTools, checkedRun, runCheck } from './board.mts'
 import { coordinate, coordinatorTools } from './coordinator.mts'
 import { workerViews } from './controls.mts'
-import type { Manager } from './context.mts'
+import { tool, transferStopped, type Manager } from './context.mts'
 import { currentWork, discoveryTools, guideTool } from './directory.mts'
 import { managerInstructions, type ManagerRole } from './instructions.mts'
 import { beforeClose } from './final-review.mts'
@@ -68,8 +72,15 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
       tools.push(...prTools(ctx))
     if (launch && !chain.policy.reviewers?.includes(bot.id)) tools.push(startTool(ctx))
   }
+  const goal=enabled && allowed && ['summary','handoff','coordinator'].includes(role) ? goalFor(ctx) : undefined
   if (tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
-  const facts={role,itemScope:ctx.itemScope,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
+  if (role==='summary' && goal && !goal.receiving && chain.kind==='return') {
+    tools.push(tool(ctx,'orchestration_run_check','核对本人的原交付、接管结果和剩余验收义务。',z.strictObject({}),()=>{
+      signOff(ctx)
+      return checkedRun(ctx)
+    }),handoffReview(ctx))
+  }
+  const facts={role,goal,itemScope:ctx.itemScope,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
     currentWork:enabled && allowed ? await currentWork(ctx,chain) : undefined,
     readOnlyReviewers:chain.policy.reviewers,reuseOnly:worker?.reuseOnly,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
@@ -84,6 +95,7 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
     managerInstructions:managerInstructions(role,tools.map(t=>t.definition.name),managed==='progress')+'\n本轮主机上下文 '+JSON.stringify(facts),
     verify:()=>{
+      if (transferStopped(ctx)) return '原事项已关闭或取消，接管已停止。'
       verifyReply(ctx)
       return enabled && allowed ? coordinate(ctx) : undefined
     },

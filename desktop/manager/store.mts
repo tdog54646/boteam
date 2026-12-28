@@ -161,6 +161,14 @@ export function initManagerTables(db: Database) {
   CREATE INDEX IF NOT EXISTS orchestration_mailbox ON orchestration_messages(rootId,recipient,consumedBy);
   CREATE INDEX IF NOT EXISTS orchestration_sender ON orchestration_messages(sourceId,type);
   CREATE INDEX IF NOT EXISTS orchestration_deliveries ON orchestration_messages(targetId);
+  CREATE TABLE IF NOT EXISTS orchestration_handoffs(
+    goalId TEXT NOT NULL, messageId TEXT UNIQUE REFERENCES orchestration_messages(id) ON DELETE SET NULL,
+    sourceItem TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+    recipientItem TEXT UNIQUE REFERENCES bot_items(id) ON DELETE SET NULL,
+    binding TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS orchestration_handoff_origin ON orchestration_handoffs(sourceItem);
+  CREATE INDEX IF NOT EXISTS orchestration_handoff_goal ON orchestration_handoffs(goalId);
   CREATE TABLE IF NOT EXISTS orchestration_artifacts(
     messageId TEXT PRIMARY KEY REFERENCES orchestration_messages(id) ON DELETE CASCADE,
     dispatchId TEXT NOT NULL REFERENCES worker_jobs(id) ON DELETE CASCADE,

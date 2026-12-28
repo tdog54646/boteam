@@ -357,8 +357,17 @@ export function acceptHandoff(db: Database, taskId: string, verifiedKey: string)
     WHERE c.taskId=? AND c.kind='handoff'`,taskId)
   if (!offer) return
   if (!verifiedKey) throw new Error('接管成员的绑定身份未得到核验。')
+  const link=db.get<{messageId:string;status:string|null;source:string}>(`SELECT h.messageId,i.status,s.status AS source
+    FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId
+    JOIN bot_items s ON s.id=h.sourceItem LEFT JOIN bot_items i ON i.id=h.recipientItem AND i.botId=m.recipient
+    WHERE m.targetId=? AND m.rootId=? AND m.recipient=?`,taskId,offer.rootId,offer.actorId)
+  if (link && (!link.status || [link.status,link.source].some(s=>s==='done' || s==='canceled')))
+    throw new Error('移交事项已关闭或失效。')
   if (db.run(`UPDATE collaboration_roots SET ownerId=?,handoffs=handoffs+1
-    WHERE id=? AND ownerId=? AND stopped=0 AND handoffs<?`,offer.actorId,offer.rootId,offer.fromId,maxHandoffs).changes) return
+    WHERE id=? AND ownerId=? AND stopped=0 AND handoffs<?`,offer.actorId,offer.rootId,offer.fromId,maxHandoffs).changes) {
+    if (link) db.run('UPDATE orchestration_handoffs SET accepted=1 WHERE messageId=?',link.messageId)
+    return
+  }
   if (!db.get('SELECT 1 FROM collaboration_roots WHERE id=? AND stopped=0 AND ownerId=?',offer.rootId,offer.actorId))
     throw new Error('接管请求已失效。')
 }

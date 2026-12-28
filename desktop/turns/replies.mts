@@ -166,6 +166,16 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
     throw new Error('派工未送达。这一轮没有创建接单任务。请查看发起者的回复，补充说明后可以重新派发。')
   let { text, segments: savedSegments } = stream.finish()
   state.deliveryNotice ??= handoffNotice(db,id)
+  // Even an accepted local result is only a partial delivery while any
+  // predecessor still owes sign-off. Preserve the receipt for its parent.
+  const partial=!state.deliveryNotice && db.get(`SELECT 1 FROM collaboration_turns c
+    JOIN orchestration_messages m ON m.rootId=c.rootId AND m.recipient=c.actorId AND m.type='handoff'
+    JOIN orchestration_handoffs h ON h.messageId=m.id JOIN orchestration_handoffs p ON p.goalId=h.goalId
+    JOIN bot_items i ON i.id=p.sourceItem WHERE c.taskId=? AND c.kind IN ('handoff','return') AND i.status<>'done'`,id)
+  if (partial) {
+    text='已提交本环节结果，仍待原负责人核对交付条件。'
+    savedSegments=null
+  }
   // A requested recheck is a hand-back to the same coordinator. Publish
   // only its host status here so premature conclusions cannot relay @names.
   if (state.deliveryNotice && db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_followups f ON f.batchId=b.id

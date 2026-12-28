@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { action, id, managerFixture, names, rows } from './fixtures/project-manager.mts'
+import { item } from './fixtures/manager-github.mts'
+
+for (const group of [false,true]) for (const blocked of [false,true])
+  test('two handoffs retain the original obligation and separate private sign-off · group='+group+' blocked='+blocked,async t=>{
+    let lead=0,qa=0,dev=0,source='',middle='',last='',goal=''
+    const f=await managerFixture(t,async turn=>{
+      if (turn.bot.id===f.lead && ++lead===1) {
+        source=id((await item(turn,{action:'create',title:'仅发起人可见的代号',doneMeans:'私有验收说明',status:'working'})).id)
+        if (blocked) await item(turn,{action:'link',itemId:source,refs:['example/demo#79'],purpose:'merge'})
+        const send={to:'bot:QA',type:'handoff',subject:'核对交付',body:'请负责后续交付',requestId:'offer-a',
+          ...(!blocked && {itemId:source,acceptance:'核实两端'})}
+        const receipt=await action(turn,'send',send)
+        goal=id(receipt.goalId)
+        assert.equal(receipt.itemId,source)
+        assert.deepEqual(await action(turn,'send',send),receipt)
+        return '移交中'
+      }
+      if (turn.bot.id!==f.lead) {
+        assert.ok(!turn.prompt.includes('仅发起人可见的代号') && !turn.prompt.includes('私有验收说明'))
+        assert.ok(!turn.managerInstructions?.includes(source))
+        await assert.rejects(item(turn,{action:'get',itemId:source}))
+      }
+      const check=await action(turn,'run_check')
+      const [record]=rows(check.items)
+      assert.equal(check.goalId,goal)
+      assert.ok(record)
+      const current=await item(turn,{action:'get',itemId:id(record.itemId)})
+      if (turn.bot.id===f.qa && ++qa===1) {
+        middle=id(current.id)
+        assert.equal(current.title,'核对交付')
+        if (!blocked) assert.equal(current.doneMeans,'核实两端')
+        const next=await action(turn,'send',{to:'bot:Dev',type:'handoff',body:'核实发布包',acceptance:'核对签名'})
+        assert.equal(next.goalId,goal)
+        assert.equal(next.itemId,middle)
+        return '继续交接'
+      }
+      if (turn.bot.id===f.dev) {
+        dev++
+        last=id(current.id)
+        await assert.rejects(action(turn,'send',{to:'bot:Lead',type:'handoff',body:'禁止回派'}))
+        await item(turn,{action:'update',itemId:last,version:current.version,status:'done',note:'已核对签名'})
+        assert.equal((await action(turn,'run_check')).goalComplete,false)
+        return '末端擅自宣布整件事完成 @Lead'
+      }
+      assert.equal(turn.permission,'read-only')
+      assert.ok(!names(turn).includes('orchestration_worker_start'))
+      assert.ok(!names(turn).includes('automations_watch_pr'))
+      const close={itemId:current.id,version:current.version,reason:'已核对接管回报及本地条件'}
+      if (blocked && turn.bot.id===f.lead) {
+        assert.equal(check.readyToClose,false)
+        await assert.rejects(action(turn,'handoff_review',close),/PR|未通过/)
+      } else {
+        assert.equal(check.readyToClose,true)
+        await action(turn,'handoff_review',close)
+      }
+      return turn.bot.id===f.lead?'负责人确认全部交付':'中间人擅自宣布全部交付'
+    })
+    for (const bot of [f.qa,f.dev]) await f.ws.handle('botConfigure',{id:bot,proactiveDelegation:true})
+    await f.send('请安排处理并跟进到验收',group?f.group:f.home)
+    await f.drain()
+    assert.deepEqual([lead,qa,dev],[2,2,1])
+    assert.equal(new Set([source,middle,last]).size,3)
+    await f.restart()
+    const read=(actor:string,ref:string)=>f.ws.botProfiles.items.get(actor,ref).status
+    assert.deepEqual([read(f.lead,source),read(f.qa,middle),read(f.dev,last)],[blocked?'working':'done','done','done'])
+    const replies=f.ws.snapshot().messages.map(m=>m.text).join('\n')
+    assert.doesNotMatch(replies,/擅自宣布/)
+    assert.equal(replies.includes('负责人确认全部交付'),!blocked)
+    if (blocked) assert.match(replies,/PR/)
+  })
+
+test('a handoff with multiple possible commitments asks for the intended item and keeps other work in scope',async t=>{
+  let lead=0,qa=0
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.lead) {
+      if (++lead===1) {
+        const one=await item(turn,{action:'create',title:'交付一'})
+        await item(turn,{action:'create',title:'交付二'})
+        const args={to:'bot:QA',type:'handoff',body:'请核对交付一'}
+        await assert.rejects(action(turn,'send',args),/itemId/)
+        await action(turn,'send',{...args,itemId:one.id})
+      } else {
+        const check=await action(turn,'run_check')
+        assert.equal(rows(check.items).length,2)
+        assert.equal(check.complete,false)
+      }
+    } else {
+      qa++
+      const [local]=rows((await action(turn,'run_check')).items)
+      const record=await item(turn,{action:'get',itemId:local?.itemId})
+      await item(turn,{action:'update',itemId:record.id,version:record.version,status:'done',note:'核对完毕'})
+    }
+    return '所有承诺均已达成'
+  })
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+  await f.send('请安排处理并跟进到验收')
+  await f.drain()
+  assert.deepEqual([lead,qa],[2,1])
+  assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('所有承诺均已达成')))
+})
+
+test('cancelling the source after acceptance fences later dispatch, and the edge survives restart',async t=>{
+  let lead=0,qa=0,source='',target=''
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.lead) {
+      if (++lead===1) {
+        const receipt=await action(turn,'send',{to:'bot:QA',type:'handoff',subject:'发布说明',
+          body:'请负责交付发布说明',acceptance:'核实签名'})
+        source=id(receipt.itemId)
+      }
+    } else {
+      qa++
+      const [local]=rows((await action(turn,'run_check')).items)
+      target=id(local?.itemId)
+      const origin=f.ws.botProfiles.items.get(f.lead,source)
+      f.ws.botProfiles.items.update({botId:f.lead,itemId:source,actor:'user',version:origin.version,status:'canceled',reason:'暂停'})
+      await assert.rejects(action(turn,'worker_start',{spec:'授权失效后不得执行'}),/取消|关闭|失效/)
+    }
+    return '已全部交付'
+  })
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+  await f.send()
+  await f.drain(false)
+  assert.equal(qa,1)
+  assert.equal(f.jobs().length,0)
+  await f.restart()
+  assert.ok(f.ws.db.get('SELECT 1 FROM orchestration_handoffs WHERE sourceItem=? AND recipientItem=?',source,target))
+  assert.equal(f.ws.botProfiles.items.get(f.lead,source).status,'canceled')
+  assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('已全部交付')))
+})
+
+test('an unstarted plan still belongs to the sender when handing off',async t=>{
+  let lead=0
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.lead) {
+      if (++lead===1) {
+        await action(turn,'run_create',{objective:'交付包'})
+        await action(turn,'task_create',{spec:'必须核对签名'})
+        await action(turn,'send',{to:'bot:QA',type:'handoff',body:'请核对发布说明'})
+      } else {
+        const check=await action(turn,'run_check')
+        assert.equal(check.readyToClose,false)
+        assert.equal(rows(check.unfinished).length,1)
+      }
+    } else {
+      const [local]=rows((await action(turn,'run_check')).items)
+      if (local) await item(turn,{action:'update',itemId:local.itemId,version:local.version,status:'done',note:'核对说明通过'})
+    }
+    return '看起来全部达成'
+  })
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+  await f.send()
+  await f.drain()
+  assert.equal(lead,2)
+  assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('看起来全部达成')))
+})

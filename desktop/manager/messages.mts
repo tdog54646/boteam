@@ -12,6 +12,7 @@ import { authority, body, once, receipt, ref, request, tool, type Manager, type 
 import { botAddress, workHistory } from './directory.mts'
 import { project } from './projects.mts'
 import { reportHead } from './pr-identity.mts'
+import { bindHandoff } from './handoffs.mts'
 import { launch } from './launch.mts'
 import { dispatchRecord, verifyArtifactGrant, type Mail } from './store.mts'
 
@@ -95,7 +96,7 @@ const send=z.strictObject({
 })
 
 export function sendTool(ctx: Manager) {
-  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。若已退回，body 明确说明补证要求，将重试原任务。',
+  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。移交时用 itemId 选原事项，subject 和 acceptance 只写可分享的标题及验收条件。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。若已退回，body 明确说明补证要求，将重试原任务。',
     send,args=>once(ctx,'send',args,async op=>{
       const {db}=ctx.ws
       if (ctx.attempt.task.managed==='progress' && !args.to.startsWith('dispatch:') && args.type!=='status')
@@ -129,7 +130,8 @@ export function sendTool(ctx: Manager) {
         return launch(ctx,{spec:args.body,runId,title:args.subject,itemId:args.itemId,
           acceptance:args.acceptance,requirements:args.requirements,evidenceSource:args.evidenceSource},op,dispatchId)
       }
-      if (args.itemId || args.acceptance || args.requirements || args.evidenceSource) throw new Error('事项与验收条件仅用于续办 Worker。')
+      if ((args.itemId || args.acceptance) && args.type!=='handoff' || args.requirements || args.evidenceSource)
+        throw new Error('Bot 仅在移交时支持 itemId 和可公开的 acceptance。')
       const mode=args.type
       if (!args.to.startsWith('bot:') || mode!=='question' && mode!=='handoff' && mode!=='status')
         throw new Error('请指定 Bot 地址和投递类型。')
@@ -165,7 +167,8 @@ export function sendTool(ctx: Manager) {
             JOIN worker_sessions s ON s.id=j.nativeSessionId WHERE j.id=? AND j.artifact IS NOT NULL`,messageId,args.artifactFrom)
           verifyArtifactGrant(db,messageId,args.artifactFrom,ctx.rootId,ctx.chatId,bot.id)
         }
-        saved=op.save({messageId,delegationId,...(prior && {followUpTo:prior.id}),runId:runId ?? null,status:'queued',to:'bot:'+bot.id,type:mode,next:'end_turn'})
+        const transfer=mode==='handoff' ? bindHandoff(ctx,messageId,childId,args) : undefined
+        saved=op.save({messageId,delegationId,...transfer,...(prior && {followUpTo:prior.id}),runId:runId ?? null,status:'queued',to:'bot:'+bot.id,type:mode,next:'end_turn'})
       })
       if (!target) throw new Error('目标不可用，请重新查询 bot_list。')
       await target.request({botId:bot.id,mode,task:[args.subject,args.body].filter(Boolean).join('\n'),reason:args.reason},op.id)

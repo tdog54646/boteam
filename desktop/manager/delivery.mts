@@ -123,7 +123,25 @@ function executing(db:Database,itemId:string,tasks:Task[]) {
         AND t.status NOT IN ('done','failed','interrupted')) LIMIT 1`,JSON.stringify(tasks.map(t=>t.id)),itemId)
 }
 
+// Walk persisted item edges even after the original coordination window
+// has expired. A cycle or missing destination can never prove completion.
+function transferred(db:Database,itemId:string) {
+  const rows=db.all<{id:string|null;accepted:number;status:string|null}>(`WITH RECURSIVE links(source,id,accepted) AS (
+    SELECT sourceItem,recipientItem,accepted FROM orchestration_handoffs WHERE sourceItem=?
+    UNION SELECT h.sourceItem,h.recipientItem,h.accepted FROM links l JOIN orchestration_handoffs h ON h.sourceItem=l.id
+  ) SELECT l.id,l.accepted,i.status FROM links l LEFT JOIN bot_items i ON i.id=l.id`,itemId)
+  const children=rows.map(row=>row.id && row.id!==itemId && row.status && row.accepted===1 ? localDelivery(db,row.id) : undefined)
+  return {complete:children.every(c=>c?.complete),active:children.some(c=>c?.active),count:rows.length}
+}
+
 export function itemDelivery(db:Database,itemId:string) {
+  const result=localDelivery(db,itemId)
+  const handoff=transferred(db,itemId)
+  return {...result,handoff,active:result.active || handoff.active,workComplete:result.workComplete && handoff.complete,
+    readyToClose:result.readyToClose && handoff.complete,complete:result.complete && handoff.complete}
+}
+
+function localDelivery(db:Database,itemId:string) {
   const {status}=db.required<{status:string}>('SELECT status FROM bot_items WHERE id=?',itemId)
   const tasks=deliveryTasks(db,itemId)
   const states=tasks.map(t=>taskOutcome(db,t))
