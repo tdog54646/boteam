@@ -82,7 +82,7 @@ function replayExport(sample:'FX-250'|'VR-201'|'FX-311') {
   }
 }
 
-export async function runScenario(t:TestContext,scenario:Scenario,client:ModelClient) {
+export async function runScenario(t:TestContext,scenario:Scenario,client:ModelClient,beforeWorkerReport?:()=>Promise<void>) {
   const {id,goal}=scenario
   const cwd=await mkdtemp(join(tmpdir(),'boteam-fiction-'))
   t.after(()=>rm(cwd,{recursive:true,force:true}))
@@ -96,6 +96,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
     '继续 https://github.com/fictional/starsand/issues/79 的调查。小批量也会出现这个现象吗？沿用之前的结果，不要新开 Worker。'
   const f=await managerFixture(t,async turn=>{
     if (worker(turn)) {
+      if (beforeWorkerReport) await beforeWorkerReport()
       // Derive the report from the executing session, never its launch order.
       // A second investigation returns the same data, not independent proof.
       const check=(id==='independent' || id==='business') && f.ws.db.get(`SELECT 1 FROM worker_session_jobs

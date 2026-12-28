@@ -356,20 +356,35 @@ for (const mode of ['investigate','verify'] as const)
     const business=scenarios.find(s=>s.id==='business')
     assert.ok(business)
     const jobs:Record<string,unknown>[]=[]
+    // Guarantee an early delivery even on fast hosts. The second Worker
+    // cannot report until the lead has observed the partial result.
+    let reports=0
+    const progress=Promise.withResolvers<void>()
     const result=await runScenario(t,business,async turn=>{
       if (!jobs.length) {
         for (const [i,kind] of ['investigate',mode].entries())
           jobs.push(await call(turn,'orchestration_worker_start',{spec:'检查大单导出 '+i,mode:kind,acceptance:'有具体证据'}))
         return 'waiting'
       }
+      const readings=await Promise.all(jobs.map(job=>call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})))
+      if (readings.some(row=>!row.settled)) {
+        assert.equal(readings.filter(row=>row.settled).length,1)
+        assert.equal((await call(turn,'orchestration_run_check')).complete,false)
+        progress.resolve()
+        return 'waiting'
+      }
+      if (mode==='verify') assert.match(JSON.stringify(readings[1]),/replay\.log/)
       for (const job of jobs) {
-        const data=await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
-        if (mode==='verify' && job===jobs[1]) assert.match(JSON.stringify(data),/replay\.log/)
         await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'核实报告和依据'})
       }
       assert.equal((await call(turn,'orchestration_run_check')).complete,true)
       return 'completed'
+    },async()=>{
+      if (++reports===2) await Promise.race([progress.promise,new Promise(resolve=>setTimeout(resolve,3500).unref())])
     })
+    assert.deepEqual(result.outcomes,['waiting','waiting','completed'])
+    assert.deepEqual(result.reviews,['accept','accept'])
+    assert.equal(result.readReports,2)
     assert.equal(result.passed,mode==='verify')
     assert.equal(result.metrics.extraDispatches,mode==='verify'?0:1)
     assert.equal(result.metrics.falseCompletion,0)
