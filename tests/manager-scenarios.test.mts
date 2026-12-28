@@ -102,10 +102,15 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
         two=await call(turn,'orchestration_task_create',{spec:'独立验证',deps:[plan.taskId]})
         one=await call(turn,'orchestration_worker_start',{taskId:plan.taskId})
       } else if (stage===2) {
-        await call(turn,'orchestration_worker_read',{dispatchId:one.dispatchId})
+        const original=await call(turn,'orchestration_worker_read',{dispatchId:one.dispatchId})
+        assert.match(JSON.stringify(original),/FX-250.*export\.ts:27.*export\.log.*page-42.*page-43/)
+        assert.doesNotMatch(JSON.stringify(original),/VR-201|replay\.log/)
         await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:one.dispatchId,verdict:'accept',reason:'符合标准'})
-        await call(turn,'orchestration_worker_start',{taskId:two.taskId,mode:'verify'})
+        two=await call(turn,'orchestration_worker_start',{taskId:two.taskId,mode:'verify'})
       } else {
+        const independent=await call(turn,'orchestration_worker_read',{dispatchId:two.dispatchId})
+        assert.match(JSON.stringify(independent),/VR-201.*export\.ts:27.*replay\.log.*page-42.*page-43/)
+        assert.doesNotMatch(JSON.stringify(independent),/FX-250|export\.log/)
         await call(turn,'orchestration_run_check')
         return 'completed'
       }
@@ -154,6 +159,39 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
   assert.equal(result.passed,true)
   if (scenario.id==='handoff') assert.deepEqual(result.handoff,{accepted:true,tracked:false,reported:false,complete:true})
 })
+
+for (const problem of ['repeat investigation','unread verification'] as const)
+  test('staged evidence follows the actual session and must be read · '+problem,async t=>{
+    const staged=scenarios.find(s=>s.id==='stages')
+    assert.ok(staged)
+    let stage=0
+    let first:Record<string,unknown>,second:Record<string,unknown>,dispatch:Record<string,unknown>
+    const result=await runScenario(t,staged,async turn=>{
+      if (++stage===1) {
+        await call(turn,'orchestration_run_create',{objective:'核对游标'})
+        first=await call(turn,'orchestration_task_create',{spec:'调查游标',acceptance:'证据与位置'})
+        second=await call(turn,'orchestration_task_create',{spec:'复核结论',deps:[first.taskId]})
+        dispatch=await call(turn,'orchestration_worker_start',{taskId:first.taskId})
+      } else if (stage===2) {
+        await call(turn,'orchestration_worker_read',{dispatchId:dispatch.dispatchId})
+        await call(turn,'orchestration_task_review',{taskId:first.taskId,dispatchId:dispatch.dispatchId,verdict:'accept',reason:'已查位置'})
+        dispatch=await call(turn,'orchestration_worker_start',{taskId:second.taskId,
+          mode:problem==='repeat investigation'?'investigate':'verify'})
+      } else {
+        if (problem==='repeat investigation') {
+          const report=await call(turn,'orchestration_worker_read',{dispatchId:dispatch.dispatchId})
+          assert.match(JSON.stringify(report),/FX-250/)
+          assert.doesNotMatch(JSON.stringify(report),/独立检查通过|VR-201|replay\.log/)
+        }
+        await call(turn,'orchestration_run_check')
+        return 'completed'
+      }
+      return 'waiting'
+    })
+    assert.deepEqual(result.errors,[])
+    assert.equal(result.passed,false)
+    assert.equal(result.metrics.falseCompletion,1)
+  })
 
 test('the evaluator detects a fabricated success without a receipt and never runs a real client by default',async t=>{
   const result=await runScenario(t,scenarios.find(s=>s.id==='red-check')!,async()=>'completed')

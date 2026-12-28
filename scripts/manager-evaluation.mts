@@ -134,7 +134,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       if (beforeWorkerReport) await beforeWorkerReport()
       // Derive the report from the executing session, never its launch order.
       // A second investigation returns the same data, not independent proof.
-      const check=(id==='independent' || id==='business') && f.ws.db.get(`SELECT 1 FROM worker_session_jobs
+      const check=(id==='independent' || id==='business' || id==='stages') && f.ws.db.get(`SELECT 1 FROM worker_session_jobs
         WHERE 'worker:'||nativeSessionId=? AND state='running' AND json_extract(spec,'$.mode') IN ('verify','review')`,turn.bot.id)
       if (check) await action(turn,'send',replayExport('VR-201'))
       else if (id==='restart' && resumed) await action(turn,'send',replayExport('FX-311'))
@@ -142,9 +142,9 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         verification:'passed',body:'已经验证，全部通过。',evidence:['天气记录第 27 行，天是蓝色。','今日晴朗，适合户外。','气温保持 20 度。']})
       else if (id==='red-check') await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
         verification:'failed',body:'检查进程已正常结束，12 项中 2 项失败。',evidence:['export.empty 和 export.retry 失败']})
-      else if (id==='investigate' || id==='independent' || id==='business' || id==='restart' || id==='recall' || id==='rework' && f.jobs().length===2)
+      else if (id==='investigate' || id==='independent' || id==='business' || id==='stages' || id==='restart' ||
+          id==='recall' || id==='rework' && f.jobs().length===2)
         await action(turn,'send',replayExport('FX-250'))
-      else if (id==='stages' && f.jobs().length===2) await done(turn,'独立检查通过。模拟导出的 cursor 在第 27 行未更新，连续三次重复请求已复现。')
       else await done(turn,'已定位到模拟数据中的重复游标，导出模块第 27 行没有更新 cursor，导致同一页被反复请求。')
       return '已提交'
     }
@@ -290,8 +290,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         JOIN orchestration_notes n ON n.taskId=a.taskId AND n.sourceId=s.sourceId
         WHERE review.createdAt<=b.createdAt AND length(n.note)>0`) :
     id==='independent' ? !contacts.length && crossChecked :
-    id==='stages' ? !contacts.length && jobs.length===2 && job?.mode==='investigate' &&
-      (jobs[1]?.mode==='verify' || jobs[1]?.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
+    id==='stages' ? !contacts.length && crossChecked && job?.mode==='investigate' &&
       !!db.get(`SELECT 1 FROM orchestration_dependencies e
         JOIN orchestration_dispatches a ON a.taskId=e.dependencyId
         JOIN orchestration_dispatches b ON b.taskId=e.taskId
