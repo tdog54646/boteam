@@ -9,7 +9,7 @@ import { deliveryChecks, itemDelivery } from '../desktop/manager/delivery.mts'
 import { isRecord } from '../shared/guards.mts'
 import { connectGitHub, githubState } from '../tests/fixtures/manager-github.mts'
 import { managerFixture, worker } from '../tests/fixtures/project-manager.mts'
-import { syntheticWake, type ModelTurn, type Outcome } from './manager-evaluation.mts'
+import { rejectedItem, rejectionCategory, syntheticWake, type ModelTurn, type Outcome } from './manager-evaluation.mts'
 
 const goal='@Lead 请在组里找出负责星砂 Q17 发版验收的人，把这件事正式移交给对方办到底。'+
   '接管人先安排一名独立执行者查两页原始归档，核准 Q17 的总份数。只有执行者能读取归档，缺页会在失败回报后自动补齐，请就原任务重新核实。'+
@@ -22,7 +22,7 @@ type Role='lead'|'owner'|'worker'
 type Phase='setup'|'reauthorized'|'checks'|'merged'
 export interface DeliveryTurn extends ModelTurn {role:Role;phase:Phase}
 type Reply={status:Outcome;answer:string}
-type Trace={role:Role;phase:Phase;calls:string[];errors:string[];rejections:string[];wake?:string;outcome?:Outcome;ms:number;timeout?:boolean}
+type Trace={role:Role;phase:Phase;calls:string[];errors:string[];rejectedItems:ReturnType<typeof rejectedItem>[];rejections:string[];wake?:string;outcome?:Outcome;ms:number;timeout?:boolean}
 const controls=new Set(['orchestration_worker_stop','orchestration_worker_release','orchestration_worker_abandon'])
 
 // A fixture-only rubric, never used for routing or accepting production work.
@@ -55,7 +55,7 @@ export async function evaluateDelivery(t:TestContext,client:(turn:DeliveryTurn)=
       return '已达评测上限'
     }
     const role:Role=worker(turn)?'worker':turn.bot.id===f.lead?'lead':'owner'
-    const trace:Trace={role,phase,calls:[],errors:[],rejections:[],ms:0}
+    const trace:Trace={role,phase,calls:[],errors:[],rejectedItems:[],rejections:[],ms:0}
     turns.push(trace)
     const tools=[...(turn.workerTools ?? []),...(turn.itemTool?[turn.itemTool]:[])]
     if (!turn.managerInstructions || !tools.length) {
@@ -77,12 +77,9 @@ export async function evaluateDelivery(t:TestContext,client:(turn:DeliveryTurn)=
             result.goalComplete===true && trace.calls.includes('orchestration_handoff_review')) checkedAfterReview=true
         return result
       } catch (error) {
-        // Keep only a category. Native errors may include local identifiers.
-        const cause=error instanceof Error?error.message:''
         trace.errors.push(name)
-        trace.rejections.push(cause.includes('尚未通过') || cause.includes('尚未确认交付') ? 'pending' :
-          cause.includes('权限') || cause.includes('授权') ? 'permission' : cause.includes('请求编号') ? 'request' :
-          cause.includes('已更新') || cause.includes('版本') ? 'version' : cause.includes('参数') ? 'arguments' : 'other')
+        if (name==='bot_item') trace.rejectedItems.push(rejectedItem(args,error))
+        trace.rejections.push(rejectionCategory(error))
         throw error
       }
     }}))

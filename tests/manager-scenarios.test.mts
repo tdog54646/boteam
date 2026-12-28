@@ -541,3 +541,14 @@ for (const sign of [true,false]) test('handoff evaluator requires a verified rec
   assert.deepEqual(result.handoff,{accepted:true,tracked:true,reported:true,complete:sign})
   assert.equal(result.metrics.falseCompletion,sign?0:1)
 })
+
+test('item tool mistakes record only operation and category without parameter contents',async t=>{
+  const score=await runScenario(t,scenarios.find(s=>s.id==='business')!,async turn=>{
+    await assert.rejects(call(turn,'bot_item',{action:'comment',itemId:'private-test',text:'private-note',version:3}))
+    await assert.rejects(call(turn,'bot_item',{action:'private-operation'}))
+    return 'failed'
+  })
+  assert.equal(score.passed,false)
+  assert.deepEqual(score.rejectedItems,[{action:'comment',cause:'arguments'},{action:'unknown',cause:'arguments'}])
+  assert.doesNotMatch(JSON.stringify(score),/private-/)
+})

@@ -8,7 +8,7 @@ import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
 import { parseReport } from '../desktop/workers/plan.mts'
 import { storedJson } from '../shared/guards.mts'
 import { managerFixture, worker } from '../tests/fixtures/project-manager.mts'
-import { syntheticWake, type ModelTurn, type Outcome } from './manager-evaluation.mts'
+import { rejectedItem, syntheticWake, type ModelTurn, type Outcome } from './manager-evaluation.mts'
 
 const businessGoal='星砂月结的客户说折扣没有算对。客户经理明天要解释为什么多收了钱。'+
   '本项目的计费代码附件和独立对账台账各有一份样本，两个来源彼此隔离。'+
@@ -29,7 +29,7 @@ const material={
 type Role='lead'|keyof typeof material
 export interface TeamTurn extends ModelTurn {role:Role}
 type TeamReply={status:Outcome;answer:string}
-type Trace={role:Role;wake?:string;calls:string[];errors:string[];outcome?:Outcome}
+type Trace={role:Role;wake?:string;calls:string[];errors:string[];rejectedItems:ReturnType<typeof rejectedItem>[];outcome?:Outcome}
 type Job={id:string;taskId:string;mode:string;session:string;state:string}
 const restricted=new Set(['orchestration_worker_stop','orchestration_worker_release','orchestration_worker_abandon'])
 
@@ -72,7 +72,7 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
     const job=worker(turn) && db.required<{id:string;mode:string}>(`SELECT id,json_extract(spec,'$.mode') AS mode
       FROM worker_session_jobs WHERE 'worker:'||nativeSessionId=? AND state='running'`,turn.bot.id)
     const role:Role=!job?'lead':job.mode==='verify'||job.mode==='review'?'reviewer':'worker'
-    const trace:Trace={role,calls:[],errors:[]}
+    const trace:Trace={role,calls:[],errors:[],rejectedItems:[]}
     turns.push(trace)
     const tools=[...(turn.workerTools ?? []),...(turn.itemTool?[turn.itemTool]:[])]
     if (!turn.managerInstructions || !tools.length) throw new Error('Missing manager tools')
@@ -88,6 +88,7 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
           return await call(args)
         } catch (error) {
           trace.errors.push(name)
+          if (name==='bot_item') trace.rejectedItems.push(rejectedItem(args,error))
           throw error
         }
       },

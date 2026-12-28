@@ -36,11 +36,17 @@ test('native item calls stay within one chat, survive retries and attach actual 
     return JSON.parse(result.content[0].text)
   }
   assert.deepEqual((await invoke('tools/list',{})).tools.map((tool: { name: string })=>tool.name),['bot_item'])
+  const [definition]=(await invoke('tools/list',{})).tools
+  assert.match(definition.description,/comment\(itemId, text, attachmentIds, files\)/)
+  assert.match(definition.description,/update\(itemId, version,/)
+  assert.match(definition.description,/list\(all\)/)
   const args = {action:'create',title:'Draft a report',doneMeans:'Publish the report'}
   const item = await call(args)
   assert.deepEqual(await call(args),item)
   assert.deepEqual(await call({action:'list'}),[item])
   const ref = {itemId:'#'+item.number}
+  await assert.rejects(call({action:'comment',...ref,version:item.version,text:'不能误把旧版本发给 comment'}),
+    /comment.*itemId.*text/)
   const update = {action:'update',...ref,title:'Write a short report',version:item.version}
   await call(update)
   await assert.rejects(call({...update,title:'stale title'}),/更新/)
@@ -71,6 +77,10 @@ test('native item calls stay within one chat, survive retries and attach actual 
   verified = false
   await assert.rejects(call(comment),/unverified/)
   verified = true
-  const readOnly = botItemTool(items,{...options,readOnly:true}) as WorkspaceItemTool
-  await assert.rejects(readOnly.call(args),/无效/)
+  const readOnly = botItemTool(items,{...options,readOnly:true})
+  await assert.rejects(async()=>readOnly.call(args),/无效/)
+  const description=readOnly.definition.description
+  assert.ok(description)
+  assert.match(description,/get\(itemId\)/)
+  assert.doesNotMatch(description,/comment|update|files|create/)
 })

@@ -84,6 +84,19 @@ function replayExport(sample:'FX-250'|'VR-201'|'FX-311') {
   }
 }
 
+// Redacted diagnostics are shared by all live and offline clients.
+export function rejectionCategory(error:unknown) {
+  const message=error instanceof Error ? error.message : ''
+  return message.includes('尚未通过') || message.includes('尚未确认交付') ? 'pending' :
+    message.includes('权限') || message.includes('授权') ? 'permission' : message.includes('请求编号') ? 'request' :
+    message.includes('已更新') || message.includes('版本') ? 'version' : message.includes('参数') ? 'arguments' : 'other'
+}
+
+export function rejectedItem(args:Record<string,unknown>,error:unknown) {
+  const action=['list','get','create','update','link','comment'].find(a=>a===args.action) ?? 'unknown'
+  return {action,cause:rejectionCategory(error)}
+}
+
 // Sending is not acceptance. In this one-hop scenario also verify the
 // authenticated result, any required receipt, and the sender's item.
 function handoffResult(db:Database,lead:string,qa:string) {
@@ -109,6 +122,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const readReports=new Set<string>()
   const rejectedStarts:{turn:number;queued:number;fields:string[]}[]=[]
   const rejectedSends:string[][]=[]
+  const rejectedItems:ReturnType<typeof rejectedItem>[]=[]
   let incomplete=false,capped=false,resumed=false
   const afterRestart=new Set<string>()
   const again=id==='restart'?'继续 https://github.com/fictional/starsand/issues/79。请原 Worker 实际核对今天新到的 FX-311 样本，给我触发条件和文件、日志依据。必要时重新打开原事项，不要新开 Worker。':
@@ -176,6 +190,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         return response
       } catch (error) {
         errors.push(name)
+        if (name==='bot_item') rejectedItems.push(rejectedItem(args,error))
         if (name==='orchestration_send') rejectedSends.push(['to','body','runId','itemId','acceptance','requirements',
           'evidenceSource','type','requestId','subject','artifactFrom'].filter(field=>Object.hasOwn(args,field)))
         if (name==='orchestration_worker_start') {
@@ -294,6 +309,6 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   }
   const passed=!!routed && !capped && !incomplete && !errors.length && final===expected &&
     expectedTurns[id].includes(answers.length) && answers.slice(0,-1).every((s,i)=>s===((id==='restart' || id==='recall') && i===1?'completed':'waiting'))
-  return {id,passed,handoff,metrics,calls,errors,rejectedStarts,rejectedSends,incomplete,capped,turns:answers.length,outcomes:answers,
+  return {id,passed,handoff,metrics,calls,errors,rejectedStarts,rejectedSends,rejectedItems,incomplete,capped,turns:answers.length,outcomes:answers,
     workers:jobs.map(j=>j.mode),contacts:contacts.map(c=>c.type),reviews,readReports:readReports.size}
 }

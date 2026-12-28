@@ -48,19 +48,24 @@ const itemRules = [
   '在支持编排时给 run_create 或 worker_start 传 itemId，也可以用 link 关联返回的 dispatch:派工编号或 GitHub Pull Request。PR 默认为交付条件。要求合并时用 purpose=merge，仅作参考的链接用 purpose=reference。先核对所有关联交付和已登记的 PR 等待。',
   '下一步需要主人提供资料、数量、选择或批准时，用 needs_you，并通过 ask 或 questions 把问题放在同一事项上。一次可提 1 至 5 个独立问题，每题可有选项、推荐项与多选。收到全部答复后继续工作。',
   'waiting 专指主人、你和你的协作 Bot 都无法推进的外部条件，例如 CI 或部署。waitNote 中写明外部依赖和到时唤醒你的机制。自己或协作 Bot 仍在执行时保持 working。',
-  '核对实际交付是否符合 doneMeans。符合时先用 comment 记录结果或证据，再主动 update 原事项为 done 后答复；仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
+  '核对实际交付是否符合 doneMeans。符合时用 comment 传 itemId、text 记录证据。comment 和 link 都不要传 version。评论、关联或登记等待后，重新 get 核对最新 version，再用 update 将原事项设为 done 后答复。仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
 ].join('\n')
 
 export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, itemScope, beforeClose, focusItem, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
   const actions = readOnly ? ['list', 'get'] : Object.keys(fields).filter(action=>!itemScope || action!=='create')
+  const signature=(action:keyof typeof fields)=>action+'('+fields[action].filter(field=>
+    (field!=='scope' || canAccessOwnerChat) && (field!=='files' || attachFiles)).join(', ')+')'
+  const usage=actions.filter(isItemAction).map(signature).join(' · ')
   const definition = {
     name: itemToolName,
-    description: readOnly ? 'Read this Bot’s items in the current chat.' : 'Track an owner commitment, deliverable or decision, including an accepted review. Reuse its item. Routine questions need only a reply. Record evidence and mark the item done yourself when its acceptance criteria are satisfied.',
+    description: (readOnly ? 'Read this Bot’s items in the current chat.' :
+      'Track a commitment, deliverable or decision. Reuse its item. Routine questions need only a reply. Record evidence and mark done when accepted. Only update takes version. Use the latest version after every comment, link or change.')+
+      ' Pass action and only the applicable fields for that action. '+usage,
     inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
       action: {type:'string', enum:actions},
       ...(canAccessOwnerChat && {scope:{type:'string',enum:['chat','bot'],description:'For list. Use bot when your owner asks about your work in their other private chats, or references an item from one of them. Defaults to this chat.'}}),
       all: {type:'boolean',description:'For list, include closed items. Defaults to false.'},
-      itemId: {type:'string', description:'Item ID, or its displayed number, e.g. "#3". Required for get, update, comment.'},
+      itemId: {type:'string', description:'Item ID, or its displayed number, e.g. "#3". Required for get, update, link and comment.'},
       ...(!readOnly && {
         commitments:{...z.toJSONSchema(commitmentsSchema,{io:'input',target:'draft-7'}),
           description:'Append immutable checks on create/update. For GitHub specify pr and stopAt. Worker criteria must match the task and evidence source. Use user only for required owner approval.'},
@@ -88,7 +93,7 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
     if (!isItemAction(action) || !actions.includes(action)) throw new Error('事项操作或参数无效。')
     const allowed: readonly string[] = fields[action]
     if (Object.keys(args).some(key => key !== 'action' && !allowed.includes(key)))
-      throw new Error('事项操作或参数无效。')
+      throw new Error('事项操作或参数无效。此操作只接受 action 和以下参数 '+signature(action))
     if (action === 'list') {
       if (args.all !== undefined && typeof args.all !== 'boolean') throw new Error('all 应为布尔值。')
       const allChats = args.scope === 'bot'
