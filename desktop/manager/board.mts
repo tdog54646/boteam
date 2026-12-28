@@ -10,11 +10,11 @@ import { criteria, decision, evidenceChecks, evidenceSource, proofSource, report
 import { requestedFacts, requiredFacts, requireFacts } from './facts.mts'
 import { conditionView, prerequisites, registerConditions, verifyConditions } from './conditions.mts'
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
-import { candidatesFor, unassignedWork, unresolved } from './associations.mts'
+import { candidatesFor, unassignedWork, unresolved, type Candidate } from './associations.mts'
 import { handoffSummaries, reportTarget } from './handoffs.mts'
 import { deliveryScope, goalFor } from './scope.mts'
 import { deliveryVerdict, itemDelivery, relatedGoals, taskOutcome } from './delivery.mts'
-import { finalReview, githubProof, type Blocker } from './final-review.mts'
+import { finalReview, githubProof, recheckDependencies, type Blocker } from './final-review.mts'
 import { discoverPrs } from './pr-discovery.mts'
 import { createRun, currentRun, findRun, runTools } from './runs.mts'
 import type { Gate, OrchestrationDispatch, Task } from './store.mts'
@@ -127,7 +127,28 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
       AND NOT EXISTS(SELECT 1 FROM bot_item_links l WHERE l.kind='dispatch' AND l.ref=d.id)`,run.id))
   const unassigned=unassignedWork(db,runs.map(r=>r.id))
   const orphanCandidates=candidatesFor(db,null,unassigned.map(u=>u.taskId))
-  const candidates=[...records.flatMap(record=>record.candidates),...orphanCandidates]
+  // Don't guess which of several commitments owns a link in the initial
+  // request. Preserve every eligible address until the manager chooses.
+  const candidates:(Candidate & {eligibleItemIds?:string[]})[]=[]
+  const shared=new Map<string,Candidate & {eligibleItemIds?:string[]}>()
+  for (const candidate of records.flatMap(record=>record.candidates)) {
+    const {pr,itemId,origins}=candidate
+    if (itemId && candidate.status==='unconfirmed' && !candidate.dispatchId &&
+        origins.length===1 && origins[0]==='request' && db.get(
+          'SELECT 1 FROM orchestration_item_pr_hints WHERE rootId=? AND itemId=? AND pr=?',ctx.rootId,itemId,pr)) {
+      const previous=shared.get(pr)
+      if (previous) {
+        previous.eligibleItemIds ??= [previous.itemId!]
+        previous.eligibleItemIds.push(itemId)
+        previous.itemId=null
+        continue
+      }
+      const entry={...candidate}
+      shared.set(pr,entry)
+      candidates.push(entry)
+    } else candidates.push(candidate)
+  }
+  candidates.push(...orphanCandidates)
   const pullRequests=[...records.flatMap(record=>record.pullRequests),...unresolved(orphanCandidates),...unlinked.map(p=>({
     ...p,itemId:null,purpose:'delivery',event:'unverified',next:'link_item',passed:false,blocker:undefined,
   }))]
@@ -249,9 +270,10 @@ export function boardTools(ctx: Manager) {
   const listRunId=(id?:string)=>id ? findRun(ctx,id).id : currentRun(ctx)?.id
   return [
     ...runTools(ctx,tasks),
-    tool(ctx,'orchestration_run_check','收尾前核对任务、关联事项与 PR。workComplete 仅表示工作通过，readyToClose 可进入最终验收，核对后逐项结案再查 complete。discover=true 通过授权 GitHub 按本地版本反查候选，不会自动认领。',z.strictObject({...runArgs,discover:z.boolean().optional()}),async args=>{
+    tool(ctx,'orchestration_run_check','收尾前核对任务、关联事项与 PR。workComplete 仅表示工作通过，readyToClose 可进入最终验收，核对后逐项结案再查 complete。discover=true 通过授权 GitHub 重新核实受阻的 PR 依赖并按本地版本反查候选，不会自动认领。',z.strictObject({...runArgs,discover:z.boolean().optional()}),async args=>{
       if (args.runId && !deliveryScope(ctx,args.runId).runs.length) throw new Error('请指定当前会话中有权核对的 Run。')
       const discovery=args.discover ? await discoverPrs(ctx,args.runId) : undefined
+      if (args.discover) await recheckDependencies(ctx,args.runId)
       return {...await checkedRun(ctx,args.runId),discovery}
     }),
     ...(!ctx.job ? [tool(ctx,'orchestration_pr_decide','对 run_check 的待确认 PR 指明用途及理由。交付 PR 还需单独核实并跟踪，不会因认领而自动通过。',
@@ -263,16 +285,17 @@ export function boardTools(ctx: Manager) {
           const {db,botProfiles:{items}}=ctx.ws
           const pr=pullRequest(args.pr)?.ref
           const candidate=runCheck(ctx).candidates.find(c=>c.pr===pr && c.status==='unconfirmed' &&
-            c.itemId===(args.itemId ?? null) && c.dispatchId===(args.dispatchId ?? null))
+            (c.eligibleItemIds ? !!args.itemId && c.eligibleItemIds.includes(args.itemId) : c.itemId===(args.itemId ?? null)) &&
+            c.dispatchId===(args.dispatchId ?? null))
           if (!candidate || !pr) throw new Error('请核实本轮尚未确认的 PR 候选及其归属。')
-          if (candidate.itemId) {
-            const item=items.row(ctx.actorId,candidate.itemId)
+          if (args.itemId) {
+            const item=items.row(ctx.actorId,args.itemId)
             if (item.chatId!==ctx.chatId || ctx.itemScope && ctx.itemScope!==item.id) throw new Error('要核实的事项已超出授权。')
             items.link({botId:ctx.actorId,taskId:ctx.attempt.task.id,itemId:item.id,refs:[pr],purpose:args.purpose})
             db.afterCommit(()=>{items.afterWrite?.(ctx.actorId);ctx.ws.notify()})
           } else if (args.purpose!=='reference') throw new Error('请先为交付派发关联事项。')
           db.run(`INSERT INTO orchestration_pr_decisions(dispatchId,itemId,pr,purpose,sourceId,reason,createdAt)
-            VALUES(?,?,?,?,?,?,?)`,candidate.dispatchId,candidate.itemId,pr,args.purpose,ctx.attempt.task.id,args.reason,Date.now())
+            VALUES(?,?,?,?,?,?,?)`,candidate.dispatchId,args.itemId ?? null,pr,args.purpose,ctx.attempt.task.id,args.reason,Date.now())
           return {pr,status:args.purpose,reason:args.reason}
         }))] : []),
     tool(ctx,'orchestration_task_create','同一 Run 中 deps 等前序完成。waitFor 可等前序 accepted、验收版本 version、事项 PR 的 ci_passed 或 merged。acceptance 或 requirements 须经明确验收。',taskSchema,

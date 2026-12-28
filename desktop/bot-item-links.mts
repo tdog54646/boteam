@@ -1,3 +1,4 @@
+import { reviewParallel } from './manager/criteria.mts'
 import type { Task } from './manager/store.mts'
 import type { Database } from './database.mts'
 import type { BotItem, ItemRow } from './bot-item-types.mts'
@@ -74,13 +75,15 @@ export function linkItemRefs(db: Database, item: Pick<ItemRow, 'id' | 'botId' | 
     const pr = pullRequest(ref)
     let matches
     if (pr) {
-      const current=db.get<{purpose:string}>(`SELECT coalesce(p.purpose,'delivery') AS purpose FROM bot_item_links l
+      const current=db.get<{purpose:string;pending:number}>(`SELECT coalesce(p.purpose,'delivery') AS purpose,
+          u.ref IS NOT NULL AS pending FROM bot_item_links l
         LEFT JOIN bot_item_pr_purposes p ON p.itemId=l.itemId AND p.ref=l.ref
+        LEFT JOIN bot_item_unconfirmed_prs u ON u.itemId=l.itemId AND u.ref=l.ref
         WHERE l.itemId=? AND l.kind='pr' AND l.ref=?`,item.id,pr.ref)
-      if (current && purpose==='reference' && current.purpose!=='reference')
+      if (current && purpose==='reference' && current.purpose!=='reference' && !(current.pending && current.purpose==='delivery'))
         throw new Error('不能将已关联的交付 PR 降级为参考资料。')
       const unconfirmed=needsPurpose(db,item.id,pr.ref)
-      const target=purpose==='merge' || current?.purpose==='merge' ? 'merge' : purpose ?? 'delivery'
+      const target=purpose==='merge' || current?.purpose==='merge' ? 'merge' : purpose ?? current?.purpose ?? 'delivery'
       if (!current) db.run("INSERT INTO bot_item_links(itemId,kind,ref) VALUES(?,'pr',?)",item.id,pr.ref)
       if (target!==current?.purpose || unconfirmed && purpose) {
         db.run(`INSERT INTO bot_item_pr_purposes(itemId,ref,purpose) VALUES(?,?,?)
@@ -109,10 +112,14 @@ export function linkItemRefs(db: Database, item: Pick<ItemRow, 'id' | 'botId' | 
           if (owner && owner!==item.id) throw new Error('同一计划已关联其他事项。')
         }
         db.run('INSERT OR IGNORE INTO orchestration_run_items(runId,itemId) VALUES(?,?)',runId,item.id)
+        const added=[]
         for (const sibling of siblings) {
-          if (db.run("INSERT OR IGNORE INTO bot_item_links(itemId,kind,ref) VALUES(?,'dispatch',?)",item.id,sibling.id).changes)
+          if (db.run("INSERT OR IGNORE INTO bot_item_links(itemId,kind,ref) VALUES(?,'dispatch',?)",item.id,sibling.id).changes) {
             additions.push({kind:'dispatch' as const,ref:sibling.id})
+            added.push(sibling.id)
+          }
         }
+        reviewParallel(db,item.id,added)
         continue
       }
       const source = id && workers(db)

@@ -2,7 +2,7 @@ import { isRecord, storedJson } from '../../shared/guards.mts'
 import { collaboration, consultationReport, readOnlyMode } from '../collaboration.mts'
 import { dependencyInputs, dispatchRecord } from '../manager/store.mts'
 import { factKeys } from '../manager/facts.mts'
-import { requirements } from '../manager/acceptance.mts'
+import { criteria, requirements } from '../manager/acceptance.mts'
 import type { TaskRow } from '../rows.mts'
 import { turnSettings } from '../turn-data.mts'
 import { reserveTurn } from '../turns/submission.mts'
@@ -48,7 +48,7 @@ export function results(ws: WorkerContext, jobs: Job[]) {
     const dir = session.directory && session.writable ? checkout(session) : undefined
     const delivery=dispatchRecord(ws.db,job.id)
     if (delivery) return {key:job.key,state:job.state,
-      acceptance:ws.db.get<{acceptance:string}>('SELECT acceptance FROM orchestration_criteria WHERE taskId=?',delivery.taskId)?.acceptance,
+      acceptance:criteria(ws.db,delivery.taskId),
       factKeys:factKeys(ws.db,delivery.taskId),requirements:requirements(ws.db,delivery.taskId),
       taskId:delivery.taskId,dispatchId:job.id,
       runId:ws.db.required<{runId:string}>('SELECT runId FROM orchestration_tasks WHERE id=?',delivery.taskId).runId,
@@ -120,7 +120,7 @@ function instructions(ws: WorkerContext, batch: Batch, role: Dispatch['role'], d
       (spec.reviewOf?'检查当前交付版本，含已提交、暂存、未暂存和未跟踪的改动。':'')+
       '用 orchestration_send 给 coordinator 发送 worker_done，报告实际结果和依据。\n'+
       JSON.stringify({runId:task.runId,taskId:delivery.taskId,dispatchId:job.id,attemptId:dispatchId,depth:job.depth,
-        spec:spec.task,mode:spec.mode,acceptance:spec.acceptance,factKeys:factKeys(ws.db,delivery.taskId),requirements:requirements(ws.db,delivery.taskId),changed})+
+        spec:spec.task,mode:spec.mode,acceptance:criteria(ws.db,delivery.taskId) ?? spec.acceptance,factKeys:factKeys(ws.db,delivery.taskId),requirements:requirements(ws.db,delivery.taskId),changed})+
       (deps.length?'\n直接依赖的交付。'+data+'\n'+JSON.stringify(deps.map(({key,taskId,result})=>({key,taskId,result}))):'')+
       (role==='resume'?'\n上级答复或下级结果。'+data+'\n'+job.result:'')
   }

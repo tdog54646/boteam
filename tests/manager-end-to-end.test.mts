@@ -272,7 +272,9 @@ test('a parent signature only covers the authenticated child version the parent 
     }
     const child=rows((await action(turn,'run_check')).items)[0]!
     recipient=id(child.itemId)
-    await item(turn,{action:'update',itemId:recipient,status:'done',version:child.version,note:'已核验第一版'})
+    const closed=child.status==='done'?child:
+      await item(turn,{action:'update',itemId:recipient,status:'done',version:child.version,note:'已核验第一版'})
+    await action(turn,'handoff_report',{itemId:recipient,version:closed.version,conclusion:'已核验版本 '+closed.version})
     return '已办理'
   })
   await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
@@ -291,6 +293,11 @@ test('a parent signature only covers the authenticated child version the parent 
   assert.notEqual(original().evidenceVersion,signature)
   assert.equal(f.ws.botProfiles.items.get(f.lead,source).delivery?.needsReview,true)
   change(f.lead,source,'working')
+  assert.equal(original().readyToClose,false)
+  await f.ws.handle('botItemComment',{id:f.qa,itemId:recipient,text:'按新版本补交验收结果'})
+  await f.drain()
+  assert.equal(original().complete,false)
+  assert.equal(original().readyToClose,true)
   change(f.lead,source,'done')
   assert.equal(original().complete,true)
   f.ws.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('rebound','codex','other','{\"status\":\"ready\"}')")
@@ -384,6 +391,7 @@ test('explicit handoff criteria follow only the assignee while local and private
       assert.equal(result?.conclusion,conclusion)
       assert.equal(result?.requireReport,true)
       assert.deepEqual(result?.commitments,shared)
+      assert.deepEqual(rows(state.candidates).map(c=>[c.pr,c.status]),[[main,'delegated'],[other,'delegated']])
       assert.deepEqual(state.pullRequests,[])
       assert.equal(state.readyToClose,true)
       assert.doesNotMatch(JSON.stringify(state),/接管人私有/)
@@ -420,7 +428,8 @@ test('explicit handoff criteria follow only the assignee while local and private
   }})
   await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
   connectGitHub(f,f.qa)
-  await f.send('@Lead 移交发版交付，只需最终验收',f.group)
+  await f.send('@Lead 移交发版交付，https://github.com/example/demo/pull/79 要等合并，'+
+    'https://github.com/example/demo/pull/80 可合并即可。你负责最终验收',f.group)
   await f.drain()
   for (phase=1;phase<=2;phase++) {
     await f.restart()
@@ -450,7 +459,8 @@ test('finishing an earlier handoff from a new owner comment cannot publish an ov
       return '待核验'
     }
     assert.equal(row?.itemId,target)
-    await item(turn,{action:'update',itemId:target,version:row?.version,status:'done',note:'归档已查完'})
+    const closed=await item(turn,{action:'update',itemId:target,version:row?.version,status:'done',note:'归档已查完'})
+    await action(turn,'handoff_report',{itemId:target,version:closed.version,conclusion:'已查完归档'})
     const current=await action(turn,'run_check')
     assert.equal(current.localComplete,true)
     assert.equal(current.goalComplete,false)

@@ -12,7 +12,7 @@ import { authority, body, once, ref, request, tool, type Manager, type Request }
 import { workHistory } from './directory.mts'
 import { project } from './projects.mts'
 import { selectExecutor } from './executors.mts'
-import { recordHint } from './associations.mts'
+import { recordHint, requestHints } from './associations.mts'
 import { attachWork, claimRepair } from './items.mts'
 import { scopeKey } from './runs.mts'
 import { verifyArtifactGrant, type Task } from './store.mts'
@@ -94,7 +94,8 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   if (selected) validateTask(ctx,selected,args)
   const declared=selected && taskWork(ctx,selected.id)
   if (selected && args.workRef && args.workRef!==declared) throw new Error('请沿用已登记任务的工作标识。')
-  const reference=declared ?? args.workRef ?? policy.workRef
+  const sender=chain.policy.initiator===ctx.actorId && !ctx.job && !ctx.question
+  const reference=declared ?? args.workRef ?? (sender ? policy.workRef : undefined)
   const original=selected?.id ?? (follow ? db.get<{taskId:string}>(`SELECT d.taskId FROM orchestration_dispatches d
     JOIN orchestration_tasks t ON t.id=d.taskId JOIN orchestration_runs r ON r.id=t.runId
     WHERE d.id=? AND r.actorId=? AND r.chatId=? AND r.binding=?`,follow,ctx.actorId,ctx.chatId,ctx.binding)?.taskId : undefined)
@@ -233,6 +234,10 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
         db.run('INSERT INTO orchestration_notes(taskId,sourceId,note,createdAt) VALUES(?,?,?,?)',
           assigned.id,attempt.task.id,note,Date.now())
       const itemId=attachWork(ctx,dispatchId,args.itemId)
+      if (sender && policy.prHints) {
+        if (itemId) requestHints(db,attempt.task.id,itemId)
+        else for (const ref of policy.prHints) recordHint(db,dispatchId,'request',ref.slice(3))
+      }
       if (!ctx.job && !ctx.question && reference?.startsWith('pr:'))
         recordHint(db,dispatchId,declared || args.workRef?'workRef':'request',reference.slice(3))
       if (itemId && (mode==='investigate' || mode==='implement')) claimRepair(ctx,itemId,dispatchId,follow ?? args.retryOf)

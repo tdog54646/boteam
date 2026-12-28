@@ -192,7 +192,8 @@ test('a later turn of the receiving agent keeps its local success separate from 
     if (++qa===1) {
       const [local]=rows((await action(turn,'run_check')).items)
       received=id(local?.itemId)
-      await item(turn,{action:'update',itemId:received,version:local?.version,status:'done',note:'已查阅文档'})
+      const closed=await item(turn,{action:'update',itemId:received,version:local?.version,status:'done',note:'已查阅文档'})
+      await action(turn,'handoff_report',{itemId:received,version:closed.version,conclusion:'文档已查'})
       return '文档已查'
     }
     await item(turn,{action:'get',itemId:received})
@@ -239,4 +240,112 @@ test('inspecting a historical plan displays unfinished work without scheduling a
   await f.send('请查看先前计划')
   await f.drain()
   assert.equal(calls,baseline+1)
+})
+
+for (const invalid of ['report','account']) test('a missing '+invalid+' affects only its own item during joint review',async t=>{
+  const work:{itemId:string;taskId:string;dispatchId:string}[]=[]
+  let verified=false
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn)
+      return '已核实'
+    }
+    if (!turn.threadId) {
+      for (const title of ['结算金额','费用核对']) {
+        const itemId=id((await item(turn,{action:'create',title,status:'working'})).id)
+        const created=await action(turn,'run_create',{objective:title,itemId})
+        const actionResult=await action(turn,'worker_start',{spec:title,runId:created.runId,acceptance:'核对'+title})
+        work.push({itemId,taskId:id(actionResult.taskId),dispatchId:id(actionResult.dispatchId)})
+      }
+      return '核对中'
+    }
+    if ((await action(turn,'run_check')).awaitSummary) return '等待其他记录'
+    for(const {itemId,taskId,dispatchId} of work) {
+      await action(turn,'worker_read',{dispatchId})
+      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'核对原报告'})
+      const stored=await item(turn,{action:'get',itemId})
+      await item(turn,{action:'update',itemId,version:stored.version,status:'done',note:'已核对'})
+    }
+    assert.equal((await action(turn,'run_check')).complete,true)
+    const [first,other]=work
+    assert.ok(first && other)
+    const db=f.ws.db
+    if (invalid==='report') db.run('DELETE FROM orchestration_evidence WHERE dispatchId=?',first.dispatchId)
+    else db.run("UPDATE worker_sessions SET binding='invalidated' WHERE id=(SELECT sessionId FROM worker_jobs WHERE id=?)",first.dispatchId)
+    const current=await action(turn,'run_check')
+    assert.equal(current.complete,false)
+    assert.equal(itemDelivery(db,first.itemId).needsReview,true)
+    assert.equal(itemDelivery(db,other.itemId).complete,true)
+    assert.equal(rows(current.items).find(r=>r.itemId===other.itemId)?.complete,true)
+    assert.equal(rows(current.blockers)[0]?.taskId,first.taskId)
+    verified=true
+    return '原验收已改变'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(verified,true)
+  await f.restart()
+  assert.equal(itemDelivery(f.ws.db,work[0]!.itemId).needsReview,true)
+  assert.equal(itemDelivery(f.ws.db,work[1]!.itemId).needsReview,false)
+})
+
+for (const path of ['direct','planned','late','separate']) test('each independent part of a tracked parallel delivery needs acceptance · '+path,async t=>{
+  let itemId='',check='',checked=false
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn,'两页记录均已核过')
+      return '已核'
+    }
+    if (!turn.threadId) {
+      const track=async()=>id((await item(turn,{action:'create',title:'核对两份独立数据',status:'working'})).id)
+      if (path!=='late') itemId=await track()
+      const first={spec:'核对计费代码',acceptance:'算出实收金额'}
+      const other={spec:'独立复核台账'}
+      if (path==='planned') {
+        await action(turn,'run_create',{itemId,objective:'核实两项原始记录'})
+        const a=await action(turn,'task_create',first)
+        const b=await action(turn,'task_create',other)
+        await action(turn,'run_start',{steps:[{taskId:a.taskId,mode:'investigate'},{taskId:b.taskId,mode:'verify'}]})
+      } else {
+        const begin=()=>action(turn,'worker_start',{...other,mode:'verify'})
+        if (path==='separate') {
+          await begin()
+          await action(turn,'run_create',{itemId,objective:'按台账复核异常'})
+        }
+        const a=await action(turn,'worker_start',first)
+        if (path!=='separate') await begin()
+        if (path==='late') {
+          itemId=await track()
+          await item(turn,{action:'link',itemId,refs:['dispatch:'+a.dispatchId]})
+        }
+      }
+      return '安排两份核查'
+    }
+    const state=await action(turn,'run_check')
+    if (state.awaitSummary) return '等待其他记录'
+    const tasks=rows(state.unfinished)
+    assert.equal(tasks.length,2)
+    assert.ok(tasks.every(t=>t.status==='awaiting_acceptance'))
+    for (const row of tasks) {
+      const report=await action(turn,'worker_read',{dispatchId:row.dispatchId})
+      if (report.acceptance!=='算出实收金额') check=id(report.acceptance)
+      await action(turn,'task_review',{taskId:row.taskId,dispatchId:row.dispatchId,verdict:'accept',reason:'核对实收计算和台账原始记录'})
+      const record=await item(turn,{action:'get',itemId})
+      const close=()=>item(turn,{action:'update',status:'done',version:record.version,itemId,note:'复核两份证据'})
+      if (!checked) {
+        checked=true
+        await assert.rejects(close(),/关联工作|验收/)
+        assert.equal((await action(turn,'run_check')).readyToClose,false)
+        assert.equal(itemDelivery(f.ws.db,itemId).readyToClose,false)
+      } else await close()
+    }
+    assert.equal((await action(turn,'run_check')).complete,true)
+    return '已分别核验'
+  })
+  await f.send('需要核实两份独立材料')
+  await f.drain()
+  await f.restart()
+  assert.ok(check)
+  assert.equal(itemDelivery(f.ws.db,itemId).complete,true)
+  assert.equal(f.ws.db.required('SELECT count(*) AS n FROM orchestration_reviews').n,2)
 })

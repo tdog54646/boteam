@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { withdrawn } from './transfer.mts'
 import { z } from 'zod'
 import { checkWorkPr, inspectWorkerPr } from './pr-discovery.mts'
 import { storedJson } from '../../shared/guards.mts'
@@ -368,7 +369,7 @@ function verifyWatch(ws:WorkerContext,w:Watch) {
   ws.lifetime.signal.throwIfAborted()
   const b=batchFor(db,w.batchId)
   const chain=collaboration(db,b.parentTaskId)
-  if (b.state!=='active' || b.deadline<=Date.now() || !chain?.proactive || !chain.policy.manager ||
+  if (withdrawn(db,b.parentTaskId,w.itemId) || b.state!=='active' || b.deadline<=Date.now() || !chain?.proactive || !chain.policy.manager ||
       chain.ownerId!==b.actorId || chain.rootId!==b.rootId ||
       pullRequest(w.pr)?.ref!==w.pr || connected(ws,b.actorId)!==w.revision ||
       !db.get(`SELECT 1 FROM orchestration_pr_watches w JOIN bot_items i ON i.id=w.itemId

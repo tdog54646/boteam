@@ -8,7 +8,7 @@ import { observations, parseReport, verification } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, sessionFor, specsFor } from '../workers/store.mts'
 import { receiptTool } from '../workers/tools.mts'
 import { currentRun, findRun } from './runs.mts'
-import { proofSource, requirementsSchema } from './acceptance.mts'
+import { criteria, proofSource, requirementsSchema } from './acceptance.mts'
 import { authority, body, once, receipt, ref, request, tool, type Manager, type Request } from './context.mts'
 import { botAddress, workHistory } from './directory.mts'
 import { project } from './projects.mts'
@@ -98,7 +98,7 @@ const send=z.strictObject({
 })
 
 export function sendTool(ctx: Manager) {
-  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。移交用 itemId 选原事项。subject、acceptance 和 commitments 只写可分享的目标。commitments 在接手人的本地事项登记，由对方核验并提交回执。仅需接收结论可用 requireReport=true。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。评审退回时用 body 明确补证要求，重试原任务。执行失败请改用 worker_start 和 retryOf。',
+  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。移交用 itemId 选原事项。subject、acceptance 和 commitments 只写可分享的目标。commitments 在接手人的本地事项登记，由对方核验并提交回执。凡跟踪事项都须回执。没有事项时可用 requireReport=true 建立双方事项。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。评审退回时用 body 明确补证要求，重试原任务。执行失败请改用 worker_start 和 retryOf。',
     send,args=>once(ctx,'send',args,async op=>{
       const {db}=ctx.ws
       if (ctx.attempt.task.managed==='progress' && !args.to.startsWith('dispatch:') && args.type!=='status')
@@ -241,7 +241,7 @@ async function report(ctx: Manager, data: Report, op: Request) {
     if (!spec) throw new Error('缺少已核实的任务要求。')
     if ((spec.mode==='verify' || spec.mode==='review') && !data.verification)
       throw new Error('请用 verification 区分核验通过、未通过及无法确认。')
-    if ((spec.acceptance || data.verification) && !data.evidence?.length)
+    if ((spec.acceptance || criteria(db,dispatch.taskId) || data.verification) && !data.evidence?.length)
       throw new Error('请附实际核验依据。没有依据时应报告阻塞或失败。')
   }
   const batch=batchFor(db,job.batchId)

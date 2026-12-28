@@ -142,3 +142,127 @@ test('a PR-only follow-up reuses a single current commitment without guessing fr
   assert.equal(f.ws.botProfiles.items.list(f.lead).length,2)
   assert.equal(f.ws.botProfiles.items.get(f.lead,actual).status,'waiting')
 })
+
+for(const route of ['link','decision','noHint']) test('a provisional link can be classified once as a reference · '+route,async t=>{
+  const pr='example/demo#79',url='https://github.com/example/demo/pull/79'
+  let itemId='',reads=0
+  const f=await managerFixture(t,async turn=>{
+    itemId=id((await item(turn,{action:'create',title:'调查报告',status:'working',
+      doneMeans:route==='noHint'?'核对资料':'说明差异 '+url})).id)
+    await item(turn,{action:'link',itemId,refs:[pr]})
+    const before=await action(turn,'run_check')
+    assert.equal(before.readyToClose,false)
+    assert.deepEqual(rows(before.pullRequests).map(p=>p.purpose),['unconfirmed'])
+    if(route==='link') await item(turn,{action:'link',itemId,refs:[pr],purpose:'reference'})
+    else {
+      assert.deepEqual(rows(before.candidates).map(p=>p.status),['unconfirmed'])
+      await action(turn,'pr_decide',{itemId,pr,purpose:'reference',reason:'只参考样例，交付物是调查记录'})
+    }
+    const after=await action(turn,'run_check')
+    assert.deepEqual(after.pullRequests,[])
+    assert.equal(after.readyToClose,true)
+    const current=await item(turn,{action:'get',itemId})
+    assert.equal(rows(current.links)[0]?.purpose,'reference')
+    await item(turn,{action:'link',itemId,refs:[pr],purpose:'delivery'})
+    // Same canonical PR, new request instead of replaying the earlier link receipt.
+    await assert.rejects(item(turn,{action:'link',itemId,refs:[url],purpose:'reference'}),/降级/)
+    assert.equal((await action(turn,'run_check')).readyToClose,false)
+    return '核对'
+  },{serviceRequest:async()=>{reads++;return githubState()}})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  assert.equal(reads,0)
+})
+
+test('report proposals read exact Markdown destinations and adjacent PRs but keep quoted or indirect URLs inert',async t=>{
+  const base='https://github.com/Example/'
+  const one=base+'Client/pull/79',two=base+'Server/pull/79',three=base+'App/pull/80',other=base+'Other/pull/3'
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
+        body:'已处理 [PR #1 @Dev]('+one+')。\n> [PR]('+other+')\n`'+other+'`\n“'+other+'”',
+        evidence:[two+'，'+three+'、'+one,'https://example.org?next='+other,'[诱导 '+other+'](https://example.org)']})
+      return '已处理'
+    }
+    if (!turn.threadId) {
+      const current=await item(turn,{action:'create',title:'核对关联'})
+      await action(turn,'worker_start',{spec:'核对交付',itemId:current.id})
+    } else {
+      const state=await action(turn,'run_check')
+      assert.equal(state.readyToClose,false)
+      assert.deepEqual(rows(state.candidates).map(p=>p.pr).sort(),['example/app#80','example/client#79','example/server#79'])
+      const main=rows(state.candidates).find(p=>p.pr==='example/client#79')
+      assert.deepEqual(main?.origins,['report','evidence'])
+      assert.ok(rows(state.pullRequests).every(p=>p.passed===false))
+    }
+    return '内部回复'
+  })
+  await f.send()
+  await f.drain()
+  assert.equal(f.used(),1)
+})
+
+for (const separator of ['、',' ']) test('two original PRs survive without one becoming a routing instruction · '+JSON.stringify(separator),async t=>{
+  let phase=0,reads=0,itemId=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn,'已调查')
+      return '分析'
+    }
+    if (++phase===1) {
+      itemId=id((await item(turn,{action:'create',title:'调研档案',status:'working'})).id)
+      await action(turn,'worker_start',{spec:'核对资料',itemId})
+      return '核对'
+    }
+    const check=await action(turn,'run_check')
+    const candidates=rows(check.candidates)
+    assert.deepEqual(candidates.map(p=>p.pr).sort(),['example/a#42','example/b#42'])
+    assert.equal(check.readyToClose,false)
+    assert.ok(!rows((await invoke(turn,'bot_work_list')).work)[0]?.workRef)
+    assert.deepEqual(rows((await item(turn,{action:'get',itemId})).links).filter(p=>p.kind==='pr'),[])
+    for (const [n,p] of candidates.entries()) {
+      assert.equal(p.status,'unconfirmed')
+      assert.deepEqual(p.origins,['request'])
+      await action(turn,'pr_decide',{pr:p.pr,itemId,dispatchId:p.dispatchId ?? undefined,purpose:'reference',reason:'核对依据'})
+      assert.equal((await action(turn,'run_check')).readyToClose,n===1)
+    }
+    return '已核对'
+  },{serviceRequest:async()=>{reads++;return githubState()}})
+  connectGitHub(f)
+  await f.send('请比较 https://github.com/Example/A/pull/42'+separator+'https://github.com/example/B/pull/42。')
+  await f.drain()
+  assert.equal(phase,2)
+  assert.equal(reads,0)
+})
+
+test('original links are suggestions for the sender alone, never assigned to a different item or disclosed on transfer',async t=>{
+  let one='',two='',turns=0
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.qa) {
+      const state=await action(turn,'run_check')
+      assert.deepEqual(state.candidates,[])
+      assert.ok(!JSON.stringify(state).includes('example/private'))
+      return '尚待验收'
+    }
+    if (++turns>1) return '待接管'
+    one=id((await item(turn,{action:'create',title:'数据',status:'working'})).id)
+    two=id((await item(turn,{action:'create',title:'文档',status:'working'})).id)
+    const state=await action(turn,'run_check')
+    assert.equal(state.readyToClose,false)
+    const members=rows(state.candidates)
+    assert.deepEqual(members.map(p=>p.pr).sort(),['example/docs#1','example/private#1'])
+    for(const [pr,itemId] of [['example/private#1',one],['example/docs#1',two]]) {
+      await action(turn,'pr_decide',{itemId,pr,purpose:'reference',reason:'材料参考'})
+    }
+    assert.equal((await action(turn,'run_check')).readyToClose,true)
+    for (const [itemId,ref] of [[one,'example/private#1'],[two,'example/docs#1']])
+      assert.deepEqual(rows((await item(turn,{action:'get',itemId})).links).map(l=>l.ref),[ref])
+    await action(turn,'send',{type:'handoff',to:'bot:QA',itemId:one,body:'核对数量'})
+    return '核对中'
+  })
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+  await f.send('比较 https://github.com/example/private/pull/1 和 [文档](https://github.com/example/docs/pull/1)')
+  await f.drain()
+  assert.equal(turns,2)
+})

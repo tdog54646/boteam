@@ -1,5 +1,5 @@
 import { addressableText, constraintText, resolveMentions } from './member-addressing.mts'
-import { managerWorkReference } from './work-references.mts'
+import { workReferences } from './work-references.mts'
 import type { NamedEntity } from './renderer-models.mts'
 
 // Manager turns only constrain execution. No task verbs, skills, target
@@ -114,7 +114,10 @@ export function managerWorkerLimits(prose:string,original=prose) {
   // directive locks both paths until the user clarifies the scope.
   const fresh=clauses.some(c=>isolatedSession(c) && !workerVeto(c).reuseOnly)
   const disabled=veto.disabled || reuseOnly && fresh
-  return {disabled,...(reuseOnly && {reuseOnly}),provider:disabled?undefined:executorLock(text),workRef:managerWorkReference(original),
+  const refs=workReferences(original)
+  const prHints=refs.filter(ref=>ref.startsWith('pr:') && ref.includes('#'))
+  return {disabled,...(reuseOnly && {reuseOnly}),provider:disabled?undefined:executorLock(text),
+    workRef:refs.length===1?refs[0]:undefined,...(prHints.length && {prHints}),
     fresh:!disabled && !reuseOnly && fresh,concurrency:serial.test(text)?1:undefined,
     explicit:false,write:false,followUp:false,reviewLast:false}
 }

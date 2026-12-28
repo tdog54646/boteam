@@ -5,7 +5,7 @@ import { maxSteps } from '../workers/plan.mts'
 import { confirmedReport, criteria, evidenceSource } from './acceptance.mts'
 import { authority, body, hash, ref, type Manager } from './context.mts'
 import { deliveryChecks, snapshotPasses, taskOutcome } from './delivery.mts'
-import { githubProof, inspectArtifact, inspectPr } from './final-review.mts'
+import { githubProof, inspectArtifact, inspectDependency } from './final-review.mts'
 import { runItem } from './items.mts'
 import { connected } from './pr-identity.mts'
 import type { Task } from './store.mts'
@@ -28,7 +28,7 @@ function observation(ctx:Manager,task:Task,condition:Pr) {
   const merge=condition.event==='merged'
   const observed=check.event==='merged' || !merge && (check.event==='ci_passed' || check.event==='waiting' && !!check.milestone)
   const expected=check.expected
-  const passed=!!expected && observed && (!condition.head || condition.head===expected.head) &&
+  const passed=!check.denied && !!expected && observed && (!condition.head || condition.head===expected.head) &&
     (!check.head || check.head===expected.head) && snapshotPasses(expected,merge)
   return {...check,passed,purpose:merge?'merge':'delivery'}
 }
@@ -78,7 +78,7 @@ function facts(ctx:Manager,task:Task) {
 
 export function conditionView(ctx:Manager,task:Task) {
   return facts(ctx,task).map(({condition,met,check,job})=>({...condition,met,
-    observed:check?.event,observedHead:check?.expected?.head,dispatchId:job?.id,observedVersion:job?.artifact}))
+    observed:check?.event,...(check?.denied && {next:'recheck_pr'}),observedHead:check?.expected?.head,dispatchId:job?.id,observedVersion:job?.artifact}))
 }
 
 // Read remote checks and the actual delivered files after approvals. Re-read
@@ -92,12 +92,7 @@ export async function verifyConditions(ctx:Manager,task:Task) {
   for (const {condition,check,job,met} of original) {
     if (!met) throw new Error('任务外部依赖尚未满足。')
     if (check) {
-      try {
-        if (await inspectPr(ctx,check,signal)) throw new Error('PR 已改变。')
-      } catch {
-        turn.throwIfAborted()
-        throw new Error('PR 依赖的提交、检查或授权已发生变化。')
-      }
+      if (await inspectDependency(ctx,check,signal)) throw new Error('PR 依赖的提交、检查或授权已发生变化。')
       confirmations.push(()=>{
         if (connected(ctx.ws,ctx.actorId)!==check.revision) throw new Error('PR 依赖授权已变更。')
       })

@@ -43,7 +43,7 @@ test('an unverified delivery PR blocks closing and cannot be relabelled as a sup
     else if (++stage===1) {
       itemId=id((await item(turn,{action:'create',title:'交付',doneMeans:'CI 通过'})).id)
       await action(turn,'worker_start',{spec:'调查',itemId})
-      await item(turn,{action:'link',itemId,refs:['Example/demo#79']})
+      await item(turn,{action:'link',itemId,refs:['Example/demo#79'],purpose:'delivery'})
     } else {
       const state=await action(turn,'run_check')
       assert.equal(state.complete,false)

@@ -82,10 +82,10 @@ export function runItems(db:Database,runId:string,actorId:string,chatId:string) 
       JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?)`,actorId,chatId,runId,runId).map(row=>row.id)
 }
 
-type Check={watchId:string|null;milestone:number|null;bound:string|null;pr:string;purpose:string;dispatchId:string|null;event:string|null;snapshot:string|null;
+type Check={denied:string|null;observation:string|null;watchId:string|null;milestone:number|null;bound:string|null;pr:string;purpose:string;dispatchId:string|null;event:string|null;snapshot:string|null;
   batchId:string|null;batchState:string|null;revision:string|null;binding:string|null;head:string|null}
 
-export function deliveryChecks(db:Database,itemId:string) {
+export function deliveryChecks(db:Database,itemId:string,rechecking=false) {
   // Key by the stable commitment. run_use changes the root, never the
   // identity of a PR or its latest observed state.
   const rows=db.all<Check>(`WITH worker AS (
@@ -98,11 +98,12 @@ export function deliveryChecks(db:Database,itemId:string) {
   ) SELECT x.pr,w.watchId,milestone.checkedAt AS milestone,CASE WHEN pending.ref IS NOT NULL THEN 'unconfirmed'
       WHEN p.dispatchId IS NOT NULL AND use.purpose='reference' THEN 'delivery'
       ELSE coalesce(use.purpose,'delivery') END AS purpose,p.dispatchId AS bound,w.dispatchId,w.event,w.snapshot,w.batchId,
-    w.revision,b.state AS batchState,b.binding,p.head
+    w.revision,b.state AS batchState,b.binding,p.head,failure.event AS denied,failure.observation
     FROM targets x LEFT JOIN bot_item_pr_purposes use ON use.itemId=? AND use.ref=x.pr
     LEFT JOIN bot_item_unconfirmed_prs pending ON pending.itemId=use.itemId AND pending.ref=x.pr
     LEFT JOIN orchestration_pr_watches w ON w.rowid=(SELECT max(w2.rowid) FROM orchestration_pr_watches w2
       WHERE w2.itemId=? AND w2.pr=x.pr)
+    LEFT JOIN orchestration_pr_rechecks failure ON failure.watchId=w.watchId
     LEFT JOIN orchestration_pr_milestones milestone ON milestone.watchId=w.watchId
     LEFT JOIN worker_batches b ON b.id=w.batchId
     LEFT JOIN worker p ON p.ordinal=(SELECT max(ordinal) FROM worker WHERE pr=x.pr)
@@ -113,15 +114,18 @@ export function deliveryChecks(db:Database,itemId:string) {
   return rows.map(row=>{
     const parsed=prSnapshot.safeParse(storedJson(row.snapshot))
     const revoked=(row.event==='ci_passed' || row.event==='merged') && (!revision || revision!==row.revision)
-    const event=revoked?'revoked':row.bound && row.dispatchId!==row.bound ? 'unverified' : row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
+    const fingerprint=hash([row.watchId,row.revision,row.pr,row.snapshot,row.head,row.bound,row.dispatchId,row.event,row.milestone,row.binding,row.purpose])
+    const denied=!revoked && row.observation===fingerprint ? row.denied : null
+    const original=revoked?'revoked':row.bound && row.dispatchId!==row.bound ? 'unverified' : row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
+    const event=!rechecking && denied || original
     const valid=typeof row.pr==='string' && pullRequest(row.pr)?.ref===row.pr
     const observed=event==='ci_passed' || event==='merged'
     const blocker=row.purpose==='unconfirmed' ? '未核实 PR 停止点，请确认用途' : observed && parsed.success ? snapshotBlocker(parsed.data,row.purpose==='merge') : undefined
-    const passed=valid && parsed.success && observed && (!row.head || parsed.data.head===row.head) && !blocker
+    const passed=(rechecking || !denied) && valid && parsed.success && observed && (!row.head || parsed.data.head===row.head) && !blocker
     const next=passed?'verify':row.purpose==='unconfirmed'?'confirm_purpose':event==='waiting'?
       row.milestone?'await_merge':'await_checks':['timeout','expired','revoked','unavailable'].includes(event)?
       'ask_owner':['ci_failed','conflict','review'].includes(event)?'review_repair':event==='unverified'?'watch':'inspect'
-    return {...row,next,dispatchId:row.bound ?? row.dispatchId,pr:valid?row.pr:'invalid',event,blocker,passed,expected:parsed.success?parsed.data:undefined}
+    return {...row,denied,fingerprint,watching:row.event===null && row.batchState==='active',next,dispatchId:row.bound ?? row.dispatchId,pr:valid?row.pr:'invalid',event,blocker,passed,expected:parsed.success?parsed.data:undefined}
   })
 }
 
@@ -206,9 +210,9 @@ function localDelivery(db:Database,itemId:string,refresh:boolean,recipient?:stri
   const candidates=candidatesFor(db,itemId,tasks.map(t=>t.id))
   const checks=deliveryChecks(db,itemId)
   const pullRequests=[...checks.map(({pr,event,passed,purpose,dispatchId,blocker,next,watchId})=>
-    ({itemId,pr,event,passed,purpose,dispatchId,blocker,next,watchId})),...unresolved(candidates)]
+    ({itemId,pr,event,passed,purpose,dispatchId,blocker,next,watchId})),...unresolved(candidates).filter(c=>!checks.some(p=>p.pr===c.pr))]
   const running=states.some(state=>state==='dispatched' || state==='stopping') || executing(db,itemId,tasks)
-  const active=running || pullRequests.some(p=>p.event==='waiting')
+  const active=running || checks.some(p=>p.watching || p.event==='waiting')
   const workComplete=!running && states.every(state=>state==='succeeded')
   const criteria=commitments(db,itemId).map(c=>{
     const evidence=c.source==='github' ? pullRequests.some(p=>p.pr===c.pr && p.passed &&

@@ -9,12 +9,15 @@ export function workReferences(text:string) {
   const add=(ref:string)=>{
     if (workAddress.test(ref)) refs.add(ref)
   }
-  // Only literal GitHub links in addressable prose survive. Drop host paths,
-  // query strings, fragments and punctuation before constructing an ID.
+  // Read destinations only. The mention scanner still masks the whole link,
+  // including its label, and hides quoted messages, paths and code.
   const prose=addressableText(text,value=>{
-    const m=/^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/(pull|issues)\/([1-9]\d{0,11})(?=$|[/?#，。；,;！!）)]|\.$)/iu.exec(value)
-    if (m) add((m[2]?.toLowerCase()==='pull'?'pr:':'issue:')+m[1]!.toLowerCase()+'#'+m[3])
-    return undefined
+    const target=value.startsWith('[') ? value.slice(value.indexOf('](')+2,-1).trim() : value
+    if (!target.toLowerCase().startsWith('https://github.com/')) return
+    for (const url of target.split(/[、，。；,;！!]+(?=https:\/\/)/iu)) {
+      const m=/^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/(pull|issues)\/([1-9]\d{0,11})(?=$|[/?#、，。；,;！!）)>]|\.$)/iu.exec(url)
+      if (m) add((m[2]?.toLowerCase()==='pull'?'pr:':'issue:')+m[1]!.toLowerCase()+'#'+m[3])
+    }
   })
   for (const m of prose.matchAll(/(?:\b(pr|issue)|事项)\s*#\s*([1-9]\d{0,11})\b/giu))
     add((m[1]?.toLowerCase() ?? 'item')+':'+m[2])

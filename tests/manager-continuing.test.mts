@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { action, id, invoke, managerFixture, rows } from './fixtures/project-manager.mts'
+import { action, done, id, invoke, managerFixture, rows, worker } from './fixtures/project-manager.mts'
 import { connectGitHub, githubState, item } from './fixtures/manager-github.mts'
 
 const pr='example/demo#79'
@@ -164,4 +164,54 @@ test('a sibling result and a CI milestone share one wake and keep the merge leas
   await poll(f)
   assert.equal(stage,3)
   assert.deepEqual(f.ws.db.all('SELECT event FROM orchestration_pr_watches ORDER BY pr').map(w=>w.event),['merged','ci_passed'])
+})
+
+for(const merged of [false,true]) test('an accepted delivery with an open PR is visible without granting new work · merged='+merged,async t=>{
+  let stage=0,itemId='',dispatchId='',green=false
+  const pr='example/demo#79'
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn)
+      return '已核实'
+    }
+    if (++stage===1) {
+      itemId=id((await item(turn,{action:'create',title:'PRIVATE_RELEASE',status:'working'})).id)
+      dispatchId=id((await action(turn,'worker_start',{itemId,spec:'核实材料'})).dispatchId)
+    } else if (stage===2) {
+      await invoke(turn,'automations_watch_pr',{itemId,pr,purpose:'delivery'})
+    } else if(stage===3) {
+      const row=await item(turn,{action:'get',itemId})
+      await item(turn,{action:'update',itemId,status:'done',version:row.version,note:'符合交付约定'})
+      assert.equal((await action(turn,'run_check')).complete,true)
+    } else {
+      const prompt=turn.managerInstructions ?? ''
+      const list=await invoke(turn,'bot_work_list',{active:true})
+      assert.equal(rows(list.work).length,merged?0:1)
+      assert.equal(rows(list.items).length,merged?0:1)
+      assert.equal(prompt.includes(pr),!merged)
+      assert.ok(!prompt.includes('PRIVATE_RELEASE'))
+      if (!merged) {
+        const [record]=rows(list.work)
+        assert.equal(record?.canContinue,false)
+        assert.deepEqual(record?.openPullRequests,[pr])
+        assert.deepEqual(record?.pendingPullRequests,[])
+        assert.deepEqual(rows(list.items)[0]?.openPullRequests,[pr])
+        await assert.rejects(action(turn,'send',{to:'dispatch:'+dispatchId,body:'未重新打开'}))
+      }
+      assert.equal((await action(turn,'run_check')).total,0)
+    }
+    return '核对'
+  },{serviceRequest:async()=>githubState({ci:green?'SUCCESS':'PENDING',state:green&&merged?'MERGED':'OPEN'})})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  green=true
+  f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+  await f.ws.workers.checkPullRequests()
+  await f.drain()
+  assert.equal(stage,3)
+  await f.restart()
+  await f.send('还有哪些工作可能要跟进')
+  await f.drain()
+  assert.equal(stage,4)
 })

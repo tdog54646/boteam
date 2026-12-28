@@ -193,10 +193,20 @@ export function initManagerTables(db: Database) {
     itemId TEXT PRIMARY KEY REFERENCES bot_items(id) ON DELETE CASCADE,
     evidenceVersion TEXT NOT NULL,checkedAt INTEGER NOT NULL,blocker TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS orchestration_pr_rechecks(
+    watchId TEXT PRIMARY KEY REFERENCES orchestration_pr_watches(watchId) ON DELETE CASCADE,
+    observation TEXT NOT NULL,event TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS orchestration_pr_verdicts(
     itemId TEXT NOT NULL REFERENCES orchestration_verdicts(itemId) ON DELETE CASCADE,
     pr TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(itemId,pr)
   );
+  CREATE TABLE IF NOT EXISTS orchestration_item_pr_hints(
+    rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
+    itemId TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+    pr TEXT NOT NULL, PRIMARY KEY(itemId,rootId,pr)
+  );
+  CREATE INDEX IF NOT EXISTS orchestration_request_pr ON orchestration_item_pr_hints(rootId,pr);
   CREATE TABLE IF NOT EXISTS orchestration_pr_hints(
     dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     pr TEXT NOT NULL,origin TEXT NOT NULL,PRIMARY KEY(dispatchId,pr,origin)
@@ -216,6 +226,9 @@ export function initManagerTables(db: Database) {
   );
   CREATE INDEX IF NOT EXISTS orchestration_handoff_origin ON orchestration_handoffs(sourceItem);
   CREATE INDEX IF NOT EXISTS orchestration_handoff_goal ON orchestration_handoffs(goalId);
+  CREATE TABLE IF NOT EXISTS orchestration_withdrawn_turns(
+    taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS orchestration_handoff_contracts(
     messageId TEXT PRIMARY KEY REFERENCES orchestration_messages(id) ON DELETE CASCADE, criteria TEXT NOT NULL
   );

@@ -6,15 +6,12 @@ import { artifactVersion, checkout } from '../workers/directory.mts'
 import { parseReport } from '../workers/plan.mts'
 import { jobFor, sessionFor } from '../workers/store.mts'
 import { checkFacts } from './facts.mts'
+import { evidenceSource, expectation, registerCriteria, type ProofSource } from './criteria.mts'
 import { active, body, hash, type Manager } from './context.mts'
 
+export { criteria, evidenceSource, expectation, proofSource, type ProofSource } from './criteria.mts'
+
 const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().trim()
-export const proofSource=z.enum(['report','artifact','github','independent'])
-export type ProofSource=z.output<typeof proofSource>
-export function evidenceSource(db:Database,taskId:string) {
-  const row=db.get<{source:string}>('SELECT source FROM orchestration_proof_sources WHERE taskId=?',taskId)
-  return row && proofSource.parse(row.source)
-}
 export const requirementsSchema=z.array(body(400)).min(1).max(16)
   .refine(values=>new Set(values.map(normalized)).size===values.length)
 const index=z.number().int().min(1).max(16)
@@ -25,23 +22,10 @@ export function requirements(db:Database,taskId:string) {
   const row=db.get<{requirements:string}>('SELECT requirements FROM orchestration_requirements WHERE taskId=?',taskId)
   return row ? requirementsSchema.parse(storedJson(row.requirements)) : undefined
 }
-export const expectation=(acceptance?:string,items?:string[],source?:ProofSource)=>
-  acceptance ?? (items ? '逐项核对验收条件与独立证据' : source && '核实交付物与指定证据来源 '+source)
-
-export const criteria=(db:Database, taskId:string)=>
-  db.get<{acceptance:string}>('SELECT acceptance FROM orchestration_criteria WHERE taskId=?',taskId)?.acceptance
-
 export function requireReview(db:Database, taskId:string, acceptance?:string,items?:string[],source?:ProofSource) {
   acceptance=expectation(acceptance,items,source)
   if (!acceptance) return
-  const saved=criteria(db,taskId)
-  if (saved && saved!==acceptance) throw new Error('派发不能覆盖原任务的验收标准。')
-  if (!saved) db.run('INSERT INTO orchestration_criteria(taskId,acceptance) VALUES(?,?)',taskId,acceptance)
-  if (source) {
-    const original=evidenceSource(db,taskId)
-    if (original && original!==source) throw new Error('不能覆盖原验收的证据来源。')
-    if (!original) db.run('INSERT INTO orchestration_proof_sources(taskId,source) VALUES(?,?)',taskId,source)
-  }
+  registerCriteria(db,taskId,acceptance,source)
   if (items) {
     const existing=requirements(db,taskId)
     if (existing && hash(existing)!==hash(items)) throw new Error('不能改写原任务的验收条件。')

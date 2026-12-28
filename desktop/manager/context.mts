@@ -1,3 +1,4 @@
+import { withdrawn } from './transfer.mts'
 import { hash } from './version.mts'
 import { z } from 'zod'
 import { isRecord, storedJson } from '../../shared/guards.mts'
@@ -35,21 +36,18 @@ export const request = {requestId:ref.optional()}
 export { hash }
 
 export function transferStopped(ctx:Manager) {
-  return !!ctx.ws.db.get(`SELECT 1 FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId
-    JOIN orchestration_handoffs upstream ON upstream.goalId=h.goalId AND upstream.rowid<=h.rowid
-    JOIN bot_items s ON s.id=upstream.sourceItem
-    WHERE (m.rootId=? OR h.recipientItem=?) AND m.recipient=? AND s.status IN ('done','canceled')`,
-    ctx.rootId,ctx.itemScope ?? null,ctx.actorId)
+  return withdrawn(ctx.ws.db,ctx.attempt.task.id,ctx.itemScope)
 }
 
 export function active(ctx: Manager) {
   const {ws,attempt,cwd} = ctx
   const {task}=attempt
+  if (ws.closed || attempt.state.controller.signal.aborted || transferStopped(ctx))
+    throw new Error('原交付已关闭或取消，接管授权失效。')
   assertActive(ws,attempt,cwd)
   const chain=collaboration(ws.db,task.id)
   if (!chain?.policy.manager || chain.rootId!==ctx.rootId || chain.actorId!==task.bot.id ||
       chain.policy.manager.deadline<=Date.now()) throw new Error('编排请求已过期或身份已变更。')
-  if (transferStopped(ctx)) throw new Error('原交付已关闭或取消，接管授权失效。')
   if (ctx.itemScope && (chain.policy.itemScope!==ctx.itemScope || chain.policy.initiator!==ctx.actorId ||
       !ws.db.get(`SELECT 1 FROM collaboration_turns c JOIN tasks t ON t.id=c.taskId
         JOIN bot_items i ON i.id=t.chatItemId JOIN bot_item_events e ON e.taskId=t.id AND e.itemId=i.id

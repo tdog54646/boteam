@@ -37,7 +37,7 @@ import { agentCatalog, agentsById } from '../shared/agent-catalog.mts'
 import { nativeLoginMessage } from '../shared/auth-errors.mts'
 import { readAgentSettings } from './agent-settings.mts'
 
-type ProfileContext = AccountOperations & Pick<ActorDirectory, 'bot' | 'chatBot'> & Pick<TaskControl, 'event'> &
+type ProfileContext = AccountOperations & Pick<ActorDirectory, 'bot' | 'chatBot'> & Pick<TaskControl, 'event' | 'interruptTask'> &
   Pick<WorkspaceResources, 'db' | 'lifetime' | 'notify' | 'root' | 'closed' | 'threadEdits' | 'adapters' | 'bindingRevisions'> & {
     accounts: Pick<Accounts, 'locateSystem' | 'systemDefault' | 'current' | 'updating'>
     botServices: PatrolSource
@@ -89,7 +89,7 @@ export class BotProfiles {
     this.items = new BotItems(this.db,id=>{
       this.syncJournal(id)
       this.workspace.usageLimits?.itemsChanged()
-    })
+    },id=>this.workspace.interruptTask(id))
     installItemJournal(this.db)
     this.suggestions = new BotSuggestions(this.db)
     if (!this.db.all('PRAGMA table_info(bot_groups)').some(column => column.name === 'usesBotWorkspace'))

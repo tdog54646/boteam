@@ -6,7 +6,7 @@
 
 例如，主人在群里要求「请找负责发版的同事验收归档。甲 PR 要合并，乙 PR 可合并就行。你最后核对后回复我」。
 
-1. 首轮负责人用 `bot_list` 核对公开专长、项目、可用服务和在途工作，自主决定由谁接管。正式移交时给 `orchestration_send` 传 `to=bot:ID`、`type=handoff`、可共享的目标和 `requireReport=true`。有原事项时传 `itemId`，多份在办工作不能猜选。给接手人的公开条件可以直接放在 `orchestration_send` 的 `commitments` 中，格式与下文相同。主机随移交登记到接手事项，自动要求回执。也可用 `question` 只问意见。`canTrackHandoff` 表示本轮可带事项或回执。私聊中接管人的主动委派须开启，群聊依群设置。只读接管人不能代签。投递时主机会再次核实权限。
+1. 首轮负责人用 `bot_list` 核对公开专长、项目、可用服务和在途工作，自主决定由谁接管。正式移交时给 `orchestration_send` 传 `to=bot:ID`、`type=handoff`、可共享的目标和 `requireReport=true`。有原事项时传 `itemId`，多份在办工作不能猜选。新建的跟踪移交都需要回执，即使未传 `requireReport`。给接手人的公开条件可以直接放在 `orchestration_send` 的 `commitments` 中，格式与下文相同。主机随移交登记到接手事项，自动要求回执。请求里的 PR 地址只有在明确交给接管方核验时才标为 `delegated`。原事项已有的交付链接和核验要求仍然有效。也可用 `question` 只问意见。`canTrackHandoff` 表示本轮可带事项或回执。私聊中接管人的主动委派须开启，群聊依群设置。只读接管人不能代签。投递时主机会再次核实权限。
 2. 原负责人保留自己的验收义务。若只需核实交付回执，原事项的要求用 `source=manager`。原已承担的 PR 和工作条件不会因移交消失。接手人通过身份核验后，在自己的 `goal.itemId` 下核对或补充归档证据和两个 PR 的不同停止点。两人看到相同的 `goalId`。接管人的账号、聊天、私有记录和工作区权限各自独立。
 3. 接手人派 Worker 核对归档，取得失败回报时查清原因，条件改变后按原任务重试。读报告并登记验收后，分别跟进两个 PR。检查通过时，甲仍在等待，乙须通过冲突和评审检查。需要主人续权时在原事项里处理。
 4. 接手人核实本人的事项并结案，使用 `orchestration_handoff_report` 传该事项的 `itemId`、最新 `version` 和可共享的 `conclusion`。主机只向直接交接人提供这段明确提交的结论，不把私有笔记、执行者原文或草稿用作回执。
@@ -17,12 +17,14 @@
 ## 委派和续办
 
 1. 用 `bot_list`、`bot_chats` 和 `agent_list` 分别查成员、会话及本机执行器。专长来自 SOUL.md 的公开简介，已关联服务只提供类型。使用 `orchestration_send` 的 `question` 咨询，`handoff` 移交整件工作，`status` 只记录进度。正式答复用 `orchestration_reply`。`answeredQuestions` 是本次请求中已答复的咨询数量。用 `orchestration_inbox` 对照原问题和答复，只有缺少必要信息时才用 `followUpTo` 追问一次。`bot_chats` 只列可投递地址。
-2. 用 `repo_list`、`worktree_ps`、`bot_work_list` 查项目和当前工作。`currentWork` 提示可续办地址，`activeItems` 和 `activeWorkers` 提示需处理、执行中或等待的工作，省略私有标题和回报。`bot_work_list` 可按 `active=true` 查询。`pendingPullRequests` 表示尚待核验，`openPullRequests` 只表示上次观察时开放。先按可见范围和项目身份过滤，再分页。需要区分仓库时，在 `orchestration_task_create` 或 `orchestration_worker_start` 传 `workRef`，例如 `issue:org/api#79`、`pr:org/app#79`。GitHub 链接、`Issue #79`、`PR #79`、`事项 #79` 可定位已有工作。裸 `org/app#79` 不预判类型。同一事项关联两个仓库的同号 PR 时，明确带仓库的 PR 标识优先，不能把另一个仓库的 Worker 当作续办对象。
+2. 用 `repo_list`、`worktree_ps`、`bot_work_list` 查项目和当前工作。`currentWork` 提示可续办地址，`activeItems` 和 `activeWorkers` 提示需处理、执行中或等待的工作，省略私有标题和回报。`bot_work_list` 可按 `active=true` 查询。`pendingPullRequests` 表示尚待核验，`openPullRequests` 只表示上次观察时开放。按「可合并」标准结案的未合并 PR 仍可见，不能据此续办已结案事项。先按可见范围和项目身份过滤，再分页。需要区分仓库时，在 `orchestration_task_create` 或 `orchestration_worker_start` 传 `workRef`，例如 `issue:org/api#79`、`pr:org/app#79`。GitHub 链接、`Issue #79`、`PR #79`、`事项 #79` 可定位已有工作。裸 `org/app#79` 不预判类型。同一事项关联两个仓库的同号 PR 时，明确带仓库的 PR 标识优先，不能把另一个仓库的 Worker 当作续办对象。
 3. 需要追踪时用 `bot_item` 核实或建立事项和 `doneMeans`，给 `orchestration_run_create` 或 `orchestration_worker_start` 传 `itemId`。事后用 `link` 补录 `dispatch:ID` 也会关联同一 Run 的其他任务。一条事项可涵盖多个 Run。同一交付链不能跨事项。主人从事项详情继续时，只能管理当前事项。要求只读核实时，可续办原只读 Worker 或安排独立核验。系统在内部记录 Run 的范围，答复回到评论，不自动改动事项状态和链接。跨请求查看历史不恢复写权限，原负责人用 `orchestration_run_use` 重绑同一项目的空闲计划后重新选择下一步。
 4. `orchestration_task_create` 先登记依赖。用 `orchestration_worker_start` 启动就绪任务，或用 `orchestration_run_start` 指明需要自动推进的只读步骤。写入另行审批。用 `orchestration_run_pause` 暂缓后续步骤，不中断在途工作。普通续办向 `dispatch:ID` 发送 `body`，关联新任务并沿用原标准。向已退回的派发补证会重试原任务。也可用原 `taskId`、`retryOf` 和 `changed` 重试。另开同一工作要说明 `freshReason`。
 5. 对应回报、已登记事件、遗漏的就绪或待验收工作可唤醒负责人。同一组任务、状态和派发只提醒一次，每个根请求至多三次。用原 `requestId` 查询或重放回执不重复扣额。联系、群接力、Worker 启动及续办共用八个名额。接管最多两次，群接力最多三跳，每条至多三人，嵌套 Worker 最深四层。沿用已访问成员、祖先、依赖顺序、相同要求和结果去重。程序不能可靠识别全部同义改写，额度仍然有效。
 
-**回报和恢复。** 原负责人在返回回合可核对并签收自己的交付，不能借此派发、调用接管人的连接或修改对方事项。要求回执时，接手人结案后漏报会触发有上限的提醒。主人还可以在该事项下要求补交，专用回合只读核对后提交结论。旧汇总回合已经结束或过期时，原事项提示主人确认。重新打开接手事项、证据变化或原账号绑定失效后，旧签收不能证明最新交付。历史签收记录保留。已结案但缺少回执或需要复核的事项会单列在默认展开的「交付待跟进」中。该分组不改变原状态，也不触发派工。
+**回报和恢复。** 原负责人在返回回合可核对并签收自己的交付，不能借此派发、调用接管人的连接或修改对方事项。接手人结案后漏报会触发有上限的提醒。主人还可以在该事项下要求补交，专用回合只读核对后提交结论。旧汇总回合已经结束或过期时，原事项提示主人确认。重新打开接手事项、证据变化或原账号绑定失效后，旧签收不能证明最新交付。历史签收记录保留。已结案但缺少回执或需要复核的事项会单列在默认展开的「交付待跟进」中。该分组不改变原状态，也不触发派工。
+
+主人在原事项下留言，可让原负责人用 `orchestration_run_show` 查看自己尚未派发的计划。原请求已经空闲、原项目和账号仍匹配时，明确调用 `orchestration_run_use` 才会接续。聊天中直接提及计划编号不会恢复移交前的调度权。主人取消或手动关闭原事项会撤回下游排队任务、中断正在执行的 Worker，停止原来的 PR 等待。重新打开不能恢复已撤回的任务。
 
 **首发和群内接力。** 有开头点名时，开头收件人和手选对象先收到，正文点名留给模型判断。多位首发各自负责自己的部分。引用和代码块里的名字不会唤醒成员。公开提及时仍按群设置检查身份、实际投递、已访问成员和禁联名单。进度回合、拦截提示和接管方的暂存结论不能代替最终答复。明确要求使用原 Worker 时，主机只允许续办。互相冲突的新开和复用要求不会产生额外权限。
 
@@ -39,8 +41,8 @@
 ```
 
 - `source=manager` 由本地负责人判断内容。要求 Worker 举证时，任务的 `acceptance` 或 `requirements` 与 `criterion` 逐字对应，`evidenceSource` 与来源一致。设 `reviewer=user` 时须主人验收。单独的一次审批只针对它批准的操作。
-- `orchestration_task_create` 用 `deps` 声明同计划的前置任务。`waitFor` 还支持 `{"kind":"accepted","taskId":"前置任务编号"}`、`{"kind":"version","taskId":"前置任务编号","version":"已验收版本"}` 和 `{"kind":"pr","pr":"example/demo#79","event":"merged"}`。PR 事件也可以用 `ci_passed`，可选 `head` 锁定完整提交。先关联同一事项并登记相应观察。需要人工选择时使用 `orchestration_gate_create` 的 `requiresUser=true`。各条件必须同时满足，启动前复查版本和授权。
-- 需要补链时检查 `run_check` 的 `unassigned` 和 `candidates`。主动传 `discover=true` 可在授权内按本地版本反查 GitHub。回报中的链接、工作引用和工作区线索只能提供候选。给 `orchestration_pr_decide` 传候选的 `pr`、关联编号、`purpose` 和 `reason`。记录取舍后，交付对象仍须核验并等待。
+- `orchestration_task_create` 用 `deps` 声明同计划的前置任务。`waitFor` 还支持 `{"kind":"accepted","taskId":"前置任务编号"}`、`{"kind":"version","taskId":"前置任务编号","version":"已验收版本"}` 和 `{"kind":"pr","pr":"example/demo#79","event":"merged"}`。PR 事件也可以用 `ci_passed`，可选 `head` 锁定完整提交。先关联同一事项并登记相应观察。需要人工选择时使用 `orchestration_gate_create` 的 `requiresUser=true`。各条件必须同时满足，启动前复查版本和授权。远端变化导致启动被拒后，清单和事项都会显示相应阻塞。出现 `recheck_pr` 时，可用 `orchestration_run_check` 的 `discover=true` 重查同一份观察。新提交不能替代指定的旧版本。
+- 需要补链时检查 `run_check` 的 `unassigned` 和 `candidates`。主动传 `discover=true` 可在授权内按本地版本反查 GitHub。请求和回报中的链接、工作引用和工作区线索只能提供候选。多个链接分别保留，Markdown 只读链接目标，跳过引用和代码。若出现 `eligibleItemIds`，从中明确指定一个 `itemId`。给 `orchestration_pr_decide` 传候选的 `pr`、关联编号、`purpose` 和 `reason`。尚未确认用途的链接可明确选为参考。已确认的交付或合并条件不能降级。记录取舍后，交付对象仍须核验并等待。
 
 ## 单次与并行 PR 等待
 
@@ -55,6 +57,8 @@
 - 同一失败只允许一次修复派发。需要推送新提交后才可重新登记失败版本的跟进。每个根请求内每条 PR 最多两轮自动修复、六次观察，整个请求最多登记 16 次。检测到来源不明的新提交时交还用户。合并或关闭后不重复登记。已合并但 CI 未通过、讨论仍未解决等情形会保留阻塞原因。指定 GitHub 证据的任务在等待或阻塞时不会重复唤醒负责人要求验收。修复、改写、重新授权均需原有权限检查。
 
 ## 证据和最终验收
+
+同一事项的同批并行交付须逐份验收，包括后补关联的工作。没有单独标准的独立任务按报告举证。指定为原交付的独立核验材料时，随原交付审查。
 
 单一标准用 `acceptance`，多项用 `requirements`，最多 16 条。先用 `orchestration_worker_read` 读最新报告，再用 `orchestration_task_review` 指明任务、派发、`verdict`、`reason` 及实际产物 `version`。多项验收的 `checks` 逐条提供从 1 开始的 `criterion`、`evidenceIndex` 和具体理由，不得复用证据。证据不符时以 `rework` 退回。
 

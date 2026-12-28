@@ -7,7 +7,7 @@ import { confirmedReport, criteria, evidenceSource, requirements } from './accep
 import { unassignedWork } from './associations.mts'
 import { deliveryScope } from './scope.mts'
 import { signOff } from './sign-off.mts'
-import { active, hash, type Manager } from './context.mts'
+import { active, authority, hash, type Manager } from './context.mts'
 import { deliveryChecks, deliveryTasks, eventOf, itemDelivery, snapshotPasses, taskOutcome } from './delivery.mts'
 import { connected, matchesPr, reportedHead, workerHead } from './pr-identity.mts'
 import { project } from './projects.mts'
@@ -34,21 +34,28 @@ function snapshot(ctx:Manager,target:Target) {
     for (const task of deliveryTasks(db,itemId)) tasks.set(task.id,task)
     return {itemId,...item,checks:deliveryChecks(db,itemId)}
   })
+  const blockers:Blocker[]=[]
+  const invalid=(taskId:string)=>blockers.push({taskId,event:'unverified',message:'验收报告、交付证据或授权发生变更，请重新核实。'})
   const jobs=[...tasks.values()].map(task=>{
-    if (!db.get('SELECT 1 FROM orchestration_runs WHERE id=? AND actorId=? AND chatId=? AND binding=?',
-        task.runId,ctx.actorId,ctx.chatId,ctx.binding) || taskOutcome(db,task)!=='succeeded')
-      throw new Error('原计划、账号或任务状态已变更。')
-    const dispatch=latest(db,task.id)
-    if (!dispatch) return {taskId:task.id}
-    const job=jobFor(db,dispatch.id)
-    const session=sessionFor(db,job.sessionId)
-    if (session.chatId!==ctx.chatId || session.ownerId!==ctx.actorId) throw new Error('交付身份已变更。')
-    workerAccount(ctx.ws,session.accountId,session.binding)
-    const acceptance=criteria(db,task.id)
-    const digest=acceptance ? confirmedReport(ctx,task.id,dispatch.id) : undefined
-    const github=evidenceSource(db,task.id)==='github'
-      ? githubRecord(db,dispatch.id,job.artifact,hash([acceptance,requirements(db,task.id)])) : undefined
-    return {taskId:task.id,dispatch,session,artifact:job.artifact,digest,github}
+    try {
+      if (!db.get('SELECT 1 FROM orchestration_runs WHERE id=? AND actorId=? AND chatId=? AND binding=?',
+          task.runId,ctx.actorId,ctx.chatId,ctx.binding) || taskOutcome(db,task)!=='succeeded')
+        throw new Error('原计划、账号或任务状态已变更。')
+      const dispatch=latest(db,task.id)
+      if (!dispatch) return {taskId:task.id}
+      const job=jobFor(db,dispatch.id)
+      const session=sessionFor(db,job.sessionId)
+      if (session.chatId!==ctx.chatId || session.ownerId!==ctx.actorId) throw new Error('交付身份已变更。')
+      workerAccount(ctx.ws,session.accountId,session.binding)
+      const acceptance=criteria(db,task.id)
+      const digest=acceptance ? confirmedReport(ctx,task.id,dispatch.id) : undefined
+      const github=evidenceSource(db,task.id)==='github'
+        ? githubRecord(db,dispatch.id,job.artifact,hash([acceptance,requirements(db,task.id)])) : undefined
+      return {taskId:task.id,dispatch,session,artifact:job.artifact,digest,github}
+    } catch {
+      invalid(task.id)
+      return {taskId:task.id}
+    }
   })
   // All reports and decisions above remain mandatory. Only a successful
   // continuation of this exact delivery replaces its live PR verification.
@@ -57,9 +64,9 @@ function snapshot(ctx:Manager,target:Target) {
     const prior=job.dispatch
     const replaced=jobs.some(next=>next.dispatch?.priorId===prior.id && next.dispatch.position>prior.position &&
       next.session?.id===job.session?.id && next.github?.target===job.github?.target)
-    if (!replaced) requiredPr(ctx,prior.id)
+    if (!replaced) try { requiredPr(ctx,prior.id) } catch { invalid(job.taskId) }
   }
-  return {jobs,items}
+  return {jobs,items,blockers}
 }
 
 function githubRecord(db:Database,id:string,version:string|null,contract:string) {
@@ -95,23 +102,55 @@ export async function inspectPr(ctx:Manager,check:Check,signal:AbortSignal) {
   return undefined
 }
 
-function requiredPr(ctx:Manager,dispatchId:string) {
+// A failed admission must also be visible to the board, the item and the
+// next turn. Tie it to the exact observation, not a task's mutable status.
+export async function inspectDependency(ctx:Manager,check:Check,signal:AbortSignal) {
+  let event:string|undefined
+  try { event=await inspectPr(ctx,check,signal) }
+  catch { event='unavailable' }
+  const {db}=ctx.ws
+  ctx.attempt.state.controller.signal.throwIfAborted()
+  authority(ctx)
+  if (event) db.run(`INSERT INTO orchestration_pr_rechecks(watchId,observation,event)
+    SELECT watchId,?,? FROM orchestration_pr_watches WHERE watchId=? AND revision=? AND snapshot=?
+    ON CONFLICT(watchId) DO UPDATE SET observation=excluded.observation,event=excluded.event`,
+    check.fingerprint,event,check.watchId,check.revision,check.snapshot)
+  else if (check.denied) db.run(`DELETE FROM orchestration_pr_rechecks
+    WHERE watchId=? AND observation=? AND event=?`,check.watchId,check.fingerprint,check.denied)
+  return event
+}
+
+// Explicit discovery can retry a rejected prerequisite. Passes are
+// never cached as a substitute for the fresh admission and final checks.
+export async function recheckDependencies(ctx:Manager,runId?:string) {
+  const signal=AbortSignal.any([ctx.attempt.state.controller.signal,AbortSignal.timeout(30_000)])
+  for (const id of deliveryScope(ctx,runId).itemIds) for (const check of deliveryChecks(ctx.ws.db,id,true)) {
+    if (!check.denied || !check.expected || !check.revision) continue
+    const milestone=check.event==='waiting' && !!check.milestone && snapshotPasses(check.expected)
+    if (!check.passed && !milestone) continue
+    authority(ctx)
+    signal.throwIfAborted()
+    await inspectDependency(ctx,milestone ? {...check,passed:milestone,purpose:'delivery'} : check,signal)
+  }
+}
+
+function requiredPr(ctx:Manager,dispatchId:string,rechecking=false) {
   const {db}=ctx.ws
   const itemId=dispatchItem(db,dispatchId)
-  const check=itemId && deliveryChecks(db,itemId).find(p=>p.dispatchId===dispatchId && p.head && p.passed)
+  const check=itemId && deliveryChecks(db,itemId,rechecking).find(p=>p.dispatchId===dispatchId && p.head && p.passed)
   if (!check) throw new Error('需要与本次 Worker 提交相符、已通过的 PR 观察记录。')
   return check
 }
 
 export async function githubProof(ctx:Manager,dispatchId:string) {
   const signal=ctx.attempt.state.controller.signal
-  const check=requiredPr(ctx,dispatchId)
-  try { if (await inspectPr(ctx,check,signal)) throw new Error('PR 已改变。') } catch {
+  const check=requiredPr(ctx,dispatchId,true)
+  try { if (await inspectDependency(ctx,check,signal)) throw new Error('PR 已改变。') } catch {
     signal.throwIfAborted()
     throw new Error('当前 PR 提交、检查或授权未通过复核。')
   }
   return ()=>{
-    if (connected(ctx.ws,ctx.actorId)!==check.revision || hash(requiredPr(ctx,dispatchId))!==hash(check))
+    if (connected(ctx.ws,ctx.actorId)!==check.revision || requiredPr(ctx,dispatchId).fingerprint!==check.fingerprint)
       throw new Error('PR 观察记录或授权已变更。')
   }
 }
@@ -135,7 +174,7 @@ export async function finalReview(ctx:Manager,target:Target) {
   signOff(ctx)
   const {db}=ctx.ws
   const subjects=target.itemIds.map(id=>itemDelivery(db,id,true))
-  function record(issues:Blocker[]) {
+  function record(issues:Blocker[],partial=false) {
     turn.throwIfAborted()
     signOff(ctx)
     const checkedAt=Date.now()
@@ -144,23 +183,30 @@ export async function finalReview(ctx:Manager,target:Target) {
         if (itemDelivery(db,item.itemId,true).evidenceVersion!==item.evidenceVersion) continue
         const failure=issues.find(b=>(!b.itemId || b.itemId===item.itemId) &&
           (!b.taskId || deliveryTasks(db,item.itemId).some(t=>t.id===b.taskId)))
+        // An incomplete preflight has no new verdict on other work, nor
+        // can it clear a PR failure we never rechecked.
+        if (partial && !failure) continue
+        const preserve=partial && db.get('SELECT 1 FROM orchestration_verdicts WHERE itemId=? AND evidenceVersion=?',
+          item.itemId,item.evidenceVersion)
         db.run(`INSERT INTO orchestration_verdicts(itemId,evidenceVersion,checkedAt,blocker) VALUES(?,?,?,?)
           ON CONFLICT(itemId) DO UPDATE SET evidenceVersion=excluded.evidenceVersion,
           checkedAt=excluded.checkedAt,blocker=excluded.blocker`,item.itemId,item.evidenceVersion,checkedAt,
           failure ? failure.event ?? (failure.taskId?'artifact_changed':'unverified') : '')
+        if (preserve) continue
         db.run('DELETE FROM orchestration_pr_verdicts WHERE itemId=?',item.itemId)
         for (const issue of issues) if (issue.itemId===item.itemId && issue.pr && issue.event)
           db.run('INSERT INTO orchestration_pr_verdicts(itemId,pr,event) VALUES(?,?,?)',item.itemId,issue.pr,issue.event)
       }
     })
   }
-  const failed=(message:string)=>{
-    record([{message}])
-    return {blockers:[{message}],confirm:()=>{throw new Error(message)}}
+  const failed=(issues:Blocker[])=>{
+    if (issues.every(b=>b.taskId || b.itemId)) record(issues,true)
+    return {blockers:issues,confirm:()=>{throw new Error(issues[0]!.message)}}
   }
   let initial:ReturnType<typeof snapshot>
   try { initial=snapshot(ctx,target) }
-  catch { return failed('验收报告、交付证据或授权发生变更，请重新核实。') }
+  catch { return failed([{message:'验收报告、交付证据或授权发生变更，请重新核实。'}]) }
+  if (initial.blockers.length) return failed(initial.blockers)
   const fingerprint=hash(initial)
   for (const item of initial.items) for (const check of item.checks) {
     let event:string|undefined
@@ -201,11 +247,13 @@ export async function finalReview(ctx:Manager,target:Target) {
     if (blockers.length) throw new Error(blockers[0]!.message)
     for (const item of initial.items) for (const check of item.checks)
       if (connected(ctx.ws,ctx.actorId)!==check.revision) throw new Error('GitHub PR 授权已变更。')
-    if (hash(snapshot(ctx,target))!==fingerprint) throw new Error('交付记录已更新，请重新核实。')
+    const current=snapshot(ctx,target)
+    if (current.blockers.length) blockers.push(...current.blockers)
+    if (hash(current)!==fingerprint) throw new Error('交付记录已更新，请重新核实。')
   }
   if (!blockers.length) try { confirm() } catch {
     turn.throwIfAborted()
-    return failed('交付证据、PR 或授权已变更，请重新核实。')
+    return failed(blockers.length ? blockers : [{message:'交付证据、PR 或授权已变更，请重新核实。'}])
   }
   record(blockers)
   return {blockers,confirm}

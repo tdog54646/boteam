@@ -1,4 +1,5 @@
 import type { Database } from '../database.mts'
+import { readCommitments } from '../bot-item-commitments.mts'
 import { pullRequest } from '../../shared/pull-request-ref.mts'
 import { workReferences } from '../../shared/work-references.mts'
 
@@ -6,6 +7,20 @@ function mentioned(text:string) {
   // Parse typed addresses only. Never turn prose into an assignment, a
   // remote request, evidence, or permission to accept a change.
   return workReferences(text).filter(ref=>ref.startsWith('pr:')).map(ref=>ref.slice(3))
+}
+
+// A request can name several PRs without selecting a single work address.
+// Keep candidates within the initiating actor's chat. Other agents receive
+// only what the manager explicitly included in their invitation.
+export function requestHints(db:Database,taskId:string,itemId:string) {
+  if (!taskId || !db.get("SELECT 1 FROM sqlite_master WHERE name='orchestration_item_pr_hints'")) return
+  db.run(`INSERT OR IGNORE INTO orchestration_item_pr_hints(rootId,itemId,pr)
+    SELECT c.rootId,i.id,substr(p.value,4) FROM collaboration_turns c
+      JOIN collaboration_roots r ON r.id=c.rootId AND r.stopped=0 AND json_valid(r.policy)
+      JOIN bot_items i ON i.id=? AND i.botId=c.actorId AND i.chatId=r.chatId
+      JOIN json_each(r.policy,'$.worker.prHints') p
+    WHERE c.taskId=? AND json_extract(r.policy,'$.initiator')=i.botId AND json_extract(r.policy,'$.manager') IS NOT NULL
+      AND p.type='text' AND p.value LIKE 'pr:%#%'`,itemId,taskId)
 }
 
 export function recordHint(db:Database,dispatchId:string,origin:string,ref:string,repository?:string) {
@@ -35,10 +50,26 @@ export function candidatesFor(db:Database,itemId:string|null,taskIds:string[]) {
     LEFT JOIN orchestration_report_heads v ON v.dispatchId=d.id
     WHERE d.taskId IN (SELECT value FROM json_each(?)) ORDER BY h.rowid`,JSON.stringify(taskIds)) : []
   if (itemId) {
+    // A decision on one of several items covers that proposal for this
+    // request only. Independently reported links still need their own proof.
+    for (const {pr} of db.all<{pr:string}>(`SELECT DISTINCT h.pr FROM orchestration_item_pr_hints h
+      WHERE h.itemId=? AND NOT EXISTS(SELECT 1 FROM orchestration_item_pr_hints other
+        JOIN bot_item_pr_purposes p ON p.itemId=other.itemId AND p.ref=other.pr
+        LEFT JOIN bot_item_unconfirmed_prs u ON u.itemId=p.itemId AND u.ref=p.ref
+        WHERE other.rootId=h.rootId AND other.pr=h.pr AND other.itemId<>h.itemId AND u.ref IS NULL)
+      ORDER BY h.rowid`,itemId))
+      hints.push({pr,dispatchId:null,origin:'request',head:null,repository:null})
     const row=db.required<{doneMeans:string}>('SELECT doneMeans FROM bot_items WHERE id=?',itemId)
     for (const ref of mentioned(row.doneMeans)) if (pullRequest(ref))
       hints.push({pr:ref,dispatchId:null,origin:'criterion',head:null,repository:null})
+    for (const {pr} of db.all<{pr:string}>(`SELECT ref AS pr FROM bot_item_unconfirmed_prs WHERE itemId=?
+      UNION SELECT pr FROM orchestration_pr_decisions WHERE itemId=?`,itemId,itemId))
+      if (!hints.some(h=>h.pr===pr)) hints.push({pr,dispatchId:null,origin:'link',head:null,repository:null})
   }
+  const contract=itemId && hints.length ? db.get<{criteria:string}>(`SELECT k.criteria
+    FROM orchestration_handoffs h JOIN orchestration_handoff_contracts k ON k.messageId=h.messageId
+    WHERE h.sourceItem=? AND h.accepted=1 AND h.requireReport=1`,itemId) : undefined
+  const delegated=new Set(contract ? readCommitments(contract.criteria).flatMap(c=>c.source==='github'?[c.pr]:[]) : [])
   const seen=new Set<string>()
   return hints.flatMap(h=>{
     if (seen.has(h.pr) || pullRequest(h.pr)?.ref!==h.pr) return []
@@ -46,12 +77,18 @@ export function candidatesFor(db:Database,itemId:string|null,taskIds:string[]) {
     const match=db.get<{dispatchId:string}>(`SELECT dispatchId FROM orchestration_worker_prs
       WHERE pr=? AND dispatchId IN (SELECT id FROM orchestration_dispatches WHERE taskId IN (SELECT value FROM json_each(?)))`,
       h.pr,JSON.stringify(taskIds))
-    const link=itemId ? db.get<{purpose:string}>(`SELECT purpose FROM bot_item_pr_purposes WHERE itemId=? AND ref=?`,itemId,h.pr) : undefined
+    const link=itemId ? db.get<{purpose:string}>(`SELECT CASE WHEN u.ref IS NOT NULL THEN 'unconfirmed' ELSE p.purpose END AS purpose
+      FROM bot_item_pr_purposes p LEFT JOIN bot_item_unconfirmed_prs u USING(itemId,ref)
+      WHERE p.itemId=? AND p.ref=?`,itemId,h.pr) : undefined
     const decision=db.get<{purpose:string;reason:string}>(`SELECT purpose,reason FROM orchestration_pr_decisions
       WHERE pr=? AND (itemId=? OR dispatchId=?) ORDER BY rowid DESC LIMIT 1`,h.pr,itemId,h.dispatchId)
-    const status=match?'verified':link?.purpose ?? (decision?.purpose==='reference'?'reference':'unconfirmed')
-    return [{itemId,pr:h.pr,status,reason:decision?.reason,dispatchId:match?.dispatchId ?? h.dispatchId,
-      origins:[...new Set(hints.filter(c=>c.pr===h.pr).map(c=>c.origin))],
+    // A typed handoff is a decision on a request hint. Its verified
+    // receipt remains mandatory. It can never replace the sender's own
+    // explicit link, Worker output or original acceptance criteria.
+    const origins=[...new Set(hints.filter(c=>c.pr===h.pr).map(c=>c.origin))]
+    const assigned=delegated.has(h.pr) && origins.length===1 && origins[0]==='request'
+    const status=match?'verified':link?.purpose ?? (decision?.purpose==='reference'?'reference':assigned?'delegated':'unconfirmed')
+    return [{itemId,pr:h.pr,status,reason:decision?.reason,dispatchId:match?.dispatchId ?? h.dispatchId,origins,
       reportedHead:h.head ?? undefined,sameRepository:h.repository ? h.pr.startsWith(h.repository+'#') : undefined}]
   })
 }

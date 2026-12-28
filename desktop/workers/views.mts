@@ -5,6 +5,7 @@ import { dependencyInputs } from '../manager/store.mts'
 import { specsFor, terminalStates, type Job } from './store.mts'
 
 interface Row extends Job {
+  acceptance: string | null
   parentTaskId: string
   batchState: string
   delivery: string | null
@@ -18,9 +19,10 @@ interface Row extends Job {
 // the native prompts nor the worker execution records are part of this view.
 export function attachWorkerProgress(db: Database, tasks: Task[]) {
   if (!tasks.length || !db.get('SELECT 1 FROM worker_batches LIMIT 1')) return
-  const rows = db.all<Row>(`SELECT j.*,b.parentTaskId,b.state AS batchState,t.status AS delivery,
+  const rows = db.all<Row>(`SELECT j.*,c.acceptance,b.parentTaskId,b.state AS batchState,t.status AS delivery,
     s.directory,a.provider,r.name AS reviewer,n.status AS current
     FROM worker_batches b JOIN worker_jobs j ON j.batchId=b.id
+    LEFT JOIN orchestration_dispatches d ON d.id=j.id LEFT JOIN orchestration_criteria c ON c.taskId=d.taskId
     LEFT JOIN orchestration_sessions link ON link.sessionId=j.sessionId
     JOIN worker_sessions s ON s.id=coalesce(link.originalId,j.sessionId) AND s.chatId=b.chatId
     LEFT JOIN accounts a ON a.id=s.accountId LEFT JOIN bots r ON r.id=j.reviewerId
@@ -41,7 +43,7 @@ export function attachWorkerProgress(db: Database, tasks: Task[]) {
         const data = storedJson(job.directory)
         const dir = isRecord(data) ? data : undefined
         const status = job.current==='approval' || job.current==='queued' ? job.current : job.state
-        return {id:job.id,key:job.key,task:spec.task.slice(0,500),mode:spec.mode,acceptance:spec.acceptance,
+        return {id:job.id,key:job.key,task:spec.task.slice(0,500),mode:spec.mode,acceptance:job.acceptance ?? spec.acceptance,
           status,provider:job.provider || '',reviewer:job.reviewer ?? undefined,depth:job.depth,
           dependsOn:dependencies.get(job.id)?.map(dep=>dep.key) ?? spec.dependsOn,
           reused:!!spec.reuse,version:job.artifact ?? undefined,

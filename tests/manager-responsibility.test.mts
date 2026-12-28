@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { action, id, invoke, managerFixture, names, rows } from './fixtures/project-manager.mts'
+import { action, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
+import { itemDelivery } from '../desktop/manager/delivery.mts'
 import { item } from './fixtures/manager-github.mts'
 
 for (const group of [false,true]) for (const blocked of [false,true])
@@ -41,7 +42,8 @@ for (const group of [false,true]) for (const blocked of [false,true])
         dev++
         last=id(current.id)
         await assert.rejects(action(turn,'send',{to:'bot:Lead',type:'handoff',body:'禁止回派'}))
-        await item(turn,{action:'update',itemId:last,version:current.version,status:'done',note:'已核对签名'})
+        const signed=await item(turn,{action:'update',itemId:last,version:current.version,status:'done',note:'已核对签名'})
+        await action(turn,'handoff_report',{itemId:last,version:signed.version,conclusion:'签名与发布包一致'})
         assert.equal((await action(turn,'run_check')).goalComplete,false)
         return '末端擅自宣布整件事完成 @Lead'
       }
@@ -54,7 +56,8 @@ for (const group of [false,true]) for (const blocked of [false,true])
         await assert.rejects(action(turn,'handoff_review',close),/PR|未通过/)
       } else {
         assert.equal(check.readyToClose,true)
-        await action(turn,'handoff_review',close)
+        const signed=await action(turn,'handoff_review',close)
+        if (turn.bot.id===f.qa) await action(turn,'handoff_report',{itemId:middle,version:signed.version,conclusion:'两端一致'})
       }
       return turn.bot.id===f.lead?'负责人确认全部交付':'中间人擅自宣布全部交付'
     })
@@ -91,7 +94,8 @@ test('a handoff with multiple possible commitments asks for the intended item an
       qa++
       const [local]=rows((await action(turn,'run_check')).items)
       const record=await item(turn,{action:'get',itemId:local?.itemId})
-      await item(turn,{action:'update',itemId:record.id,version:record.version,status:'done',note:'核对完毕'})
+      const closed=await item(turn,{action:'update',itemId:record.id,version:record.version,status:'done',note:'核对完毕'})
+      await action(turn,'handoff_report',{itemId:record.id,version:closed.version,conclusion:'已复核第一份'})
     }
     return '所有承诺均已达成'
   })
@@ -230,4 +234,101 @@ test('a named group participant can sign off only the work they transferred',asy
   await f.send('@Lead 和 @QA 分别核对培训',f.group)
   await f.drain()
   assert.deepEqual([lead,dev],[2,1])
+})
+
+for (const deliver of [false,true]) test('tracked handoff returns a private-safe conclusion even without the report flag · '+deliver,async t=>{
+  let lead=0,qa=0,source='',target='',blocked=false
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.lead) {
+      if (++lead===1) {
+        source=id((await item(turn,{action:'create',title:'复算数量',status:'working'})).id)
+        await action(turn,'send',{type:'handoff',to:'bot:QA',itemId:source,body:'复算归档数量'})
+      } else {
+        const check=await action(turn,'run_check')
+        const [edge]=rows(check.handoffs)
+        const sign=()=>action(turn,'handoff_review',{itemId:source,version:rows(check.items)[0]?.version,reason:'已核实归档数量'})
+        assert.equal(edge?.requireReport,true)
+        assert.equal(edge?.conclusion,deliver?'共 37 份，按两页相加':undefined)
+        if(deliver) await sign()
+        else {
+          await assert.rejects(sign())
+          blocked=true
+        }
+        return '已正式签收'
+      }
+    } else {
+      const check=await action(turn,'run_check')
+      const [local]=rows(check.items)
+      if (++qa===1) {
+        target=id(local?.itemId)
+        const row=await item(turn,{action:'update',itemId:target,status:'done',version:local?.version,note:'PRIVATE_NOTE'})
+        if (deliver) await action(turn,'handoff_report',{itemId:target,version:row.version,conclusion:'共 37 份，按两页相加'})
+      }
+      return 'PRIVATE_DRAFT'
+    }
+    return '移交中'
+  })
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+  await f.send()
+  await f.drain()
+  assert.equal(lead,2)
+  assert.equal(blocked,!deliver)
+  assert.equal(itemDelivery(f.ws.db,source).complete,deliver)
+  assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('PRIVATE_')))
+  assert.equal(f.ws.snapshot().messages.some(m=>m.text.includes('已正式签收')),deliver)
+})
+
+for (const group of [false,true]) test('sender can deliberately resume its unsent plan from the same item after a handoff · '+group,async t=>{
+  let lead=0,runId='',taskId='',source='',checked=false
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      await done(turn,'签名无误')
+      return '已核对签名'
+    }
+    if (turn.bot.id===f.qa) {
+      const local=rows((await action(turn,'run_check')).items)[0]!
+      await assert.rejects(action(turn,'run_show',{runId}))
+      const reviewed=await item(turn,{action:'update',itemId:local.itemId,version:local.version,status:'done',note:'发布说明已复核'})
+      await action(turn,'handoff_report',{itemId:local.itemId,version:reviewed.version,conclusion:'发布说明已复核'})
+      return '说明通过'
+    }
+    assert.equal(turn.bot.id,f.lead)
+    if (++lead===1) {
+      runId=id((await action(turn,'run_create',{objective:'核实签名并查发布说明'})).runId)
+      taskId=id((await action(turn,'task_create',{spec:'核对签名'})).taskId)
+      source=id((await action(turn,'send',{to:'bot:QA',type:'handoff',body:'请核实发布说明'})).itemId)
+    } else if (lead===2) {
+      assert.ok(!names(turn).includes('orchestration_run_use'))
+      assert.equal((await action(turn,'run_check')).readyToClose,false)
+    } else if (lead===3) {
+      await assert.rejects(action(turn,'run_use',{runId}))
+      return '无关答复'
+    } else if (lead===4) {
+      const previous=await action(turn,'run_show',{runId})
+      assert.equal(previous.itemId,source)
+      assert.equal(previous.resumable,true)
+      assert.equal(f.jobs().length,0)
+      await assert.rejects(action(turn,'worker_start',{taskId}))
+      await action(turn,'run_use',{runId})
+      assert.equal((await action(turn,'worker_start',{taskId})).itemId,source)
+    } else {
+      const actual=await item(turn,{action:'get',itemId:source})
+      await item(turn,{action:'update',itemId:source,version:actual.version,status:'done',note:'已复核签名和接管结果'})
+      assert.equal((await action(turn,'run_check')).goalComplete,true)
+      checked=true
+    }
+    return '核对'
+  })
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+  const chat=group?f.group:f.home
+  await f.send('请安排说明核验',chat)
+  await f.drain()
+  assert.equal(lead,2)
+  await f.restart()
+  await f.send('解释常见格式',chat)
+  await f.drain()
+  await f.ws.handle('botItemComment',{id:f.lead,itemId:source,text:'沿原计划继续核对签名并完成验收'})
+  await f.drain()
+  assert.equal(checked,true)
+  assert.equal(f.jobs().length,1)
 })

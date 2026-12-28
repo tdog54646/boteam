@@ -80,6 +80,10 @@ function runView(ctx: Manager, row: Candidate) {
 
 function visible(ctx: Manager, key?: string, id?: string) {
   active(ctx)
+  // A handoff changes the old root's coordinator, not ownership of the
+  // sender's work. Only a verified comment on that exact open source can
+  // reclaim the idle plan, with the same account, chat and project.
+  const senderItem=ctx.role==='coordinator' && !ctx.attempt.task.managed ? ctx.itemScope : undefined
   return ctx.ws.db.all<Candidate>(`SELECT r.*,
     NOT EXISTS (SELECT 1 FROM worker_batches b WHERE b.rootId=r.rootId AND b.state IN ('waiting','active','returning'))
     AND NOT EXISTS (SELECT 1 FROM collaboration_turns c JOIN tasks t ON c.taskId=t.id
@@ -87,14 +91,20 @@ function visible(ctx: Manager, key?: string, id?: string) {
     FROM orchestration_runs r JOIN collaboration_roots o ON o.id=r.rootId AND o.stopped=0
     WHERE r.chatId=? AND r.actorId=? AND r.binding=? AND (? IS NULL OR r.id=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM orchestration_run_items ri WHERE ri.runId=r.id AND ri.itemId=?))
-      AND (r.rootId=? OR (o.ownerId=r.actorId AND (o.chatId=r.chatId OR EXISTS(
+      AND (r.rootId=? OR ((o.ownerId=r.actorId OR (idle AND EXISTS(
+          SELECT 1 FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId
+          JOIN bot_items i ON i.id=h.sourceItem AND i.botId=r.actorId AND i.chatId=r.chatId
+          WHERE i.id=? AND i.status NOT IN ('done','canceled') AND h.binding=r.binding
+            AND m.rootId=r.rootId AND m.sender=r.actorId AND m.type='handoff')))
+        AND (o.chatId=r.chatId OR EXISTS(
         SELECT 1 FROM collaboration_turns hand JOIN tasks t ON t.id=hand.taskId WHERE hand.kind='handoff'
           AND hand.rootId=o.id AND hand.actorId=r.actorId AND t.chatId=r.chatId AND t.verifiedKey<>''))
         AND EXISTS(SELECT 1 FROM orchestration_run_scopes s
           WHERE s.runId=r.id AND s.rootId=r.rootId AND s.projectKey=?)
         AND NOT EXISTS(SELECT 1 FROM orchestration_run_scopes s WHERE s.runId=r.id AND s.rootId=?)))
     ORDER BY (r.rootId=?) DESC,r.rowid DESC LIMIT 100`,
-    ctx.chatId,ctx.actorId,ctx.binding,id ?? null,id ?? null,ctx.itemScope ?? null,ctx.itemScope ?? null,ctx.rootId,key ?? null,ctx.rootId,ctx.rootId)
+    ctx.chatId,ctx.actorId,ctx.binding,id ?? null,id ?? null,ctx.itemScope ?? null,ctx.itemScope ?? null,ctx.rootId,
+    senderItem ?? null,key ?? null,ctx.rootId,ctx.rootId)
 }
 
 export function runTools(ctx:Manager, tasks:(ctx:Manager,runId:string)=>unknown[]) {

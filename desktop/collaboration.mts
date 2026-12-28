@@ -12,7 +12,7 @@ import type {DispatchSettings, QueuedTurn, TurnSettings} from './workspace-types
 import type {AgentAdapters} from './adapters/types.mts'
 import type {ActorDirectory, WorkspaceResources} from './workspace-resources.mts'
 import {initWorkerTables} from './workers/store.mts'
-import {maxHandoffs} from './manager/transfer.mts'
+import {maxHandoffs, withdrawn} from './manager/transfer.mts'
 import {initManagerTables} from './manager/store.mts'
 import {maxParallel, maxSteps} from './workers/plan.mts'
 import {readAgentSettings} from './agent-settings.mts'
@@ -23,7 +23,7 @@ export const workReference=z.string().regex(workAddress)
 const workerPolicy = z.object({
   explicit:z.boolean(), disabled:z.boolean(), write:z.boolean(), fresh:z.boolean(), followUp:z.boolean(),
   reviewLast:z.boolean().optional(), provider:z.string().optional(), reviewerId:z.string().optional(),
-  workRef:workReference.optional(),reuseOnly:z.boolean().optional(),
+  workRef:workReference.optional(),prHints:z.array(workReference).optional(),reuseOnly:z.boolean().optional(),
   concurrency:z.number().int().min(1).max(maxParallel).optional(),
 })
 const policySchema = z.object({
@@ -160,6 +160,7 @@ export function verifyContact(db: Database, task: QueuedTurn, modes: readonly st
   current: (id: string) => string, composer: Pick<ComposerSettings,'read'>) {
   const chain = collaboration(db,task.id)
   verifyExecutionWindow(chain)
+  if (chain?.policy.manager && withdrawn(db,task.id,chain.policy.itemScope)) throw new Error('原交付已关闭或取消。')
   if (!chain || chain.kind==='initial' && !chain.policy.readOnly && !chain.policy.reviewers?.includes(chain.actorId)) return
   const {bot,chatId,permission,account,planMode} = task
   if (bot.id!==chain.actorId || !bot.ordinary && current(bot.id)!==account.id ||
@@ -357,6 +358,7 @@ export function acceptHandoff(db: Database, taskId: string, verifiedKey: string)
     FROM collaboration_turns c JOIN collaboration_turns p ON p.taskId=c.parentTaskId AND p.rootId=c.rootId
     WHERE c.taskId=? AND c.kind='handoff'`,taskId)
   if (!offer) return
+  if (withdrawn(db,taskId)) throw new Error('移交已撤销。')
   if (!verifiedKey) throw new Error('接管成员的绑定身份未得到核验。')
   const link=db.get<{messageId:string;status:string|null;source:string}>(`SELECT h.messageId,i.status,s.status AS source
     FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId

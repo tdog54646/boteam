@@ -1,3 +1,5 @@
+import { requestHints } from './manager/associations.mts'
+import { withdrawTransfers } from './manager/transfer.mts'
 import type { Database } from './database.mts'
 import type {
   BotItem, ItemActor, ItemChange, ItemEdit, ItemEventInput, ItemEventRow, ItemKind, ItemOperation,
@@ -92,7 +94,10 @@ export class BotItems {
   readonly db: Database
   readonly afterWrite?: (botId: string) => void
 
-  constructor(db: Database, afterWrite?: (botId: string) => void) {
+  readonly interrupt?: (id:string)=>void
+
+  constructor(db: Database, afterWrite?: (botId: string) => void, interrupt?: (id:string)=>void) {
+    this.interrupt = interrupt
     this.db = db
     this.afterWrite = afterWrite
     transaction(db, () => {
@@ -238,6 +243,7 @@ export class BotItems {
         id,botId,chatId,taskId,title,description,doneMeans,status,now,now,detail.waitNote,detail.ask,JSON.stringify(detail.options),detail.state)
       this.register({id,botId,chatId},input)
       recordItemWorker(this.db,{id,botId,chatId,taskId})
+      requestHints(this.db,taskId,id)
       const eventItem = {id,title,status,updatedAt:now}
       this.event(eventItem,'created',{taskId},actor)
       if (detail.ask) this.event(eventItem,'comment',{taskId,text:detail.ask,eventId:detail.askId},actor,askEventChanges(detail))
@@ -264,7 +270,8 @@ export class BotItems {
   }
 
   update(input: ItemWrite, confirmDelivery?:()=>void) {
-    return this.write('update',input,actor=>{
+    let stopped:string[]=[]
+    const result=this.write('update',input,actor=>{
       const item = this.row(input.botId,input.itemId)
       if (has(input,'version') && input.version !== item.version) throw new Error('事项已更新，请查看最新内容后重试。')
       const changes: ItemChange[] = []
@@ -323,6 +330,8 @@ export class BotItems {
       if (statusChanged || (detailChanged && status === 'waiting')) {
         this.event(item,'status',{...source,text:detail.waitNote || note},actor,[{field:'status',before:beforeStatus,after:status}])
       }
+      if (statusChanged && closed(status) && (actor==='user' || status==='canceled'))
+        stopped=withdrawTransfers(this.db,item.id)
       if (statusChanged && status==='done') recordItemSignOff(this.db,item.id)
       if (status === 'needs_you' && detail.ask && detailChanged) {
         this.event(item,'comment',{...source,text:detail.ask,eventId:detail.askId},actor,askEventChanges(detail))
@@ -331,6 +340,8 @@ export class BotItems {
         this.event(item,until === null ? 'unsnoozed' : 'snoozed',source,actor,[{field:'snoozedUntil',before:item.snoozedUntil,after:until}])
       return item.id
     })
+    for (const id of stopped) this.db.afterCommit(()=>this.interrupt?.(id))
+    return result
   }
 
   link(input: ItemWrite) {

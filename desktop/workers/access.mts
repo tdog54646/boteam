@@ -1,3 +1,4 @@
+import { withdrawn } from '../manager/transfer.mts'
 import { accountBinding } from '../manager/version.mts'
 import { readAgentSettings } from '../agent-settings.mts'
 import { agentActor } from '../agent-sessions.mts'
@@ -66,6 +67,7 @@ export function answerRoute(ws: WorkerContext, batch: Batch) {
 
 export function sourceActor(ws: WorkerContext, batch: Batch) {
   const {db} = ws
+  if (withdrawn(db,batch.coordinatorId)) throw new Error('原交付已关闭或取消，执行授权已撤销。')
   const task = db.required<TaskRow>('SELECT * FROM tasks WHERE id=?',batch.coordinatorId)
   const top = topBatch(ws,batch)
   if (!db.get(`SELECT 1 FROM threads WHERE chatId=? AND botId=? AND accountId=? AND threadId=? AND cwd=?`,

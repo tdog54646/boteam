@@ -438,6 +438,13 @@ test('a shared item never makes one explicitly addressed PR an alias for its sib
       const start=(name:string)=>action(turn,'worker_start',{itemId,spec:'检查 '+name,workRef:'pr:example/'+name+'#79'})
       client=id((await start('client')).dispatchId)
       server=id((await start('server')).dispatchId)
+    } else if (stage===2) {
+      const pending=rows((await action(turn,'run_check')).unfinished)
+      assert.equal(pending.length,2)
+      for (const {taskId,dispatchId} of pending) {
+        await action(turn,'worker_read',{dispatchId})
+        await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'已分别核对仓库报告'})
+      }
     } else if (stage===3) {
       const work=rows((await invoke(turn,'bot_work_list')).work)
       assert.equal(work.find(w=>w.dispatchId===client)?.canContinue,false)
@@ -446,6 +453,13 @@ test('a shared item never makes one explicitly addressed PR an alias for its sib
       assert.deepEqual(selected.map(w=>w.dispatchId),[server])
       await assert.rejects(action(turn,'send',{to:'dispatch:'+client,body:'检查服务端'}),/续办|派发/)
       assert.equal((await action(turn,'send',{to:'dispatch:'+server,body:'检查服务端'})).priorDispatchId,server)
+    } else {
+      const pending=rows((await action(turn,'run_check')).unfinished)
+      assert.equal(pending.length,1)
+      const {taskId,dispatchId}=pending[0]!
+      assert.equal(pending[0]?.status,'awaiting_acceptance')
+      await action(turn,'worker_read',{dispatchId})
+      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'只核实此次服务端的回报'})
     }
     return 'ok'
   })

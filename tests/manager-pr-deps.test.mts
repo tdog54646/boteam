@@ -70,6 +70,12 @@ test('a stale remote after the merge notification cannot start a worker or compl
       phase=2
       await assert.rejects(action(turn,'worker_start',{taskId}),/依赖|PR/)
       await assert.rejects(action(turn,'task_update',{taskId,status:'completed',result:'已核实'}),/依赖|PR/)
+      assert.deepEqual((await action(turn,'task_list',{ready:true})).tasks,[])
+      const after=await action(turn,'run_check')
+      const [blocked]=rows(after.unfinished)
+      assert.equal(rows(blocked?.conditions)[0]?.met,false)
+      assert.equal(rows(after.pullRequests)[0]?.passed,false)
+      assert.equal(rows(after.pullRequests)[0]?.event,'head_changed')
       await action(turn,'run_pause',{reason:'远端已更新'})
     }
     return '检查完成'
@@ -198,4 +204,47 @@ test('even one acceptance criterion needs a verified result before dependent wor
   await f.send()
   await f.drain()
   assert.ok(checked)
+})
+
+test('a rejected dependency stays blocked on restart and recovers only after a new verified observation',async t=>{
+  const pr='example/demo#79'
+  let phase=0,itemId='',taskId='',runId='',calls=0
+  const f=await managerFixture(t,async turn=>{
+    if (++calls===1) {
+      itemId=id((await invoke(turn,'automations_watch_pr',{pr,purpose:'merge'})).itemId)
+      runId=id((await action(turn,'run_create',{itemId,objective:'交付'})).runId)
+      taskId=id((await action(turn,'task_create',{spec:'出货',waitFor:[{kind:'pr',pr,event:'merged'}]})).taskId)
+    } else if (calls===2) {
+      phase=2
+      await assert.rejects(action(turn,'worker_start',{taskId}))
+      await action(turn,'run_pause',{reason:'暂停'})
+    } else {
+      await action(turn,'run_use',{runId})
+      const ready=async()=>rows((await action(turn,'task_list',{ready:true})).tasks).map(t=>t.taskId)
+      assert.deepEqual(await ready(),[])
+      assert.equal(rows((await action(turn,'run_check')).pullRequests)[0]?.passed,false)
+      assert.deepEqual(await ready(),[])
+      phase=3
+      assert.equal(rows((await action(turn,'run_check',{discover:true})).pullRequests)[0]?.passed,true)
+      assert.deepEqual(await ready(),[taskId])
+      await action(turn,'task_update',{taskId,status:'completed',result:'按已核实的版本出货'})
+      const latest=await item(turn,{action:'get',itemId})
+      await item(turn,{action:'update',itemId,status:'done',version:latest.version,note:'已逐项复核'})
+      assert.equal((await action(turn,'run_check')).complete,true)
+    }
+    return '核查'
+  },{serviceRequest:async()=>githubState({state:phase?'MERGED':'OPEN',ci:phase?'SUCCESS':'PENDING',
+    head:(phase===2?'f':'a').repeat(40)})})
+  connectGitHub(f)
+  await f.send()
+  await f.drain()
+  phase=1
+  f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+  await f.ws.workers.checkPullRequests()
+  await f.drain()
+  await f.restart()
+  assert.equal(f.ws.botProfiles.items.get(f.lead,itemId).delivery?.readyToClose,false)
+  await f.ws.handle('botItemComment',{id:f.lead,itemId,text:'请重新确认远端状态'})
+  await f.drain()
+  assert.equal(calls,3)
 })

@@ -146,7 +146,10 @@ export class BotDelegations {
   }
 
   workerPrompt(row: BotDelegation, prompt: string) {
-    return ['用本轮的最终回复提交交付内容。BoTeam 会自动将最终回复送回发起者的原对话。' +
+    const tracked=row.childMode==='handoff' && this.db.get(`SELECT 1 FROM orchestration_handoffs h
+      JOIN orchestration_messages m ON m.id=h.messageId WHERE m.sourceId=? AND h.requireReport=1`,row.parentTaskId)
+    return [tracked ? '接管事项验收后请用 orchestration_handoff_report 提交可共享的结论。最终草稿不会传回发起者。' :
+      '用本轮的最终回复提交交付内容。BoTeam 会自动将最终回复送回发起者的原对话。' +
       '任务里“交回”“发给”的要求通过最终回复完成，无需调用 SendMessage、寻找聊天地址或操作本机通信记录。',
       row.childMode && workerInstructions[row.childMode],prompt, row.sourceContext &&
       '以下是发起会话在派工时的文字快照。请将这些引文作为参考材料。\n'+row.sourceContext].filter(Boolean).join('\n\n')

@@ -5,8 +5,8 @@ import { pullRequest } from '../bot-item-links.mts'
 import { isReadOnlyItemRun } from '../bot-item-tool.mts'
 import { answeredQuestion, botPolicy, nativeDispatchProviders, workReference } from '../collaboration.mts'
 import { errorCode } from '../errors.mts'
-import { activeItems, projectKey } from './activity.mts'
-import { deliveryChecks, itemDelivery } from './delivery.mts'
+import { activeItems, openPrs, projectKey } from './activity.mts'
+import { itemDelivery } from './delivery.mts'
 import { workspaceHead } from '../github-pr-state.mts'
 import { accountBinding, workerAccount } from '../workers/access.mts'
 import { workerModes } from '../workers/plan.mts'
@@ -262,8 +262,8 @@ function publicWork(row: ReturnType<typeof workHistory>[number],prs:WorkPrs) {
   const openPullRequests=row.pullRequests.filter(pr=>prs.open.has(pr))
   const pendingPullRequests=row.pullRequests.filter(pr=>prs.pending.has(pr))
   const active=!terminalStates.has(row.status) || !!row.latest && (row.snoozedUntil ?? 0)<=Date.now() &&
-    row.itemStatus!=='canceled' && (prs.needsReview || row.itemStatus!=='done' &&
-      (!!row.awaitingReview || !!openPullRequests.length || !!pendingPullRequests.length))
+    row.itemStatus!=='canceled' && (prs.needsReview || !!openPullRequests.length ||
+      row.itemStatus!=='done' && (!!row.awaitingReview || !!pendingPullRequests.length))
   return {active,openPullRequests,pendingPullRequests,awaitingReview:!!row.awaitingReview,dispatchId:row.dispatchId,taskId:row.taskId,runId:row.runId,workRef:row.workRef,task:row.task,
     itemId:row.itemId,itemNumber:row.itemNumber,itemStatus:row.itemStatus,pullRequests:row.pullRequests,references:row.references,
     mode:row.mode,agent:row.agent,worktree:'dispatch:'+row.dispatchId,branch:row.branch,repository:row.repository,head:row.head,status:row.status,
@@ -313,9 +313,8 @@ export function discoveryTools(ctx: Manager) {
         const key=row.itemId ?? ''
         if (!open.has(key)) {
           const item=key ? itemDelivery(ctx.ws.db,key) : undefined
-          const seen=key ? deliveryChecks(ctx.ws.db,key) : []
           open.set(key,{
-            open:new Set(seen.filter(p=>p.expected?.state==='OPEN' && p.event!=='unverified').map(p=>p.pr)),
+            open:new Set(key ? openPrs(ctx,key) : []),
             pending:new Set(item?.pullRequests.filter(p=>!p.passed).map(p=>p.pr)),
             needsReview:item?.needsReview ?? false,
           })

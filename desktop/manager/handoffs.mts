@@ -25,8 +25,9 @@ export function bindHandoff(ctx:Manager,messageId:string,childId:string,
   let source=input.itemId ? items.row(actorId,input.itemId) : candidates[0]
   const standalone=runs.filter(r=>db.get(`SELECT 1 FROM orchestration_tasks t WHERE t.runId=?
     AND NOT EXISTS(SELECT 1 FROM orchestration_run_items WHERE runId=t.runId)`,r.id))
-  const requireReport=!!(input.requireReport || input.commitments)
-  if (!source && !input.acceptance && !requireReport && !standalone.length) return
+  // One-off untracked messages still deliver the final reply. Every new
+  // tracked transfer needs a separate, shareable, versioned conclusion.
+  if (!source && !input.acceptance && !input.requireReport && !input.commitments && !standalone.length) return
   if (!writeScope(ctx,chain) || chain.policy.reviewers?.includes(actorId)) throw new Error('只读回合不能移交事项。')
   const child=db.required<{runSettings:string}>('SELECT runSettings FROM tasks WHERE id=?',childId)
   if (!collaboration(db,childId)?.proactive || isReadOnlyItemRun(turnSettings(child.runSettings)))
@@ -55,7 +56,7 @@ export function bindHandoff(ctx:Manager,messageId:string,childId:string,
   const recipient=items.create({...target,taskId:childId,title,doneMeans,status:'working',
     ...(input.commitments && {commitments:input.commitments})})
   db.run(`INSERT INTO orchestration_handoffs(goalId,messageId,sourceItem,recipientItem,binding,createdAt,requireReport)
-    VALUES(?,?,?,?,?,?,?)`,goalId,messageId,source.id,recipient.id,binding,Date.now(),Number(requireReport))
+    VALUES(?,?,?,?,?,?,1)`,goalId,messageId,source.id,recipient.id,binding,Date.now())
   // Record only the explicitly addressed criteria, never the recipient's
   // later additions. Both copies are committed with the same invitation.
   if (input.commitments) db.run('INSERT INTO orchestration_handoff_contracts(messageId,criteria) VALUES(?,?)',
