@@ -57,6 +57,14 @@ test('handoffs preserve the public basis of a calculation through sign-off and r
   }
 })
 
+test('the lead can distinguish separate reports from a second opinion on the same delivery',()=>{
+  for (const role of ['coordinator','handoff'] as const) {
+    const instructions=managerInstructions(role,['orchestration_worker_start','orchestration_run_check'])
+    assert.match(instructions,/不同.*来源.*mode=verify.*evidenceSource=report/)
+    assert.match(instructions,/request_review.*parentId.*reviewDispatchId/)
+  }
+})
+
 test('on-demand orchestration references expose bounded pages and reject unknown names', () => {
   const index = orchestrationGuide()
   for (const page of ['coordinator-loop', 'messages', 'worker', 'acceptance', 'recovery-and-cleanup']) {

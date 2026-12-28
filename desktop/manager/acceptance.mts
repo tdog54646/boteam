@@ -4,9 +4,9 @@ import type { Database } from '../database.mts'
 import { workerAccount } from '../workers/access.mts'
 import { artifactVersion, checkout } from '../workers/directory.mts'
 import { parseReport } from '../workers/plan.mts'
-import { jobFor, sessionFor } from '../workers/store.mts'
+import { jobFor, sessionFor, terminalStates, type JobState } from '../workers/store.mts'
 import { checkFacts } from './facts.mts'
-import { evidenceSource, expectation, registerCriteria, type ProofSource } from './criteria.mts'
+import { criteria, evidenceSource, expectation, registerCriteria, type ProofSource } from './criteria.mts'
 import { active, body, hash, type Manager } from './context.mts'
 
 export { criteria, evidenceSource, expectation, proofSource, type ProofSource } from './criteria.mts'
@@ -126,19 +126,25 @@ export function confirmedReport(ctx:Manager,taskId:string,dispatchId:string) {
 
 // For code use the same delivered bytes. For a read-only investigation
 // the verifier must be a separate, explicitly attached task in this Run.
-function independent(ctx:Manager,dispatchId:string,reviewDispatchId:string,reader?:string) {
-  const {db}=ctx.ws
-  const link=db.get<{taskId:string;parentId:string|null;reviewOf:string|null;mode:string}>(`SELECT d.taskId,t.parentId,
-    json_extract(j.spec,'$.reviewOf') AS reviewOf,json_extract(j.spec,'$.mode') AS mode
+function linkedReviews(ctx:Manager,dispatchId:string) {
+  return ctx.ws.db.all<{taskId:string;dispatchId:string;reviewOf:string|null;state:JobState;control:string|null}>(`
+    SELECT d.taskId,d.id AS dispatchId,d.control,j.state,json_extract(j.spec,'$.reviewOf') AS reviewOf
     FROM orchestration_dispatches d JOIN worker_jobs j ON j.id=d.id
     JOIN orchestration_tasks t ON t.id=d.taskId JOIN orchestration_runs r ON r.id=t.runId
     JOIN orchestration_tasks subject ON subject.runId=t.runId AND subject.id<>t.id
     JOIN orchestration_dispatches original ON original.taskId=subject.id AND original.rowid<d.rowid
-    WHERE original.id=? AND d.id=? AND r.actorId=? AND r.chatId=? AND r.binding=?
-      AND d.control IS NULL AND j.state='succeeded' AND (t.parentId=subject.id OR json_extract(j.spec,'$.reviewOf')=original.id)
-      AND NOT EXISTS(SELECT 1 FROM orchestration_dispatches n WHERE n.taskId=d.taskId AND n.rowid>d.rowid)`,
-    dispatchId,reviewDispatchId,ctx.actorId,ctx.chatId,ctx.binding)
-  if (!link || !['review','verify'].includes(link.mode)) throw new Error('请指定同一计划中独立核验本次交付的派发。')
+    WHERE original.id=? AND r.actorId=? AND r.chatId=? AND r.binding=?
+      AND json_extract(j.spec,'$.mode') IN ('review','verify')
+      AND (t.parentId=subject.id OR json_extract(j.spec,'$.reviewOf')=original.id)
+      AND NOT EXISTS(SELECT 1 FROM orchestration_dispatches n WHERE n.taskId=d.taskId AND n.rowid>d.rowid)
+    ORDER BY d.rowid`,dispatchId,ctx.actorId,ctx.chatId,ctx.binding)
+}
+
+type ReviewLink=ReturnType<typeof linkedReviews>[number]
+function reviewCandidate(ctx:Manager,dispatchId:string,link:ReviewLink) {
+  const {db}=ctx.ws
+  const {dispatchId:reviewDispatchId}=link
+  if (link.control!==null || link.state!=='succeeded') throw new Error('尚无可用的独立核验报告。')
   const job=jobFor(db,dispatchId)
   const review=jobFor(db,reviewDispatchId)
   const session=sessionFor(db,review.sessionId)
@@ -153,12 +159,44 @@ function independent(ctx:Manager,dispatchId:string,reviewDispatchId:string,reade
       report.outcome!=='succeeded' || report.verification!=='passed' || !report.evidence?.length)
     throw new Error('独立核验未通过或缺少证据。')
   const digest=fingerprint(reviewDispatchId,review.artifact,record)
+  if (criteria(db,link.taskId)) {
+    const accepted=decision(db,reviewDispatchId)
+    if (!accepted) throw new Error('请先验收有单独标准的独立复核任务。')
+    if (accepted.verdict!=='accept' || accepted.version!==review.artifact ||
+        !db.get('SELECT 1 FROM orchestration_evidence WHERE dispatchId=? AND digest=?',reviewDispatchId,digest))
+      throw new Error('独立复核已退回或验收依据已变更。')
+  }
+  return {reviewDispatchId,report,digest}
+}
+
+// Recommendations never count as a read, an acceptance or a new dispatch.
+export function independentAttempts(ctx:Manager,dispatchId:string) {
+  return linkedReviews(ctx,dispatchId).map(link=>{
+    const ids={taskId:link.taskId,dispatchId:link.dispatchId}
+    if (!link.control && !terminalStates.has(link.state)) return {...ids,state:'waiting'}
+    if (!link.control && link.state==='succeeded' && criteria(ctx.ws.db,link.taskId) && !decision(ctx.ws.db,link.dispatchId))
+      return {...ids,state:'awaiting_acceptance'}
+    try {
+      reviewCandidate(ctx,dispatchId,link)
+      return {...ids,state:'candidate'}
+    } catch {
+      return {...ids,state:'unverified'}
+    }
+  })
+}
+
+function independent(ctx:Manager,dispatchId:string,reviewDispatchId:string,reader?:string) {
+  const {db}=ctx.ws
+  const link=linkedReviews(ctx,dispatchId).find(r=>r.dispatchId===reviewDispatchId)
+  if (!link) throw new Error('请指定同一计划中独立核验本次交付的派发。用 run_check 查看原任务 parentId 和已有复核。')
+  const proof=reviewCandidate(ctx,dispatchId,link)
+  const {digest}=proof
   if (reader && !db.get(`SELECT 1 FROM orchestration_report_reads r JOIN tasks t ON t.id=r.sourceId
     WHERE r.dispatchId=? AND r.sourceId=? AND r.actorId=? AND r.binding=? AND r.digest=? AND t.chatId=? AND t.botId=r.actorId
       AND (t.id=? OR (t.status='done' AND t.verifiedKey<>''))`,
     reviewDispatchId,reader,ctx.actorId,ctx.binding,digest,ctx.chatId,ctx.attempt.task.id))
     throw new Error('独立复核的读取证据已失效。')
-  return {reviewDispatchId,report,digest,reader:reader ?? checkedRead(ctx,reviewDispatchId,digest)}
+  return {...proof,reader:reader ?? checkedRead(ctx,reviewDispatchId,digest)}
 }
 
 // Never treat a free-text claim or an uncommitted worker return as evidence.
@@ -177,7 +215,7 @@ export function verifiedDelivery(ctx:Manager, dispatchId:string, version?:string
   const {taskId}=db.required<{taskId:string}>('SELECT taskId FROM orchestration_dispatches WHERE id=?',dispatchId)
   const source=evidenceSource(db,taskId)
   if (source==='artifact' && !job.artifact) throw new Error('必须有实际的交付产物版本。')
-  if (source==='independent' && !reviewDispatchId) throw new Error('必须提供独立复核派发编号 reviewDispatchId。')
+  if (source==='independent' && !reviewDispatchId) throw new Error('请先用 run_check 查看独立复核。缺少时在同一 Run 以原 taskId 为 parentId 建立只读核验任务，不要依赖待验收任务。核对两份 worker_read 后传 reviewDispatchId。')
   if (source!=='independent' && reviewDispatchId) throw new Error('请先登记独立复核为本任务的证据来源。')
   const proof=reviewDispatchId ? independent(ctx,dispatchId,reviewDispatchId) : undefined
   const requested=requirements(db,taskId)

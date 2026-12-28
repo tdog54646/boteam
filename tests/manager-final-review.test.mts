@@ -122,6 +122,9 @@ for (const mode of ['implement','investigate'] as const)
         version=report.version ?? undefined
         assert.equal(report.evidenceSource,'independent')
         assert.equal(report.provenance,'worker_report')
+        const before=rows((await action(turn,'run_check')).unfinished)[0]
+        assert.deepEqual(before?.independent,{parentId:taskId,readyTaskIds:[],attempts:[],
+          ...(mode==='implement' && {artifactFrom:dispatchId})})
         const accept={taskId,dispatchId,verdict:'accept',reason:'只有自报',version}
         await assert.rejects(action(turn,'task_review',accept),/独立/)
         await assert.rejects(action(turn,'task_review',{...accept,reviewDispatchId:dispatchId}),/独立/)
@@ -143,6 +146,74 @@ for (const mode of ['implement','investigate'] as const)
     await f.drain()
     assert.equal(stage,3)
   })
+
+for (const verdict of ['accept','rework'] as const)
+  test('run_check distinguishes a separate sample from an explicit independent review · '+verdict,async t=>{
+    let stage=0,taskId='',dispatchId='',first='',second='',auditId='',reviewDispatchId=''
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) await done(turn)
+      else {
+        const current=async()=>rows((await action(turn,'run_check')).unfinished).find(r=>r.taskId===taskId)
+        const accept={taskId,dispatchId,verdict:'accept',reason:'有独立证据'}
+        if (++stage===1) {
+          const start=await action(turn,'worker_start',{spec:'调查原始数据',evidenceSource:'independent'})
+          taskId=id(start.taskId)
+          dispatchId=id(start.dispatchId)
+        } else if (stage===2) {
+          await action(turn,'worker_read',{dispatchId})
+          const initial=await current()
+          assert.equal(initial?.next,'request_review')
+          assert.equal(initial?.evidenceSource,'independent')
+          assert.deepEqual(initial?.independent,{parentId:taskId,readyTaskIds:[],attempts:[]})
+          await assert.rejects(action(turn,'task_review',accept),/parentId.*reviewDispatchId/)
+          const other=await action(turn,'worker_start',{spec:'读取另一批数据',mode:'verify',evidenceSource:'report'})
+          first=id(other.taskId)
+          second=id(other.dispatchId)
+        } else if (stage===3) {
+          await action(turn,'worker_read',{dispatchId:second})
+          await action(turn,'task_review',{...accept,taskId:first,dispatchId:second})
+          assert.equal((await current())?.next,'request_review')
+          await assert.rejects(action(turn,'task_review',{...accept,reviewDispatchId:second}),/独立/)
+          auditId=id((await action(turn,'task_create',{spec:'核实原始数据',parentId:taskId,acceptance:'实际来源'})).taskId)
+          assert.deepEqual((await current())?.independent,{parentId:taskId,readyTaskIds:[auditId],attempts:[]})
+          reviewDispatchId=id((await action(turn,'worker_start',{taskId:auditId,mode:'verify'})).dispatchId)
+          assert.equal((await current())?.next,'wait')
+        } else {
+          await action(turn,'worker_read',{dispatchId:reviewDispatchId})
+          assert.equal((await current())?.next,'review_child')
+          await assert.rejects(action(turn,'task_review',{...accept,reviewDispatchId}),/验收/)
+          await action(turn,'task_review',{taskId:auditId,dispatchId:reviewDispatchId,verdict,reason:'已核对复核原件'})
+          const proof=await current()
+          assert.equal(proof?.next,verdict==='accept'?'review':'inspect_review')
+          assert.deepEqual(proof?.independent,{parentId:taskId,readyTaskIds:[],attempts:[
+            {taskId:auditId,dispatchId:reviewDispatchId,state:verdict==='accept'?'candidate':'unverified'},
+          ]})
+          const finalize=action(turn,'task_review',{...accept,reviewDispatchId})
+          if (verdict==='accept') await finalize
+          else await assert.rejects(finalize,/独立|退回/)
+          assert.equal((await action(turn,'run_check')).complete,verdict==='accept')
+        }
+      }
+      return '等待核实'
+    })
+    await f.send()
+    await f.drain()
+    assert.equal(stage,4)
+    assert.equal(f.jobs().length,3)
+  })
+
+test('MCP tool definitions distinguish report mode and proof on the original task',async t=>{
+  const f=await managerFixture(t,async turn=>{
+    for (const name of ['orchestration_worker_start','orchestration_task_create']) {
+      const def=turn.workerTools?.find(tool=>tool.definition.name===name)?.definition
+      assert.match(JSON.stringify(def?.inputSchema) ?? '',/report.*independent.*同一.*复核/)
+      assert.match(def?.description ?? '',/独立/)
+    }
+    return '核对工具'
+  })
+  await f.send()
+  await f.drain()
+})
 
 test('a subsequent dispatch inherits the accepted criteria and cannot downgrade them',async t=>{
   let dispatchId='',stage=0

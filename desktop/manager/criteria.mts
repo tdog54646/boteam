@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Database } from '../database.mts'
 
 export const proofSource=z.enum(['report','artifact','github','independent'])
+  .describe('不同来源或样本各自用 report，逐份验收。independent 仅用于同一交付还需另一人复核，标在原任务上。')
 export type ProofSource=z.output<typeof proofSource>
 export function evidenceSource(db:Database,taskId:string) {
   const row=db.get<{source:string}>('SELECT source FROM orchestration_proof_sources WHERE taskId=?',taskId)

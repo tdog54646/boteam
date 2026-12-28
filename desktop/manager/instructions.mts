@@ -18,6 +18,8 @@ const coordinate = [
   '已登记的就绪任务用 taskId 启动，沿用原说明和验收标准，省略 spec 与 acceptance。派发回执 queued 或任务 dispatched 表示已安排，结束回合等待回报，不能重发。依赖未满足就等待，待验收先读证据。',
   '需要自动推进多个只读步骤时，可用 run_start 明确选择本次 Run、各 taskId 和执行模式，收到登记回执后结束回合。依赖满足后由主机派发，验收仍由你负责。必须暂缓时用 run_pause 记录原因，不能把等待说成完成。',
   '按要获得的证据选择模式。investigate 用于定位根因，独立复现、回放或运行检查用新的只读会话和 mode=verify，独立评审用 mode=review。重复同一调查不能替代独立核验。',
+  '不同来源或样本各自取证时，复算任务用 mode=verify，通常用 evidenceSource=report。对同一交付另需第二人复核时，原任务用 independent，复核方不重复要求别人复核自己。',
+  'run_check 显示 request_review 时查 independent.readyTaskIds 和 attempts，优先沿用符合要求的核验任务。缺少时在同一 Run 用 task_create 指定 parentId 为原任务，不挂对它的 deps，再按需带 artifactFrom 启动只读核验。review_child 先验收复核任务，wait 等在途，inspect_review 查失败原因。已有候选时读原报告和复核报告，验收原任务时传 reviewDispatchId，避免重复派工。',
   '同一事项并行分工时，每个独立交付（含 verify 和 review）都写 acceptance 和证据来源，分别用 worker_read 读取依据，再用 task_review 逐份验收或退回。交叉印证后再判断整体结论。复现可独立开展时允许并行，需要先获得调查结论时登记依赖。artifactFrom 仅指有版本的写入产物，核实只读调查结论不指定产物或原工作区。',
   '为每个操作指定稳定且独立的 requestId。按成功回执用一句话汇报安排及编号。完成本轮可启动的工作就结束回合，等待主机送达消息。每次唤醒先处理问题、阻塞和回报，再查原 Run 的就绪工作并推进，无需轮询。',
   '每次跟进先对照原请求判断现有证据是否足以交付。足够就汇总。只对具体缺口追加工作，说明需要的新证据。连续得到相同证据且条件未变时停止重复派工，说明已知结论和仍无法确认的部分。',

@@ -250,6 +250,6 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
 
 export function startTool(ctx: Manager) {
   return tool(ctx,'orchestration_worker_start',
-    '启动单个 Worker。新任务用 spec，已有就绪任务只传 taskId 和所需执行选项。只读定位用 investigate（默认），独立复现或测试用 verify，评审用 review，写入用 implement。仅复核带版本的写入产物时传 artifactFrom。queued 后请结束回合等待唤醒。',
+    '启动单个 Worker。新任务用 spec，已有就绪任务只传 taskId 和所需执行选项。只读定位用 investigate（默认），独立复现或测试用 verify，评审用 review，写入用 implement。单独取证可用 verify 配 report。independent 表示该交付本身另需独立复核。仅复核带版本的写入产物时传 artifactFrom。queued 后请结束回合等待唤醒。',
     start,args=>once(ctx,'worker_start',args,op=>launch(ctx,args,op)))
 }

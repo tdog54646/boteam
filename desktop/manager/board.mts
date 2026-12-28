@@ -6,7 +6,7 @@ import { writeScope } from './executors.mts'
 import { workReference } from '../collaboration.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { jobFor } from '../workers/store.mts'
-import { criteria, decision, evidenceChecks, evidenceSource, proofSource, reportVerification, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
+import { criteria, decision, evidenceChecks, evidenceSource, independentAttempts, proofSource, reportVerification, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
 import { requestedFacts, requiredFacts, requireFacts } from './facts.mts'
 import { conditionView, prerequisites, registerConditions, verifyConditions } from './conditions.mts'
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
@@ -95,9 +95,16 @@ export function taskView(ctx: Manager, task: Task) {
 function tasks(ctx: Manager, runId: string) {
   return ctx.ws.db.all<Task>('SELECT * FROM orchestration_tasks WHERE runId=? ORDER BY rowid',runId).map(task=>taskView(ctx,task))
 }
-function nextAction(task:ReturnType<typeof taskView>,observations:{dispatchId:string|null;event:string;passed:boolean}[]) {
+function nextAction(task:ReturnType<typeof taskView>,observations:{dispatchId:string|null;event:string;passed:boolean}[],
+  reviews?:ReturnType<typeof independentAttempts>) {
   switch (task.status) {
     case 'awaiting_acceptance': {
+      if (reviews) {
+        if (reviews.some(r=>r.state==='candidate')) return 'review'
+        if (reviews.some(r=>r.state==='awaiting_acceptance')) return 'review_child'
+        if (reviews.some(r=>r.state==='waiting')) return 'wait'
+        return reviews.length?'inspect_review':'request_review'
+      }
       if (task.evidenceSource==='github') {
         const pr=observations.find(p=>p.dispatchId===task.dispatchId)
         if (!pr?.passed) return pr?.event==='waiting'?'wait':'inspect_pr'
@@ -152,12 +159,20 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
   const pullRequests=[...records.flatMap(record=>record.pullRequests),...unresolved(orphanCandidates),...unlinked.map(p=>({
     ...p,itemId:null,purpose:'delivery',event:'unverified',next:'link_item',passed:false,blocker:undefined,
   }))]
-  const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
-    runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
-    ...(t.conditions.length?{conditions:t.conditions}:{}),waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t,pullRequests),
-    verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
-      reportVerification(db,t.dispatchId) : undefined,
-  }))
+  const unfinished=all.filter(t=>t.status!=='completed').map(t=>{
+    const independent=t.status==='awaiting_acceptance' && t.evidenceSource==='independent' && t.dispatchId ? {
+      parentId:t.taskId,readyTaskIds:all.filter(a=>a.runId===t.runId && a.parentId===t.taskId && a.ready).map(a=>a.taskId),
+      attempts:independentAttempts(ctx,t.dispatchId),...(t.version && {artifactFrom:t.dispatchId}),
+    } : undefined
+    return {
+      runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
+      ...(t.evidenceSource && {evidenceSource:t.evidenceSource}),...(independent && {independent}),
+      ...(t.conditions.length?{conditions:t.conditions}:{}),waitingFor:t.waitingFor,pendingGates:t.pendingGates,
+      next:nextAction(t,pullRequests,independent?.attempts),
+      verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
+        reportVerification(db,t.dispatchId) : undefined,
+    }
+  })
   const items=records.map(r=>({...deliveryVerdict(db,r),itemId:r.itemId,status:r.status,criteria:r.criteria,version:r.version}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=workComplete && (!items.length || !unassigned.length) && pullRequests.every(p=>p.passed) && items.every(i=>i.readyToClose)
@@ -298,7 +313,7 @@ export function boardTools(ctx: Manager) {
             VALUES(?,?,?,?,?,?,?)`,candidate.dispatchId,args.itemId ?? null,pr,args.purpose,ctx.attempt.task.id,args.reason,Date.now())
           return {pr,status:args.purpose,reason:args.reason}
         }))] : []),
-    tool(ctx,'orchestration_task_create','同一 Run 中 deps 等前序完成。waitFor 可等前序 accepted、验收版本 version、事项 PR 的 ci_passed 或 merged。acceptance 或 requirements 须经明确验收。',taskSchema,
+    tool(ctx,'orchestration_task_create','同一 Run 中 deps 等前序完成。waitFor 可等前序 accepted、验收版本 version、事项 PR 的 ci_passed 或 merged。acceptance 或 requirements 须经明确验收。独立复核用 parentId 关联原任务，不将其列为 deps。',taskSchema,
       args=>update(ctx,'task_create',args,()=>taskView(ctx,createTask(ctx,args)))),
     tool(ctx,'orchestration_task_list','查看任务与阻塞原因。ready=true 仅列出可启动任务。',z.strictObject({
       ...runArgs,ready:z.boolean().optional(),status:ref.optional(),
