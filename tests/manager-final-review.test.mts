@@ -29,11 +29,14 @@ test('acceptance does not make a changed artifact or a changed report safe to cl
       const before=await item(turn,{action:'get',itemId})
       const finish={action:'update',itemId,status:'done',version:before.version,note:'已核对交付'}
       assert.equal((await action(turn,'run_check')).readyToClose,true)
+      const separate=await item(turn,{action:'create',title:'已完成的另一份答复'})
+      await item(turn,{action:'update',itemId:separate.id,version:separate.version,status:'done',note:'交付另一份答复'})
       await writeFile(file,'modified')
       const stale=await action(turn,'run_check')
       assert.equal(stale.readyToClose,false)
       assert.equal(rows(stale.items)[0]?.readyToClose,false)
       assert.match(JSON.stringify(stale.blockers),/版本/)
+      assert.equal(rows(stale.items).find(i=>i.itemId===separate.id)?.complete,true)
       await assert.rejects(item(turn,finish),/版本/)
       await writeFile(file,'original')
       const {db}=f.ws

@@ -82,6 +82,20 @@ test('a changed PR invalidates the current verdict in the board, detail, local r
       assert.equal(detail.delivery?.closedBy,'bot')
       assert.ok(detail.delivery?.blockers.some(b=>b.includes('ci_failed')))
       assert.equal(detail.delivery?.evidenceVersion,rows(next.items)[0]?.evidenceVersion)
+      // An unrelated pending item prevents an overall final review. It
+      // cannot revert this item's observed failure to the original green.
+      const other=await item(turn,{action:'create',title:'第二项还在处理中',status:'working'})
+      await item(turn,{action:'link',itemId:other.id,refs:['example/demo#80'],purpose:'merge'})
+      const mixed=await action(turn,'run_check')
+      assert.equal(mixed.readyToClose,false)
+      const prior=rows(mixed.items).find(i=>i.itemId===itemId)
+      const check=rows(mixed.pullRequests).find(p=>p.itemId===itemId)
+      assert.equal(prior?.complete,false)
+      assert.equal(prior?.readyToClose,false)
+      assert.equal(prior?.needsReview,true)
+      assert.equal(check?.passed,false)
+      assert.equal(check?.event,'ci_failed')
+      assert.equal(prior?.checkedAt,detail.delivery?.checkedAt)
       return '未核实宣布完成'
     }
     const pending=rows((await invoke(turn,'bot_work_list',{active:true})).items)

@@ -151,39 +151,31 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
 }
 
 export async function checkedRun(ctx:Manager,runId?:string) {
-  const {runIds,...current}=runCheck(ctx,runId,true)
+  // Ignore an old live verdict only to decide whether a fresh inspection
+  // can run. Return the same persisted projection as item details, even
+  // when an unrelated pending item prevents an inspection this turn.
+  const candidate=runCheck(ctx,runId,true)
   const blockers:Blocker[]=[]
-  if (current.readyToClose) {
-    const result=await finalReview(ctx,{itemIds:current.items.map(i=>i.itemId),runIds})
+  if (candidate.readyToClose) {
+    const result=await finalReview(ctx,{itemIds:candidate.items.map(i=>i.itemId),runIds:candidate.runIds})
     blockers.push(...result.blockers)
-    const {runIds:latestIds,...after}=runCheck(ctx,runId,true)
-    if (hash([runIds,current])!==hash([latestIds,after]))
+    if (hash(candidate)!==hash(runCheck(ctx,runId,true)))
       blockers.push({message:'交付记录已更新，请重新核对。'})
   }
+  const {runIds,...current}=candidate.items.length ? runCheck(ctx,runId) : candidate
   if (blockers.length) {
     current.localComplete=current.readyToClose=current.complete=false
     if (current.goals) current.goalComplete=false
-    for (const item of current.items) if (blockers.some(b=>!b.itemId || b.itemId===item.itemId)) {
+    // Task failures were recorded on the owning item by finalReview.
+    // A whole-scope failure (for example, a changed set) affects all.
+    if (blockers.some(b=>!b.itemId && !b.taskId)) for (const item of current.items) {
       item.readyToClose=item.complete=false
       if (item.goalComplete!==undefined) item.goalComplete=item.reportDue=false
-    }
-    for (const pr of current.pullRequests) {
-      const issue=blockers.find(b=>!b.taskId && (!b.pr || b.pr===pr.pr && b.itemId===pr.itemId))
-      if (issue) { pr.passed=false; pr.event=issue.event ?? 'unverified'; pr.next='inspect' }
     }
   }
   for (const pr of current.pullRequests) {
     if (pr.event==='revoked' && pr.itemId && !blockers.some(b=>b.itemId===pr.itemId && b.pr===pr.pr))
       blockers.push({itemId:pr.itemId,pr:pr.pr,event:pr.event,message:'PR '+pr.pr+' 的 GitHub 授权已变化，请核实后恢复观察。'})
-  }
-  for (const item of current.items) {
-    const latest=itemDelivery(ctx.ws.db,item.itemId)
-    if (latest.evidenceVersion===item.evidenceVersion) {
-      item.checkedAt=latest.checkedAt
-      item.criteria=latest.criteria
-      item.blockers=latest.blockers
-      item.needsReview=latest.needsReview
-    }
   }
   return {...current,checkedAt:Date.now(),blockers,awaitSummary:ctx.attempt.task.managed==='progress'}
 }
