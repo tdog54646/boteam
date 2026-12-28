@@ -115,7 +115,7 @@ async function verify() {
     await expect(form).toHaveCount(0)
 
     const credentials = JSON.stringify({ email:'fixture@example.test', plan:'Google AI Pro',
-      listTitle:'验收线程', traceSessions:true, batchPromptResult:true,
+      listTitle:'验收线程', traceSessions:true, fetchToolCatalog:true, batchPromptResult:true,
       promptUpdates:[{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'本机登录已验证。'}}] })
     await writeFile(join(external,'fixture'), credentials, {mode:0o600})
     await page.getByRole('button', {name:'打开 Bot 专属会话',exact:true}).click()
@@ -134,6 +134,7 @@ async function verify() {
     const trace = (await readFile(join(external,'seen'),'utf8')).trim().split('\n').map(line => JSON.parse(line))
     const resumed = trace.find(entry=>entry.method==='session/resume')
     assert.ok(resumed && trace.some(entry=>entry.method==='session/new' && entry.sessionId===resumed.sessionId))
+    assert.ok(resumed.serverCount>0 && trace.some(entry=>entry.method==='session/new' && entry.sessionId===resumed.sessionId && entry.serverCount>0))
     assert.equal(await readFile(join(external,'fixture'),'utf8'), credentials)
     assert.deepEqual(await readdir(join(userData,'profiles')).catch(error=>{
       if (error.code==='ENOENT') return []

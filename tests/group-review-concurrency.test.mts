@@ -31,6 +31,8 @@ async function fixture(t: TestContext, run: (scope: WorkspaceTask, reviewer: str
     bots[name] = await workspace.handle('createBot',{name, cwd, accountId:name === 'reviewer' ? 'codex' : 'claude'})
   }
   const chatId = await workspace.handle('createChat',{kind:'group',name:'reviews',members:Object.values(bots)})
+  // This fixture exercises the explicit delegate_to_member protocol.
+  await workspace.handle('botSetGroupReply',{id:chatId,replyMode:{kind:'mentions',proactiveDelegation:false,autoRelay:false}})
   return {workspace,bots,chatId,send:(name: string) => workspace.handle('send',{chatId,recipients:[bots[name]!],text:name})}
 }
 

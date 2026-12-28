@@ -289,6 +289,12 @@ try {
   await groupForm.getByRole('textbox',{name:'群聊名称'}).fill('Editorial')
   await groupForm.getByText('Atlas',{exact:true}).click()
   await groupForm.getByText('Robin',{exact:true}).click()
+  // This route exercises the legacy guest picker and explicit delivery.
+  for (const name of ['主动委派','群内自动接力']) {
+    const toggle=groupForm.getByRole('switch',{name,exact:true})
+    await expect(toggle).toHaveAttribute('aria-checked','true')
+    await toggle.click()
+  }
   await groupForm.getByRole('button',{name:'创建群聊',exact:true}).click()
   await expect(bots.getByRole('button',{name:'Editorial',exact:true})).toBeVisible()
   await page.getByRole('textbox',{name:'消息内容',exact:true}).fill('Default respondent')
@@ -476,7 +482,8 @@ try {
   await invoke('editBot',{id:wren.id,name:wren.name})
 
   await invoke('channelSave',{id:'telegram',botId:atlas.id,fields:{token:'fixture:offline'}})
-  await invoke('botConfigure',{id:atlas.id,connectors:['telegram'],access:{mode:'allowlist',members:[{channel:'telegram',sender:'peer'}]}})
+  // The menu dispatches below use the legacy private delegation tool.
+  await invoke('botConfigure',{id:atlas.id,proactiveDelegation:false,connectors:['telegram'],access:{mode:'allowlist',members:[{channel:'telegram',sender:'peer'}]}})
   const channel = (await snap()).channels.find(c => c.id === 'telegram')
   await invoke('channelSetAccess',{id:'telegram',access:{...channel!.access,dmPolicy:'allowlist',allowFrom:['peer'],
     groups:[{room:'group',allowFrom:['peer'],requireMention:true}]}})
@@ -510,7 +517,7 @@ try {
     await form.getByRole('button',{name:'插入指令'}).press('Enter')
     await expect(box).toBeFocused()
     const command = await box.inputValue()
-    assert.ok(command.endsWith('Source note about @Atlas. '+marker))
+    assert.ok(command.endsWith('Source note about @Atlas. '+marker), JSON.stringify({mode,command}))
     assert.equal((await snap()).botDelegations.length,before.botDelegations.length)
     await click('发送消息')
     const expected = targets.map(bot => 'Receipt '+mode+' from '+bot.name)
@@ -605,6 +612,7 @@ try {
   const dispatchChat = await dispatchFromMenu(input,'task',[atlas,robin],null,'agent:codex')
   await dispatchFromMenu(message,'review',[robin],dispatchChat,'agent:codex')
   await openBot(atlas)
+  await expect(page.locator('main .window-title')).toHaveText('Atlas')
   await dispatchFromMenu(message,'handoff',[robin],home,atlas.id)
   await newSideChat(atlas).click()
   await dispatchFromMenu(input,'question',[robin],null,atlas.id,true)

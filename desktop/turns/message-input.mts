@@ -6,6 +6,7 @@ import { botDispatchIntent, groupDispatchIntent } from '../../shared/bot-dispatc
 import { annotationMessage } from '../../shared/chat-annotations.mts'
 import type { Submission } from '../../shared/chat-commands.mts'
 import type { Accounts } from '../accounts.mts'
+import type { AgentAdapters } from '../adapters/types.mts'
 import { outstandingReport } from '../manager/transfer.mts'
 import { botPolicy } from '../collaboration.mts'
 import { agentActor } from '../agent-sessions.mts'
@@ -22,6 +23,7 @@ import type { Actor, EnqueueOptions, QueuedTurn, ThreadEdit } from '../workspace
 export interface RecipientContext {
   db: Database
   accounts: Pick<Accounts, 'updating' | 'adapter'>
+  adapters: AgentAdapters
   botProfiles: Pick<BotGroupPolicy, 'groupMode' | 'groupRecipients'>
   peerGroups: Pick<BotPeerGroups, 'targets'>
   threadEdits: ReadonlyMap<string, ThreadEdit>
@@ -62,7 +64,7 @@ function managerRoster(ctx: RecipientContext, chatId: string, privateOwner: stri
     ORDER BY m.rowid`,chatId).filter(bot=>settings.agents[bot.provider]?.enabled!==false && agentsById[bot.provider]?.chat)
   if (!local.some(bot=>{
     const account = ctx.db.account(bot.accountId)
-    return localManagerProvider(account) && !account.gateway && ctx.accounts.adapter(account.provider).managerTools===true
+    return localManagerProvider(account) && !account.gateway && ctx.adapters[account.provider]?.managerTools===true
   })) return
   return [...local,...(mode ? ctx.db.all<{id:string;name:string}>(
     'SELECT id,name FROM bot_peer_group_members WHERE chatId=? ORDER BY rowid',chatId) : [])]
@@ -149,7 +151,7 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
     if (target && (target.status!=='done' || reportOnly) && room?.some(m=>m.id===itemComment.botId)) {
       const bot=ctx.chatBot(itemComment.botId,readAgentSettings(db))
       const account=db.account(bot.accountId)
-      if (localManagerProvider(account) && !account.gateway && ctx.accounts.adapter(account.provider).managerTools) {
+      if (localManagerProvider(account) && !account.gateway && ctx.adapters[account.provider]?.managerTools) {
         const prose=input.text?.trim()?addressableText(required(input.text,200_000,true)):''
         const candidates=db.all<{id:string;name:string}>('SELECT id,name FROM bots WHERE archived=0')
         const caps=delegationLimits(prose,candidates,group?room:[])

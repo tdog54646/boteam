@@ -35,6 +35,7 @@ interface FixtureState {
   traceOwnTools?: boolean
   ignoreToolCatalog?: boolean
   traceReview?: boolean
+  fetchToolCatalog?: boolean
   probeEarlyDispatch?: boolean
   commands?: object[]
   legacyModes?: string[]
@@ -224,7 +225,7 @@ if (args.includes('/usage')) {
       sessions.set(sessionId, current)
       if (state.traceSessions) save({ method, sessionId, cwd:params.cwd, serverCount:params.mcpServers?.length })
       if (state.traceOwnTools) save({method,servers:params.mcpServers})
-      if (state.traceReview) {
+      if (state.traceReview || state.fetchToolCatalog) {
         const server: ReviewServer | undefined = params.mcpServers?.[0]
         save({ method, review: server?.type || null, name: server?.name, worker: args.includes('--process-per-session') })
         current.review = server

@@ -1,5 +1,4 @@
 import { mutable, partial } from './fixtures/partial.mts'
-import { fixtureAdapter } from './fixtures/agent-adapter.mts'
 import { command as fixtureCommand } from './fixtures/commands.mts'
 import type { WorkspaceCommand } from '../desktop/workspace-commands.mts'
 import type { Payload } from '../shared/ipc.mts'
@@ -19,7 +18,7 @@ async function fixture(t: TestContext) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'boteam-panel-')))
   const cwd = join(temp, 'project')
   await mkdir(cwd)
-  const workspace = new Workspace({ root: join(temp, 'app'), adapters: { codex: fixtureAdapter({}) } })
+  const workspace = new Workspace({ root: join(temp, 'app'), adapters: {} })
   t.after(async () => { await workspace.close(); await rm(temp, { recursive: true, force: true }) })
   workspace.db.run('INSERT INTO accounts(id,provider,identity,info) VALUES(?,?,?,?)', 'account', 'codex', 'id', '{}')
   const botId = await workspace.handle('createBot', { name: 'Bot', cwd, accountId: 'account' })

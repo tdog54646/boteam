@@ -94,6 +94,8 @@ test('Codex dispatches to an existing Antigravity peer and consumes its publishe
   }
   const projectId = await ws.handle('createProject',{folders:[repo]})
   const chatId = await ws.handle('createChat',{kind:'group',name:'群内委派',members:Object.values(bots),projectId,folder:repo})
+  // This fixture exercises the explicit delegate_to_member protocol.
+  await ws.handle('botSetGroupReply',{id:chatId,replyMode:{kind:'mentions',proactiveDelegation:false,autoRelay:false}})
   if (mode === 'live') await ws.handle('setComposerSettings',{chatId,botId:bots.antigravity!,permission:'workspace-auto'})
   const send = (recipients: string[],text: string) => ws.handle('send',{chatId,recipients,text})
   // Both sides already have native history. The dispatch itself is a resumed Codex turn.

@@ -182,6 +182,8 @@ test('one Codex delegates different coding tasks to agy and another Codex, then 
 
   const projectId = await ws.handle('createProject', {folders:[repo]})
   const chatId = await ws.handle('createChat', {kind:'group', name:'并行开发', members:[...members.values()], projectId, folder:repo})
+  // This fixture exercises the explicit delegate_to_member protocol.
+  await ws.handle('botSetGroupReply',{id:chatId,replyMode:{kind:'mentions',proactiveDelegation:false,autoRelay:false}})
   if (mode === 'live')
     await ws.handle('setComposerSettings', {chatId, botId:members.get(hasher)!, permission:'workspace-auto'})
   const send = (recipients: string[], text: string) => ws.handle('send', {chatId, recipients, text})

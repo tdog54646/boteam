@@ -72,6 +72,8 @@ test('a writer delegates review of its uncommitted worktree and resumes its own 
   const projectId = await ws.handle('createProject', {folders:[repo]})
   const chatId = await ws.handle('createChat', {kind:'group', name:'项目评审', projectId, folder:repo,
     members:[writerId,peerId,reviewerId]})
+  // This fixture exercises the explicit delegate_to_member protocol.
+  await ws.handle('botSetGroupReply',{id:chatId,replyMode:{kind:'mentions',proactiveDelegation:false,autoRelay:false}})
   for (const botId of [writerId,peerId])
     await ws.handle('setComposerSettings', {chatId, botId, permission:mode === 'agy-live' ? 'workspace-auto' : 'edits'})
   const marker = randomBytes(8).toString('hex')

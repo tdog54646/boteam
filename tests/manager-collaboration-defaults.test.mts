@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { draftSession, editorInput, routeInput } from '../src/composer/input.ts'
 import { messageInput } from '../src/composer/submission.ts'
 import { partial } from './fixtures/partial.mts'
-import { managerFixture, names } from './fixtures/project-manager.mts'
+import { action, invoke, managerFixture, names, rows } from './fixtures/project-manager.mts'
 
 test('a new private Bot can use the manager tools before any configuration and can opt out',async t=>{
   const f=await managerFixture(t,()=> '收到')
@@ -26,6 +26,40 @@ test('a new private Bot can use the manager tools before any configuration and c
   await f.ws.handle('botConfigure',{id:bot,proactiveDelegation:true})
   assert.equal(await ask(),true)
 })
+
+for (const kind of ['private','group'] as const)
+  test('a new coordinator can consult a teammate and resume without configuring either switch · '+kind,async t=>{
+    let consulted=false
+    const f=await managerFixture(t,async turn=>{
+      if (turn.bot.id===f.qa) {
+        assert.equal(turn.permission,'read-only')
+        const mail=rows((await action(turn,'inbox',{pending:true})).messages)
+        assert.equal(mail.length,1)
+        assert.equal(mail[0]!.body,'核对导出的行数')
+        await action(turn,'reply',{messageId:mail[0]!.messageId,body:'共 42 行'})
+        return '已核对'
+      }
+      assert.equal(turn.bot.id,coordinator)
+      if (!consulted) {
+        consulted=true
+        const target=rows((await invoke(turn,'bot_list')).bots).find(member=>member.id===f.qa)
+        assert.ok(target)
+        await action(turn,'send',{to:'bot:'+target.id,type:'question',body:'核对导出的行数'})
+        return '等待核对'
+      }
+      assert.ok(turn.threadId)
+      assert.deepEqual(rows((await action(turn,'check')).messages).map(m=>m.body),['共 42 行'])
+      return '核对结果为 42 行'
+    })
+    const coordinator=await f.create('Coordinator')
+    const chatId=kind==='private' ? await f.ws.handle('botHome',{id:coordinator}) :
+      await f.ws.handle('botCreateGroup',{name:'Export',members:[coordinator,f.qa]})
+    await f.send('导出结果如何？',chatId)
+    await f.drain()
+    assert.deepEqual(f.turns.map(turn=>turn.bot.id),[coordinator,f.qa,coordinator])
+    assert.equal(f.used(),1)
+    assert.ok(f.ws.snapshot().messages.some(m=>m.chatId===chatId && m.text==='核对结果为 42 行'))
+  })
 
 test('a default Bot group delegates and relays read-only without enabling a reply loop',async t=>{
   const f=await managerFixture(t,turn=>turn.bot.id===f.lead?'请 @QA 补充':'@Lead 已补充')
@@ -73,6 +107,16 @@ test('project groups default to local collaboration without changing who receive
   await f.drain()
   assert.ok(names(f.turns[0]!).includes('bot_list'))
   assert.deepEqual(f.turns.map(turn=>turn.bot.id),[f.lead,f.qa])
+})
+
+test('a local note can be saved without an installed adapter or a model call',async t=>{
+  const f=await managerFixture(t,()=> 'unexpected')
+  const chatId=await f.ws.handle('createChat',{kind:'group',members:[f.lead,f.qa],name:'Notes'})
+  delete f.ws.adapters.codex
+  const messageId=await f.ws.handle('send',{chatId,recipients:[],text:'记录会议时间'})
+  await f.drain()
+  assert.deepEqual(f.ws.snapshot().messages.find(m=>m.id===messageId)?.recipients,[])
+  assert.equal(f.turns.length,0)
 })
 
 test('one upgrade backfills unconfigured local groups and respects existing and later opt-outs',async t=>{

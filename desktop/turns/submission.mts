@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type { ChatCreation, Submission } from '../../shared/chat-commands.mts'
-import type { AgentAdapters } from '../adapters/types.mts'
 import type { AttachmentStore } from '../attachments.mts'
 import type { BotPeerGroups } from '../bot-peer-groups.mts'
 import type { BotItems } from '../bot-items.mts'
@@ -22,7 +21,6 @@ interface SubmissionContext extends RecipientContext {
   peerGroups: RecipientContext['peerGroups'] & Pick<BotPeerGroups, 'record'>
   attachments: Pick<AttachmentStore, 'claim'>
   composer: Pick<ComposerSettings, 'read'>
-  adapters: AgentAdapters
   pluginTurns: Pick<PluginTurns,'record'>
   insertChat(id: string, draft: ChatCreation): void
 }
