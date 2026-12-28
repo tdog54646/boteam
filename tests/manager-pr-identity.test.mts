@@ -327,3 +327,132 @@ for (const revoke of ['never','before','during'] as const)
     assert.equal(reads,revoke==='before'?1:revoke==='during'?2:3)
     assert.equal(stage,revoke==='never'?3:2)
   })
+
+for (const change of ['commit','branch','repository','after receipt','missing legacy receipt'] as const)
+  test('a read-only Worker cannot certify Git facts first seen after its report · '+change,async t=>{
+    const cwd=await repository(t)
+    const original=git(cwd,'rev-parse','HEAD')
+    let stage=0,dispatchId='',taskId='',itemId='',reads=0
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) {
+        await done(turn,'核对了 '+original)
+        if (change==='after receipt') git(cwd,'commit','--allow-empty','-qm','changed before adapter exit')
+      } else if (++stage===1) {
+        itemId=id((await item(turn,{action:'create',title:'核对已交付的提交'})).id)
+        const start=await action(turn,'worker_start',{itemId,spec:'核对当前提交',evidenceSource:'github'})
+        taskId=id(start.taskId)
+        dispatchId=id(start.dispatchId)
+      } else {
+        if (change==='missing legacy receipt') f.ws.db.run('DELETE FROM orchestration_report_heads WHERE dispatchId=?',dispatchId)
+        if (change==='commit') git(cwd,'commit','--allow-empty','-qm','unrelated commit')
+        if (change==='branch') git(cwd,'branch','-m','other')
+        if (change==='repository') git(cwd,'remote','set-url','origin','https://github.com/Other/Demo.git')
+        const pr=change==='repository'?'other/demo#79':'example/demo#79'
+        await assert.rejects(invoke(turn,'bot_work_pr',{dispatchId,pr}),/提交|交付|报告|版本/)
+        await assert.rejects(invoke(turn,'automations_watch_pr',{dispatchId,pr}),/提交|交付|报告|版本/)
+        await action(turn,'worker_read',{dispatchId})
+        await assert.rejects(action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'旧回报'}),/PR/)
+        const check=await action(turn,'run_check')
+        assert.equal(check.complete,false)
+        assert.equal(rows(check.unfinished)[0]?.next,'inspect_pr')
+      }
+      return 'ok'
+    },{cwd,serviceRequest:async()=>{
+      reads++
+      return githubState({head:git(cwd,'rev-parse','HEAD'),branch:git(cwd,'branch','--show-current'),
+        repository:change==='repository'?'other/demo':'example/demo',ci:'SUCCESS'})
+    }})
+    connectGitHub(f)
+    await f.send()
+    await f.drain()
+    assert.equal(stage,2)
+    assert.equal(reads,0)
+    assert.deepEqual(f.ws.db.all('SELECT * FROM orchestration_worker_prs'),[])
+    assert.notEqual(f.ws.botProfiles.items.get(f.lead,itemId).status,'done')
+  })
+
+test('a successful continuation supersedes only the prior Git version and retains historical evidence',async t=>{
+  const cwd=await repository(t)
+  let head=git(cwd,'rev-parse','HEAD')
+  let stage=0,dispatchId='',first='',itemId='',runId='',ci='PENDING'
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn,'核对了 '+head)
+    else if (++stage===1) {
+      itemId=id((await item(turn,{action:'create',title:'二次交付'})).id)
+      const start=await action(turn,'worker_start',{itemId,spec:'检查 GitHub',evidenceSource:'github'})
+      first=dispatchId=id(start.dispatchId)
+      runId=id(start.runId)
+    } else if (stage===2 || stage===5) {
+      assert.equal((await invoke(turn,'automations_watch_pr',{dispatchId,pr:'example/demo#79'})).identity,'worker')
+    } else if (stage===4) {
+      await action(turn,'run_use',{runId})
+      dispatchId=id((await action(turn,'send',{to:'dispatch:'+first,body:'核验新的提交'})).dispatchId)
+    } else {
+      const {taskId}=await action(turn,'worker_read',{dispatchId})
+      const review=await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'检查通过'})
+      assert.equal(review.status,'completed')
+      assert.equal((await action(turn,'run_check')).readyToClose,true)
+      if (stage===6) {
+        const {db}=f.ws
+        assert.equal(db.all('SELECT * FROM orchestration_reviews').length,2)
+        const {digest}=db.required<{digest:string}>('SELECT digest FROM orchestration_evidence WHERE dispatchId=?',first)
+        db.run("UPDATE orchestration_evidence SET digest='invalid' WHERE dispatchId=?",first)
+        assert.equal((await action(turn,'run_check')).readyToClose,false)
+        db.run('UPDATE orchestration_evidence SET digest=? WHERE dispatchId=?',digest,first)
+        db.run('UPDATE orchestration_dispatches SET priorId=NULL WHERE id=?',dispatchId)
+        assert.equal((await action(turn,'run_check')).readyToClose,false)
+        db.run('UPDATE orchestration_dispatches SET priorId=? WHERE id=?',first,dispatchId)
+        const current=await item(turn,{action:'get',itemId})
+        await item(turn,{action:'update',itemId,status:'done',version:current.version,note:'新提交已通过复核'})
+        assert.equal((await action(turn,'run_check')).complete,true)
+      }
+    }
+    return 'ok'
+  },{cwd,serviceRequest:async()=>githubState({head,ci})})
+  connectGitHub(f)
+  for (const message of ['核实提交','继续核验新版本']) {
+    await f.send(message)
+    await f.drain()
+    ci='SUCCESS'
+    f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+    await f.ws.workers.checkPullRequests()
+    await f.drain()
+    if (stage===3) {
+      await f.restart()
+      git(cwd,'commit','--allow-empty','-qm','follow-up')
+      head=git(cwd,'rev-parse','HEAD')
+      ci='PENDING'
+    }
+  }
+  assert.equal(stage,6)
+  assert.equal(f.ws.botProfiles.items.get(f.lead,itemId).status,'done')
+})
+
+test('a shared item never makes one explicitly addressed PR an alias for its sibling',async t=>{
+  let stage=0,client='',server=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++stage===1) {
+      const itemId=id((await item(turn,{action:'create',title:'两个仓库'})).id)
+      await item(turn,{action:'link',itemId,refs:['example/client#79','example/server#79']})
+      const start=(name:string)=>action(turn,'worker_start',{itemId,spec:'检查 '+name,workRef:'pr:example/'+name+'#79'})
+      client=id((await start('client')).dispatchId)
+      server=id((await start('server')).dispatchId)
+    } else if (stage===3) {
+      const work=rows((await invoke(turn,'bot_work_list')).work)
+      assert.equal(work.find(w=>w.dispatchId===client)?.canContinue,false)
+      assert.deepEqual(work.find(w=>w.dispatchId===server)?.pullRequests,['example/server#79'])
+      const selected=rows((await invoke(turn,'bot_work_list',{workRef:'pr:example/server#79'})).work)
+      assert.deepEqual(selected.map(w=>w.dispatchId),[server])
+      await assert.rejects(action(turn,'send',{to:'dispatch:'+client,body:'检查服务端'}),/续办|派发/)
+      assert.equal((await action(turn,'send',{to:'dispatch:'+server,body:'检查服务端'})).priorDispatchId,server)
+    }
+    return 'ok'
+  })
+  await f.send('检查两仓')
+  await f.drain()
+  await f.send('请继续检查 https://github.com/example/server/pull/79')
+  await f.drain()
+  assert.equal(stage,4)
+  assert.equal(f.jobs().length,3)
+})

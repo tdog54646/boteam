@@ -210,7 +210,11 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
         row.verifiedPr.startsWith(verified.data.repository+'#') ? row.verifiedPr : undefined
       if (!own) {row.head=null;row.repository=null}
       const associated=row.itemId ? links.get(row.itemId) ?? [] : []
-      const pullRequests=own ? [own] : associated.filter(link=>!link.supporting).map(link=>link.ref)
+      // An item may span several repositories. Its sibling PRs are not
+      // alternative addresses for a Worker commissioned for a specific PR.
+      const target=row.workRef?.startsWith('pr:') ? row.workRef : undefined
+      const pullRequests=own ? [own] : associated.filter(link=>!link.supporting &&
+        (!target || sameWork('pr:'+link.ref,target))).map(link=>link.ref)
       const references=associated.filter(link=>link.supporting).map(link=>link.ref)
       return {...row,pullRequests,references,canContinue:canContinue(row,pullRequests)}
     })

@@ -3,10 +3,10 @@ import type { Database } from '../database.mts'
 import { workerAccount } from '../workers/access.mts'
 import { artifactVersion, deliveredCheckout } from '../workers/directory.mts'
 import { jobFor, sessionFor } from '../workers/store.mts'
-import { confirmedReport, criteria, evidenceSource } from './acceptance.mts'
+import { confirmedReport, criteria, evidenceSource, requirements } from './acceptance.mts'
 import { authority, hash, type Manager } from './context.mts'
 import { deliveryChecks, deliveryTasks, eventOf, itemDelivery, snapshotPasses, taskOutcome } from './delivery.mts'
-import { connected, matchesPr, workerHead } from './pr-identity.mts'
+import { connected, matchesPr, reportedHead, workerHead } from './pr-identity.mts'
 import { project } from './projects.mts'
 import type { Task } from './store.mts'
 
@@ -14,7 +14,7 @@ export type Blocker={message:string;event?:string;itemId?:string;pr?:string;task
 type Target={itemIds:string[];runIds:string[]}
 
 function latest(db:Database,taskId:string) {
-  return db.get<{id:string;priorId:string|null;writer:string|null}>(`SELECT d.id,d.priorId,json_extract(j.spec,'$.reviewOf') AS writer
+  return db.get<{id:string;priorId:string|null;position:number;writer:string|null}>(`SELECT d.id,d.priorId,j.rowid AS position,json_extract(j.spec,'$.reviewOf') AS writer
     FROM orchestration_dispatches d JOIN worker_jobs j ON j.id=d.id WHERE d.taskId=? ORDER BY d.rowid DESC LIMIT 1`,taskId)
 }
 
@@ -41,11 +41,31 @@ function snapshot(ctx:Manager,target:Target) {
     const session=sessionFor(db,job.sessionId)
     if (session.chatId!==ctx.chatId || session.ownerId!==ctx.actorId) throw new Error('交付身份已变更。')
     workerAccount(ctx.ws,session.accountId,session.binding)
-    if (evidenceSource(db,task.id)==='github') requiredPr(ctx,dispatch.id)
-    const digest=criteria(db,task.id) ? confirmedReport(ctx,task.id,dispatch.id) : undefined
-    return {taskId:task.id,dispatch,session,artifact:job.artifact,digest}
+    const acceptance=criteria(db,task.id)
+    const digest=acceptance ? confirmedReport(ctx,task.id,dispatch.id) : undefined
+    const github=evidenceSource(db,task.id)==='github'
+      ? githubRecord(db,dispatch.id,job.artifact,hash([acceptance,requirements(db,task.id)])) : undefined
+    return {taskId:task.id,dispatch,session,artifact:job.artifact,digest,github}
   })
+  // All reports and decisions above remain mandatory. Only a successful
+  // continuation of this exact delivery replaces its live PR verification.
+  for (const job of jobs) {
+    if (!job.github || !job.dispatch) continue
+    const prior=job.dispatch
+    const replaced=jobs.some(next=>next.dispatch?.priorId===prior.id && next.dispatch.position>prior.position &&
+      next.session?.id===job.session?.id && next.github?.target===job.github?.target)
+    if (!replaced) requiredPr(ctx,prior.id)
+  }
   return {jobs,items}
+}
+
+function githubRecord(db:Database,id:string,version:string|null,contract:string) {
+  const head=reportedHead(db,id)
+  const itemId=dispatchItem(db,id)
+  const record=head && db.get<{pr:string}>(`SELECT pr FROM orchestration_worker_prs
+    WHERE dispatchId=? AND version IS ? AND repository=? AND branch=? AND head=?`,id,version,head.repository,head.branch,head.head)
+  if (!record || !itemId) throw new Error('交付提交、报告或事项已变更。')
+  return {head,target:hash([itemId,record.pr,contract])}
 }
 
 type Check=ReturnType<typeof deliveryChecks>[number]

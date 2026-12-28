@@ -11,6 +11,7 @@ import { proofSource, requirementsSchema } from './acceptance.mts'
 import { authority, body, once, receipt, ref, request, tool, type Manager, type Request } from './context.mts'
 import { botAddress, workHistory } from './directory.mts'
 import { project } from './projects.mts'
+import { reportHead } from './pr-identity.mts'
 import { launch } from './launch.mts'
 import { dispatchRecord, verifyArtifactGrant, type Mail } from './store.mts'
 
@@ -201,7 +202,7 @@ interface Report {
   dispatchId?: string
   attemptId?: string
 }
-function report(ctx: Manager, data: Report, op: Request) {
+async function report(ctx: Manager, data: Report, op: Request) {
   const {ws,job,attempt}=ctx
   const {db}=ws
   const dispatch=job && dispatchRecord(db,job.id)
@@ -219,7 +220,11 @@ function report(ctx: Manager, data: Report, op: Request) {
       throw new Error('请附实际核验依据。没有依据时应报告阻塞或失败。')
   }
   const batch=batchFor(db,job.batchId)
+  const head=data.type==='worker_done' && data.outcome==='succeeded' && !dispatch.questionId && job.depth===1
+    ? await reportHead(ws,job.id,attempt.state.controller.signal) : undefined
   return receiptTool(ws,attempt,ctx.cwd,job,()=>{
+    if (head) db.run(`INSERT INTO orchestration_report_heads(dispatchId,attemptId,repository,branch,head)
+      VALUES(?,?,?,?,?)`,job.id,attempt.task.id,head.repository,head.branch,head.head)
     const messageId=deliver(ctx,{id:data.type==='ask'?attempt.task.id:undefined,
       recipient:batch.actorId,type:data.type,body:data.body,subject:data.subject,dispatchId:job.id,runId:dispatchRun(ctx,job.id)})
     return op.save({messageId,taskId:dispatch.taskId,dispatchId:job.id,attemptId:attempt.task.id,

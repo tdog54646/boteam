@@ -82,8 +82,10 @@ function tasks(ctx: Manager, runId: string) {
 function nextAction(task:ReturnType<typeof taskView>,observations:{dispatchId:string|null;event:string;passed:boolean}[]) {
   switch (task.status) {
     case 'awaiting_acceptance': {
-      const pr=task.evidenceSource==='github' && task.dispatchId && observations.find(p=>p.dispatchId===task.dispatchId)
-      if (pr && !pr.passed && pr.event!=='unverified') return pr.event==='waiting'?'wait':'inspect_pr'
+      if (task.evidenceSource==='github') {
+        const pr=observations.find(p=>p.dispatchId===task.dispatchId)
+        if (!pr?.passed) return pr?.event==='waiting'?'wait':'inspect_pr'
+      }
       return 'review'
     }
     case 'ready': return 'decide'

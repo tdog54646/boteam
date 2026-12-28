@@ -96,6 +96,11 @@ export function initManagerTables(db: Database) {
     watchId TEXT PRIMARY KEY REFERENCES orchestration_pr_watches(watchId) ON DELETE CASCADE,
     dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE
   );
+  CREATE TABLE IF NOT EXISTS orchestration_report_heads(
+    dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
+    attemptId TEXT UNIQUE NOT NULL REFERENCES worker_dispatches(taskId) ON DELETE CASCADE,
+    repository TEXT NOT NULL, branch TEXT NOT NULL, head TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS orchestration_worker_prs(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     pr TEXT NOT NULL, repository TEXT NOT NULL, branch TEXT NOT NULL, head TEXT NOT NULL, version TEXT

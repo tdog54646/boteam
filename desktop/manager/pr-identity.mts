@@ -22,7 +22,7 @@ function remoteName(value:string) {
   return name
 }
 
-export async function workerHead(ws:Pick<WorkerContext,'db'|'root'>,dispatchId:string,signal:AbortSignal) {
+async function checkoutHead(ws:Pick<WorkerContext,'db'|'root'>,dispatchId:string,signal:AbortSignal) {
   const job=jobFor(ws.db,dispatchId)
   const session=sessionFor(ws.db,job.sessionId)
   const bounded=AbortSignal.any([signal,AbortSignal.timeout(15_000)])
@@ -34,12 +34,38 @@ export async function workerHead(ws:Pick<WorkerContext,'db'|'root'>,dispatchId:s
     const branch=(await git('symbolic-ref','--short','HEAD')).trim()
     const head=(await git('rev-parse','--verify','HEAD^{commit}')).trim()
     if (await git('status','--porcelain','--untracked-files=all') ||
-        job.artifact && job.artifact!==await artifactVersion(row,bounded)) throw new Error('dirty')
+        job.artifact && job.artifact!==await artifactVersion(row,bounded) ||
+        (await git('rev-parse','--verify','HEAD^{commit}')).trim()!==head) throw new Error('dirty')
     return workspaceHead.parse({repository,branch,head})
   } catch {
     signal.throwIfAborted()
     throw new Error('无法核实 Worker 工作树、仓库和交付版本，请确认分支、提交和未提交的改动。')
   }
+}
+
+// Capture at the trusted worker_done receipt, before the model exits or
+// anyone else can offer a different checkout as the source of its report.
+// A non-Git, dirty or detached checkout can still return ordinary evidence.
+export async function reportHead(ws:WorkerContext,dispatchId:string,signal:AbortSignal) {
+  try { return await checkoutHead(ws,dispatchId,signal) }
+  catch { signal.throwIfAborted(); return undefined }
+}
+
+export function reportedHead(db:Database,dispatchId:string) {
+  const row=db.get<WorkspaceHead>(`SELECT h.repository,h.branch,h.head FROM orchestration_report_heads h
+    JOIN worker_dispatches d ON d.taskId=h.attemptId AND d.jobId=h.dispatchId AND d.role IN ('work','resume')
+    JOIN tasks t ON t.id=d.taskId AND t.status='done' AND t.verifiedKey<>''
+    JOIN worker_jobs j ON j.id=d.jobId AND j.state='succeeded'
+    WHERE h.dispatchId=? AND d.report IS NOT NULL`,dispatchId)
+  return row && workspaceHead.parse(row)
+}
+
+export async function workerHead(ws:Pick<WorkerContext,'db'|'root'>,dispatchId:string,signal:AbortSignal) {
+  const local=await checkoutHead(ws,dispatchId,signal)
+  const report=reportedHead(ws.db,dispatchId)
+  if (local?.repository!==report?.repository || local?.branch!==report?.branch || local?.head!==report?.head)
+    throw new Error('无法确认报告时的仓库、分支和提交，或交付版本已经变化。请由 Worker 重新核对。')
+  return local
 }
 
 export function matchesPr(local:WorkspaceHead,pr:string,snapshot:PullRequestState) {
