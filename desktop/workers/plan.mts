@@ -60,9 +60,12 @@ export function parsePlan(raw: unknown) {
 
 const identification = {taskId:z.string().min(1).max(100),dispatchId:z.string().min(1).max(100),body:body(8000)}
 export const verification = z.enum(['passed','failed','inconclusive'])
+export const observations=z.array(z.strictObject({
+  key:body(80),value:body(240),evidenceIndex:z.number().int().min(1).max(16),
+})).min(1).max(16)
 const report = z.union([
   z.strictObject({...identification,type:z.literal('worker_done'),outcome:z.enum(['succeeded','failed']),
-    verification:verification.optional(),evidence:z.array(body(500)).max(16).optional()}),
+    verification:verification.optional(),facts:observations.optional(),evidence:z.array(body(500)).max(16).optional()}),
   z.strictObject({...identification,type:z.enum(['ask','escalation','status'])}),
 ])
 export type WorkerReport = z.output<typeof report>

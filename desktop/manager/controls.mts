@@ -5,6 +5,7 @@ import { workerAccount } from '../workers/access.mts'
 import { maxDepth, parseReport } from '../workers/plan.mts'
 import { dispatchFor, jobFor, sessionFor, terminalStates, type Job } from '../workers/store.mts'
 import { currentRun, findRun } from './runs.mts'
+import { requiredFacts } from './facts.mts'
 import { criteria, evidenceSource, noteRead, requirements } from './acceptance.mts'
 import { authority, once, ref, request, tool, type Manager } from './context.mts'
 import { workHistory } from './directory.mts'
@@ -53,7 +54,7 @@ function read(ctx: Manager, row: Owned) {
   const reports=db.all<{report:string;taskId:string}>(`SELECT d.report,d.taskId FROM worker_dispatches d JOIN tasks t ON t.id=d.taskId
     WHERE d.jobId=? AND d.role IN ('work','resume') AND t.status='done' AND t.verifiedKey<>'' AND d.report IS NOT NULL ORDER BY d.rowid`,row.id)
   const view={...describe(ctx,row),notes,provenance:'worker_report',evidenceSource:evidenceSource(db,row.taskId),
-    acceptance:criteria(db,row.taskId),requirements:requirements(db,row.taskId),reports:reports.map(r=>{
+    requiredFacts:requiredFacts(db,row.taskId),acceptance:criteria(db,row.taskId),requirements:requirements(db,row.taskId),reports:reports.map(r=>{
     const report=parseReport(storedJson(r.report))
     if (report.taskId!==row.id || report.dispatchId!==r.taskId) throw new Error('回报与原派发不匹配。')
     return {...report,taskId:row.taskId,dispatchId:row.id,attemptId:r.taskId}

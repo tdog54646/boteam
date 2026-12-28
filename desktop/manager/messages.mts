@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
 import { answeredQuestion } from '../collaboration.mts'
 import { accountBinding } from '../workers/access.mts'
-import { parseReport, verification } from '../workers/plan.mts'
+import { observations, parseReport, verification } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, sessionFor, specsFor } from '../workers/store.mts'
 import { receiptTool } from '../workers/tools.mts'
 import { currentRun, findRun } from './runs.mts'
@@ -216,6 +216,7 @@ interface Report {
   subject?: string
   outcome?: 'succeeded'|'failed'
   evidence?: string[]
+  facts?: z.infer<typeof observations>
   verification?: z.infer<typeof verification>
   taskId?: string
   dispatchId?: string
@@ -228,7 +229,7 @@ async function report(ctx: Manager, data: Report, op: Request) {
   if (!job || !dispatch || data.taskId && data.taskId!==dispatch.taskId ||
       data.dispatchId && data.dispatchId!==job.id || data.attemptId && data.attemptId!==attempt.task.id)
     throw new Error('报告只能关联本次执行的任务与派发。')
-  if (data.type!=='worker_done' && (data.evidence || data.outcome || data.verification) || data.type==='worker_done' && !data.outcome)
+  if (data.type!=='worker_done' && (data.facts || data.evidence || data.outcome || data.verification) || data.type==='worker_done' && !data.outcome)
     throw new Error('只有 worker_done 需要 outcome 和验收证据。')
   if (data.type==='worker_done' && data.outcome==='succeeded') {
     const spec=specsFor(jobsFor(db,job.batchId)).get(job.key)
@@ -251,14 +252,14 @@ async function report(ctx: Manager, data: Report, op: Request) {
     return op.save({messageId,taskId:dispatch.taskId,dispatchId:job.id,attemptId:attempt.task.id,
       status:'accepted',woke:false,next:data.type==='status'?'continue':'end_turn'})
   }).call({type:data.type,body:data.body,taskId:job.id,dispatchId:attempt.task.id,
-    ...(data.type==='worker_done' && {outcome:data.outcome,evidence:data.evidence,verification:data.verification})})
+    ...(data.type==='worker_done' && {outcome:data.outcome,evidence:data.evidence,facts:data.facts,verification:data.verification})})
 }
 export function reportingTools(ctx: Manager) {
   const identifiers={taskId:ref.optional(),dispatchId:ref.optional(),attemptId:ref.optional(),...request}
   return [
-    tool(ctx,'orchestration_send','给 coordinator 回报 worker_done、escalation 或 status。完成时用 outcome 表示执行结果，核验与复核须另给 verification 和 evidence。',z.strictObject({
+    tool(ctx,'orchestration_send','给 coordinator 回报 worker_done、escalation 或 status。完成时用 outcome 表示执行结果，验收、核验与复核须另给 verification 和 evidence。factKeys 列出要核实的事实，按键用 facts 回传原始值和证据编号。',z.strictObject({
       ...identifiers,to:z.literal('coordinator'),type:z.enum(['worker_done','escalation','status']),subject:body(240).optional(),
-      body:body(8000),outcome:z.enum(['succeeded','failed']).optional(),verification:verification.optional(),evidence:z.array(body(500)).max(16).optional(),
+      body:body(8000),outcome:z.enum(['succeeded','failed']).optional(),verification:verification.optional(),facts:observations.optional(),evidence:z.array(body(500)).max(16).optional(),
     }),args=>once(ctx,'send',args,op=>report(ctx,args,op))),
     tool(ctx,'orchestration_ask','向直属上级提问并结束当前回合。主机在答复到达时恢复。',z.strictObject({
       question:body(4000),options:z.array(body(240)).max(8).optional(),...identifiers,

@@ -6,6 +6,8 @@ import { workerModes } from '../workers/plan.mts'
 import { jobFor, jobsFor, sessionFor, specsFor, terminalStates } from '../workers/store.mts'
 import { criteria, evidenceSource, expectation, proofSource, requirements, requirementsSchema, requireReview } from './acceptance.mts'
 import { createTask, findTask, latest, taskView, taskWork } from './board.mts'
+import { requestedFacts, requiredFacts, requireFacts } from './facts.mts'
+import { verifyConditions } from './conditions.mts'
 import { authority, body, once, ref, request, tool, type Manager, type Request } from './context.mts'
 import { workHistory } from './directory.mts'
 import { project } from './projects.mts'
@@ -18,7 +20,7 @@ import { verifyArtifactGrant, type Task } from './store.mts'
 const start=z.strictObject({
   ...request,runId:ref.optional(),workRef:workReference.optional(),taskId:ref.optional(),itemId:ref.optional(),spec:body().optional(),
   name:z.string().regex(/^[\p{L}\p{N}_-]{1,48}$/u).optional(),title:body(160).optional(),acceptance:body(1200).optional(),
-  evidenceSource:proofSource.optional(),requirements:requirementsSchema.optional(),mode:z.enum(workerModes).optional(),agent:ref.optional(),repo:ref.optional(),worktree:ref.optional(),
+  requiredFacts:requestedFacts.optional(),evidenceSource:proofSource.optional(),requirements:requirementsSchema.optional(),mode:z.enum(workerModes).optional(),agent:ref.optional(),repo:ref.optional(),worktree:ref.optional(),
   artifactFrom:ref.optional(),allowChildren:z.boolean().optional(),for:ref.optional(),
   retryOf:ref.optional(),changed:body(1000).optional(),freshReason:body(500).optional(),
 })
@@ -31,7 +33,7 @@ function validateTask(ctx: Manager, task: Task, args: Start) {
     return
   }
   if (view.status!=='failed' || view.dispatchId!==args.retryOf || !args.changed ||
-      view.pendingGates.length || view.waitingFor.length)
+      view.pendingGates.length || view.waitingFor.length || view.conditions.some(c=>!c.met))
     throw new Error('必须确认最新派发失败、说明条件变化并满足所有依赖后才能重试。')
   const {db}=ctx.ws
   const history=db.all<{started:number;uncertain:number;reported:number;control:string|null}>(`SELECT d.control,
@@ -103,7 +105,8 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
   if (args.acceptance && expected && args.acceptance!==expected ||
       args.requirements && storedItems && JSON.stringify(args.requirements)!==JSON.stringify(storedItems))
     throw new Error('派发不能覆盖原任务的验收标准。')
-  const proof=storedSource ?? args.evidenceSource
+  const facts=args.requiredFacts ?? (original ? requiredFacts(db,original) : undefined)
+  const proof=storedSource ?? args.evidenceSource ?? (facts?'report':undefined)
   const items=storedItems ?? args.requirements
   const acceptance=expectation(expected ?? args.acceptance,items,proof)
   if (acceptance && ctx.question) throw new Error('咨询助手仅回报复核证据，不绑定额外验收任务。')
@@ -173,6 +176,7 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
     title:'允许改用其他本机执行器',detail:executor+' · '+mode+'\n'+spec.slice(0,4600),
   })) throw new Error('切换执行器未获批准。')
   if (mode==='implement' && !ctx.job) await permitWrite(ctx,spec,placement,executor)
+  const confirm=selected ? await verifyConditions(ctx,selected) : undefined
   const step={key:args.name || 'w-'+randomUUID().slice(0,8),task:spec,mode,allowChildren:args.allowChildren,
     acceptance,reviewOf:source,reuse:prior ? prior.sessionId : undefined}
   let assigned: Task
@@ -206,10 +210,12 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
         assigned=findTask(ctx,args.taskId,args.runId)
         if (assigned.spec!==spec) throw new Error('任务说明已更改。')
         validateTask(ctx,assigned,args)
+        confirm?.()
         requireReview(db,assigned.id,acceptance,items,proof)
+        if (facts) requireFacts(db,assigned.id,facts,proof==='independent')
       } else {
         assigned=createTask(ctx,{runId:args.runId,workRef:args.workRef ?? (original && taskWork(ctx,original)),spec,
-          title:args.title,acceptance,requirements:items,evidenceSource:proof},
+          title:args.title,acceptance,requirements:items,evidenceSource:proof,requiredFacts:facts},
           true,scopeKey(ctx,primary,primaryIdentity))
       }
       const scope=db.get<{projectKey:string}>('SELECT projectKey FROM orchestration_run_scopes WHERE runId=? AND rootId=?',

@@ -7,6 +7,8 @@ import { workReference } from '../collaboration.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { jobFor } from '../workers/store.mts'
 import { criteria, decision, evidenceChecks, evidenceSource, proofSource, reportVerification, requirements, requirementsSchema, requireReview, verifiedDelivery, verifyDelivery } from './acceptance.mts'
+import { requestedFacts, requiredFacts, requireFacts } from './facts.mts'
+import { conditionView, prerequisites, registerConditions, verifyConditions } from './conditions.mts'
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
 import { candidatesFor, unassignedWork, unresolved } from './associations.mts'
 import { deliveryScope, goalFor } from './scope.mts'
@@ -18,7 +20,7 @@ import type { Gate, OrchestrationDispatch, Task } from './store.mts'
 
 const runArgs={runId:ref.optional()}
 const taskFields={...runArgs,spec:body(),workRef:workReference.optional(),acceptance:body(1200).optional(),title:body(160).optional(),parentId:ref.optional(),
-  evidenceSource:proofSource.optional(),requirements:requirementsSchema.optional(),deps:z.array(ref).max(maxSteps-1).optional()}
+  requiredFacts:requestedFacts.optional(),evidenceSource:proofSource.optional(),requirements:requirementsSchema.optional(),waitFor:prerequisites.optional(),deps:z.array(ref).max(maxSteps-1).optional()}
 const taskSchema=z.strictObject({...taskFields,...request})
 type NewTask = z.output<typeof taskSchema>
 
@@ -40,8 +42,10 @@ export function createTask(ctx: Manager, input: NewTask, quick=false, key?:strin
     JOIN orchestration_runs r ON r.id=t.runId WHERE r.rootId=? AND t.state IN ('pending','blocked')
     AND NOT EXISTS(SELECT 1 FROM orchestration_dispatches d WHERE d.taskId=t.id)`,ctx.rootId).n
   if (available>=remaining) throw new Error('待启动任务已达到本次协作的剩余额度。')
-  const deps=input.deps ?? []
-  if (new Set(deps).size!==deps.length) throw new Error('不能重复登记依赖。')
+  const deps=new Set(input.deps)
+  if (deps.size!==(input.deps?.length ?? 0)) throw new Error('不能重复登记依赖。')
+  for (const c of input.waitFor ?? []) if (c.kind!=='pr') deps.add(c.taskId)
+  if (deps.size>=maxSteps) throw new Error('任务依赖过多。')
   // Edges always point at a pre-existing task of this run and are immutable.
   // This gives the graph a topological order without trusting a model plan.
   for (const id of deps) findTask(ctx,id,run.id)
@@ -50,9 +54,13 @@ export function createTask(ctx: Manager, input: NewTask, quick=false, key?:strin
   db.run(`INSERT INTO orchestration_tasks(id,runId,title,spec,parentId,createdAt) VALUES(?,?,?,?,?,?)`,
     id,run.id,input.title || input.spec.slice(0,80),input.spec,input.parentId ?? null,Date.now())
   if (input.workRef) db.run('INSERT INTO orchestration_task_work(taskId,ref) VALUES(?,?)',id,input.workRef)
-  requireReview(db,id,input.acceptance,input.requirements,input.evidenceSource)
+  const source=input.evidenceSource ?? (input.requiredFacts?'report':undefined)
+  requireReview(db,id,input.acceptance,input.requirements,source)
+  if (input.requiredFacts) requireFacts(db,id,input.requiredFacts,source==='independent')
   for (const dep of deps) db.run('INSERT INTO orchestration_dependencies(taskId,dependencyId) VALUES(?,?)',id,dep)
-  return findTask(ctx,id)
+  const task=findTask(ctx,id)
+  if (input.waitFor) registerConditions(ctx,task,input.waitFor)
+  return task
 }
 
 export function latest(ctx: Manager, taskId: string) {
@@ -70,14 +78,15 @@ export function taskView(ctx: Manager, task: Task) {
   const gates=db.all<{id:string}>('SELECT id FROM orchestration_gates WHERE taskId=? AND decision IS NULL',task.id)
   const waiting=deps.filter(dep=>taskState(ctx,dep)!=='succeeded')
   const state=taskState(ctx,task)
-  const ready=state==='pending' && !gates.length && !waiting.length
+  const conditions=conditionView(ctx,task)
+  const ready=state==='pending' && !gates.length && !waiting.length && conditions.every(c=>c.met)
   const status=ready ? 'ready' : state==='pending' && waiting.some(dep=>['failed','blocked','cancelled'].includes(taskState(ctx,dep))) ?
     'blocked' : state==='succeeded' ? 'completed' : state
   const dispatch=latest(ctx,task.id)
-  return {scope:'task' as const,evidenceVersion:hash([task.id,state,dispatch?.id,dispatch && jobFor(db,dispatch.id).artifact]),
+  return {scope:'task' as const,evidenceVersion:hash([task.id,state,dispatch?.id,dispatch && jobFor(db,dispatch.id).artifact,conditions,gates]),
     taskId:task.id,runId:task.runId,workRef:taskWork(ctx,task.id),parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
-    deps:deps.map(d=>d.id),waitingFor:waiting.map(d=>d.id),pendingGates:gates.map(g=>g.id),
-    acceptance:criteria(db,task.id),evidenceSource:evidenceSource(db,task.id),requirements:requirements(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
+    conditions,deps:deps.map(d=>d.id),waitingFor:waiting.map(d=>d.id),pendingGates:gates.map(g=>g.id),
+    requiredFacts:requiredFacts(db,task.id),acceptance:criteria(db,task.id),evidenceSource:evidenceSource(db,task.id),requirements:requirements(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
     version:dispatch ? jobFor(db,dispatch.id).artifact : undefined,
     dispatchId:dispatch?.id ?? null,result:(dispatch ?
       (['failed','succeeded','awaiting_acceptance'].includes(state) ? jobFor(db,dispatch.id).result : '') : task.result).slice(0,2000)}
@@ -97,7 +106,9 @@ function nextAction(task:ReturnType<typeof taskView>,observations:{dispatchId:st
     case 'ready': return 'decide'
     case 'dispatched':
     case 'stopping': return 'wait'
-    case 'pending': return task.pendingGates.length ? 'resolve_gate' : 'wait'
+    case 'pending': return task.pendingGates.length ? 'resolve_gate' :
+      task.conditions.some(c=>!c.met && c.kind==='pr') ? 'wait_pr' :
+      task.conditions.some(c=>!c.met && c.kind==='version') ? 'verify_version' : 'wait'
     default: return 'inspect'
   }
 }
@@ -121,7 +132,7 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
   }))]
   const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
     runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
-    waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t,pullRequests),
+    ...(t.conditions.length?{conditions:t.conditions}:{}),waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t,pullRequests),
     verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
       reportVerification(db,t.dispatchId) : undefined,
   }))
@@ -133,7 +144,7 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
   const goalComplete=localComplete && goals.every(g=>g.othersComplete)
   const complete=runId?localComplete:goalComplete
   const scope=runId?'run':goals.length?'goal':ctx.itemScope?'item':'request'
-  const evidenceVersion=hash([scope,runs,items.map(i=>i.evidenceVersion),all.map(t=>[t.taskId,t.dispatchId,t.status,t.version]),pullRequests])
+  const evidenceVersion=hash([scope,runs,items.map(i=>i.evidenceVersion),all.map(t=>t.evidenceVersion),pullRequests])
   return {scope,evidenceVersion,localComplete,...(goals.length?{goals,goalId:goals.length===1?goals[0]?.goalId:undefined,goalComplete}:{}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
 }
 
@@ -257,7 +268,7 @@ export function boardTools(ctx: Manager) {
             VALUES(?,?,?,?,?,?,?)`,candidate.dispatchId,candidate.itemId,pr,args.purpose,ctx.attempt.task.id,args.reason,Date.now())
           return {pr,status:args.purpose,reason:args.reason}
         }))] : []),
-    tool(ctx,'orchestration_task_create','登记任务与同一 Run 内的依赖。单个标准用 acceptance，多项验收用 requirements 数组，均须明确验收后才满足依赖。',taskSchema,
+    tool(ctx,'orchestration_task_create','同一 Run 中 deps 等前序完成。waitFor 可等前序 accepted、验收版本 version、事项 PR 的 ci_passed 或 merged。acceptance 或 requirements 须经明确验收。',taskSchema,
       args=>update(ctx,'task_create',args,()=>taskView(ctx,createTask(ctx,args)))),
     tool(ctx,'orchestration_task_list','查看任务与阻塞原因。ready=true 仅列出可启动任务。',z.strictObject({
       ...runArgs,ready:z.boolean().optional(),status:ref.optional(),
@@ -268,18 +279,25 @@ export function boardTools(ctx: Manager) {
     }),
     tool(ctx,'orchestration_task_update','更新尚未派出的任务。不能覆盖 Worker 回报或跳过依赖。',z.strictObject({
       taskId:ref,...runArgs,status:z.enum(['pending','blocked','ready','completed','failed','cancelled']),result:body(2000).optional(),...request,
-    }),args=>update(ctx,'task_update',args,()=>{
-      const task=findTask(ctx,args.taskId,args.runId)
-      const view=taskView(ctx,task)
-      if (view.dispatchId || ['completed','cancelled','failed'].includes(view.status))
-        throw new Error('已派发或结算的任务不能直接改写。')
-      if (['completed','ready'].includes(args.status) && (view.waitingFor.length || view.pendingGates.length))
-        throw new Error('依赖或决策门尚未满足。')
-      if (args.status==='completed' && view.acceptance) throw new Error('该任务必须取得实际交付并按标准验收。')
-      if (args.status==='completed' && !args.result) throw new Error('请记录可核验的任务结果。')
-      const state=args.status==='completed' ? 'succeeded' : args.status==='ready' ? 'pending' : args.status
-      db.run('UPDATE orchestration_tasks SET state=?,result=? WHERE id=?',state,args.result ?? '',task.id)
-      return taskView(ctx,findTask(ctx,task.id))
+    }),args=>once(ctx,'task_update',args,async op=>{
+      authority(ctx)
+      const advance=['completed','ready'].includes(args.status)
+      const confirm=advance ? await verifyConditions(ctx,findTask(ctx,args.taskId,args.runId)) : undefined
+      return db.transaction(()=>{
+        authority(ctx)
+        const task=findTask(ctx,args.taskId,args.runId)
+        const view=taskView(ctx,task)
+        if (view.dispatchId || ['completed','cancelled','failed'].includes(view.status))
+          throw new Error('已派发或结算的任务不能直接改写。')
+        if (advance && (view.waitingFor.length || view.pendingGates.length || view.conditions.some(c=>!c.met)))
+          throw new Error('依赖或决策门尚未满足。')
+        if (args.status==='completed' && view.acceptance) throw new Error('该任务必须取得实际交付并按标准验收。')
+        if (args.status==='completed' && !args.result) throw new Error('请记录可核验的任务结果。')
+        const state=args.status==='completed' ? 'succeeded' : args.status==='ready' ? 'pending' : args.status
+        confirm?.()
+        db.run('UPDATE orchestration_tasks SET state=?,result=? WHERE id=?',state,args.result ?? '',task.id)
+        return op.save(taskView(ctx,findTask(ctx,task.id)))
+      })
     })),
     tool(ctx,'orchestration_task_review','worker_read 后验收或退回。产物须传精确 version。独立复核传 reviewDispatchId。验收 requirements 时 checks 每项给 criterion 和 evidenceIndex（均从 1 开始）及 reason。',z.strictObject({
       taskId:ref,dispatchId:ref,version:ref.optional(),verdict:z.enum(['accept','rework']),reason:body(2000),

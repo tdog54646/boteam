@@ -95,8 +95,16 @@ async function carryWatches(ctx:Manager) {
 // Reconcile only after a verified decision or a real result. No timer polls
 // the model. A Run resumed by a new user request needs a new election.
 export async function coordinate(ctx:Manager) {
-  const {ws:{db},attempt:{task}}=ctx
+  // Let a real event release its elected steps before reserving the next
+  // observation. When a worker owns the return, its summary carries any
+  // remaining watches. There is still only one return per native turn.
+  const notice=await reconcile(ctx)
   await carryWatches(ctx)
+  return notice
+}
+
+async function reconcile(ctx:Manager) {
+  const {ws:{db},attempt:{task}}=ctx
   if ((ctx.role==='coordinator' || ctx.role==='handoff') && db.get(
     "SELECT 1 FROM worker_batches WHERE parentTaskId=? AND state='waiting'",task.id)) {
     const waiting=runCheck(ctx).pullRequests.filter(p=>p.event==='waiting')

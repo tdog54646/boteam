@@ -5,6 +5,7 @@ import { workerAccount } from '../workers/access.mts'
 import { artifactVersion, checkout } from '../workers/directory.mts'
 import { parseReport } from '../workers/plan.mts'
 import { jobFor, sessionFor } from '../workers/store.mts'
+import { checkFacts } from './facts.mts'
 import { active, body, hash, type Manager } from './context.mts'
 
 const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().trim()
@@ -124,7 +125,7 @@ export function confirmedReport(ctx:Manager,taskId:string,dispatchId:string) {
   const record=latestReport(db,dispatchId)
   if (!read || read.digest!==fingerprint(dispatchId,job.artifact,record)) throw new Error('验收报告或读取证据已变更。')
   const report=parseReport(storedJson(record.report))
-  if (report.type!=='worker_done' || report.outcome!=='succeeded' || !report.evidence?.length)
+  if (report.type!=='worker_done' || report.outcome!=='succeeded' || report.verification!=='passed' || !report.evidence?.length)
     throw new Error('尚无有效的验收证据。')
   checkCoverage(requirements(db,taskId),report.evidence,read.checks?evidenceChecks.parse(storedJson(read.checks)):undefined)
   const source=evidenceSource(db,taskId)
@@ -134,7 +135,8 @@ export function confirmedReport(ctx:Manager,taskId:string,dispatchId:string) {
       'SELECT * FROM orchestration_independent_checks WHERE dispatchId=?',dispatchId)
     const current=independent(ctx,dispatchId,proof.reviewDispatchId,proof.reader)
     if (proof.digest!==current.digest) throw new Error('独立复核报告已变更。')
-  }
+    checkFacts(db,taskId,report,current.report)
+  } else checkFacts(db,taskId,report)
   return read.digest
 }
 
@@ -172,7 +174,7 @@ function independent(ctx:Manager,dispatchId:string,reviewDispatchId:string,reade
       AND (t.id=? OR (t.status='done' AND t.verifiedKey<>''))`,
     reviewDispatchId,reader,ctx.actorId,ctx.binding,digest,ctx.chatId,ctx.attempt.task.id))
     throw new Error('独立复核的读取证据已失效。')
-  return {reviewDispatchId,digest,reader:reader ?? checkedRead(ctx,reviewDispatchId,digest)}
+  return {reviewDispatchId,report,digest,reader:reader ?? checkedRead(ctx,reviewDispatchId,digest)}
 }
 
 // Never treat a free-text claim or an uncommitted worker return as evidence.
@@ -195,7 +197,8 @@ export function verifiedDelivery(ctx:Manager, dispatchId:string, version?:string
   if (source!=='independent' && reviewDispatchId) throw new Error('请先登记独立复核为本任务的证据来源。')
   const proof=reviewDispatchId ? independent(ctx,dispatchId,reviewDispatchId) : undefined
   const requested=requirements(db,taskId)
-  if (requested && report.verification!=='passed') throw new Error('逐项验收需要已通过的核验结果。')
+  if (report.verification!=='passed') throw new Error('验收需要已通过的核验结果。')
+  checkFacts(db,taskId,report,proof?.report)
   checkCoverage(requested,report.evidence,checks)
   const session=sessionFor(db,job.sessionId)
   workerAccount(ctx.ws,session.accountId,session.binding)

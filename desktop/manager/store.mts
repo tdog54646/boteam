@@ -78,6 +78,10 @@ export function initManagerTables(db: Database) {
     dependencyId TEXT NOT NULL REFERENCES orchestration_tasks(id) ON DELETE CASCADE,
     PRIMARY KEY(taskId,dependencyId), CHECK(taskId<>dependencyId)
   );
+  CREATE TABLE IF NOT EXISTS orchestration_conditions(
+    taskId TEXT PRIMARY KEY REFERENCES orchestration_tasks(id) ON DELETE CASCADE,
+    conditions TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS orchestration_gates(
     id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES orchestration_tasks(id) ON DELETE CASCADE,
     question TEXT NOT NULL, options TEXT NOT NULL, requiresUser INTEGER NOT NULL,
@@ -120,6 +124,10 @@ export function initManagerTables(db: Database) {
   CREATE TABLE IF NOT EXISTS orchestration_criteria(
     taskId TEXT PRIMARY KEY REFERENCES orchestration_tasks(id) ON DELETE CASCADE,
     acceptance TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_fact_requirements(
+    taskId TEXT PRIMARY KEY REFERENCES orchestration_tasks(id) ON DELETE CASCADE,
+    facts TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS orchestration_requirements(
     taskId TEXT PRIMARY KEY REFERENCES orchestration_criteria(taskId) ON DELETE CASCADE,

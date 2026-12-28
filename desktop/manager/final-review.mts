@@ -73,7 +73,7 @@ function githubRecord(db:Database,id:string,version:string|null,contract:string)
 
 type Check=ReturnType<typeof deliveryChecks>[number]
 
-async function inspectPr(ctx:Manager,check:Check,signal:AbortSignal) {
+export async function inspectPr(ctx:Manager,check:Check,signal:AbortSignal) {
   const {actorId,ws}=ctx
   const {pr,revision,expected,dispatchId}=check
   if (!expected || !revision || !check.passed || ctx.binding!==check.binding || connected(ws,actorId)!==revision)
@@ -116,7 +116,7 @@ export async function githubProof(ctx:Manager,dispatchId:string) {
   }
 }
 
-async function inspectArtifact(ctx:Manager,id:string,version:string,signal:AbortSignal) {
+export async function inspectArtifact(ctx:Manager,id:string,version:string,signal:AbortSignal) {
   const {ws}=ctx
   const session=sessionFor(ws.db,jobFor(ws.db,id).sessionId)
   const scope=await project(ctx,undefined,id)
