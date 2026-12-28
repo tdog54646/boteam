@@ -51,10 +51,17 @@ export interface ItemEvent {
 }
 
 export type ItemLink =
-  | { kind: 'pr', ref: string, title: string, url: string, purpose?: 'delivery'|'reference'|'merge' }
+  | { kind: 'pr', ref: string, title: string, url: string, purpose?: 'delivery'|'reference'|'merge'|'unconfirmed' }
   | { kind: 'dispatch', ref: string, title: string | null, chatId: string, state: string | null }
 
+export type ItemCommitment = {
+  criterion: string
+  reviewer: 'manager'|'user'
+} & ({source: 'github'; pr: string; stopAt: 'merge'|'delivery'} |
+  {source: 'manager'|'report'|'artifact'|'independent'})
+
 export interface BotItem extends ItemRecord {
+  commitments?: ItemCommitment[]
   description: string
   activity: ItemEvent[]
   links: ItemLink[]

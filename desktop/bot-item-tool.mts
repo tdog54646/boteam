@@ -1,6 +1,8 @@
 import type { ItemTool } from './adapters/types.mts'
 import type { BotItem, ItemWrite } from './bot-item-types.mts'
 import type { BotItems } from './bot-items.mts'
+import { z } from 'zod'
+import { commitmentsSchema } from './bot-item-commitments.mts'
 import { itemQuestionsSchema } from '../shared/bot-item-questions.mts'
 import { createHash } from 'node:crypto'
 
@@ -26,8 +28,8 @@ const statuses = ['planned', 'working', 'waiting', 'needs_you', 'done', 'cancele
 const fields = {
   list: ['all','scope'],
   get: ['itemId'],
-  create: ['title', 'description', 'doneMeans', 'status'],
-  update: ['itemId', 'version', 'title', 'description', 'doneMeans', 'status', 'waitNote', 'ask', 'options', 'questions', 'note', 'reason'],
+  create: ['title', 'description', 'doneMeans', 'commitments', 'status'],
+  update: ['itemId', 'version', 'title', 'description', 'doneMeans', 'commitments', 'status', 'waitNote', 'ask', 'options', 'questions', 'note', 'reason'],
   link: ['itemId','refs','purpose'],
   comment: ['itemId', 'text', 'attachmentIds', 'files'],
 } satisfies Record<string, (keyof ItemToolInput)[]>
@@ -59,7 +61,9 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
       all: {type:'boolean',description:'For list, include closed items. Defaults to false.'},
       itemId: {type:'string', description:'Item ID, or its displayed number, e.g. "#3". Required for get, update, comment.'},
       ...(!readOnly && {
-        purpose:{type:'string',enum:['delivery','reference','merge'],description:'For PR links only. Default delivery requires verified checks. Use merge if merging is required, reference for background material only.'},
+        commitments:{...z.toJSONSchema(commitmentsSchema,{io:'input',target:'draft-7'}),
+          description:'Append immutable checks on create/update. For GitHub specify pr and stopAt. Worker criteria must match the task and evidence source. Use user only for required owner approval.'},
+        purpose:{type:'string',enum:['delivery','reference','merge'],description:'For PR links only. Specify delivery for verified checks with no merge obligation. Use merge if merging is required, reference for background material only.'},
         refs:{type:'array',minItems:1,maxItems:50,items:{type:'string'},description:'For link. Use dispatch:<dispatchId> from a managed worker, dispatch:<delegationId> from a peer, or the GitHub pull request URL.'},
         title:{type:'string'}, description:{type:'string'}, doneMeans:{type:'string'},
         status:{type:'string',enum:statuses},

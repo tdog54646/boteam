@@ -117,7 +117,7 @@ export function runCheck(ctx:Manager, runId?:string) {
     verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
       reportVerification(db,t.dispatchId) : undefined,
   }))
-  const items=records.map(({itemId,status,workComplete,readyToClose,complete})=>({itemId,status,workComplete,readyToClose,complete,
+  const items=records.map(({itemId,status,criteria,workComplete,readyToClose,complete})=>({itemId,status,criteria,workComplete,readyToClose,complete,
     version:db.required<{version:number}>('SELECT version FROM bot_items WHERE id=?',itemId).version}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=workComplete && !unlinked.length && items.every(i=>i.readyToClose)
@@ -180,6 +180,9 @@ export async function completionNotice(ctx: Manager) {
     const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.blocker ?? (p.event==='unverified'?'未核实':p.event==='waiting'?'等待检查':p.event))+'）')
     return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'+detail
   }
+  const pendingCriteria=items.flatMap(i=>i.criteria).filter(c=>!c.ready)
+  if (pendingCriteria.length) return 'BoTeam 仍有 '+pendingCriteria.length+' 项验收条件待确认。'+
+    (pendingCriteria.some(c=>!c.approved)?'需要主人验收。':'需核对约定的证据。')+detail
   if (!unfinished.length) {
     // Answer a scoped read-only question without claiming the open item
     // was closed. Failed evidence and pending work still gate the reply.

@@ -7,6 +7,7 @@ import { isItemClosed as closed, isItemStatus } from '../shared/bot-item-status.
 import { decodeItem, decodeEvent } from './bot-item-data.mts'
 import { normalizeItemQuestions, answerItemQuestions } from '../shared/bot-item-questions.mts'
 import { randomUUID } from 'node:crypto'
+import { addCommitments, commitments } from './bot-item-commitments.mts'
 import { attachItemLinks, checkItemDelivery, linkItemRefs, recordItemWorker } from './bot-item-links.mts'
 
 type StatusDetails = Pick<ItemRecord, 'waitNote' | 'ask' | 'options'> & Partial<QuestionState> & { status: ItemStatus | null }
@@ -135,6 +136,11 @@ export class BotItems {
         itemId TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'pr' CHECK(kind='pr'),ref TEXT NOT NULL,
         purpose TEXT NOT NULL CHECK(purpose IN ('delivery','reference','merge')),
         PRIMARY KEY(itemId,ref),FOREIGN KEY(itemId,kind,ref) REFERENCES bot_item_links(itemId,kind,ref) ON DELETE CASCADE)`)
+      db.db.exec(`CREATE TABLE IF NOT EXISTS bot_item_commitments(
+          itemId TEXT PRIMARY KEY REFERENCES bot_items(id) ON DELETE CASCADE,criteria TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bot_item_unconfirmed_prs(
+          itemId TEXT NOT NULL,ref TEXT NOT NULL,PRIMARY KEY(itemId,ref),
+          FOREIGN KEY(itemId,ref) REFERENCES bot_item_pr_purposes(itemId,ref) ON DELETE CASCADE)`)
       const itemColumns = db.all('PRAGMA table_info(bot_items)').map(column => column.name)
       for (const [column,initial] of [['waitNote',''],['ask',''],['options','[]'],['questionState','']]) {
         if (!itemColumns.includes(column)) db.db.exec(`ALTER TABLE bot_items ADD COLUMN ${column} TEXT NOT NULL DEFAULT '${initial}'`)
@@ -213,6 +219,13 @@ export class BotItems {
       input.taskId ?? '',input.messageId || null,JSON.stringify(changes),JSON.stringify(input.attachmentIds ?? []),item.updatedAt)
   }
 
+  register(item:Pick<ItemRow,'id'|'botId'|'chatId'>,input:ItemWrite) {
+    if (!has(input,'commitments')) return
+    const criteria=addCommitments(this.db,item.id,input.commitments)
+    for (const c of criteria) if (c.source==='github') linkItemRefs(this.db,item,[c.pr],c.stopAt)
+    return criteria.map(c=>c.criterion).join('、')
+  }
+
   create(input: ItemWrite & { chatId: string, now?: number }) {
     return this.write('create',input,actor=>{
       const {botId,chatId,taskId = ''} = input
@@ -223,6 +236,7 @@ export class BotItems {
       this.db.run(`INSERT INTO bot_items(id,botId,chatId,taskId,title,detail,doneMeans,status,createdAt,updatedAt,waitNote,ask,options,questionState,number)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(number),0)+1 FROM bot_items))`,
         id,botId,chatId,taskId,title,description,doneMeans,status,now,now,detail.waitNote,detail.ask,JSON.stringify(detail.options),detail.state)
+      this.register({id,botId,chatId},input)
       recordItemWorker(this.db,{id,botId,chatId,taskId})
       const eventItem = {id,title,status,updatedAt:now}
       this.event(eventItem,'created',{taskId},actor)
@@ -260,6 +274,12 @@ export class BotItems {
         const after = checkedText(input[field],field)
         if (after !== item[key]) { changes.push({field,before:item[key],after}); item[key] = after }
       }
+      const original=commitments(this.db,item.id)
+      if (original.length && changes.some(c=>c.field==='doneMeans'))
+        throw new Error('不能改写已登记的验收条件。请追加新的核查要求。')
+      if (has(input,'commitments') && (closed(item.status) || input.status && closed(input.status)))
+        throw new Error('请在结案前单独登记并复核验收条件。')
+      const added=this.register(item,input)
       const beforeStatus = item.status
       const status = has(input,'status') ? checkedStatus(input.status) : beforeStatus
       if (actor==='bot' && (status==='done' || status==='canceled') && status!==beforeStatus)
@@ -277,6 +297,8 @@ export class BotItems {
       const detail = statusDetails(item,input,status,actor)
       if (has(input,'reason') && status !== 'canceled') throw new Error('取消原因只适用于已取消事项。')
       const note = checkedText(input.reason ?? input.note ?? '', 'text')
+      if (status==='done' && status!==beforeStatus && actor==='bot' && original.length && !note)
+        throw new Error('请写明验收理由及依据。')
       if (status === 'canceled' && status !== beforeStatus && actor === 'bot' && !note) throw new Error('请说明取消原因。')
       const statusChanged = status !== beforeStatus
       const detailChanged = detail.waitNote !== item.waitNote || detail.ask !== item.ask ||
@@ -289,12 +311,12 @@ export class BotItems {
           throw new Error('请为未关闭事项选择一年内的稍后提醒时间。')
       }
       const snoozeChanged = until !== item.snoozedUntil
-      if (!changes.length && !statusChanged && !detailChanged && !snoozeChanged) return item.id
+      if (!added && !changes.length && !statusChanged && !detailChanged && !snoozeChanged) return item.id
       item.updatedAt = Math.max(Date.now(),item.updatedAt+1)
       this.db.run(`UPDATE bot_items SET title=?,detail=?,doneMeans=?,status=?,waitNote=?,ask=?,options=?,questionState=?,snoozedUntil=?,updatedAt=?,version=version+1 WHERE id=?`,
         item.title,item.detail,item.doneMeans,status,detail.waitNote,detail.ask,JSON.stringify(detail.options),detail.state,until,item.updatedAt,item.id)
       const source = {taskId:input.taskId}
-      if (changes.length) this.event(item,'edited',source,actor,changes)
+      if (changes.length || added) this.event(item,'edited',{...source,text:added && '新增验收条件 '+added},actor,changes)
       if (statusChanged && snoozeChanged && !has(input,'snoozedUntil') && (item.snoozedUntil ?? 0) > Date.now())
         this.event(item,'unsnoozed',source,actor,[{field:'snoozedUntil',before:item.snoozedUntil,after:null}])
       item.status = status

@@ -44,4 +44,5 @@ export interface ItemWrite extends ItemEdit, ItemEventInput {
   requestKey?: string
   refs?: string[]
   purpose?: 'delivery'|'reference'|'merge'
+  commitments?: unknown
 }

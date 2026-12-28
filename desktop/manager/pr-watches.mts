@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { sameWork } from '../../shared/work-references.mts'
 import { storedJson } from '../../shared/guards.mts'
+import { needsPurpose } from '../bot-item-commitments.mts'
 import { pullRequest } from '../bot-item-links.mts'
 import { isReadOnlyItemRun } from '../bot-item-tool.mts'
 import { collaboration } from '../collaboration.mts'
@@ -20,7 +21,7 @@ import { project } from './projects.mts'
 
 const minute=60_000
 const prInput=z.string().trim().min(1).max(500)
-const argumentsSchema=z.strictObject({pr:prInput.optional(),itemId:ref.optional(),dispatchId:ref.optional(),
+const argumentsSchema=z.strictObject({pr:prInput.optional(),purpose:z.enum(['delivery','merge']).optional(),itemId:ref.optional(),dispatchId:ref.optional(),
   minutes:z.number().int().min(1).max(525600).optional(),by:z.iso.datetime({offset:true}).optional(),...request})
 type Watch={watchId:string;batchId:string;itemId:string;itemVersion:number;dispatchId:string|null;pr:string;revision:string;snapshot:string;
   expiresAt:number;nextCheck:number;failures:number;event:string|null}
@@ -93,6 +94,8 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     if (linked.length>1) throw new Error('找到多个关联事项，请明确指定 itemId。')
     const target=selected ?? linked[0]?.id
     const item=target ? openItem(ctx,target) : undefined
+    if (item && pr && !args.purpose && needsPurpose(db,item.id,pr))
+      throw new Error('有明确验收要求，请用 purpose 指定 PR 停止点为 delivery 或 merge。')
     if (item && pr && !dispatchId && deliveryChecks(db,item.id).some(p=>p.pr===pr && p.bound))
       throw new Error('此 PR 已绑定 Worker，请使用对应派发编号。')
     if (item?.status==='needs_you' || work?.itemId && work.itemId!==item?.id)
@@ -136,7 +139,7 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
       JOIN worker_batches b ON b.id=w.batchId WHERE b.rootId=? AND w.pr=? AND w.event IS NOT NULL`,rootId,pr)
     const repairs=history.filter(w=>['ci_failed','conflict','review'].includes(w.event))
     if (repairs.length>=3 || history.length>=6) throw new Error('已达到 PR 跟进上限，请报告现状并交由用户决定。')
-    const merge=live.item && db.get("SELECT 1 FROM bot_item_pr_purposes WHERE itemId=? AND ref=? AND purpose='merge'",live.item.id,pr)
+    const merge=args.purpose==='merge' || live.item && db.get("SELECT 1 FROM bot_item_pr_purposes WHERE itemId=? AND ref=? AND purpose='merge'",live.item.id,pr)
     const green=history.filter(w=>w.event==='ci_passed').at(-1)
     if (green && !repairs.length && eventOf(prSnapshot.parse(storedJson(green.snapshot)),snapshot)==='head_changed')
       throw new Error('通过后 PR 来源或提交已改变，请先由用户确认。')
@@ -147,7 +150,7 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
       throw new Error('请确认 Worker 已推送新的提交，避免重复等待失败的版本。')
     const item=live.item ?? ws.botProfiles.items.create({botId:actorId,chatId,taskId:attempt.task.id,
       title:pr.length<=190?'跟进 PR '+pr:'跟进 GitHub PR #'+pr.split('#')[1],
-      doneMeans:'核实目标提交、CI、冲突与评审，按原请求验收。',status:'working'})
+      description:'核实目标提交、CI、冲突与评审，按原请求验收。',status:'working'})
     if (dispatchId) {
       if (local) rememberPr(db,dispatchId,pr,local)
       attachWork(ctx,dispatchId,item.id)
@@ -158,7 +161,7 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
     db.run('UPDATE worker_batches SET deadline=max(deadline,?) WHERE id=?',expiresAt+minute,batchId)
     const input={botId:actorId,itemId:item.id,taskId:attempt.task.id}
     const version=ws.botProfiles.items.row(actorId,item.id).version
-    const linked=ws.botProfiles.items.link({...input,refs:[pr]})
+    const linked=ws.botProfiles.items.link({...input,refs:[pr],purpose:args.purpose ?? 'delivery'})
     const note=waitNote([...pendingPrs(db,item.id,version),pr])
     const updated=ws.botProfiles.items.update({...input,version:linked.version,status:'waiting',waitNote:note})
     advanceWaitingVersion(db,item.id,version,updated.version)

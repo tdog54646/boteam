@@ -1,5 +1,6 @@
 import { storedJson } from '../../shared/guards.mts'
 import { pullRequest } from '../../shared/pull-request-ref.mts'
+import { commitments } from '../bot-item-commitments.mts'
 import type { Database } from '../database.mts'
 import { prSnapshot, type PullRequestState } from '../github-pr-state.mts'
 import type { Task } from './store.mts'
@@ -89,10 +90,12 @@ export function deliveryChecks(db:Database,itemId:string) {
     SELECT ref FROM bot_item_links WHERE kind='pr' AND itemId=?
     UNION SELECT pr FROM orchestration_pr_watches WHERE itemId=?
     UNION SELECT pr FROM worker
-  ) SELECT x.pr,CASE WHEN p.dispatchId IS NOT NULL AND use.purpose='reference' THEN 'delivery'
+  ) SELECT x.pr,CASE WHEN pending.ref IS NOT NULL THEN 'unconfirmed'
+      WHEN p.dispatchId IS NOT NULL AND use.purpose='reference' THEN 'delivery'
       ELSE coalesce(use.purpose,'delivery') END AS purpose,p.dispatchId AS bound,w.dispatchId,w.event,w.snapshot,w.batchId,
     w.revision,b.state AS batchState,b.binding,p.head
     FROM targets x LEFT JOIN bot_item_pr_purposes use ON use.itemId=? AND use.ref=x.pr
+    LEFT JOIN bot_item_unconfirmed_prs pending ON pending.itemId=use.itemId AND pending.ref=x.pr
     LEFT JOIN orchestration_pr_watches w ON w.rowid=(SELECT max(w2.rowid) FROM orchestration_pr_watches w2
       WHERE w2.itemId=? AND w2.pr=x.pr)
     LEFT JOIN worker_batches b ON b.id=w.batchId
@@ -103,7 +106,7 @@ export function deliveryChecks(db:Database,itemId:string) {
     const event=row.bound && row.dispatchId!==row.bound ? 'unverified' : row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
     const valid=typeof row.pr==='string' && pullRequest(row.pr)?.ref===row.pr
     const observed=event==='ci_passed' || event==='merged'
-    const blocker=observed && parsed.success ? snapshotBlocker(parsed.data,row.purpose==='merge') : undefined
+    const blocker=row.purpose==='unconfirmed' ? '未核实 PR 停止点，请确认用途' : observed && parsed.success ? snapshotBlocker(parsed.data,row.purpose==='merge') : undefined
     const passed=valid && parsed.success && observed && (!row.head || parsed.data.head===row.head) && !blocker
     return {...row,dispatchId:row.bound ?? row.dispatchId,pr:valid?row.pr:'invalid',event,blocker,passed,expected:parsed.success?parsed.data:undefined}
   })
@@ -149,6 +152,18 @@ function localDelivery(db:Database,itemId:string) {
   const running=states.some(state=>state==='dispatched' || state==='stopping') || executing(db,itemId,tasks)
   const active=running || pullRequests.some(p=>p.event==='waiting')
   const workComplete=!running && states.every(state=>state==='succeeded')
-  const readyToClose=status!=='canceled' && workComplete && pullRequests.every(p=>p.passed)
-  return {itemId,status,pullRequests,active,workComplete,readyToClose,complete:readyToClose && status==='done'}
+  const criteria=commitments(db,itemId).map(c=>{
+    const evidence=c.source==='github' ? pullRequests.some(p=>p.pr===c.pr && p.passed &&
+      (p.purpose===c.stopAt || p.purpose==='merge')) : c.source==='manager' || tasks.some((task,index)=>
+      states[index]==='succeeded' && db.get(`SELECT 1 FROM orchestration_criteria a
+        JOIN orchestration_proof_sources s ON s.taskId=a.taskId
+        LEFT JOIN orchestration_requirements r ON r.taskId=a.taskId
+        WHERE a.taskId=? AND s.source=? AND (a.acceptance=? OR json_valid(r.requirements)
+          AND EXISTS(SELECT 1 FROM json_each(r.requirements) WHERE value=?))`,task.id,c.source,c.criterion,c.criterion))
+    const approved=c.reviewer==='manager' || status==='done' && db.get(`SELECT actor FROM bot_item_events
+      WHERE itemId=? AND kind='status' ORDER BY createdAt DESC,rowid DESC LIMIT 1`,itemId)?.actor==='user'
+    return {...c,evidence:!!evidence,approved,ready:!!evidence && approved}
+  })
+  const readyToClose=status!=='canceled' && workComplete && pullRequests.every(p=>p.passed) && criteria.every(c=>c.ready)
+  return {itemId,status,criteria,pullRequests,active,workComplete,readyToClose,complete:readyToClose && status==='done'}
 }

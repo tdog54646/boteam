@@ -1,6 +1,7 @@
 import type { Database } from './database.mts'
 import type { BotItem, ItemRow } from './bot-item-types.mts'
 
+import { needsPurpose, readCommitments } from './bot-item-commitments.mts'
 import { pullRequest } from '../shared/pull-request-ref.mts'
 import { deliveryTasks, itemDelivery } from './manager/delivery.mts'
 
@@ -73,11 +74,14 @@ export function linkItemRefs(db: Database, item: Pick<ItemRow, 'id' | 'botId' | 
         WHERE l.itemId=? AND l.kind='pr' AND l.ref=?`,item.id,pr.ref)
       if (current && purpose==='reference' && current.purpose!=='reference')
         throw new Error('不能将已关联的交付 PR 降级为参考资料。')
+      const unconfirmed=needsPurpose(db,item.id,pr.ref)
       const target=purpose==='merge' || current?.purpose==='merge' ? 'merge' : purpose ?? 'delivery'
       if (!current) db.run("INSERT INTO bot_item_links(itemId,kind,ref) VALUES(?,'pr',?)",item.id,pr.ref)
-      if (target!==current?.purpose) {
+      if (target!==current?.purpose || unconfirmed && purpose) {
         db.run(`INSERT INTO bot_item_pr_purposes(itemId,ref,purpose) VALUES(?,?,?)
           ON CONFLICT(itemId,ref) DO UPDATE SET purpose=excluded.purpose`,item.id,pr.ref,target)
+        if (purpose) db.run('DELETE FROM bot_item_unconfirmed_prs WHERE itemId=? AND ref=?',item.id,pr.ref)
+        else if (unconfirmed) db.run('INSERT OR IGNORE INTO bot_item_unconfirmed_prs VALUES(?,?)',item.id,pr.ref)
         additions.push(pr)
       }
       continue
@@ -128,21 +132,27 @@ export function attachItemLinks(db: Database, items: Map<string, BotItem>, filte
   const managed=taskJoin && has(db,'orchestration_run_items')
   const columns=managed ? 'coalesce(t.status,j.state) AS status,coalesce(t.chatId,r.chatId) AS chatId,coalesce(c.name,w.title) AS name' :
     taskJoin ? 't.status,t.chatId,c.name' : 'NULL AS status,NULL AS chatId,NULL AS name'
-  const rows = db.all<{ itemId: string, kind: string, ref: string, purpose:string|null, status: string | null, chatId: string | null, name: string | null }>(`SELECT l.itemId,l.kind,l.ref,p.purpose,${columns}
+  const rows = db.all<{ itemId: string, kind: string, ref: string, purpose:string|null, status: string | null, chatId: string | null, name: string | null }>(`SELECT l.itemId,l.kind,l.ref,CASE WHEN u.ref IS NOT NULL THEN 'unconfirmed' ELSE p.purpose END AS purpose,${columns}
     FROM bot_item_links l JOIN bot_items i ON i.id=l.itemId
     LEFT JOIN bot_item_pr_purposes p ON l.kind='pr' AND p.itemId=l.itemId AND p.ref=l.ref
+    LEFT JOIN bot_item_unconfirmed_prs u ON u.itemId=p.itemId AND u.ref=p.ref
     ${taskJoin ? "LEFT JOIN tasks t ON l.kind='dispatch' AND t.id=l.ref LEFT JOIN chats c ON c.id=t.chatId" : ''}
     ${managed ? `LEFT JOIN orchestration_dispatches d ON l.kind='dispatch' AND d.id=l.ref
       LEFT JOIN orchestration_tasks w ON w.id=d.taskId
       LEFT JOIN orchestration_runs r ON r.id=w.runId AND r.actorId=i.botId AND r.chatId=i.chatId
       LEFT JOIN worker_jobs j ON j.id=d.id AND r.id IS NOT NULL` : ''}
     ${filters} ORDER BY l.rowid`,...args)
+  for (const row of db.all<{itemId:string;criteria:string}>(`SELECT c.itemId,c.criteria
+    FROM bot_item_commitments c JOIN bot_items i ON i.id=c.itemId ${filters}`,...args)) {
+    const item=items.get(row.itemId)
+    if (item) item.commitments=readCommitments(row.criteria)
+  }
   for (const {itemId,kind,ref,purpose,status,chatId,name} of rows) {
     const item = items.get(itemId)
     if (!item) continue
     if (kind==='pr') {
       const pr = pullRequest(ref)
-      if (pr) item.links.push({...pr,purpose:purpose==='reference'||purpose==='merge'?purpose:'delivery',title:ref,url:'https://github.com/'+pr.ref.replace('#','/pull/')})
+      if (pr) item.links.push({...pr,purpose:purpose==='reference'||purpose==='merge'||purpose==='unconfirmed'?purpose:'delivery',title:ref,url:'https://github.com/'+pr.ref.replace('#','/pull/')})
     } else if (kind==='dispatch' && chatId) {
       item.links.push({kind,ref,title:name,chatId,state:status})
     }
