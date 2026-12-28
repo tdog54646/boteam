@@ -4,6 +4,7 @@ import { BotPeerSettings } from './BotPeerSettings';
 import { SharedServicesPreview } from "./BotSharedServices";
 import { PeerGroupMembers } from './PeerGroupMembers';
 import { agentsById } from "../shared/agent-catalog.mts";
+import { defaultGroupMode } from "../shared/initial-recipients.mts";
 import { BotAvatarGenerator } from "./BotAvatarGenerator";
 import { MascotPicker } from "./BotIdentitySettings";
 import { botPictureAccept,cropBotPicture } from "./botPictureFile";
@@ -470,8 +471,8 @@ export function ChatDialog({
   const tr = useLanguage();
   const [name, setName] = useState(chat?.name || "");
   const [originalName] = useState(chat?.name);
-  const [proactive, setProactive] = useState(!!chat?.replyMode?.proactiveDelegation);
-  const [autoRelay, setAutoRelay] = useState(!!chat?.replyMode?.autoRelay);
+  const [proactive, setProactive] = useState(chat?.replyMode?.proactiveDelegation ?? defaultGroupMode.proactiveDelegation);
+  const [autoRelay, setAutoRelay] = useState(chat?.replyMode?.autoRelay ?? defaultGroupMode.autoRelay);
   const [concurrency,setConcurrency] = useState(chat?.replyMode?.workerConcurrency);
   const concurrencyLabel = tr("每次协作的并行 Worker 上限", "Parallel workers per request");
   const [reply, setReply] = useState(chat?.replyMode?.kind === "bot" ? chat.replyMode.botId : chat?.replyMode?.kind || (chat ? "mentions" : ""));
@@ -492,7 +493,7 @@ export function ChatDialog({
   const replyChoice = (["all", "mentions"].includes(reply) || eligible.includes(reply)) ? reply : eligible[0] || "";
   const replyMode: CommandArgs<"editGroup">["replyMode"] = {
     ...(replyChoice === "all" || replyChoice === "mentions" ? {kind:replyChoice} : {kind:"bot",botId:replyChoice}),
-    ...(proactive && {proactiveDelegation:true}), ...(autoRelay && {autoRelay:true}),
+    proactiveDelegation:proactive, autoRelay,
     ...(concurrency && {workerConcurrency:concurrency}),
   };
   async function save(e: React.FormEvent) {
@@ -566,9 +567,9 @@ export function ChatDialog({
         {!onEditDraft && <div className="settings-group">
           {([
             [tr("主动委派", "Proactive delegation"), proactive, setProactive,
-              tr("支持主动委派的本机群组中，所有被 @ 的成员都会立即收件。需要先后顺序时，只 @ 负责人，再写明其他人的分工。", "In groups with a supported local bot, everyone you @ receives the first message. For work in stages, @ only the coordinator and describe the other roles by name.")],
+              tr("默认开启。支持的本机 Bot 可以选择成员和分工，可能消耗账号额度。需要分阶段时，开头只 @ 负责人。", "On by default. Supported local bots can assign work to teammates, which may use account quotas. For staged work, start by addressing only the lead.")],
             [tr("群内自动接力", "Automatic group relays"), autoRelay, setAutoRelay,
-              tr("回复正文中的 @ 会邀请本机成员只读发言，包括普通提及。最多接力 3 轮。", "An @mention in a final reply invites a local member to respond read-only, even in passing. Up to three hops.")],
+              tr("默认开启。最终公开回复里的 @ 可能邀请本机成员只读发言，包括普通提及。最多接力 3 轮。", "On by default. An @mention in a final public reply can invite a local member to respond read-only, even in passing. Up to three hops.")],
           ] as const).map(([label,checked,setChecked,hint])=>
             <div className="settings-row" key={label}>
               <div className="row-copy"><strong>{label}</strong><p className="info-line">{hint}</p></div>

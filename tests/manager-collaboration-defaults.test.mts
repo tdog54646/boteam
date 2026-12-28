@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { randomUUID } from 'node:crypto'
+import { draftSession, editorInput, routeInput } from '../src/composer/input.ts'
+import { messageInput } from '../src/composer/submission.ts'
+import { partial } from './fixtures/partial.mts'
+import { managerFixture, names } from './fixtures/project-manager.mts'
+
+test('a new private Bot can use the manager tools before any configuration and can opt out',async t=>{
+  const f=await managerFixture(t,()=> '收到')
+  const bot=await f.create('Newcomer')
+  const chatId=await f.ws.handle('botHome',{id:bot})
+  const enabled=()=>f.ws.snapshot().bots.find(b=>b.id===bot)?.proactiveDelegation
+  const ask=async()=>{
+    await f.ws.handle('send',{chatId,recipients:[bot],text:'导出又卡住了'})
+    await f.drain()
+    return names(f.turns.at(-1)!).includes('bot_list')
+  }
+  assert.equal(enabled(),true)
+  assert.equal(await ask(),true)
+  await f.ws.handle('botConfigure',{id:bot,proactiveDelegation:false})
+  await f.ws.handle('botConfigure',{id:bot,notifications:{muted:true}})
+  await f.restart()
+  assert.equal(enabled(),false)
+  assert.equal(await ask(),false)
+  await f.ws.handle('botConfigure',{id:bot,proactiveDelegation:true})
+  assert.equal(await ask(),true)
+})
+
+test('a default Bot group delegates and relays read-only without enabling a reply loop',async t=>{
+  const f=await managerFixture(t,turn=>turn.bot.id===f.lead?'请 @QA 补充':'@Lead 已补充')
+  await f.ws.handle('botConfigure',{id:f.lead,proactiveDelegation:false})
+  const id=await f.ws.handle('botCreateGroup',{name:'Group',members:[f.lead,f.qa]})
+  assert.deepEqual(f.ws.botProfiles.groupMode(id),{kind:'bot',botId:f.lead,proactiveDelegation:true,autoRelay:true})
+  await f.send('这份结果如何？',id)
+  await f.drain()
+  assert.deepEqual(f.turns.map(turn=>turn.bot.id),[f.lead,f.qa])
+  assert.ok(names(f.turns[0]!).includes('bot_list'))
+  assert.equal(f.turns[1]?.permission,'read-only')
+})
+
+for (const proactive of [false,true]) test('group opt-outs are independent and saved across restarts · proactive='+proactive,async t=>{
+  const f=await managerFixture(t,turn=>turn.bot.id===f.lead?'请 @QA 补充':'收到')
+  const mode={kind:'bot' as const,botId:f.lead}
+  const members=[f.lead,f.qa]
+  const id=await f.ws.handle('botCreateGroup',{name:'Mixed',members,replyMode:{
+    ...mode,...(proactive?{autoRelay:false}:{proactiveDelegation:false}),
+  }})
+  await f.restart()
+  assert.deepEqual(f.ws.botProfiles.groupMode(id),{...mode,proactiveDelegation:proactive,autoRelay:!proactive})
+  await f.send('请看这份记录',id)
+  await f.drain()
+  assert.equal(names(f.turns[0]!).includes('bot_list'),proactive)
+  assert.deepEqual(f.turns.map(turn=>turn.bot.id),proactive?[f.lead]:[f.lead,f.qa])
+  await f.ws.handle('editGroup',{id,members,replyMode:{...mode,proactiveDelegation:false,autoRelay:false}})
+  await f.restart()
+  await f.send('再看一下',id)
+  await f.drain()
+  assert.deepEqual(f.ws.botProfiles.groupMode(id),{...mode,proactiveDelegation:false,autoRelay:false})
+  assert.equal(f.turns.at(-1)?.bot.id,f.lead)
+  assert.ok(!names(f.turns.at(-1)!).includes('bot_list'))
+})
+
+test('project groups default to local collaboration without changing who receives an unaddressed message',async t=>{
+  const f=await managerFixture(t,turn=>turn.bot.id===f.lead?'请 @QA 补充':'好')
+  const chatId=await f.ws.handle('createChat',{kind:'group',name:'Project discussion',members:[f.lead,f.qa]})
+  assert.deepEqual(f.ws.botProfiles.groupMode(chatId),{kind:'mentions',proactiveDelegation:true,autoRelay:true})
+  assert.equal(f.ws.botProfiles.ownedDirectory(chatId,f.lead),null)
+  await f.ws.handle('send',{chatId,recipients:[],text:'仅记笔记'})
+  await f.drain()
+  assert.equal(f.turns.length,0)
+  await f.ws.handle('send',{chatId,recipients:[f.lead],text:'查一下'})
+  await f.drain()
+  assert.ok(names(f.turns[0]!).includes('bot_list'))
+  assert.deepEqual(f.turns.map(turn=>turn.bot.id),[f.lead,f.qa])
+})
+
+test('the first draft preview and delivery agree when the lead should consult QA later',async t=>{
+  const f=await managerFixture(t,()=> 'ok')
+  const draft={id:randomUUID(),kind:'group' as const,members:[f.lead,f.qa],name:'Draft'}
+  const state=f.ws.snapshot()
+  const bots=state.bots.filter(b=>draft.members.includes(b.id))
+  const input={...editorInput(),text:'@Lead 先处理，再请 @QA 复核'}
+  const route=routeInput(draftSession(draft),bots,partial(state),input)
+  const message=messageInput(input,route)
+  assert.deepEqual(message.expectedGroupRecipients,[f.lead])
+  assert.deepEqual(message.mentionedBotIds,[f.lead,f.qa])
+  await f.ws.handle('sendDraft',{draft,...message})
+  await f.drain()
+  assert.deepEqual(f.turns.map(turn=>turn.bot.id),[f.lead])
+  assert.ok(names(f.turns[0]!).includes('bot_list'))
+})
+
+for (const change of ['archive','remove','respondent'] as const)
+  test('changing the default respondent preserves both disabled switches · '+change,async t=>{
+    const f=await managerFixture(t,()=> 'ok')
+    const disabled={autoRelay:false,proactiveDelegation:false,workerConcurrency:2}
+    await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.lead,...disabled}})
+    if (change==='archive') await f.ws.handle('removeBot',{id:f.lead})
+    if (change==='remove') await f.ws.handle('editGroup',{id:f.group,members:[f.qa,f.dev]})
+    if (change==='respondent') await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'mentions'}})
+    await f.restart()
+    assert.deepEqual(f.ws.botProfiles.groupMode(f.group),{kind:'mentions',...disabled})
+  })

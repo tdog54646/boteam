@@ -17,13 +17,14 @@ test('desktop alerts observe each stored preference and scheduled runs emit one 
     root, showNotification: (event: import('../desktop/workspace-types.mts').DesktopNotification) => delivered.push(event),
     adapters: { codex: { async run({ emit, approve, prompt }: AgentTask) {
       emit({ type: 'identity', key: 'owner', value: 'owner' })
-      if (prompt === 'approval') {
+      const message = prompt.split('\n').at(-1)
+      if (message === 'approval') {
         const request = { kind: 'command', title: 'Test approval' }
         const answer = approve(partial(request))
         requestApproval()
         await answer
       }
-      if (prompt === 'fail') throw new Error('Test failure')
+      if (message === 'fail') throw new Error('Test failure')
     } } },
   }
   let ws = new Workspace(partial(options))

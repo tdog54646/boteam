@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workspace } from '../desktop/workspace.mts'
 
+const groupDefaults = {proactiveDelegation:true,autoRelay:true}
+
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'boteam-bot-profile-'))
   const calls: ({ id: string | undefined; prompt: string; cwd: string; permission: string | undefined; })[] = []
@@ -33,6 +35,7 @@ test('damaged Bot preferences keep the chat visible and pause background and cha
     w.db.run('UPDATE bot_profiles SET config=? WHERE botId=?',text,id)
     const view = w.snapshot().bots.find(item => item.id === id)!
     assert.equal(view.paused,true)
+    assert.equal(view.proactiveDelegation,false)
     assert.equal(view.notifications.muted,true)
     assert.equal(view.lookAround.on,false)
     assert.equal(view.tidyUp.autoLearn,false)
@@ -55,6 +58,7 @@ test('legacy partial Bot preferences share defaults without overriding the publi
   w.db.run('UPDATE bot_profiles SET config=? WHERE botId=?',text,id)
   const view = w.snapshot().bots.find(item => item.id === id)!
   assert.equal(view.name,'Pear')
+  assert.equal(view.proactiveDelegation,true)
   assert.equal('secret' in view,false)
   assert.deepEqual(view.lookAround,{on:false,every:'every-4h',weekdaysOnly:true,focus:''})
   assert.equal(view.tidyUp.autoLearn,false)
@@ -99,7 +103,7 @@ test('removing a bot detaches its live routes and preserves its workspace and gr
   await w.handle('removeBot',{id:a})
   const group = w.snapshot().chats.find(chat=>chat.id === room)!
   assert.deepEqual(group.members,[b])
-  assert.deepEqual(group.replyMode,{kind:'mentions'})
+  assert.deepEqual(group.replyMode,{kind:'mentions',...groupDefaults})
   assert.equal(w.db.get("SELECT botId FROM channels WHERE id='telegram'")!.botId,'')
   assert.equal(await readFile(join(homePath,'MEMORY.md'),'utf8'),'A saved preference.')
   await w.handle('send',{chatId:room,recipients:[],text:'note'})
@@ -128,7 +132,7 @@ test('unknown group settings never turn a note into an automatic broadcast', asy
   const id = await w.handle('botCreateGroup',{name:'Room',members:[a,b]})
   for (const raw of ['{"kind":"other"}','{"kind":"bot"}','{','null']) {
     w.db.run('UPDATE bot_groups SET replyMode=? WHERE chatId=?',raw,id)
-    assert.deepEqual(w.snapshot().chats.find(chat=>chat.id===id)!.replyMode, {kind:'mentions'})
+    assert.deepEqual(w.snapshot().chats.find(chat=>chat.id===id)!.replyMode, {kind:'mentions',proactiveDelegation:false,autoRelay:false})
     await w.handle('send',{chatId:id,recipients:[],text:'notes only'})
     assert.equal(w.db.get('SELECT count(*) AS n FROM tasks WHERE chatId=?',id)!.n,0)
     assert.equal(w.db.get('SELECT replyMode FROM bot_groups WHERE chatId=?',id)!.replyMode,raw)
@@ -166,9 +170,9 @@ test('Bot groups route to the default, all, or explicit members and survive a re
   try {
     assert.equal(await reopened.handle('botHome',{id:a}),home)
     assert.equal((await reopened.handle('botFiles',{id:a})).memory,'durable')
-    assert.deepEqual(reopened.botProfiles.groupMode(id),{kind:'mentions'})
+    assert.deepEqual(reopened.botProfiles.groupMode(id),{kind:'mentions',...groupDefaults})
     await reopened.handle('editGroup',{id,members:[b],replyMode:{kind:'bot',botId:b},name:'Revised'})
-    assert.deepEqual(reopened.botProfiles.groupMode(id),{kind:'bot',botId:b})
+    assert.deepEqual(reopened.botProfiles.groupMode(id),{kind:'bot',botId:b,...groupDefaults})
     await assert.rejects(reopened.handle('editGroup',{id,members:[b],replyMode:{kind:'bot',botId:a},name:'Invalid'}))
     assert.equal(reopened.db.get('SELECT name FROM chats WHERE id=?',id)!.name,'Revised')
   } finally { await reopened.close() }
@@ -181,6 +185,8 @@ test('legacy project groups persist reply settings without changing folders, per
   const first = await create('First'), second = await create('Second')
   const members = [first,second]
   const group = await w.handle('createChat',{name:'Original group',kind:'group',members,projectId})
+  // Groups saved before project chats had a reply policy have no row.
+  w.db.run('DELETE FROM bot_groups WHERE chatId=?',group)
   for (const id of members) {
     const files = await w.handle('botFiles',{id})
     await w.handle('botSaveFiles',{id,revision:files.revision,memory:'private-test-memory'})
@@ -196,12 +202,12 @@ test('legacy project groups persist reply settings without changing folders, per
   await w.handle('setComposerSettings',{chatId:group,botId:second,permission:'full'})
   await w.handle('editGroup',{id:group,members,replyMode:{kind:'bot',botId:second}})
   const chat = w.snapshot().chats.find(chat => chat.id === group)!
-  assert.deepEqual(chat.replyMode,{kind:'bot',botId:second})
+  assert.deepEqual(chat.replyMode,{kind:'bot',botId:second,...groupDefaults})
   assert.ok(!chat.botGroup)
   await w.close()
   const reopened = new Workspace({root,adapters:w.adapters})
   try {
-    assert.deepEqual(reopened.botProfiles.groupMode(group),{kind:'bot',botId:second})
+    assert.deepEqual(reopened.botProfiles.groupMode(group),{kind:'bot',botId:second,...groupDefaults})
     await send(reopened,[],'which default')
     assert.equal(calls.at(-1)!.permission,'full')
     await send(reopened,[first],'explicit first')
@@ -217,7 +223,7 @@ test('legacy project groups persist reply settings without changing folders, per
   } finally { await reopened.close() }
   const again = new Workspace({root,adapters:w.adapters})
   try {
-    assert.deepEqual(again.snapshot().chats.find(c=>c.id===group)!.replyMode,{kind:'mentions'})
+    assert.deepEqual(again.snapshot().chats.find(c=>c.id===group)!.replyMode,{kind:'mentions',...groupDefaults})
   } finally { await again.close() }
 })
 
@@ -443,7 +449,8 @@ test('a backup restored to another data root preserves Bot homes, side chats, gr
   t.after(()=>rm(destination,{recursive:true,force:true}))
   const a = await create('Juniper'), b = await create('Cedar')
   const home = await w.handle('botHome',{id:a}), side = await w.handle('botSideChat',{id:a})
-  const group = await w.handle('botCreateGroup',{name:'Room',members:[a,b],replyMode:{kind:'all'}})
+  await w.handle('botConfigure',{id:a,proactiveDelegation:false})
+  const group = await w.handle('botCreateGroup',{name:'Room',members:[a,b],replyMode:{kind:'all',autoRelay:false}})
   const legacy = await w.handle('createChat',{kind:'group',name:'Project group',members:[a,b]})
   await w.handle('editGroup',{id:legacy,members:[a,b],replyMode:{kind:'bot',botId:b}})
   const before = await w.handle('botFiles',{id:a})
@@ -466,9 +473,10 @@ test('a backup restored to another data root preserves Bot homes, side chats, gr
     assert.equal(restored.snapshot().chats.find(c=>c.id===side)!.sideBotId,a)
     assert.deepEqual(restored.botProfiles.items.create(itemRequest),commented)
     assert.deepEqual(restored.botProfiles.items.get(a,'#'+item.number),commented)
-    assert.deepEqual(restored.botProfiles.groupMode(group),{kind:'all'})
+    assert.equal(restored.snapshot().bots.find(bot=>bot.id===a)?.proactiveDelegation,false)
+    assert.deepEqual(restored.botProfiles.groupMode(group),{kind:'all',proactiveDelegation:true,autoRelay:false})
     assert.equal(restored.botProfiles.ownedDirectory(group,a),after.homePath)
-    assert.deepEqual(restored.botProfiles.groupMode(legacy),{kind:'bot',botId:b})
+    assert.deepEqual(restored.botProfiles.groupMode(legacy),{kind:'bot',botId:b,...groupDefaults})
     assert.equal(restored.botProfiles.ownedDirectory(legacy,a),null)
   } finally { await restored.close() }
 })
@@ -478,6 +486,7 @@ test('upgrading an old database or restoring its backup preserves Bot-group owne
   const {workspace:w,create,root} = await fixture(t)
   const a = await create('Former A'), b = await create('Former B')
   const group = await w.handle('botCreateGroup',{name:'Old Bots',members:[a,b],replyMode:{kind:'all'}})
+  w.db.run('UPDATE bot_groups SET replyMode=? WHERE chatId=?',JSON.stringify({kind:'all'}),group)
   w.db.db.exec('ALTER TABLE bot_groups DROP COLUMN usesBotWorkspace')
   w.db.db.exec(`DROP TABLE bot_item_requests; DROP TABLE bot_item_events; DROP TABLE bot_items;
     CREATE TABLE bot_items(id TEXT PRIMARY KEY,botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -500,7 +509,7 @@ test('upgrading an old database or restoring its backup preserves Bot-group owne
       assert.deepEqual([item.id,item.chatId,item.description,item.status,item.activity.length],['old-item',group,'Release','open',1])
       const chat = workspace.snapshot().chats.find(chat=>chat.id===group)!
       assert.equal(chat.botGroup,true)
-      assert.deepEqual(chat.replyMode,{kind:'all'})
+      assert.deepEqual(chat.replyMode,{kind:'all',...groupDefaults})
       assert.equal(workspace.botProfiles.ownedDirectory(group,a),(await workspace.handle('botFiles',{id:a})).homePath)
     } finally { await workspace.close() }
   }

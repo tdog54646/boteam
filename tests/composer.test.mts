@@ -165,6 +165,9 @@ test('composer settings follow each chat member and queue submission, native usa
       emit({ type: 'context', value: { used: 710, limit: 8192, model: 'fast' } })
     },
   })
+  // These checks compare the native message body without a coordinator prompt.
+  await app.handle('botConfigure', { id: bot, proactiveDelegation: false })
+  await app.handle('botSetGroupReply', { id: group, replyMode: { kind: 'mentions', proactiveDelegation: false, autoRelay: false } })
   const set = (args: object) => app.handle('setComposerSettings', { chatId: dm, botId: bot, ...args })
   await assert.rejects(set({ permission: 'all' }))
   await assert.rejects(set({ model: 'no', effort: '' }))
@@ -395,6 +398,7 @@ test('slash commands use the selected member’s native catalog, transcript and 
       emit({ type: 'identity', key: 'owner', value: 'owner' })
     },
   })
+  await app.handle('botSetGroupReply', { id: group, replyMode: { kind: 'mentions', proactiveDelegation: false, autoRelay: false } })
   const scope = { chatId: group, recipients: [bot] }
   const send = (name: string, args = '', props = {}) => app.handle('send', {
     ...scope, text: 'renderer text', slash: { botId: bot, name, arguments: args }, ...props,

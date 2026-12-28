@@ -182,6 +182,7 @@ test('a private assignee without management rights can receive a message but can
     }
     return '处理培训'
   })
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:false})
   await f.send()
   await f.drain()
   assert.deepEqual([lead,qa],[2,1])

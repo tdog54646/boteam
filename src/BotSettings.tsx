@@ -23,6 +23,7 @@ import { NativeCatalog } from "./IntegrationSettings";
 import { useNativeCatalog } from "./useNativeCatalog";
 import { useLanguage } from "./preferences";
 import { Button, errorText, Field, IconButton, Notice, providerName, Select } from "./ui";
+import { localManagerProvider } from "../shared/initial-recipients.mts";
 import "./bot-settings.css";
 
 export interface BotSettingsProps extends WorkspaceProps, BotBinding {
@@ -137,8 +138,8 @@ function CollaborationSettings({bot, supported, configure, busy}: {
   return <>
     <Group>
       <Row label={<>{label}<small>{supported
-        ? t("私聊始终先发给此 Bot。它可按职责选择成员、咨询或移交工作，也可启动受管 Worker，可能消耗账号额度。群聊单独设置。",
-          "This bot receives your private message first. It can select teammates, ask questions, hand off work or start managed workers. This can use account quotas. Groups have separate settings.")
+        ? t("默认开启。私聊先发给此 Bot。它可按职责选择成员、咨询或移交工作，也可启动受管 Worker，可能消耗账号额度。群聊单独设置。",
+          "On by default. This bot receives your private message first. It can select teammates, ask questions, hand off work or start managed workers. This can use account quotas. Groups have separate settings.")
         : t("此智能体暂不支持发起委派。", "This agent cannot initiate delegation.")}</small></>}>
         <Switch label={label} checked={supported && !!bot.proactiveDelegation} disabled={busy || !supported}
           onChange={() => configure({proactiveDelegation:!bot.proactiveDelegation})}/>
@@ -270,6 +271,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
   const [error, setError] = useState("");
   const account = state.accounts.find(a => a.id === bot.accountId);
   const provider = account?.provider || bot.provider || "";
+  const delegationSupported = localManagerProvider(account);
   const permission = state.botPermissionDefaults?.find(p => p.botId === bot.id)?.permission ?? null;
   const inherited = t("与聊天相同", "Same as chats");
   const access = bot.access || { mode: "owner", members: [] };
@@ -328,7 +330,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
         <Row icon={Bot} label={label("agent")} value={account?.gatewayUrl ? t("远程 Claude","Remote Claude")+" · "+account.name : providerName(provider)} open={() => goto("agent")}/>
         <Row icon={Shield} label={label("permission")} value={permission ? permissionInfo(permission, provider, t).title : inherited} open={() => goto("permission")}/>
         <Row icon={Users} label={label("collaboration")} open={() => goto("collaboration")}
-          value={bot.proactiveDelegation ? t("主动委派", "Proactive delegation") : undefined}/>
+          value={delegationSupported && bot.proactiveDelegation ? t("主动委派", "Proactive delegation") : undefined}/>
         <Row icon={Laptop} label={label("host")} value={local} open={() => goto("host")}/>
         <Row icon={Activity} label={bot.paused ? t("已暂停", "Paused") : t("已启用", "Enabled")}>
           <Switch label={t("启用 Bot", "Enable bot")} checked={!bot.paused} disabled={busy} onChange={() => configure({ paused: !bot.paused })}/>
@@ -382,7 +384,7 @@ function BotSettingsView({ bot, state, invoke, refresh, select, onBack, onOpenCh
       {onRemove && <button type="button" className="bot-remove" onClick={onRemove}><Trash2 size={15}/>{t("删除 Bot…","Delete bot…")}</button>}
     </>}
     {section === "collaboration" && <CollaborationSettings key={bot.id} bot={bot}
-      supported={["codex","claude","antigravity"].includes(provider)} configure={configure} busy={busy}/>}
+      supported={delegationSupported} configure={configure} busy={busy}/>}
     {section === "agent" && <BotForm initial={bot} accounts={state.accounts} agentSettings={state.agentSettings} invoke={invoke}
       manageAgents={() => select("local-accounts")} reauthorize={onReauthorize || onEdit} onCancel={() => goto("main")}
       onDone={async () => { await refresh(); goto("main"); }}/>}

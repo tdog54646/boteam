@@ -61,7 +61,7 @@ async function setup(t: TestContext, respond: (turn:Native)=>Promise<string>|str
   const home=await ws.handle('botHome',{id:lead})
   const group=await ws.handle('botCreateGroup',{name:'Workers',members:[lead,qa,other],
     replyMode:{kind:'bot',botId:lead,proactiveDelegation:true,autoRelay:true}})
-  if (!options.disabled) await ws.handle('botConfigure',{id:lead,proactiveDelegation:true})
+  await ws.handle('botConfigure',{id:lead,proactiveDelegation:!options.disabled})
   return {
     root,turns,lead,qa,other,home,group,get ws(){return ws},
     send: (text='查一下导出模块',chatId=home)=>ws.handle('send',{chatId,text,recipients:chatId===group ? [] : [lead]}),

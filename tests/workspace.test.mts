@@ -123,6 +123,7 @@ test('two selected identities route independently, retain scoped sessions after 
   assert.equal(app.snapshot().accounts.length, 2)
   const bot = await app.handle('createBot', { accountId: work, name: '工作号' })
   const second = await app.handle('createBot', { accountId: personal, name: '个人号' })
+  await app.handle('botConfigure', { id: bot, proactiveDelegation: false })
   const dm = await app.handle('createChat', { kind: 'direct', members: [bot] })
   const another = await app.handle('createChat', { kind: 'direct', members: [bot] })
   const group = await app.handle('createChat', {
@@ -130,6 +131,8 @@ test('two selected identities route independently, retain scoped sessions after 
     name: '项目组',
     members: [bot, second],
   })
+  // A legacy group without a saved reply policy still requires explicit recipients.
+  app.db.run('DELETE FROM bot_groups WHERE chatId=?', group)
   await assert.rejects(app.handle('send', { chatId: dm, recipients: [second], text: '禁止发送' }))
   await assert.rejects(app.handle('send', { chatId: group, recipients: [], text: '请选择' }))
   const send = (chatId: string, recipients: string[], text: string) => app.handle('send', { chatId, recipients, text })

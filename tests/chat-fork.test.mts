@@ -65,6 +65,7 @@ async function fixture(t: TestContext) {
 test('a direct fork copies a stable timeline, files and settings and continues independently across restarts', async t => {
   const f = await fixture(t)
   const bot = f.bots.claude
+  await f.ws.handle('botConfigure',{id:bot,proactiveDelegation:false})
   const parent = await f.ws.handle('createChat', { kind: 'direct', members: [bot] })
   const [file] = await f.ws.handle('addAttachments', { scope: parent, files: [{ name: 'logo.png', bytes: Uint8Array.of(137,80,78,71,13,10,26,10) }] })
   assert.ok(file)

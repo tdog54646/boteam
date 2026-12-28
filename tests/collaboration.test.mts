@@ -98,6 +98,7 @@ test('an opted-in private coordinator can ask a specialist without an assignment
 
 test('group collaboration can independently enable tracked delegation and final-answer relays', async t => {
   const f = await setup(t, ({bot})=>bot.name==='Lead' ? '请 @QA 补充说明' : '收到')
+  await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.a,proactiveDelegation:false,autoRelay:false}})
   await f.send('先核实')
   await f.drain()
   assert.deepEqual(f.names(),['Lead'])
@@ -510,7 +511,7 @@ test('a quota pause after the group dispatch resumes the same request without re
 test('disabling collaboration while the model is choosing members closes both paths', async t => {
   const f = await setup(t,async ({reviewDelegation:tool})=>{
     assert.ok(tool)
-    await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.a}})
+    await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.a,proactiveDelegation:false,autoRelay:false}})
     await assert.rejects(async()=>tool.request!({botId:f.b,mode:'question',task:'核实'},'stale'),/已关闭/)
     return '@QA'
   })

@@ -4,7 +4,11 @@ import { platforms, slackInstallation } from '../shared/channel-catalog.mts'
 import type { BotConfigPatch } from './bot-types.mts'
 
 const workerConcurrency = z.number().int().min(1).max(4).optional()
-const collaboration = {workerConcurrency,proactiveDelegation:z.boolean().optional(),autoRelay:z.boolean().optional()}
+// Old settings omit these keys. Apply defaults only inside a valid profile
+// or group mode. Missing rows and damaged data must not grant permission.
+const enabled = z.boolean().default(true)
+const collaborationEnabled = enabled.optional()
+const collaboration = {workerConcurrency,proactiveDelegation:collaborationEnabled,autoRelay:collaborationEnabled}
 export const groupModeSchema = z.union([
   z.object({...collaboration,kind:z.literal('bot'), botId:z.string().min(1)}),
   z.object({...collaboration,kind:z.enum(['mentions','all'])}),
@@ -13,7 +17,7 @@ export type BotGroupMode = z.infer<typeof groupModeSchema>
 
 export function readGroupMode(text: string): BotGroupMode {
   // A damaged default must never widen the audience of an unaddressed note.
-  return groupModeSchema.safeParse(storedJson(text)).data ?? {kind:'mentions'}
+  return groupModeSchema.safeParse(storedJson(text)).data ?? {kind:'mentions',proactiveDelegation:false,autoRelay:false}
 }
 
 export const patrolHours = {
@@ -23,12 +27,11 @@ export const patrolHours = {
 const channels = platforms.map(platform => platform.id)
 const channel = z.string().refine(id => channels.includes(id) || slackInstallation(id))
 const sender = z.string().max(1024).refine(s => !s.includes('\0')).trim().min(1)
-const enabled = z.boolean().default(true)
 const disabled = z.boolean().default(false)
 const notifications = z.object({muted:disabled, approval:enabled, completed:enabled, failed:enabled})
 export const botConfigSchema = z.object({
   paused: disabled,
-  proactiveDelegation:z.boolean().optional(),
+  proactiveDelegation:collaborationEnabled,
   workerConcurrency,
   publicRole:z.string().trim().max(240).refine(text=>!text.includes('\0')).optional(),
   lookAround: z.object({
@@ -56,7 +59,7 @@ export function storedBotConfig(text: string) {
 // visible but cannot grant access or start new work until explicitly repaired.
 export function readBotConfig(text: string): BotConfig {
   return storedBotConfig(text) ?? botConfigSchema.parse({
-    paused:true, access:{mode:'owner',members:[]}, connectors:[], lookAround:{on:false},
+    paused:true, proactiveDelegation:false, access:{mode:'owner',members:[]}, connectors:[], lookAround:{on:false},
     tidyUp:{on:false,autoLearn:false}, notifications:{muted:true},
   })
 }

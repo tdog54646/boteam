@@ -22,7 +22,7 @@ import { FirstChatProject } from "./FirstChatProject";
 import { composerScope, maxDraftTextLength, removeComposerAnnotations } from "./composerDrafts";
 import { AttachmentChips, AttachmentDialog, useAttachments } from "./composer/attachments";
 import { CommandDialog, useCommandControls } from "./composer/commands";
-import { routeInput, textChange } from "./composer/input";
+import { draftSession, routeInput, textChange } from "./composer/input";
 import { composerShortcut } from "./composer/keyboard";
 import { RecipientChips, RecipientMenu, RecipientTrigger, useRecipientPicker } from "./composer/recipients";
 import { startDraftGoal, submitMessage } from "./composer/submission";
@@ -73,7 +73,7 @@ export function Composer({
 }: ComposerProps) {
   const tr = useLanguage();
   const { accounts } = state;
-  const session = chat || draft;
+  const session = React.useMemo(() => chat || draftSession(draft), [chat, draft]);
   const scope = composerScope(chat, draft) ?? session.id;
   const projectCwd = chat ? chat.initialProjectCwd ?? null : draft?.folder ??
     state.projects?.find(project => project.id === draft?.projectId)?.folders[0] ?? null;

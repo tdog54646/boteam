@@ -10,6 +10,7 @@ import { TurnRequests } from './turns/requests.mts'
 import { required } from './turns/message-input.mts'
 import { enqueueMessages, prepareMessage } from './turns/submission.mts'
 import { readTaskEvents } from '../shared/timeline-data.mts'
+import { defaultGroupMode } from '../shared/initial-recipients.mts'
 import type { ChatDraft, RunSettings, SubagentInfo, TaskEvent } from '../shared/renderer-models.mts'
 import type { AgentAdapter, AgentApprove, AgentQuestion } from './adapters/types.mts'
 import type {
@@ -857,7 +858,7 @@ export class Workspace {
     this.notify()
     return id
   }
-  insertChat(id: string, p: ChatCreation) {
+  insertChat(id: string, p: ChatCreation, groupLead?: string) {
     if (p.kind === 'agent') {
       if (!p.provider) throw new Error('请选择支持普通聊天的本机智能体。')
       const actor = agentActor(this.db, p.provider, null, p.accountId)
@@ -893,6 +894,13 @@ export class Workspace {
       throw new Error('所选智能体仅支持 CLI，请单独在终端中打开。')
     }
     this.addMembers(id, bots)
+    if (p.kind==='group') {
+      // Project groups still require an addressee to wake anyone. Only a
+      // Bot group gets a default responder and its members' Bot workspaces.
+      const mode = groupLead ? {...defaultGroupMode,kind:'bot',botId:groupLead} : defaultGroupMode
+      this.db.run('INSERT INTO bot_groups(chatId,replyMode,usesBotWorkspace) VALUES(?,?,?)',
+        id,JSON.stringify(mode),Number(!!groupLead))
+    }
     configureNewChatProject(this.db, id, p)
     if (!explicitName) this.db.run('INSERT INTO chat_title_requests(chatId) VALUES(?)', id)
   }

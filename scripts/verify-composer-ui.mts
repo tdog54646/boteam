@@ -163,7 +163,9 @@ async function launchFixtureMain() {
       },
       async run({ account, bot, chatId, emit, attachments, extensionIds, permission, planMode, goalObjective, ask, prompt, slashCommand, signal, reviewDelegation, workerTools }: FixtureTask) {
         emit({ type: 'identity', value: account.identity, key: account.identity })
-        if (prompt === '打开选区验收图片') {
+        // Default collaboration adds manager instructions before the user's message.
+        const message = prompt.split('\n').at(-1)
+        if (message === '打开选区验收图片') {
           emit({type:'text', value:'[color-blocks.png](color-blocks.png)'})
           return
         }
@@ -210,7 +212,7 @@ async function launchFixtureMain() {
           emit({type:'session', value:'side-test-' + chatId})
           return
         }
-        if (prompt === firstDraftMessage) {
+        if (message === firstDraftMessage) {
           assert.equal(permission, 'read-only')
           emit({ type: 'text', value: '首条任务已采用只读权限。' })
           return
@@ -334,13 +336,13 @@ async function launchFixtureMain() {
           emit({ type:'text', value:'已由研究助手处理命令参数。' })
           return
         }
-        if (prompt === '/tmp/notes.md' || prompt === '日志文件为 /tmp/notes.md') {
+        if (message === '/tmp/notes.md' || message === '日志文件为 /tmp/notes.md') {
           emit({ type:'tool', value:'子智能体 · 已完成', agent:{ id:'reader', name:'资料核对', status:'completed' } })
           emit({ type:'tool', value:'搜索网页', source:{ title:'桌面端资料' } })
           emit({ type:'text', value:'普通文本已收到。' })
           return
         }
-        if (prompt === planPrompt) {
+        if (message === planPrompt) {
           assert.equal(planMode, true)
           const reply = await ask!(planQuestions)
           if (signal.aborted) {
@@ -1086,9 +1088,18 @@ async function verifyGroupMessaging(page: Page, expect: typeof import('@playwrig
   await expect(respondent).toHaveValue('mentions')
   const relay = groupDialog.getByRole('switch',{name:'群内自动接力'})
   const proactive = groupDialog.getByRole('switch',{name:'主动委派'})
+  const workerLimit = groupDialog.getByRole('combobox',{name:'每次协作的并行 Worker 上限'})
+  await expect(relay).toHaveAttribute('aria-checked','true')
+  await expect(proactive).toHaveAttribute('aria-checked','true')
+  await expect(workerLimit).toHaveValue('4')
+  await relay.click()
+  await proactive.click()
+  await expect(workerLimit).toHaveCount(0)
+  await groupDialog.getByRole('button', {name:'保存修改'}).click()
+  await expect(groupDialog).toHaveCount(0)
+  await openSettings()
   await expect(relay).toHaveAttribute('aria-checked','false')
   await expect(proactive).toHaveAttribute('aria-checked','false')
-  const workerLimit = groupDialog.getByRole('combobox',{name:'每次协作的并行 Worker 上限'})
   await expect(workerLimit).toHaveCount(0)
   await proactive.click()
   await expect(workerLimit).toHaveValue('4')
@@ -1834,6 +1845,17 @@ async function verify() {
     await expect(restored.model).toContainText('Sonnet')
     await expect(restored.slider).toHaveValue((await restored.slider.getAttribute('max'))!)
     await verifySlash(page, expect, slashScreenshots, commandFixture)
+    await page.locator('[data-bot-id="'+first+'"] .sidebar-bot-heading > button.rail-row').click({button:'right'})
+    await page.getByRole('menuitem',{name:'Bot 设置…',exact:true}).click()
+    const botPanel = page.getByRole('complementary',{name:'工程助手 的 Bot 面板'})
+    await botPanel.getByRole('button',{name:/^协作/}).click()
+    const delegation = botPanel.getByRole('switch',{name:'私聊主动委派'})
+    await expect(delegation).toBeEnabled()
+    await expect(delegation).toHaveAttribute('aria-checked','true')
+    await delegation.click()
+    await expect(delegation).toHaveAttribute('aria-checked','false')
+    await expect.poll(async()=>page.evaluate(async id=>
+      (await window.boteam.invoke('snapshot')).bots.find(bot=>bot.id===id)?.proactiveDelegation,first)).toBe(false)
     assert.deepEqual(errors, [])
     console.log('Electron composer checks passed with isolated local fixtures.')
   } finally {

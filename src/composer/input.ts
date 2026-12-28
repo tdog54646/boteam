@@ -1,5 +1,5 @@
 import { addressableText, delegationLimits, unknownLeadingMention } from "../../shared/member-addressing.mts";
-import { localManagerProvider, managerInitialRoute } from "../../shared/initial-recipients.mts";
+import { defaultGroupMode, localManagerProvider, managerInitialRoute } from "../../shared/initial-recipients.mts";
 import { stagedReview } from "../../shared/worker-intent.mts";
 import { botDispatchIntent, groupDispatchIntent, type DispatchIntent } from "../../shared/bot-dispatch-intent.mts";
 import type { ComposerDraft } from "../composerDrafts.ts";
@@ -52,6 +52,10 @@ export function insertMention(input: EditorInput, bot: NamedEntity, start: numbe
     text: input.text.slice(0, start) + insertion + tail,
     botMentions: [...botMentions, { start, id: bot.id, name: bot.name }],
   };
+}
+
+export function draftSession(draft: Session): Session {
+  return draft.kind === "group" ? { ...draft, replyMode: defaultGroupMode } : draft;
 }
 
 export function routeInput(session: Session, members: Participant[], state: WorkspaceSnapshot, input: EditorInput) {

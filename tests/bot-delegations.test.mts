@@ -346,6 +346,7 @@ test('explicit collaboration in an ordinary draft and an existing Bot chat reach
   t.after(async () => {await ws.close(); await rm(root,{recursive:true,force:true})})
   const accountId = await ws.handle('agentLaunchAccount',{provider:'codex'})
   const owner = await ws.handle('createBot',{name:'Owner',accountId})
+  await ws.handle('botConfigure',{id:owner,proactiveDelegation:false})
   const worker = await ws.handle('createBot',{name:'Fern',accountId})
   const home = await ws.handle('botHome',{id:owner})
   const draft = {id:randomUUID(),kind:'agent',provider:'codex',members:[]}

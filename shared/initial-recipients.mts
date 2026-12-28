@@ -2,6 +2,9 @@ import type { BotGroupMode } from './contracts/bot-profile.mts'
 import { resolveMentions, unknownLeadingMention } from './member-addressing.mts'
 import type { NamedEntity } from './renderer-models.mts'
 
+// Project group drafts must preview the same audience as their first saved turn.
+export const defaultGroupMode = {kind:'mentions',proactiveDelegation:true,autoRelay:true} as const satisfies BotGroupMode
+
 type AccountBinding = {provider:string;gatewayUrl?:string;loginState?:string}
 export function localManagerProvider(account: AccountBinding | undefined) {
   return !!account && !account.gatewayUrl && account.loginState!=='gateway' &&

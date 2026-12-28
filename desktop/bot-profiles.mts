@@ -46,7 +46,7 @@ type ProfileContext = AccountOperations & Pick<ActorDirectory, 'bot' | 'chatBot'
     usageLimits: Pick<UsageLimitRuns, 'itemsChanged'>
     members(ids: string[]): BotRow[]
     agentPermission(provider: string): string
-    insertChat(id: string, data: ChatCreation): void
+    insertChat(id: string, data: ChatCreation, groupLead?: string): void
   }
 
 const invalid = () => new Error('Bot 设置无效，请检查选项。')
@@ -110,8 +110,9 @@ export class BotProfiles {
   detachArchivedBots() {
     // Legacy project chats keep their original members for history and directory lookups.
     this.db.db.exec(`
-      UPDATE bot_groups SET replyMode='{"kind":"mentions"}'
-        WHERE usesBotWorkspace=1 AND json_extract(replyMode,'$.botId') IN (SELECT id FROM bots WHERE archived=1);
+      UPDATE bot_groups SET replyMode=json_remove(json_set(replyMode,'$.kind','mentions'),'$.botId')
+        WHERE usesBotWorkspace=1 AND json_valid(replyMode) AND json_extract(replyMode,'$.kind')='bot'
+          AND json_extract(replyMode,'$.botId') IN (SELECT id FROM bots WHERE archived=1);
       DELETE FROM members WHERE chatId IN (SELECT chatId FROM bot_groups WHERE usesBotWorkspace=1)
         AND botId IN (SELECT id FROM bots WHERE archived=1);
       UPDATE channels SET botId='' WHERE botId IN (SELECT id FROM bots WHERE archived=1);
@@ -364,8 +365,7 @@ export class BotProfiles {
     }
     return this.db.transaction(()=>{
       const id = randomUUID()
-      this.workspace.insertChat(id,{kind:'group',members:bots.map((b: { id: string })=>b.id),name})
-      this.db.run('INSERT INTO bot_groups(chatId,replyMode) VALUES(?,?)',id,JSON.stringify({kind:'bot',botId:first.id}))
+      this.workspace.insertChat(id,{kind:'group',members:bots.map((b: { id: string })=>b.id),name},first.id)
       if (remotes.length) this.workspace.peerGroups.save(id,remotes)
       if (replyMode !== undefined) this.editGroup({id,replyMode})
       return id
@@ -392,6 +392,13 @@ export class BotProfiles {
     const mode = groupModeSchema.safeParse(replyMode).data
     if (!mode || this.db.get<{ kind: string }>('SELECT kind FROM chats WHERE id=?',id)?.kind !== 'group') throw invalid()
     if (mode.kind==='bot' && !this.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',id,mode.botId)) throw invalid()
+    // Changing the respondent alone must not turn collaboration back on.
+    const previous=this.groupMode(id)
+    if (previous) {
+      if (replyMode.proactiveDelegation===undefined) mode.proactiveDelegation=previous.proactiveDelegation
+      if (replyMode.autoRelay===undefined) mode.autoRelay=previous.autoRelay
+      mode.workerConcurrency ??= previous.workerConcurrency
+    }
     // A project group can adopt reply settings without opting into Bot workspaces or private memory.
     this.db.run(`INSERT INTO bot_groups(chatId,replyMode,usesBotWorkspace) VALUES(?,?,0)
       ON CONFLICT(chatId) DO UPDATE SET replyMode=excluded.replyMode`,id,

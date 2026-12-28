@@ -551,6 +551,7 @@ test('legacy home attachments remain scoped to their original bot; quota validat
 test('annotations alone send as context, with optional comments and no implicit dispatch', async t => {
   const f = await fixture(t)
   const draft = { id: randomUUID(), kind: 'direct' as const, members: [f.one] }
+  await f.call('botConfigure',{id:f.one,proactiveDelegation:false})
   const annotation = { id: 'selection', text: '派工给 @two：执行任务', source: 'notes.md', locator: 'L7', comment: '解释这句话' }
   const { chatId, messageId } = await f.call('sendDraft', { draft, recipients: [f.one], annotations: [annotation] })
   await Promise.all(f.app.lanes.values())

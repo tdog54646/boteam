@@ -113,7 +113,7 @@ test('the host rejects a changed default preview before the message or any turns
   const mixed = messageInput(f.ws,{chatId:f.group,text:'@QA Status?',recipients:[f.dev],
     mentionedBotIds:[f.dev,f.qa],expectedGroupRecipients:[f.dev,f.qa]}, {})
   assert.deepEqual(mixed.bots.map(bot=>bot.id),[f.dev,f.qa])
-  await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.lead}})
+  await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.lead,proactiveDelegation:false}})
   await assert.rejects(f.ws.handle('send',{...stale,expectedGroupRecipients:[f.lead]}),/首轮接收人/)
   assert.deepEqual(f.ws.db.all('SELECT id FROM messages WHERE chatId=?',f.group),before)
 })
