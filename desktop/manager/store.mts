@@ -177,6 +177,11 @@ export function initManagerTables(db: Database) {
   CREATE INDEX IF NOT EXISTS orchestration_mailbox ON orchestration_messages(rootId,recipient,consumedBy);
   CREATE INDEX IF NOT EXISTS orchestration_sender ON orchestration_messages(sourceId,type);
   CREATE INDEX IF NOT EXISTS orchestration_deliveries ON orchestration_messages(targetId);
+  CREATE TABLE IF NOT EXISTS orchestration_item_projects(
+    itemId TEXT PRIMARY KEY REFERENCES bot_items(id) ON DELETE CASCADE,
+    projectKey TEXT NOT NULL,sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS orchestration_item_project ON orchestration_item_projects(projectKey);
   CREATE TABLE IF NOT EXISTS orchestration_focus(
     rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
     actorId TEXT NOT NULL,chatId TEXT NOT NULL,binding TEXT NOT NULL,
@@ -187,6 +192,10 @@ export function initManagerTables(db: Database) {
   CREATE TABLE IF NOT EXISTS orchestration_verdicts(
     itemId TEXT PRIMARY KEY REFERENCES bot_items(id) ON DELETE CASCADE,
     evidenceVersion TEXT NOT NULL,checkedAt INTEGER NOT NULL,blocker TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestration_pr_verdicts(
+    itemId TEXT NOT NULL REFERENCES orchestration_verdicts(itemId) ON DELETE CASCADE,
+    pr TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(itemId,pr)
   );
   CREATE TABLE IF NOT EXISTS orchestration_pr_hints(
     dispatchId TEXT NOT NULL REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,

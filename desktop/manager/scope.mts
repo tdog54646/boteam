@@ -12,6 +12,10 @@ export function focus(ctx:Manager,itemId='',runId='') {
       !db.get('SELECT 1 FROM bot_items WHERE id=? AND botId=? AND chatId=?',itemId,ctx.actorId,ctx.chatId))) return
   if (runId && !db.get('SELECT 1 FROM orchestration_runs WHERE id=? AND actorId=? AND chatId=? AND binding=?',
       runId,ctx.actorId,ctx.chatId,ctx.binding)) return
+  // Only the creating turn may establish this hint. Looking up an old item
+  // cannot move it to another project or grant access to a previous session.
+  if (itemId && ctx.itemProject) db.run(`INSERT OR IGNORE INTO orchestration_item_projects(itemId,projectKey,sourceId)
+    SELECT id,?,taskId FROM bot_items WHERE id=? AND taskId=?`,ctx.itemProject,itemId,ctx.attempt.task.id)
   db.run(`INSERT OR IGNORE INTO orchestration_focus(rootId,actorId,chatId,binding,itemId,runId,sourceId)
     VALUES(?,?,?,?,?,?,?)`,ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding,itemId,runId,ctx.attempt.task.id)
 }

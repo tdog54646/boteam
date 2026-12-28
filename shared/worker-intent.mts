@@ -17,13 +17,20 @@ function references(prose:string) {
 
 // Only a direct single-provider instruction locks all steps. A comparison,
 // a quoted example, or different providers per step is for the model.
+function directiveClauses(text:string) {
+  // Positive routing limits have to be instructions, never alternatives or
+  // questions. Apply hard refusals separately to the entire original prose.
+  return text.split(/[，。！,!:：;；\n]/u).map(part=>part.trim()).filter(part=>
+    !!part && !['是否','还是','或者','？','?',' or '].some(word=>part.includes(word)) &&
+    !['比较','对比','解释','should ','can ','could ','would ','compare ','explain '].some(q=>part.startsWith(q)))
+}
+
 function executorLock(text:string) {
   const providers=executorNames.filter(name=>text.includes(name))
   if (providers.length!==1) return
   const commands=['使用','用','启动','调用','让','交给','use ','start ','ask ','run ','delegate to ']
-  for (const clause of text.split(/[，。,:：;\n]/u)) {
+  for (const clause of directiveClauses(text)) {
     const instruction=clause.trim().replace(/^(?:[@＠]\S+\s+)?(?:请你|请|please )?\s*/u,'')
-    if (instruction.endsWith('?') || instruction.endsWith('？')) continue
     const command=commands.find(c=>instruction.startsWith(c))
     if (command && instruction.slice(command.length).trimStart().split(/[^\w-]/u,1)[0]===providers[0]) return providers[0]
   }
@@ -32,13 +39,17 @@ function executorLock(text:string) {
 
 // Freshness only vetoes reuse. Ignore adjectives attached to inputs ("new
 // logs") and references to someone else's session ("logs from another thread").
-function managerRequiresIsolation(text:string) {
-  // A question leaves this choice with the lead. A separate clause can
-  // still require a new thread. Never apply this to contact/write vetoes.
-  return text.split(/[，。！？,!?;；\n]/u).some(clause=>{
-    if (clause.includes('是否') || ['should we ','should i ','can we ','would you '].some(q=>clause.trimStart().startsWith(q))) return false
-    return isolatedSession(clause)
-  })
+function requiresReuse(clause:string) {
+  const request=clause.replace(/^(?:[@＠]\S+\s+)?(?:请你|请|please )?\s*/u,'')
+  const verbs=['只用','仅用','继续使用','使用','用','复用','沿用','让','reuse ','use ','continue with ','stay with ']
+  const verb=verbs.find(v=>request.startsWith(v))
+  if (!verb) return false
+  const rest=request.slice(verb.length).trimStart()
+  const same=['同一个','同一位','同一','原来的','原来那位','原有的','原','之前的','the same ','the original ','the existing ']
+    .find(word=>rest.startsWith(word))
+  if (!same && !['复用','沿用','reuse '].includes(verb)) return false
+  const target=rest.slice(same?.length ?? 0).trimStart()
+  return sessionNames.some(name=>target.startsWith(name))
 }
 
 function isolatedSession(text:string) {
@@ -69,15 +80,16 @@ function isolatedSession(text:string) {
 
 // Read only explicit prohibitions. Quantifiers in a veto do not create
 // a request for a fresh executor. Stop at an unrelated word or clause.
-const vetoModifiers=['重新开','另开','新建','新开','新的','新','再','使用','启动','启用','派','创建','委派','给','调用','用','让',
+const vetoModifiers=['复用','沿用','继续','原来的','同一个','原','重新开','另开','新建','新开','新的','新','再','使用','启动','启用','派','创建','委派','给','调用','用','让',
   '开启','开','受管','只读','其他','任何','一个','一位','个','位','start','use','launch','create','run','spawn','open',
-  'any','a','new','fresh','managed','read-only']
+  'any','a','new','fresh','managed','read-only','reuse','the','same','existing']
 const vetoTargets=['worker','子智能体','子代理','subagent','sub-agent',...executorNames]
+const sessionNames=['worker','子智能体','子代理','subagent','sub-agent','会话','线程','session','thread']
 const newOnly=new Set(['重新开','另开','新建','新开','新的','新','new','fresh'])
 
 function workerVeto(text:string) {
   let reuseOnly=false
-  for (const match of text.matchAll(/不要|请勿|禁止|不许|不必|不得|(?<!分)别|无需|不用|\b(?:do not|don't|never|without|no)\b/gu)) {
+  for (const match of text.matchAll(/不需要|不允许|没必要|没有必要|不要|请勿|禁止|不许|不必|不得|(?<!分)别|无需|不用|\b(?:no need to|do not|don't|never|without|no)\b/gu)) {
     let rest=text.slice(match.index+match[0].length,match.index+120).trimStart()
     let fresh=false
     for (let i=0;i<8 && !vetoTargets.some(w=>rest.startsWith(w));i++) {
@@ -86,7 +98,7 @@ function workerVeto(text:string) {
       if (newOnly.has(word)) fresh=true
       rest=rest.slice(word.length).trimStart()
     }
-    if (!vetoTargets.some(w=>rest.startsWith(w))) continue
+    if (!(fresh ? [...vetoTargets,...sessionNames] : vetoTargets).some(w=>rest.startsWith(w))) continue
     if (!fresh) return {disabled:true,reuseOnly:false}
     reuseOnly=true
   }
@@ -95,9 +107,13 @@ function workerVeto(text:string) {
 
 export function managerWorkerLimits(prose:string,original=prose) {
   const text=constraintText(prose).toLowerCase()
-  const {disabled,reuseOnly}=workerVeto(text.replaceAll('’',"'"))
+  const veto=workerVeto(text.replaceAll('’',"'"))
+  const clauses=directiveClauses(text)
+  const reuseOnly=!veto.disabled && (veto.reuseOnly || clauses.some(requiresReuse))
+  const fresh=!veto.reuseOnly && clauses.some(isolatedSession)
+  const disabled=veto.disabled || reuseOnly && fresh
   return {disabled,...(reuseOnly && {reuseOnly}),provider:disabled?undefined:executorLock(text),workRef:managerWorkReference(original),
-    fresh:!disabled && !reuseOnly && managerRequiresIsolation(text),concurrency:serial.test(text)?1:undefined,
+    fresh:!disabled && !reuseOnly && fresh,concurrency:serial.test(text)?1:undefined,
     explicit:false,write:false,followUp:false,reviewLast:false}
 }
 

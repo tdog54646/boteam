@@ -17,6 +17,7 @@ import { workHistory } from './directory.mts'
 import { connected, rememberPr, resolveDelivery } from './pr-identity.mts'
 import { writeScope } from './executors.mts'
 import { advanceWaitingVersion, attachWork, openItem, uniqueItem } from './items.mts'
+import { focus } from './scope.mts'
 import { project } from './projects.mts'
 
 const minute=60_000
@@ -151,6 +152,7 @@ async function arm(ctx:Manager,args:z.output<typeof argumentsSchema>) {
       if (local) rememberPr(db,dispatchId,pr,local)
       attachWork(ctx,dispatchId,item.id)
     }
+    if (!live.item) focus(ctx,item.id)
     const watchId=randomUUID()
     const batchId=live.current?.id ?? reserveFollowUp(db,{rootId,sourceId:attempt.task.id,actorId,chatId,binding:ctx.binding,
       threadId:assertActive(ws,attempt,ctx.cwd),cwd:ctx.cwd,identity:inode,deadline:expiresAt+minute},'pr',attempt.task.id,'')

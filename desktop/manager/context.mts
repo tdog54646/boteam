@@ -21,6 +21,7 @@ export interface Manager {
   role: ManagerRole
   observed: Map<string,string>
   itemScope?:string
+  itemProject?:string
   job?: Job
   question?: Mail
   approve: AgentApprove

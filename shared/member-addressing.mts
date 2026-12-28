@@ -90,8 +90,8 @@ export function addressableText(text: string, link?: (url:string)=>void) {
 }
 
 const alone = /(?:[只仅](?:能|许|要|需|让|由)?你(?:自己|独自|本人|处理|执行|来|做|回答)|(?:请|你)(?:自己|独自|本人)(?:完成|处理|回答|解决|做|来)|\b(?:(?:do|handle|complete) (?:it|this) yourself|only you (?:should|may)|work alone)\b)/iu
-const forbid = /(?:不想惊动|不要惊动|别惊动|(?:不要|不必|不用|无需|禁止|不许|不能|不得|(?<!分)别|暂缓|取消|暂不|不再|不)\s*(?:再|去|向)?\s*(?:打扰|联系|通知|叫人|找|问|咨询|转交|转派|派给|委派|分派|派工|派发|分配给|交给|指派|委托|邀请|接力|唤醒|[@＠]|(?:让|请|给|叫)\s*[@＠]|(?:把|将|让|给|请|叫).{0,60}(?:委派|派给|派活|派工|派发|接手|接管|协助|审查|评审|复核|转交|参与|联系|分配给|交给))|\b(?:do not|don['’]t|never|without|no)\s+(?:delegat(?:e|ion|ing)|assign|dispatch|ask|hand\s*off|contact|mention|invite|notify|involve|ping)\b)/iu
-const noWrite = /(?:不要|禁止|不许|不得|别|勿|不)\s*(?:再|直接)?(?:修改|更改|写入|改动|改|写|动)\s*(?:任何)?(?:源代码|代码|源码|文件|仓库|磁盘)|(?:只读|仅供分析)|\b(?:read-only|read only(?=\s*(?:$|[,.!;]|mode\b|(?:independent )?review\b))|do not (?:edit|modify|write)|don['’]t (?:edit|modify|write))\b/iu
+const forbid = /(?:不想惊动|不要惊动|别惊动|(?:不需要|不允许|没必要|不要|不必|不用|无需|禁止|不许|不能|不得|(?<!分)别|暂缓|取消|暂不|不再|不)\s*(?:再|去|向)?\s*(?:打扰|联系|通知|叫人|找|问|咨询|转交|转派|派给|委派|分派|派工|派发|分配给|交给|指派|委托|邀请|接力|唤醒|[@＠]|(?:让|请|给|叫)\s*[@＠]|(?:把|将|让|给|请|叫).{0,60}(?:委派|派给|派活|派工|派发|接手|接管|协助|审查|评审|复核|转交|参与|联系|分配给|交给))|\b(?:do not|don['’]t|never|without|no)\s+(?:delegat(?:e|ion|ing)|assign|dispatch|ask|hand\s*off|contact|mention|invite|notify|involve|ping)\b)/iu
+const noWrite = /(?:不要|禁止|不许|不得|不需要|不允许|无需|别|勿|不)\s*(?:再|直接)?(?:修改|更改|写入|改动|改|写|动|碰)\s*(?:任何)?(?:源代码|代码|源码|文件|仓库|磁盘)|(?:只读|仅供分析)|\b(?:read-only|read only(?=\s*(?:$|[,.!;]|mode\b|(?:independent )?review\b))|do not (?:edit|modify|write)|don['’]t (?:edit|modify|write)|(?:do not|don['’]t) touch (?:the )?(?:code|files|repository))\b/iu
 
 function containsContact(text: string, name: string) {
   for (let start=text.indexOf(name);start>=0;start=text.indexOf(name,start+1)) {

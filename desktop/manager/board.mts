@@ -172,6 +172,7 @@ export async function checkedRun(ctx:Manager,runId?:string) {
     const latest=itemDelivery(ctx.ws.db,item.itemId)
     if (latest.evidenceVersion===item.evidenceVersion) {
       item.checkedAt=latest.checkedAt
+      item.criteria=latest.criteria
       item.blockers=latest.blockers
       item.needsReview=latest.needsReview
     }

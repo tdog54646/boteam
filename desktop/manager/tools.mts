@@ -80,8 +80,10 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
       return checkedRun(ctx)
     }),handoffReview(ctx))
   }
-  const facts={role,goal,itemScope:ctx.itemScope,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
-    currentWork:enabled && allowed ? await currentWork(ctx,chain) : undefined,
+  const responsibility=role==='participant'?'own_part':
+    role==='coordinator' || role==='handoff'?'delivery':role==='summary'?'sign_off':undefined
+  const facts={role,responsibility,goal,itemScope:ctx.itemScope,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
+    ...(enabled && allowed ? await currentWork(ctx,chain) : undefined),
     readOnlyReviewers:chain.policy.reviewers,reuseOnly:worker?.reuseOnly,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
     messageId:delivery?.id,artifactFrom:question?.dispatchId ?? undefined,

@@ -3,6 +3,9 @@ import { z } from 'zod'
 import { sameWork } from '../../shared/work-references.mts'
 import { pullRequest } from '../bot-item-links.mts'
 import { answeredQuestion, botPolicy, nativeDispatchProviders, workReference } from '../collaboration.mts'
+import { errorCode } from '../errors.mts'
+import { activeItems, projectKey } from './activity.mts'
+import { deliveryChecks, itemDelivery } from './delivery.mts'
 import { workspaceHead } from '../github-pr-state.mts'
 import { accountBinding, workerAccount } from '../workers/access.mts'
 import { workerModes } from '../workers/plan.mts'
@@ -107,6 +110,8 @@ interface Work {
   reusable: number
   latest: number
   started: number
+  awaitingReview: number
+  snoozedUntil: number|null
 }
 
 const address=z.object({
@@ -126,21 +131,33 @@ export function workHistory(ctx: Manager, source: string, sourceIdentity: string
 // from another turn. All actions still re-read the live grant and history.
 export async function currentWork(ctx:Manager, chain:ReturnType<typeof active>) {
   const {ws,attempt:{task}}=ctx
-  if (chain.kind!=='initial' || ctx.role!=='coordinator' || chain.blocked || !chain.policy.worker ||
-      chain.policy.worker.fresh || !ws.db.get('SELECT 1 FROM worker_sessions WHERE ownerId=? AND chatId=?',
-        ctx.actorId,ctx.chatId)) return
+  if (!['coordinator','handoff'].includes(ctx.role) || chain.blocked) return
   const project=await sourceDirectory(ws.db,ws.root,task,ctx.cwd,false).then(async source=>{
-    const inode=await identity(source)
-    await verifyPath(source,inode)
+    // The per-chat private sandbox need not exist yet. Its address is
+    // deterministic. Never create a project just to assemble context.
+    const inode=await identity(source).catch(error=>{
+      if (errorCode(error)!=='ENOENT') throw error
+      return null
+    })
+    if (inode) await verifyPath(source,inode)
     return {source,inode}
   }).catch(()=>undefined)
   if (!project || ws.closed || !ctx.attempt.isActive()) return
-  const work=history(ctx,chain,project.source,project.inode)
-    .filter(row=>row.canContinue)
-    .slice(0,4).map((row,i)=>({mostRecent:i===0,to:'dispatch:'+row.dispatchId,runId:row.runId,taskId:row.taskId,
-      workRef:row.workRef,mode:row.mode,agent:row.agent,state:row.status,
-      itemId:row.itemId,itemNumber:row.itemNumber,pullRequests:row.pullRequests,head:row.head,repository:row.repository}))
-  return work.length ? work : undefined
+  const {source,inode}=project
+  ctx.itemProject=projectKey(ctx,source,inode)
+  if (chain.kind!=='initial' || ctx.role!=='coordinator') return
+  const {items,more}=activeItems(ctx,source,inode,8)
+  const recent=inode && chain.policy.worker && !chain.policy.worker.fresh ?
+    history(ctx,chain,source,inode,undefined,undefined,true) : []
+  const work=recent.filter(row=>row.canContinue).slice(0,4).map((row,i)=>({
+    mostRecent:i===0,to:'dispatch:'+row.dispatchId,runId:row.runId,taskId:row.taskId,
+    workRef:row.workRef,mode:row.mode,agent:row.agent,state:row.status,
+    itemId:row.itemId,itemNumber:row.itemNumber,pullRequests:row.pullRequests,head:row.head,repository:row.repository}))
+  const workers=recent.filter(row=>address.safeParse(row).success && (!terminalStates.has(row.status) || row.awaitingReview) &&
+    !items.some(i=>i.itemId===row.itemId) && !work.some(w=>w.to==='dispatch:'+row.dispatchId))
+    .slice(0,4).map(row=>({dispatchId:row.dispatchId,status:row.status,awaitingReview:!!row.awaitingReview}))
+  return {currentWork:work.length?work:undefined,activeItems:items.length?items:undefined,
+    moreItems:more || undefined,activeWorkers:workers.length?workers:undefined}
 }
 
 function matchesWork(row:Work,prs:string[],reference:string) {
@@ -148,8 +165,9 @@ function matchesWork(row:Work,prs:string[],reference:string) {
     prs.some(pr=>sameWork('pr:'+pr,reference))
 }
 
-function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, sourceIdentity: string | null, dispatchId?: string, reference?:string) {
-  const ref=reference ?? chain.policy.worker?.workRef
+function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, sourceIdentity: string | null, dispatchId?: string, reference?:string,summary=false) {
+  // An MCP lookup may narrow an existing user address, never widen it.
+  const ref=chain.policy.worker?.workRef ?? reference
   const unqualified=!!ref && !ref.includes('#') && !ref.startsWith('item:')
   const requested=unqualified ? null : dispatchId ?? null
   const available=new Map<string,boolean>()
@@ -168,7 +186,9 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
   }
   const rows=ctx.ws.db.all<Work>(`SELECT j.id AS dispatchId,s.id AS sessionId,j.rootId,coalesce(t.runId,j.rootId) AS runId,
     s.accountId,s.binding AS executorBinding,
-    i.id AS itemId,i.number AS itemNumber,i.status AS itemStatus,
+    i.id AS itemId,i.number AS itemNumber,i.status AS itemStatus,i.snoozedUntil,
+    (j.state='succeeded' AND EXISTS(SELECT 1 FROM orchestration_criteria c WHERE c.taskId=t.id)
+      AND NOT EXISTS(SELECT 1 FROM orchestration_reviews v WHERE v.dispatchId=d.id)) AS awaitingReview,
     coalesce(t.id,j.id) AS taskId,s.ownerId AS actorId,substr(json_extract(j.spec,'$.task'),1,500) AS task,
     coalesce(work.ref,json_extract(origin.policy,'$.worker.workRef')) AS workRef,json_extract(j.spec,'$.mode') AS mode,
     j.state AS status,d.control,b.state AS batchState,j.artifact AS version,
@@ -198,12 +218,13 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     LEFT JOIN threads th ON th.chatId=s.chatId AND th.botId='worker:'||s.id AND th.accountId=s.accountId AND th.threadId=s.threadId
     WHERE s.ownerId=? AND s.chatId=? AND s.source=? AND s.sourceIdentity=? AND r.stopped=0 AND b.actorId=? AND b.binding=? AND j.depth=1
       AND json_valid(j.spec) AND json_valid(r.policy) AND (? IS NULL OR j.id=?) AND (? IS NULL OR i.id=?)
-    ORDER BY (SELECT rowid FROM worker_jobs WHERE id=j.id) DESC LIMIT 50`,
-    sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,requested,requested,ctx.itemScope ?? null,ctx.itemScope ?? null)
+      AND (?=0 OR latest=1 OR j.state NOT IN ('succeeded','failed','blocked','cancelled'))
+    ORDER BY (SELECT rowid FROM worker_jobs WHERE id=j.id) DESC`,
+    sourceIdentity,ctx.actorId,ctx.chatId,source,sourceIdentity,ctx.actorId,ctx.binding,requested,requested,ctx.itemScope ?? null,ctx.itemScope ?? null,Number(summary))
     .map(row=>{
       if (row.itemId && !links.has(row.itemId)) links.set(row.itemId,ctx.ws.db.all<{ref:string;purpose:string|null}>(
         `SELECT l.ref,p.purpose FROM bot_item_links l LEFT JOIN bot_item_pr_purposes p ON p.itemId=l.itemId AND p.ref=l.ref
-          WHERE l.itemId=? AND l.kind='pr' ORDER BY l.rowid DESC LIMIT 50`,row.itemId)
+          WHERE l.itemId=? AND l.kind='pr' ORDER BY l.rowid DESC`,row.itemId)
         .flatMap(({ref,purpose})=>typeof ref==='string' && ref.length<=500 && pullRequest(ref)?.ref===ref ?
           [{ref,supporting:purpose==='reference'}] : []))
       const verified=workspaceHead.safeParse(row)
@@ -227,10 +248,19 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
         .filter((key):key is string=>!!key && sameWork(key,ref)).map(key=>key.split(':')[1])))
     if (targets.size>1) for (const row of rows) row.canContinue=false
   }
+  if (reference && reference!==ref)
+    for (const row of rows) if (!matchesWork(row,row.pullRequests,reference)) row.canContinue=false
   return dispatchId ? rows.filter(row=>row.dispatchId===dispatchId) : rows
 }
-function publicWork(row: ReturnType<typeof workHistory>[number]) {
-  return {dispatchId:row.dispatchId,taskId:row.taskId,runId:row.runId,workRef:row.workRef,task:row.task,
+type WorkPrs={open:Set<string>;pending:Set<string>;needsReview:boolean}
+
+function publicWork(row: ReturnType<typeof workHistory>[number],prs:WorkPrs) {
+  const openPullRequests=row.pullRequests.filter(pr=>prs.open.has(pr))
+  const pendingPullRequests=row.pullRequests.filter(pr=>prs.pending.has(pr))
+  const active=!terminalStates.has(row.status) || !!row.latest && (row.snoozedUntil ?? 0)<=Date.now() &&
+    row.itemStatus!=='canceled' && (prs.needsReview || row.itemStatus!=='done' &&
+      (!!row.awaitingReview || !!openPullRequests.length || !!pendingPullRequests.length))
+  return {active,openPullRequests,pendingPullRequests,awaitingReview:!!row.awaitingReview,dispatchId:row.dispatchId,taskId:row.taskId,runId:row.runId,workRef:row.workRef,task:row.task,
     itemId:row.itemId,itemNumber:row.itemNumber,itemStatus:row.itemStatus,pullRequests:row.pullRequests,references:row.references,
     mode:row.mode,agent:row.agent,worktree:'dispatch:'+row.dispatchId,branch:row.branch,repository:row.repository,head:row.head,status:row.status,
     control:row.control,version:row.version,canContinue:row.canContinue}
@@ -265,12 +295,33 @@ export function discoveryTools(ctx: Manager) {
           ...history.map(row=>({selector:'dispatch:'+row.dispatchId,branch:row.branch,busy:!terminalStates.has(row.status),
             version:row.version,canContinue:row.canContinue}))]}
     }),
-    tool(ctx,'bot_work_list','查询本会话在当前项目的在途和历史工作，确认是否沿用原 Dispatch。',z.strictObject({
-      repo:ref.optional(),workRef:ref.optional(),active:z.boolean().optional(),
+    tool(ctx,'bot_work_list','列出当前项目和聊天的工作与待跟进事项。active 包括待验收和 PR 未结的工作，下一页用 after 传 next。',z.strictObject({
+      repo:ref.optional(),workRef:workReference.optional(),active:z.boolean().optional(),after:ref.optional(),
     }),async args=>{
       const {source,sourceIdentity}=await project(ctx,args.repo)
-      return {work:workHistory(ctx,source,sourceIdentity).filter(row=>(!args.workRef || matchesWork(row,row.pullRequests,args.workRef)) &&
-        (!args.active || !terminalStates.has(row.status))).map(publicWork)}
+      const records=workHistory(ctx,source,sourceIdentity,undefined,args.workRef)
+      const start=args.after ? records.findIndex(r=>r.dispatchId===args.after)+1 : 0
+      if (args.after && !start) throw new Error('工作列表已变更，请重新读取。')
+      const open=new Map<string,WorkPrs>()
+      const work=[]
+      for (const row of records.slice(start)) {
+        if (args.workRef && !matchesWork(row,row.pullRequests,args.workRef)) continue
+        const key=row.itemId ?? ''
+        if (!open.has(key)) {
+          const item=key ? itemDelivery(ctx.ws.db,key) : undefined
+          const seen=key ? deliveryChecks(ctx.ws.db,key) : []
+          open.set(key,{
+            open:new Set(seen.filter(p=>p.expected?.state==='OPEN' && p.event!=='unverified').map(p=>p.pr)),
+            pending:new Set(item?.pullRequests.filter(p=>!p.passed).map(p=>p.pr)),
+            needsReview:item?.needsReview ?? false,
+          })
+        }
+        const view=publicWork(row,open.get(key)!)
+        if (!args.active || view.active) work.push(view)
+        if (work.length>50) break
+      }
+      const summary=args.workRef ? {} : activeItems(ctx,source,sourceIdentity,50)
+      return {...summary,work:work.slice(0,50),next:work.length>50 ? work[49]?.dispatchId : undefined}
     }),
   ]
 }

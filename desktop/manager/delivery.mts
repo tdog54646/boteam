@@ -192,6 +192,17 @@ function localDelivery(db:Database,itemId:string,refresh=false) {
     checks.map(p=>[p.pr,p.purpose,p.event,p.dispatchId,p.bound,p.snapshot,p.head,p.revision,p.binding]),candidates])
   const cached=!refresh && db.get<{checkedAt:number;blocker:string}>(`SELECT checkedAt,blocker
     FROM orchestration_verdicts WHERE itemId=? AND evidenceVersion=?`,itemId,evidenceVersion)
+  // Keep the original receipt immutable, but project the same live result
+  // on every surface until a fresh review clears it or the inputs change.
+  if (cached && cached.blocker) for (const failure of db.all<{pr:string;event:string}>(
+    'SELECT pr,event FROM orchestration_pr_verdicts WHERE itemId=?',itemId)) {
+    const pr=pullRequests.find(p=>p.pr===failure.pr)
+    if (!pr) continue
+    pr.passed=false
+    pr.event=failure.event
+    pr.next='inspect'
+    for (const c of criteria) if (c.source==='github' && c.pr===pr.pr) c.ready=c.evidence=false
+  }
   const blockers=[...new Set([
     ...states.filter(s=>s!=='succeeded'),...pullRequests.filter(p=>!p.passed).map(p=>p.pr+' '+p.event),
     ...(running?['running']:[]),...(status==='canceled'?['canceled']:[]),

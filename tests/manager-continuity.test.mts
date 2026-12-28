@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { messageInput } from '../desktop/turns/message-input.mts'
-import { action, done, id, invoke, managerFixture, rows, worker } from './fixtures/project-manager.mts'
+import { action, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
 
 test('the next manager sees only the current project and latest same-work address, even after restart',async t=>{
   let original='',latest='',phase=0
@@ -16,7 +16,7 @@ test('the next manager sees only the current project and latest same-work addres
     if (phase===3) {
       assert.ok(context.includes('dispatch:'+original))
       assert.match(context,/issue:79/)
-      await assert.rejects(action(turn,'worker_start',{spec:'same work'}),/续办/)
+      assert.ok(!names(turn).includes('orchestration_worker_start'))
       latest=id((await action(turn,'send',{to:'dispatch:'+original,body:'核对新线索'})).dispatchId)
     }
     if (phase===5) {

@@ -71,6 +71,9 @@ test('a changed PR invalidates the current verdict in the board, detail, local r
       const next=await action(turn,'run_check')
       assert.equal(next.complete,false)
       assert.equal(itemDelivery(f.ws.db,itemId).complete,false)
+      const [pr]=itemDelivery(f.ws.db,itemId).pullRequests
+      assert.equal(pr?.event,'ci_failed')
+      assert.equal(pr?.passed,false)
       const detail=await f.ws.handle('botItemDetail',{id:f.lead,itemId})
       assert.equal(detail.status,'done')
       assert.equal(detail.delivery?.complete,false)
@@ -81,8 +84,11 @@ test('a changed PR invalidates the current verdict in the board, detail, local r
       assert.equal(detail.delivery?.evidenceVersion,rows(next.items)[0]?.evidenceVersion)
       return '未核实宣布完成'
     }
+    const pending=rows((await invoke(turn,'bot_work_list',{active:true})).items)
+    assert.equal(rows(pending[0]?.pullRequests)[0]?.event,'ci_failed')
     const verified=await action(turn,'run_check')
     assert.equal(verified.complete,true)
+    assert.equal(itemDelivery(f.ws.db,itemId).pullRequests[0]?.passed,true)
     assert.equal(itemDelivery(f.ws.db,itemId).complete,true)
     return '重新核验完成'
   },{serviceRequest:async()=>githubState({ci:green?'SUCCESS':'FAILURE'})})

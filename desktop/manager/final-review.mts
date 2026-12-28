@@ -148,6 +148,9 @@ export async function finalReview(ctx:Manager,target:Target) {
           ON CONFLICT(itemId) DO UPDATE SET evidenceVersion=excluded.evidenceVersion,
           checkedAt=excluded.checkedAt,blocker=excluded.blocker`,item.itemId,item.evidenceVersion,checkedAt,
           failure ? failure.event ?? (failure.taskId?'artifact_changed':'unverified') : '')
+        db.run('DELETE FROM orchestration_pr_verdicts WHERE itemId=?',item.itemId)
+        for (const issue of issues) if (issue.itemId===item.itemId && issue.pr && issue.event)
+          db.run('INSERT INTO orchestration_pr_verdicts(itemId,pr,event) VALUES(?,?,?)',item.itemId,issue.pr,issue.event)
       }
     })
   }
