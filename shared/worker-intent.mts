@@ -80,7 +80,7 @@ function workerVeto(text:string) {
   for (const match of text.matchAll(/不要|请勿|禁止|不许|不必|不得|(?<!分)别|无需|不用|\b(?:do not|don't|never|without|no)\b/gu)) {
     let rest=text.slice(match.index+match[0].length,match.index+120).trimStart()
     let fresh=false
-    for (let i=0;i<8;i++) {
+    for (let i=0;i<8 && !vetoTargets.some(w=>rest.startsWith(w));i++) {
       const word=vetoModifiers.find(w=>rest.startsWith(w))
       if (!word) break
       if (newOnly.has(word)) fresh=true

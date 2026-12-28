@@ -31,12 +31,27 @@ export function incoming(ctx: Manager) {
   return db.get<Mail>(`SELECT * FROM orchestration_messages WHERE rootId=? AND targetId=? AND recipient=?
     AND type IN ('question','handoff')`,ctx.rootId,ctx.attempt.task.id,ctx.actorId)
 }
+// Pair replies only with the coordinator's own committed questions in this
+// request. Never inject free-form member text into the system prompt.
+export function answeredQuestions(ctx:Manager) {
+  if (ctx.role!=='coordinator') return []
+  return ctx.ws.db.all<{id:string}>(`SELECT q.id FROM orchestration_messages q
+    JOIN orchestration_messages a ON a.replyTo=q.id AND a.rootId=q.rootId AND a.type='reply'
+      AND a.sender=q.recipient AND a.recipient=q.sender
+    JOIN tasks s ON s.id=q.sourceId AND s.botId=q.sender AND s.chatId=? AND s.status='done' AND s.verifiedKey<>''
+    JOIN tasks t ON t.id=a.sourceId AND t.botId=a.sender AND t.status='done' AND t.verifiedKey<>''
+    WHERE q.type='question' AND q.rootId=? AND q.sender=?`,ctx.chatId,ctx.rootId,ctx.actorId).map(q=>q.id)
+}
+
 function mailbox(ctx: Manager, options: {all?:boolean;runId?:string;pending?:boolean;limit?:number}, consume=false) {
   const {db}=ctx.ws
   const answer=ctx.job && ctx.attempt.task.managed==='answer' ? parseReport(storedJson(ctx.job.result)) : undefined
   if (answer && answer.type!=='ask') throw new Error('本次答疑的问题已失效。')
   const only=answer?.dispatchId ?? ctx.question?.id ?? null
-  const records=db.all<Mail & {answered:number}>(`SELECT m.*,EXISTS(
+  const questions=answeredQuestions(ctx)
+  const records=db.all<Mail & {answered:number;question:string|null}>(`SELECT m.*,
+    (SELECT q.body FROM orchestration_messages q WHERE q.id=m.replyTo AND m.type='reply'
+      AND q.id IN (SELECT value FROM json_each(?))) AS question,EXISTS(
       SELECT 1 FROM orchestration_messages a JOIN tasks reply ON reply.id=a.sourceId
       WHERE a.replyTo=m.id AND reply.status='done') AS answered
     FROM orchestration_messages m JOIN tasks t ON t.id=m.sourceId JOIN collaboration_roots r ON r.id=m.rootId
@@ -45,12 +60,12 @@ function mailbox(ctx: Manager, options: {all?:boolean;runId?:string;pending?:boo
         SELECT 1 FROM bot_profiles p WHERE p.homeChatId=? AND p.botId=m.recipient)))))
     AND (m.targetBinding IS NULL OR m.targetBinding=?) AND t.status='done' AND r.stopped=0 AND (? OR m.consumedBy IS NULL)
     AND (? IS NULL OR m.runId=?) AND (?=0 OR (m.type IN ('question','ask') AND NOT answered))
-    ORDER BY m.rowid DESC LIMIT ?`,ctx.actorId,only,only,ctx.rootId,ctx.binding,ctx.chatId,ctx.chatId,ctx.binding,
+    ORDER BY m.rowid DESC LIMIT ?`,JSON.stringify(questions),ctx.actorId,only,only,ctx.rootId,ctx.binding,ctx.chatId,ctx.chatId,ctx.binding,
     Number(!!options.all),options.runId ?? null,options.runId ?? null,Number(!!options.pending),options.limit ?? 30)
   if (consume) for (const item of records)
     db.run('UPDATE orchestration_messages SET consumedBy=? WHERE id=? AND consumedBy IS NULL',ctx.attempt.task.id,item.id)
   return {messages:records.map(m=>({messageId:m.id,runId:m.runId,dispatchId:m.dispatchId,from:m.sender,type:m.type,
-    subject:m.subject,body:m.body,replyTo:m.replyTo,unread:!consume && !m.consumedBy,createdAt:m.createdAt,
+    subject:m.subject,body:m.body,replyTo:m.replyTo,...(m.question && {question:m.question}),unread:!consume && !m.consumedBy,createdAt:m.createdAt,
     needsReply:['question','ask'].includes(m.type) && !m.answered}))}
 }
 
@@ -59,7 +74,7 @@ export function inboxTools(ctx: Manager) {
   return [
     tool(ctx,'orchestration_request_show','按原请求编号核对本人的持久化回执。',z.strictObject({requestId:ref}),args=>
       receipt(ctx,args.requestId) ?? {requestId:args.requestId,found:false}),
-    tool(ctx,'orchestration_inbox','查看消息历史。pending 仅列未回答问题，不更改已读状态。',z.strictObject({
+    tool(ctx,'orchestration_inbox','查看消息历史。正式咨询回复包含原问题 question 和答复 body。pending 仅列未回答问题，不更改已读状态。',z.strictObject({
       ...filters,pending:z.boolean().optional(),
     }),args=>mailbox(ctx,{...args,all:true})),
     tool(ctx,'orchestration_check','领取未读消息。peek 或 all 只读。需要重放同一领取结果时传 requestId。',z.strictObject({

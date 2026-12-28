@@ -14,7 +14,7 @@ import { beforeClose } from './final-review.mts'
 import { startTool } from './launch.mts'
 import { returnItems } from './items.mts'
 import { prTools } from './pr-watches.mts'
-import { inboxTools, incoming, replyTool, reportingTools, sendTool, verifyReply } from './messages.mts'
+import { answeredQuestions, inboxTools, incoming, replyTool, reportingTools, sendTool, verifyReply } from './messages.mts'
 import { questionFor } from './store.mts'
 
 export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: string, eligible: boolean,
@@ -74,6 +74,7 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     readOnlyReviewers:chain.policy.reviewers,reuseOnly:worker?.reuseOnly,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
     messageId:delivery?.id,artifactFrom:question?.dispatchId ?? undefined,
+    answeredQuestions:enabled && allowed && chain.kind==='return' ? answeredQuestions(ctx).length || undefined : undefined,
     unfinished:enabled && allowed && (role==='coordinator' || role==='handoff') && chain.kind!=='initial' ?
       runCheck(ctx).unfinished.slice(0,16) : undefined,
     wake:managed || chain.kind}

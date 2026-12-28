@@ -22,6 +22,12 @@ for (const group of [false,true]) test((group?'group':'private')+' only allows a
     } else if (count===2) {
       const qa=rows((await invoke(turn,'bot_list')).bots).find(b=>b.id===f.qa)
       assert.equal(qa?.followUpTo,first)
+      assert.ok(turn.managerInstructions?.includes('"answeredQuestions":1'))
+      assert.ok(!turn.managerInstructions?.includes(args.body))
+      const [answer]=rows((await action(turn,'inbox')).messages)
+      assert.equal(answer?.question,args.body)
+      assert.equal(answer?.replyTo,first)
+      assert.equal(answer?.needsReply,false)
       assert.deepEqual(qa?.actions,['question'])
       await assert.rejects(action(turn,'send',{...args,requestId:'new-id',body:' 哪些平台受影响!'}))
       await assert.rejects(action(turn,'send',{...follow,type:'handoff'}))
@@ -35,6 +41,8 @@ for (const group of [false,true]) test((group?'group':'private')+' only allows a
       // contact or sending the coordinator to another Bot's chat history.
       const replies=rows((await action(turn,'inbox')).messages).filter(m=>m.type==='reply')
       assert.equal(replies.length,2)
+      assert.ok(turn.managerInstructions?.includes('"answeredQuestions":2'))
+      assert.deepEqual(replies.map(m=>m.question),[follow.body,args.body])
       assert.ok(replies.every(m=>m.body==='已按当前问题核对'))
       await assert.rejects(invoke(turn,'bot_chats',{bot:f.qa}))
       assert.match(turn.managerInstructions ?? '',/追问.*orchestration_inbox/)

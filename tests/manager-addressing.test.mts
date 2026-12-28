@@ -142,4 +142,8 @@ test('open questions about a new session do not force one or hide a separate vet
   }
   assert.equal(policy('请你用 Claude 检查')?.provider,'claude')
   assert.equal(policy('不要新开 Worker，禁止使用任何 Worker')?.disabled,true)
+  for (const name of ['Codex','Claude','Antigravity']) {
+    assert.equal(policy('Do not use '+name)?.disabled,true,name)
+    assert.equal(policy('不要新开一个 '+name+' Worker')?.reuseOnly,true,name)
+  }
 })
