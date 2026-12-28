@@ -49,7 +49,7 @@ interface EventHistoryProps {
 }
 
 const emptyItems: BotItem[] = [];
-const groupNames: Labels = {snoozed:["已暂缓","Snoozed"], closed:["已关闭","Closed"]};
+const groupNames: Labels = {followup:["交付待跟进","Delivery follow-up"], snoozed:["已暂缓","Snoozed"], closed:["已关闭","Closed"]};
 
 function timeLabel(value: number, t: Translate) {
   const date = new Date(value);
@@ -187,10 +187,10 @@ export function BotItemsHome({bot,members,chats,needsYouOnly,onOpenItem,act,busy
       <strong>{t("还没有事项","No items yet")}</strong>
       <span>{t(`当 ${bot.name} 为你接手任务时，会在这里显示它正在做什么，以及需要你做什么。`,
         `When ${bot.name} takes on work for you, you’ll see what it’s doing and what it needs from you here.`)}</span>
-    </div> : !groups.has("needs_you") && <p className="item-no-action">{t("暂无事项需要你","Nothing needs you")}</p>}
+    </div> : !groups.has("needs_you") && !groups.has("followup") && <p className="item-no-action">{t("暂无事项需要你","Nothing needs you")}</p>}
     {groupOrder.filter(key => groups.has(key)).map(key => {
       const rows = groups.get(key)!;
-      const visible = visibleGroupRows(rows,expanded[key] || key === "needs_you");
+      const visible = visibleGroupRows(rows,expanded[key] || key === "needs_you" || key === "followup");
       return <section className={'item-group ' + key} key={key}>
         <div className="item-group-heading"><button type="button" className="item-group-toggle" aria-expanded={!folded[key]}
           onClick={() => toggleGroup(key)}>
@@ -213,7 +213,7 @@ export function BotItemsHome({bot,members,chats,needsYouOnly,onOpenItem,act,busy
           const place = chat?.homeBotId ? t("主聊天","Main chat") : chat?.name;
           return <div key={item.id} className={"item-home-row" + (chosen ? " chosen" : "")}>
             <label className={"item-select-row" + (checkedItems.length ? " selecting" : "")}>
-              <StatusMark status={status} muted={key === "stale" || key === "snoozed"}/>
+              <StatusMark status={key === "followup" ? key : status} muted={key === "stale" || key === "snoozed"}/>
               <input type="checkbox" checked={chosen} aria-label={t("选择","Select") + " " + item.title}
                 onChange={event => select(item,"shiftKey" in event.nativeEvent && Boolean(event.nativeEvent.shiftKey))}/>
             </label>
@@ -362,6 +362,7 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
   if (!item) return <div className="item-detail">{back}{loadError ? <><Notice>{loadError}</Notice>
     <Button onClick={() => setAttempt(n => n+1)}>{t("重试","Retry")}</Button></> : <Spinner/>}</div>;
   const status = item.storedStatus || item.status;
+  const followup = groupOf(item,now) === "followup";
   const markdownProps: MarkdownLinks = {
     onOpenFile:(ref, event) => {
       const file = {type:"file" as const,...ref,allowWorkspaceAbsolute:true,botId:bot.id};
@@ -374,8 +375,8 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
   };
   return <article className="item-detail" aria-label={t("事项详情","Item details")}>
     <header className="item-detail-header">{back}<h2><span>#{item.number}</span> {item.title}</h2>
-      <div className="item-meta"><label className="item-status-select"><StatusMark status={status}/>
-        <span>{stateLabel(status,t)}</span><ChevronDown size={12}/>
+      <div className="item-meta"><label className="item-status-select"><StatusMark status={followup ? "followup" : status}/>
+        <span>{followup ? t("已结案，待跟进","Closed, follow-up due") : stateLabel(status,t)}</span><ChevronDown size={12}/>
         <select aria-label={t("事项状态","Item status")} disabled={busy} value={status}
           onChange={event => event.target.value === "waiting" ? setWaiting(true) :
             isItemStatus(event.target.value) && act("botSetItem",{id:bot.id,itemId,status:event.target.value,version:item.version})}>

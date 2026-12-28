@@ -1,7 +1,7 @@
 import { partial } from './fixtures/partial.mts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { changeItemSelection, defaultFolds, itemGroups, visibleGroupRows } from '../src/botItemGroups.ts'
+import { changeItemSelection, defaultFolds, groupOrder, isClosed, itemGroups, visibleGroupRows } from '../src/botItemGroups.ts'
 
 test('closed and snoozed override stale; snoozed return soonest and unseen activity goes first', () => {
   const items = [
@@ -28,4 +28,21 @@ test('group preview never hides a single row; range selection follows the displa
   assert.deepEqual([...range].sort(),['2','3','4','7'])
   assert.deepEqual([...changeItemSelection(range,partial(rows),'3','2',true,false)].sort(),['4','7'])
   assert.deepEqual([...changeItemSelection(new Set(),partial(rows),'4','missing',true,true)],['4'])
+})
+
+test('missing handoff receipts and stale approvals are visible without reopening a closed item',()=>{
+  const groups=itemGroups(partial([
+    {id:'accepted',status:'done',delivery:{complete:true,goalComplete:true},updatedAt:5},
+    {id:'awaiting-lead',status:'done',delivery:{complete:true,goalComplete:false},updatedAt:4},
+    {id:'revoked',status:'done',delivery:{needsReview:true},updatedAt:3},
+    {id:'missing',status:'done',delivery:{reportDue:true},updatedAt:2},
+    {id:'canceled',status:'canceled',updatedAt:1},
+  ]),100)
+  const pending=groups.get('followup')
+  assert.deepEqual(pending?.map(i=>i.id),['revoked','missing'])
+  assert.ok(pending?.every(isClosed))
+  assert.ok(!defaultFolds.followup)
+  assert.ok(groupOrder.indexOf('followup')>groupOrder.indexOf('needs_you'))
+  assert.ok(groupOrder.indexOf('followup')<groupOrder.indexOf('working'))
+  assert.deepEqual(groups.get('closed')?.map(i=>i.id),['accepted','awaiting-lead','canceled'])
 })

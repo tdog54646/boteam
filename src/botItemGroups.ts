@@ -1,11 +1,12 @@
 import type { BotItem } from "./model.ts";
 import { isItemClosed, itemStatuses, type ItemStatus } from "../shared/bot-item-status.mts";
-export const groupOrder = ["needs_you","open","working","waiting","planned","snoozed","stale","closed"];
+export const groupOrder = ["needs_you","followup","open","working","waiting","planned","snoozed","stale","closed"];
 export const defaultFolds: Record<string, boolean> = {planned:true,snoozed:true,stale:true,closed:true};
 export const pickerStatuses: readonly ItemStatus[] = itemStatuses.filter(status => status !== "open");
 export const isClosed = (item: BotItem) => isItemClosed(item.status);
 
 export function groupOf(item: BotItem, now: number) {
+  if (item.status === "done" && (item.delivery?.needsReview || item.delivery?.reportDue)) return "followup";
   if (isClosed(item)) return "closed";
   if ((item.snoozedUntil ?? 0) > now) return "snoozed";
   return item.stale ? "stale" : item.status;

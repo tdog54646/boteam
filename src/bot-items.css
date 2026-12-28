@@ -13,7 +13,7 @@
 .item-open { flex: 1; min-width: 0; gap: 7px; text-align: start; line-height: 20px; height: 29px; }
 .item-mark, .item-number, .item-age { flex: none; color: var(--muted); }
 .item-mark.done { color: var(--success); }
-.item-mark.needs_you { color: var(--warning); }
+.item-mark.needs_you, .item-mark.followup { color: var(--warning); }
 .item-mark.working { color: var(--accent); }
 .item-number { font-variant-numeric: tabular-nums; font-size: 12px; }
 .item-row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
