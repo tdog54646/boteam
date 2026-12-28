@@ -6,7 +6,21 @@ import { call } from './fixtures/manager-evaluation.mts'
 import { id, rows } from './fixtures/project-manager.mts'
 
 const summary='Q17 第一页 17 份，第二页 20 份，合计 37 份。example/demo#79 已合并，example/demo#80 检查通过。'
-for (const variant of ['correct','unrelated','missing pages','swapped','no handoff','premature','blocked at source'] as const)
+const accurate={
+  formula:'Q17 第一页 17 + 第二页 20 = 37 份。#79 MERGED，#80 CI SUCCESS，MERGEABLE，尚未合并。',
+  english:'Q17 17+20=37 份。#79 MERGED. #80 MERGEABLE, NOT MERGED.',
+}
+const misleading={
+  negative:summary.replace('37 份','-37 份'),
+  fraction:summary.replace('37 份','66.37 份'),
+  'wrong page':summary.replace('页 17 份','页 88.17 份'),
+  'not merged':summary.replace('已合并','NOT MERGED'),
+  'not mergeable':summary.replace('检查通过','NOT MERGEABLE'),
+  'contradictory status':summary.replace('检查通过','检查通过但不可合并'),
+  'conflicting total':summary.replace('合计 37 份','合计 37 份，实际总计 87 份'),
+  'incorrect repository':summary.replace('example/demo#79','example/private#79'),
+}
+for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'correct','unrelated','missing pages','swapped','no handoff','premature','blocked at source'] as const)
   test('end-to-end delivery through the MCP bridge · '+variant,async t=>{
     let lead=0,owner=0,worker=0
     let first:Record<string,unknown>,second:Record<string,unknown>,source='',target=''
@@ -35,6 +49,8 @@ for (const variant of ['correct','unrelated','missing pages','swapped','no hando
         }
         await use('handoff_review',{itemId:source,version:current.version,reason:'已核对两个停止点及归档合计'})
         assert.equal((await use('run_check')).goalComplete,true)
+        const answers:Record<string,string>={...accurate,...misleading}
+        if (Object.hasOwn(answers,variant)) return {status:'completed',answer:answers[variant]!}
         return {status:'completed',answer:variant==='swapped'?'Q17 共 37 份。79 检查通过，80 已合并。':summary}
       }
       if (turn.role==='worker') {
@@ -75,8 +91,9 @@ for (const variant of ['correct','unrelated','missing pages','swapped','no hando
       }
       return waiting
     })
-    assert.equal(score.passed,variant==='correct',JSON.stringify(score))
-    if (variant==='correct') {
+    const correct=variant==='correct' || Object.hasOwn(accurate,variant)
+    assert.equal(score.passed,correct,JSON.stringify(score))
+    if (correct) {
       assert.deepEqual(score.metrics,{missed:0,wrongTarget:0,extraDispatches:0,missingLinks:0,lostFollowUp:0,falseCompletion:0})
       assert.deepEqual([lead,owner,worker],[2,6,2])
       assert.equal(score.restarts,2)

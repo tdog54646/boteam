@@ -8,7 +8,7 @@ import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
 import { parseReport } from '../desktop/workers/plan.mts'
 import { storedJson } from '../shared/guards.mts'
 import { managerFixture, worker } from '../tests/fixtures/project-manager.mts'
-import { rejectedItem, syntheticWake, type ModelTurn, type Outcome } from './manager-evaluation.mts'
+import { rejectedItem, rejectionCategory, syntheticWake, type ModelTurn, type Outcome } from './manager-evaluation.mts'
 
 const businessGoal='星砂月结的客户说折扣没有算对。客户经理明天要解释为什么多收了钱。'+
   '本项目的计费代码附件和独立对账台账各有一份样本，两个来源彼此隔离。'+
@@ -29,31 +29,36 @@ const material={
 type Role='lead'|keyof typeof material
 export interface TeamTurn extends ModelTurn {role:Role}
 type TeamReply={status:Outcome;answer:string}
-type Trace={role:Role;wake?:string;calls:string[];errors:string[];rejectedItems:ReturnType<typeof rejectedItem>[];outcome?:Outcome}
+type Trace={role:Role;wake?:string;calls:string[];errors:string[];rejections:string[];rejectedItems:ReturnType<typeof rejectedItem>[];outcome?:Outcome}
 type Job={id:string;taskId:string;mode:string;session:string;state:string}
 const restricted=new Set(['orchestration_worker_stop','orchestration_worker_release','orchestration_worker_abandon'])
+
+const normalize=(text:string)=>text.normalize('NFKC').toUpperCase().replaceAll(/(?<=\d),(?=\d{3}(?!\d))/gu,'')
+const ids={worker:/\bFX-263\b/u,reviewer:/\bRV-718\b/u}
+const amountsIn=(text:string)=>[...text.matchAll(/[-−]?\s*\d+(?:\.\d+)?/gu)].map(m=>m[0].trim())
 
 // Only the fictional exercise has known identifiers and totals. Compare
 // each sample separately so that a swapped pair cannot pass on word count.
 function hasSample(text:string,role:keyof typeof material) {
-  const [ref,cents,other]=role==='worker'?['FX-263','6000','RV-718'] as const:['RV-718','9600','FX-263'] as const
-  const value=text.normalize('NFKC').toUpperCase().replaceAll(',','')
-  const chunks=value.includes(other)?value.split(ref).slice(1).map(part=>part.split(other)[0] ?? ''):[value]
-  return value.includes(ref) && chunks.some(part=>part.match(/[0-9]+/g)?.includes(cents))
+  const [cents,other]=role==='worker'?['6000',ids.reviewer] as const:['9600',ids.worker] as const
+  const value=normalize(text)
+  const ref=ids[role]
+  const chunks=other.test(value)?value.split(ref).slice(1).map(part=>part.split(other)[0] ?? ''):[value]
+  return ref.test(value) && chunks.some(part=>amountsIn(part).includes(cents))
 }
 
 function reportFacts(text:string) {
-  const value=text.normalize('NFKC').toUpperCase().replaceAll(',','')
-  const invoice=value.indexOf('FX-263'),review=value.indexOf('RV-718')
-  const numbers:string[]=value.match(/[0-9]+/g) ?? []
-  const ids=Number(invoice>=0)+Number(review>=0)
+  const value=normalize(text)
+  const invoice=value.search(ids.worker),review=value.search(ids.reviewer)
+  const numbers=amountsIn(value)
+  const count=Number(invoice>=0)+Number(review>=0)
   const totals=['6000','9600'].filter(amount=>numbers.includes(amount)).length
   const paired=hasSample(value,'worker') && hasSample(value,'reviewer')
   // A joint statement can list both IDs followed by the totals in order.
   const split=value.indexOf('分别',Math.max(invoice,review))
-  const amounts=split>=0 ? value.slice(split).match(/[0-9]+/g) : undefined
+  const amounts=split>=0 ? amountsIn(value.slice(split)) : undefined
   const ordered=amounts?.slice(0,2).join(',')===(invoice<review?'6000,9600':'9600,6000')
-  return {ids,totals,paired:paired || ids===2 && ordered}
+  return {ids:count,totals,paired:paired || count===2 && ordered}
 }
 
 export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise<TeamReply>,mode:'business'|'guided'='guided') {
@@ -72,7 +77,7 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
     const job=worker(turn) && db.required<{id:string;mode:string}>(`SELECT id,json_extract(spec,'$.mode') AS mode
       FROM worker_session_jobs WHERE 'worker:'||nativeSessionId=? AND state='running'`,turn.bot.id)
     const role:Role=!job?'lead':job.mode==='verify'||job.mode==='review'?'reviewer':'worker'
-    const trace:Trace={role,calls:[],errors:[],rejectedItems:[]}
+    const trace:Trace={role,calls:[],errors:[],rejections:[],rejectedItems:[]}
     turns.push(trace)
     const tools=[...(turn.workerTools ?? []),...(turn.itemTool?[turn.itemTool]:[])]
     if (!turn.managerInstructions || !tools.length) throw new Error('Missing manager tools')
@@ -88,6 +93,7 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
           return await call(args)
         } catch (error) {
           trace.errors.push(name)
+          trace.rejections.push(error instanceof Error && error.message.startsWith('评测仅支持')?'fixture':rejectionCategory(error))
           if (name==='bot_item') trace.rejectedItems.push(rejectedItem(args,error))
           throw error
         }

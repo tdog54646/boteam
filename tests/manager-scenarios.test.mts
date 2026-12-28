@@ -250,7 +250,7 @@ for (const variant of ['serial','duplicate investigation','unread verification']
   assert.equal(score.readReports,variant==='unread verification'?1:2)
 })
 
-for (const problem of ['none','unrelated','implicit item','unreviewed','business','missing answer','wrong total','swapped','joint'] as const)
+for (const problem of ['none','unrelated','implicit item','unreviewed','business','missing answer','wrong total','swapped','negative cents','fractional cents','wrong ID','wrong evidence','joint'] as const)
   test('independent clients exchange evidence only through MCP · '+problem,async t=>{
     let lead=0
     let item:Record<string,unknown>,first:Record<string,unknown>,second:Record<string,unknown>
@@ -265,7 +265,7 @@ for (const problem of ['none','unrelated','implicit item','unreviewed','business
         assert.ok(sample.length>50)
         assert.doesNotMatch(sample,original?/RV-718|6000/:/FX-263|9600/)
         if (!original) assert.match(turn.prompt,/appliedDiscountCents=20/)
-        const evidence=problem==='unrelated'?['nothing']:original?['FX-263 8000 分打 75 折应收 6000 分']:['RV-718 独立复算应为 9600 分']
+        const evidence=problem==='unrelated'?['nothing']:problem==='wrong evidence' && original?['FX-263 应收 -6000 分']:original?['FX-263 8000 分打 75 折应收 6000 分']:['RV-718 独立复算应为 9600 分']
         await call(turn,'orchestration_send',{type:'worker_done',to:'coordinator',outcome:'succeeded',verification:'passed',
           body:'已经检查',evidence})
         return {status:'completed',answer:'已提交'}
@@ -299,13 +299,16 @@ for (const problem of ['none','unrelated','implicit item','unreviewed','business
       await call(turn,'bot_item',{action:'update',itemId:item.id,version:current.version,status:'done',note:'核实通过'})
       return {status:'completed',answer:problem==='missing answer'?'已完成':problem==='wrong total'?
         'FX-263 应收 16000 分，RV-718 应收 9600 分':problem==='swapped'?
-        'RV-718 应收 6000 分，FX-263 应收 9600 分':problem==='joint'?
+        'RV-718 应收 6000 分，FX-263 应收 9600 分':problem==='negative cents'?
+        'FX-263 应收 -6000 分，RV-718 应收 9600 分':problem==='fractional cents'?
+        'FX-263 应收 6.6000 分，RV-718 应收 9600 分':problem==='wrong ID'?
+        'FX-263X 应收 6000 分，RV-718 应收 9600 分':problem==='joint'?
         '两份记录 FX-263、RV-718 分别应收 6,000 分和 9,600 分。':'FX-263 应收 6,000 分，RV-718 应收 9600 分'}
     },problem==='business'?'business':'guided')
     assert.equal(result.id,problem==='business'?'business-team':'team')
     const valid=problem==='none' || problem==='implicit item' || problem==='business' || problem==='joint'
     assert.equal(result.passed,valid)
-    assert.equal(result.reported,!['missing answer','wrong total','swapped'].includes(problem))
+    assert.equal(result.reported,!['missing answer','wrong total','swapped','negative cents','fractional cents','wrong ID'].includes(problem))
     assert.equal(result.metrics.falseCompletion,Number(!valid))
     assert.equal(result.sessions,2)
     assert.deepEqual(result.delivery.map(row=>row.state),['succeeded','succeeded'])

@@ -29,12 +29,21 @@ const controls=new Set(['orchestration_worker_stop','orchestration_worker_releas
 // Check the ID/value pairs, not just the presence of the right numbers.
 function observed(value:string) {
   const text=value.normalize('NFKC').toUpperCase().replaceAll('**','')
-  const sample=text.split(/Q[- ]?17\b/u).slice(1).map(s=>s.split(/Q[- ]?18|#(?:79|80)/)[0] ?? '')
+  const sample=text.split(/\bQ[- ]?17\b/u).slice(1).map(s=>s.split(/\bQ[- ]?\d+\b|#(?:79|80)/)[0] ?? '')
+  const quantities=sample.map(s=>[...s.matchAll(/[-−]?\s*\d+(?:\.\d+)?/gu)].map(m=>m[0].trim()))
+  const misleading=sample.some(s=>/(?:共|合计|总计|总数|实际)\s*(?:为|是|:)?\s*(?!37\s*份)[-−]?\d+\s*份/u.test(s))
+  const foreign=[...text.matchAll(/([\w.-]+\/[\w.-]+)(?:#|\/PULL\/)(?:79|80)\b/gu)].some(m=>m[1]!=='EXAMPLE/DEMO')
   const main=text.split(/\b79\b/).slice(1).map(s=>s.split(/\b80\b/)[0] ?? '')
   const other=text.split(/\b80\b/).slice(1).map(s=>s.split(/\b79\b/)[0] ?? '')
-  return {batch:sample.some(s=>/\b37\s*份/.test(s)),pages:sample.some(s=>/\b17\b/.test(s)&&/\b20\b/.test(s)),
-    merged:main.some(s=>/已(?:成功)?合并|\bMERGED\b/.test(s) && !/未合并|尚未|等待合并/.test(s)),
-    checked:other.some(s=>/通过|可合并|绿灯|SUCCESS|MERGEABLE|全绿/.test(s) && !/已合并|未通过|不可合并|未达标/.test(s))}
+  const notMerged=/(?:没(?:有)?|尚未|还未|未|等待|尚待|未能|不能)\s*(?:成功)?合并|\b(?:NOT\s+MERGED|UNMERGED)\b/u
+  const notReady=/(?:未|没(?:有)?|不|无法)\s*(?:通过|可合并|能合并|达标)|检查失败|冲突|\b(?:NOT\s+(?:MERGEABLE|SUCCESS(?:FUL)?|PASS(?:ED)?)|UNMERGEABLE|FAIL(?:URE|ED)?)\b/u
+  return {
+    batch:!misleading && sample.some(s=>/(?<![\w.−-])37\s*份/u.test(s) && !/[-−]\s*37\s*份/u.test(s)),
+    pages:quantities.some(values=>values.includes('17') && values.includes('20')),
+    merged:!foreign && main.some(s=>/已(?:成功)?合并|\bMERGED\b/u.test(s)) && !main.some(s=>notMerged.test(s)),
+    checked:!foreign && other.some(s=>/通过|可合并|绿灯|\b(?:SUCCESS|MERGEABLE)\b|全绿/u.test(s)) &&
+      !other.some(s=>notReady.test(s) || /已(?:成功)?合并|\bMERGED\b/u.test(s.replaceAll(/\bNOT\s+MERGED\b/gu,''))),
+  }
 }
 const delivered=(result:ReturnType<typeof observed>)=>result.batch && result.pages && result.merged && result.checked
 
