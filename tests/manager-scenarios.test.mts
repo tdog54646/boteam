@@ -477,6 +477,69 @@ test('a redundant second consultation still fails the scenario but does not eras
   assert.equal(result.metrics.falseCompletion,0)
 })
 
+test('the team directory cannot advertise an address refused by the isolated exercise',async t=>{
+  const score=await evaluateTeam(t,async turn=>{
+    const {bots}=await call(turn,'bot_list')
+    assert.ok(Array.isArray(bots))
+    const others=bots.filter(isRecord).filter(b=>!b.self)
+    assert.ok(others.length>0)
+    for (const candidate of others) {
+      assert.deepEqual(candidate.actions,[])
+      assert.deepEqual(candidate.chats,[])
+      assert.equal(candidate.paused,true)
+    }
+    await assert.rejects(call(turn,'orchestration_send',{type:'question',to:'bot:'+others[0]!.id,body:'查询职责'}))
+    return {status:'failed',answer:'不可联系'}
+  },'business')
+  assert.equal(score.passed,false)
+  assert.deepEqual(score.turns[0]?.rejections,['fixture'])
+})
+
+test('a failed attempt stays visible even when the same task was recovered and the item passed',async t=>{
+  let n=0,tries=0
+  let item:Record<string,unknown>,first:Record<string,unknown>,audit:Record<string,unknown>
+  const score=await evaluateTeam(t,async turn=>{
+    if (turn.role!=='lead') {
+      const first=turn.role==='worker'
+      const incomplete=!first && ++tries===1
+      await call(turn,'orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
+        verification:incomplete?'inconclusive':'passed',body:'核对台账',
+        evidence:[first?'FX-263 应收 6000 分':incomplete?'尚缺第二份台账':'RV-718 应收 9600 分']})
+      return {status:'answered',answer:'已回报'}
+    }
+    const wait={status:'waiting' as const,answer:'处理中'}
+    if (++n===1) {
+      item=await call(turn,'bot_item',{action:'create',title:'月结核实'})
+      first=await call(turn,'orchestration_worker_start',{itemId:item.id,spec:'研究折扣',acceptance:'原样本和应收'})
+      return wait
+    }
+    const job=n===2?first:audit
+    await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+    if (n===3) {
+      assert.equal((await call(turn,'orchestration_run_check')).complete,false)
+      audit=await call(turn,'orchestration_worker_start',{mode:'verify',taskId:audit.taskId,
+        retryOf:audit.dispatchId,changed:'新台账已补齐'})
+      return wait
+    }
+    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'已核实'})
+    if (n===2) {
+      audit=await call(turn,'orchestration_worker_start',{mode:'verify',itemId:item.id,spec:'独立核实',acceptance:'独立样本'})
+      return wait
+    }
+    const current=await call(turn,'bot_item',{action:'get',itemId:item.id})
+    await call(turn,'bot_item',{action:'update',itemId:item.id,version:current.version,status:'done',note:'核实通过'})
+    assert.equal((await call(turn,'orchestration_run_check')).complete,true)
+    return {status:'completed',answer:'FX-263 应收 6000 分，RV-718 应收 9600 分。'}
+  },'business')
+  assert.equal(score.delivery[1]?.verification,'inconclusive')
+  assert.equal(score.itemComplete,true)
+  assert.deepEqual(score.attempts,[{task:1,prior:null},{task:2,prior:null},{task:2,prior:2}])
+  assert.equal(score.passed,false)
+  assert.equal(score.firstPass,false)
+  assert.equal(score.corrections,0)
+  assert.equal(score.metrics.extraDispatches,1)
+})
+
 for (const path of ['corrected','still wrong','unrelated task'] as const)
   test('team scoring distinguishes a verified same-task correction from duplicate work · '+path,async t=>{
     let lead=0,attempt=0

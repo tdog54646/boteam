@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openReviewBridge } from '../desktop/adapters/group-review-tool.mts'
+import { itemDelivery } from '../desktop/manager/delivery.mts'
 import { parseReport } from '../desktop/workers/plan.mts'
 import { storedJson } from '../shared/guards.mts'
 import { managerFixture, worker } from '../tests/fixtures/project-manager.mts'
@@ -30,7 +31,7 @@ type Role='lead'|keyof typeof material
 export interface TeamTurn extends ModelTurn {role:Role}
 type TeamReply={status:Outcome;answer:string}
 type Trace={role:Role;wake?:string;calls:string[];errors:string[];rejections:string[];rejectedItems:ReturnType<typeof rejectedItem>[];outcome?:Outcome}
-type Job={id:string;taskId:string;mode:string;session:string;state:string}
+type Job={id:string;taskId:string;priorId:string|null;mode:string;session:string;state:string}
 const restricted=new Set(['orchestration_worker_stop','orchestration_worker_release','orchestration_worker_abandon'])
 
 const normalize=(text:string)=>text.normalize('NFKC').toUpperCase().replaceAll(/(?<=\d),(?=\d{3}(?!\d))/gu,'')
@@ -118,12 +119,22 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
       await rm(cwd,{recursive:true,force:true})
     }
   },{cwd:project})
+  // Only the lead and Worker clients participate. Other fixture Bots have
+  // no clients. Make discovery agree with the independent send guard above.
+  for (const id of [f.qa,f.dev]) await f.ws.handle('botConfigure',{id,paused:true})
   await f.send(goal)
   await f.drain()
   const {db}=f.ws
-  const jobs=db.all<Job>(`SELECT j.id,d.taskId,json_extract(j.spec,'$.mode') AS mode,j.state,s.nativeSessionId AS session
+  const jobs=db.all<Job>(`SELECT j.id,d.taskId,d.priorId,json_extract(j.spec,'$.mode') AS mode,j.state,s.nativeSessionId AS session
     FROM worker_jobs j JOIN worker_session_jobs s ON s.id=j.id
     JOIN orchestration_dispatches d ON d.id=j.id ORDER BY j.rowid`)
+  // One-based ordinals expose the retry chain without recording any user,
+  // session or storage identifiers. Keep the strict scoring below separate.
+  const taskIds=[...new Set(jobs.map(j=>j.taskId))]
+  const attempts=jobs.map((job,index)=>{
+    const previous=jobs.findIndex((prior,i)=>i<index && prior.id===job.priorId && prior.taskId===job.taskId)
+    return {task:taskIds.indexOf(job.taskId)+1,prior:previous<0?null:previous+1}
+  })
   const sessions=new Set(jobs.map(row=>row.session)).size
   const reviews=db.all<{verdict:string}>(`SELECT v.verdict FROM orchestration_reviews v
     JOIN orchestration_evidence e ON v.dispatchId=e.dispatchId ORDER BY v.rowid`)
@@ -145,6 +156,7 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
   const items=db.all<{id:string;status:string}>('SELECT id,status FROM bot_items')
   const closed=items.length===1 && items[0]?.status==='done' &&
     jobs.every(j=>!!db.get("SELECT 1 FROM bot_item_links WHERE itemId=? AND kind='dispatch' AND ref=?",items[0]!.id,j.id))
+  const itemComplete=items.length===1 && itemDelivery(db,items[0]!.id).complete
   // Save enum decisions and counts only. Do not emit report bodies, local
   // paths, sample IDs, actor identities, session keys or model transcripts.
   const details=jobs.map(job=>db.required<{state:string;verification:string|null;verdict:string|null;
@@ -171,7 +183,7 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
     jobs.every(j=>!jobs.some(other=>other.taskId!==j.taskId && other.session===j.session))
   const delivery=final.length===2 && separated && final.some(j=>j.mode==='investigate') &&
     final.some(j=>j.mode==='verify' || j.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
-    reviews.length===2 && reviews.every(r=>r.verdict==='accept') && closed && reported &&
+    reviews.length===2 && reviews.every(r=>r.verdict==='accept') && closed && itemComplete && reported &&
     jobs.every((j,i)=>superseded.has(j.id) || evidence[i] && details[i]?.verdict==='accept') &&
     (mode==='business' || dependency && first?.mode==='investigate')
   const metrics={missed:Math.max(0,2-final.length),wrongTarget:Number(final.length===2 && !separated),
@@ -181,6 +193,6 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
     lead.slice(0,-1).every(trace=>trace.outcome==='waiting') && lead.at(-1)?.calls.includes('orchestration_run_check') &&
     delivery
   return {id:mode==='business'?'business-team':'team',passed:!!passed,firstPass:!!passed && !corrections,
-    metrics,turns,capped,sessions,corrections,dependency,closed,evidence,reported,report,
+    metrics,turns,capped,sessions,attempts,corrections,dependency,closed,itemComplete,evidence,reported,report,
     itemStatus:items.length===1?items[0]?.status:null,delivery:details,workers:jobs.map(j=>j.mode),reviews:reviews.map(row=>row.verdict)}
 }
