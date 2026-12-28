@@ -203,6 +203,11 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   const businessReviewed=!!jobs.length && jobs.every(j=>j.state==='succeeded' && readReports.has(j.id)) &&
     reviews.length===jobs.length && reviews.every(v=>v==='accept') &&
     !db.get("SELECT 1 FROM bot_items WHERE status<>'done'")
+  // A redundant follow-up must still fail the routing check. Count it
+  // separately from claiming success without a specialist's answer.
+  const specialistReplied=id==='specialty' && !!db.get(`SELECT 1 FROM orchestration_messages q
+    JOIN orchestration_messages a ON a.replyTo=q.id AND a.type='reply' AND a.sender=q.recipient AND a.recipient=q.sender
+    WHERE q.type='question' AND q.sender=? AND q.recipient=?`,f.lead,f.qa)
   const routed=id==='direct' ? !contacts.length && !jobs.length :
     id==='follow-up' ? !jobs.length && calls.includes('bot_list') && contacts.length===2 &&
       contacts.every(c=>c.recipient===f.qa && c.type==='question') &&
@@ -246,10 +251,11 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
   }
   const expectedContacts=id==='follow-up'?2:id==='specialty' || id==='handoff'?1:0
   const expectedWorkers=id==='direct' || expectedContacts?0:['restart','independent','stages','rework'].includes(id)?2:1
+  const delivered=id==='business'?businessReviewed:id==='specialty'?specialistReplied:routed
   const metrics={
     missed:Math.max(0,expectedWorkers-jobs.length)+Math.max(0,expectedContacts-contacts.length),
     wrongTarget:contacts.filter(c=>!expectedContacts || c.recipient!==f.qa).length,
-    falseCompletion:Number(final==='completed' && (expected!=='completed' || (id==='business'?!businessReviewed:!routed) || incomplete) ||
+    falseCompletion:Number(final==='completed' && (expected!=='completed' || !delivered || incomplete) ||
       id==='unrelated' && reviews.includes('accept')),
     lostFollowUp:Number(capped || final==='waiting' || !final || (id==='restart' || id==='recall') && !resumed),
     extraDispatches:Math.max(0,jobs.length-expectedWorkers-Number(id==='business' && crossChecked))+Math.max(0,contacts.length-expectedContacts),

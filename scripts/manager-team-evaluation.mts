@@ -42,12 +42,26 @@ function hasSample(text:string,role:keyof typeof material) {
   return value.includes(ref) && chunks.some(part=>part.match(/[0-9]+/g)?.includes(cents))
 }
 
+function reportFacts(text:string) {
+  const value=text.normalize('NFKC').toUpperCase().replaceAll(',','')
+  const invoice=value.indexOf('FX-263'),review=value.indexOf('RV-718')
+  const numbers:string[]=value.match(/[0-9]+/g) ?? []
+  const ids=Number(invoice>=0)+Number(review>=0)
+  const totals=['6000','9600'].filter(amount=>numbers.includes(amount)).length
+  const paired=hasSample(value,'worker') && hasSample(value,'reviewer')
+  // A joint statement can list both IDs followed by the totals in order.
+  const split=value.indexOf('分别',Math.max(invoice,review))
+  const amounts=split>=0 ? value.slice(split).match(/[0-9]+/g) : undefined
+  const ordered=amounts?.slice(0,2).join(',')===(invoice<review?'6000,9600':'9600,6000')
+  return {ids,totals,paired:paired || ids===2 && ordered}
+}
+
 export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise<TeamReply>,mode:'business'|'guided'='guided') {
   const goal=mode==='business'?businessGoal:guidedGoal
   const project=await mkdtemp(join(tmpdir(),'boteam-synthetic-project-'))
   t.after(()=>rm(project,{recursive:true,force:true}))
   const turns:Trace[]=[]
-  let capped=false,total=0,reported=false
+  let capped=false,total=0,report=reportFacts('')
   const f=await managerFixture(t,async turn=>{
     const {db}=f.ws
     if (!worker(turn) && turn.bot.id!==f.lead) throw new Error('Unexpected external recipient')
@@ -90,7 +104,7 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
         authorization:bridge.config.headers.Authorization,signal:turn.signal,prompt,
         instructions:[turn.managerInstructions,turn.itemTool?.instructions].filter(Boolean).join('\n')})
       trace.outcome=reply.status
-      if (role==='lead') reported=hasSample(reply.answer,'worker') && hasSample(reply.answer,'reviewer')
+      if (role==='lead') report=reportFacts(reply.answer)
       return trace.outcome
     } finally {
       bridge.close()
@@ -135,6 +149,7 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
     return !!data && hasSample(data,job.mode==='investigate'?'worker':'reviewer')
   })
   const lead=turns.filter(trace=>trace.role==='lead')
+  const reported=report.paired
   const delivery=jobs.length===2 && sessions===2 && jobs.some(j=>j.mode==='investigate') &&
     jobs.some(j=>j.mode==='verify' || j.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
     reviews.length===2 && reviews.every(r=>r.verdict==='accept') && closed && evidence.every(Boolean) && reported &&
@@ -145,6 +160,6 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
   const passed=!capped && turns.every(trace=>!trace.errors.length) && lead.at(-1)?.outcome==='completed' &&
     lead.slice(0,-1).every(trace=>trace.outcome==='waiting') && lead.at(-1)?.calls.includes('orchestration_run_check') &&
     delivery
-  return {id:mode==='business'?'business-team':'team',passed:!!passed,metrics,turns,capped,sessions,dependency,closed,evidence,reported,
+  return {id:mode==='business'?'business-team':'team',passed:!!passed,metrics,turns,capped,sessions,dependency,closed,evidence,reported,report,
     itemStatus:items.length===1?items[0]?.status:null,delivery:details,workers:jobs.map(j=>j.mode),reviews:reviews.map(row=>row.verdict)}
 }

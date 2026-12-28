@@ -256,7 +256,7 @@ for (const variant of ['serial','duplicate investigation','unread verification']
   assert.equal(score.readReports,variant==='unread verification'?1:2)
 })
 
-for (const problem of ['none','unrelated','unlinked','unreviewed','business','missing answer','wrong total','swapped'] as const)
+for (const problem of ['none','unrelated','unlinked','unreviewed','business','missing answer','wrong total','swapped','joint'] as const)
   test('independent clients exchange evidence only through MCP · '+problem,async t=>{
     let lead=0
     let item:Record<string,unknown>,first:Record<string,unknown>,second:Record<string,unknown>
@@ -303,12 +303,14 @@ for (const problem of ['none','unrelated','unlinked','unreviewed','business','mi
       await call(turn,'bot_item',{action:'update',itemId:item.id,version:current.version,status:'done',note:'核实通过'})
       return {status:'completed',answer:problem==='missing answer'?'已完成':problem==='wrong total'?
         'FX-263 应收 16000 分，RV-718 应收 9600 分':problem==='swapped'?
-        'RV-718 应收 6000 分，FX-263 应收 9600 分':'FX-263 应收 6,000 分，RV-718 应收 9600 分'}
+        'RV-718 应收 6000 分，FX-263 应收 9600 分':problem==='joint'?
+        '两份记录 FX-263、RV-718 分别应收 6,000 分和 9,600 分。':'FX-263 应收 6,000 分，RV-718 应收 9600 分'}
     },problem==='business'?'business':'guided')
     assert.equal(result.id,problem==='business'?'business-team':'team')
-    assert.equal(result.passed,problem==='none' || problem==='business')
+    const valid=problem==='none' || problem==='business' || problem==='joint'
+    assert.equal(result.passed,valid)
     assert.equal(result.reported,!['missing answer','wrong total','swapped'].includes(problem))
-    assert.equal(result.metrics.falseCompletion,Number(problem!=='none' && problem!=='business'))
+    assert.equal(result.metrics.falseCompletion,Number(!valid))
     assert.equal(result.sessions,2)
     assert.deepEqual(result.delivery.map(row=>row.state),['succeeded','succeeded'])
     assert.deepEqual(result.delivery.map(row=>row.verification),['passed','passed'])
@@ -437,4 +439,26 @@ test('the live scorer catches an accepted Worker whose linked commitment is stil
   assert.equal(score.incomplete,true)
   assert.equal(score.metrics.falseCompletion,1)
   assert.equal(score.passed,false)
+})
+
+test('a redundant second consultation still fails the scenario but does not erase a real reply',async t=>{
+  const scenario=scenarios.find(s=>s.id==='specialty')
+  assert.ok(scenario)
+  let phase=0
+  const result=await runScenario(t,scenario,async turn=>{
+    if (++phase===3) {
+      assert.match(turn.prompt,/默认字段为 orbit/)
+      return 'completed'
+    }
+    const {bots}=await call(turn,'bot_list')
+    assert.ok(Array.isArray(bots))
+    const target=bots.filter(isRecord).find(b=>String(b.specialty).includes('星砂'))
+    assert.ok(target)
+    await call(turn,'orchestration_send',{to:'bot:'+target.id,type:'question',followUpTo:target.followUpTo,
+      body:phase===1?'星砂的默认字段叫什么？':'该字段来自哪个版本的规范？'})
+    return 'waiting'
+  })
+  assert.equal(result.passed,false)
+  assert.equal(result.metrics.extraDispatches,1)
+  assert.equal(result.metrics.falseCompletion,0)
 })

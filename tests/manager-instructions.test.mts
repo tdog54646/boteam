@@ -33,6 +33,8 @@ test('coordinators get actionable discovery, dispatch and wake guidance without 
     assert.match(instructions,/investigate.*定位/)
     assert.match(instructions,/独立复现.*verify/)
     assert.match(instructions,/分别.*worker_read/)
+    assert.match(instructions,/答复.*满足.*不再追问/)
+    assert.match(instructions,/最终答复.*编号.*单位/)
   }
   assert.match(managerInstructions('answer',['orchestration_reply']),/直属.*问题/)
   assert.match(managerInstructions('participant',[]),/直接回答/)
