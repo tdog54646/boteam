@@ -31,6 +31,15 @@ for (const group of [false,true]) test((group?'group':'private')+' only allows a
       assert.equal(receipt.followUpTo,first)
       assert.deepEqual(await action(turn,'send',next),receipt)
     } else {
+      // Both formal answers are still available without granting a third
+      // contact or sending the coordinator to another Bot's chat history.
+      const replies=rows((await action(turn,'inbox')).messages).filter(m=>m.type==='reply')
+      assert.equal(replies.length,2)
+      assert.ok(replies.every(m=>m.body==='已按当前问题核对'))
+      await assert.rejects(invoke(turn,'bot_chats',{bot:f.qa}))
+      assert.match(turn.managerInstructions ?? '',/追问.*orchestration_inbox/)
+      const address=turn.workerTools?.find(tool=>tool.definition.name==='bot_chats')
+      assert.match(address?.definition.description ?? '',/orchestration_inbox/)
       await assert.rejects(action(turn,'send',{...args,body:'第三个问题'}))
       return '结论 @QA'
     }

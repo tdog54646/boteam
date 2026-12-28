@@ -247,7 +247,7 @@ export function discoveryTools(ctx: Manager) {
       ctx.observed=bindings
       return {bots,version}
     }),
-    tool(ctx,'bot_chats','查看指定 Bot 可接收消息的授权地址。',z.strictObject({bot:ref}),args=>{
+    tool(ctx,'bot_chats','仅列出指定 Bot 当前可接收消息的授权地址。查历次正式答复请用 orchestration_inbox。',z.strictObject({bot:ref}),args=>{
       const bot=botAddress(ctx,args.bot)
       return {botId:bot.id,chats:bot.chats,actions:bot.actions}
     }),
