@@ -212,3 +212,63 @@ for (const group of [false,true]) for (const green of [false,true])
     assert.ok(messages.some(text=>green?text==='已收到交付结论':/接管.*尚未|接管.*未能/.test(text)))
     assert.equal(f.ws.botProfiles.items.get(f.qa,itemId).status,green?'done':'working')
   })
+
+for (const follow of [false,true])
+  test('an owner comment can run a scoped read-only inspection without editing the item · follow='+follow,async t=>{
+    let stage=0,prior='',latest='',itemId='',other=''
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) {
+        assert.equal(turn.permission,'read-only')
+        await done(turn,'没有缺页')
+      } else if (++stage===1) {
+        prior=id((await action(turn,'worker_start',{spec:'只读调查',itemId})).dispatchId)
+      } else if (stage===3) {
+        assert.equal(turn.permission,'read-only')
+        assert.ok(!names(turn).includes('automations_watch_pr'))
+        assert.ok(names(turn).includes('orchestration_worker_start'))
+        await assert.rejects(item(turn,{action:'update',itemId,status:'done',note:'不能改'}))
+        await assert.rejects(action(turn,'run_create',{objective:'范围外',itemId:other}))
+        await assert.rejects(action(turn,'worker_start',{spec:'范围外',itemId:other}))
+        await assert.rejects(action(turn,'worker_start',{mode:'implement',spec:'不能写入'}))
+        if (!follow) {
+          const run=await action(turn,'run_create',{objective:'核验完整性'})
+          assert.equal(run.itemId,itemId)
+        }
+        const receipt=follow?await action(turn,'send',{to:'dispatch:'+prior,body:'再次核对页数'}):
+          await action(turn,'worker_start',{spec:'独立核对页数',mode:'verify'})
+        latest=id(receipt.dispatchId)
+        assert.equal(receipt.itemId,itemId)
+      } else if (stage===4) {
+        const report=await action(turn,'worker_read',{dispatchId:latest})
+        assert.equal(report.state,'succeeded')
+        assert.equal((await action(turn,'run_check')).complete,false)
+        await assert.rejects(item(turn,{action:'update',itemId,status:'done',note:'仍不可修改'}))
+        return '只读检查未发现缺页'
+      } else if (stage===5) {
+        const records=rows((await invoke(turn,'bot_work_list')).work)
+        assert.equal(records.find(w=>w.dispatchId===latest)?.itemId,itemId)
+      }
+      return 'ok'
+    })
+    const create=(title:string)=>f.ws.botProfiles.items.create({botId:f.lead,chatId:f.home,title}).id
+    itemId=create('核实交付')
+    other=create('其他事项')
+    await f.send('检查数据')
+    await f.drain()
+    const before=f.ws.botProfiles.items.get(f.lead,itemId)
+    const comment=(text:string)=>f.ws.handle('botItemComment',{id:f.lead,itemId,text})
+    await comment(follow?'不修改代码，仅核实，请原 Worker 继续核实':'不修改代码，仅核实，请独立确认')
+    await f.drain()
+    assert.equal(stage,4)
+    assert.equal(f.jobs().length,2)
+    assert.equal(new Set(f.turns.filter(worker).map(turn=>turn.bot.id)).size,follow?1:2)
+    const after=f.ws.botProfiles.items.get(f.lead,itemId)
+    assert.deepEqual(after.links,before.links)
+    assert.equal(after.status,before.status)
+    assert.ok(after.activity.slice(before.activity.length).every(e=>e.kind==='comment'))
+    assert.ok(after.activity.some(e=>e.actor==='bot' && e.text.includes('只读检查未发现缺页')))
+    await f.restart()
+    await comment('不修改代码，仅核实上次记录')
+    await f.drain()
+    assert.equal(stage,5)
+  })

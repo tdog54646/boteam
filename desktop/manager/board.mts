@@ -194,6 +194,10 @@ export async function completionNotice(ctx: Manager) {
     return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'+detail
   }
   if (!unfinished.length) {
+    // Answer a scoped read-only question without claiming the open item
+    // was closed. Failed evidence and pending work still gate the reply.
+    if (ctx.itemScope && items.length===1 && items[0]?.itemId===ctx.itemScope &&
+        items[0].readyToClose && authority(ctx).policy.readOnly) return
     if (items.some(i=>!i.complete)) return 'BoTeam 已记录本次进展，关联事项仍需核对或结案。'
     return
   }

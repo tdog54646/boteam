@@ -5,7 +5,7 @@ import { identity, sourceDirectory, verifyPath } from '../workers/directory.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { active, authority, body, hash, once, ref, request, tool, type Manager } from './context.mts'
 import type { Run } from './store.mts'
-import { openItem, runItem } from './items.mts'
+import { bindRunItem, runItem } from './items.mts'
 
 export function currentRun(ctx: Manager) {
   return ctx.ws.db.get<Run>(`SELECT * FROM orchestration_runs
@@ -54,7 +54,7 @@ function bind(ctx: Manager, runId:string, key:string) {
   ctx.ws.db.run('INSERT INTO orchestration_run_scopes(runId,rootId,projectKey) VALUES(?,?,?)',runId,ctx.rootId,key)
 }
 
-export function createRun(ctx: Manager, objective: string, key?: string) {
+export function createRun(ctx: Manager, objective: string, key?: string, itemId=ctx.itemScope) {
   const {db}=ctx.ws
   checkLimit(ctx)
   unbind(ctx)
@@ -62,6 +62,7 @@ export function createRun(ctx: Manager, objective: string, key?: string) {
   db.run(`INSERT INTO orchestration_runs(id,rootId,chatId,actorId,binding,objective,createdAt) VALUES(?,?,?,?,?,?,?)`,
     id,ctx.rootId,ctx.chatId,ctx.actorId,ctx.binding,objective,Date.now())
   if (key) bind(ctx,id,key)
+  if (itemId) bindRunItem(ctx,id,itemId)
   return findRun(ctx,id)
 }
 
@@ -104,9 +105,7 @@ export function runTools(ctx:Manager, tasks:(ctx:Manager,runId:string)=>unknown[
         const key=await scope(ctx,true)
         return db.transaction(()=>{
           authority(ctx)
-          const run=createRun(ctx,args.objective,key)
-          const itemId=args.itemId ?? ctx.itemScope
-          if (itemId) db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',run.id,openItem(ctx,itemId).id)
+          const run=createRun(ctx,args.objective,key,args.itemId)
           return op.save(runView(ctx,run))
         })
       })),

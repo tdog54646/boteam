@@ -9,12 +9,24 @@ export function runItem(ctx:Manager, runId:string) {
   return ctx.ws.db.get<{itemId:string}>('SELECT itemId FROM orchestration_run_items WHERE runId=?',runId)?.itemId
 }
 
-export function openItem(ctx:Manager, ref:string) {
+function scopedItem(ctx:Manager,ref:string,inspection=false) {
   const chain=authority(ctx)
-  if (ctx.job || ctx.question || !writeScope(ctx,chain)) throw new Error('本回合不能更改事项。')
+  const readOnly=!writeScope(ctx,chain)
+  if (ctx.job || ctx.question || readOnly && (!inspection || !ctx.itemScope)) throw new Error('本回合不能更改事项。')
   const item=ctx.ws.botProfiles.items.row(ctx.actorId,ref)
   if (item.chatId!==ctx.chatId || isItemClosed(item.status) || ctx.itemScope && ctx.itemScope!==item.id) throw new Error('只能关联本聊天中未关闭的事项。')
-  return item
+  return {item,readOnly}
+}
+
+export function openItem(ctx:Manager,ref:string) {
+  return scopedItem(ctx,ref).item
+}
+
+// A verified owner comment authorizes a scoped investigation. The Run
+// keeps that address internally even when the item itself is read-only.
+export function bindRunItem(ctx:Manager,runId:string,ref:string) {
+  const {item}=scopedItem(ctx,ref,true)
+  ctx.ws.db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',runId,item.id)
 }
 
 // Only an authenticated host write may advance an observation from its
@@ -31,7 +43,7 @@ export function attachWork(ctx:Manager, dispatchId:string, requested?:string) {
   const existing=dispatchItem(db,dispatchId)
   const ref=requested ?? existing ?? ctx.itemScope
   if (!ref) return
-  const item=openItem(ctx,ref)
+  const {item,readOnly}=scopedItem(ctx,ref,true)
   if (existing && existing!==item.id) throw new Error('不能将已有工作移到另一个事项。')
   if (db.get(`SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
     WHERE b.rootId=? AND w.itemId=? AND w.event='head_changed'`,ctx.rootId,item.id))
@@ -40,6 +52,13 @@ export function attachWork(ctx:Manager, dispatchId:string, requested?:string) {
     WHERE b.rootId=? AND w.itemId=? AND w.event IN ('ci_failed','conflict','review')
     GROUP BY w.pr HAVING count(*)>=3`,ctx.rootId,item.id))
     throw new Error('已达到本次 PR 修复上限，请向用户报告剩余阻塞。')
+  if (readOnly) {
+    if (existing!==item.id || !db.get(`SELECT 1 FROM orchestration_dispatches d
+        JOIN orchestration_tasks t ON t.id=d.taskId JOIN orchestration_run_items i ON i.runId=t.runId
+        WHERE d.id=? AND d.writeApproved=0 AND i.itemId=?`,dispatchId,item.id))
+      throw new Error('只读核验必须沿用本事项的授权范围。')
+    return item.id
+  }
   const input={botId:ctx.actorId,itemId:item.id,taskId:ctx.attempt.task.id}
   const linked=items.link({...input,refs:['dispatch:'+dispatchId]})
   const waiting=item.status==='waiting' && advanceWaitingVersion(db,item.id,item.version,linked.version)

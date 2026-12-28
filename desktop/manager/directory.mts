@@ -193,7 +193,8 @@ function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, 
     LEFT JOIN orchestration_dispatches d ON d.id=j.id LEFT JOIN orchestration_tasks t ON t.id=d.taskId
     LEFT JOIN orchestration_worker_prs p ON p.dispatchId=j.id
     LEFT JOIN bot_item_links l ON l.kind='dispatch' AND l.ref=j.id
-    LEFT JOIN bot_items i ON i.id=l.itemId AND i.chatId=s.chatId AND i.botId=s.ownerId
+    LEFT JOIN orchestration_run_items ri ON ri.runId=t.runId
+    LEFT JOIN bot_items i ON i.id=coalesce(l.itemId,ri.itemId) AND i.chatId=s.chatId AND i.botId=s.ownerId
     LEFT JOIN threads th ON th.chatId=s.chatId AND th.botId='worker:'||s.id AND th.accountId=s.accountId AND th.threadId=s.threadId
     WHERE s.ownerId=? AND s.chatId=? AND s.source=? AND s.sourceIdentity=? AND r.stopped=0 AND b.actorId=? AND b.binding=? AND j.depth=1
       AND json_valid(j.spec) AND json_valid(r.policy) AND (? IS NULL OR j.id=?) AND (? IS NULL OR i.id=?)

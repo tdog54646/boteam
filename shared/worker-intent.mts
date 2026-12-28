@@ -67,14 +67,37 @@ function isolatedSession(text:string) {
   return false
 }
 
+// Read only explicit prohibitions. Quantifiers in a veto do not create
+// a request for a fresh executor. Stop at an unrelated word or clause.
+const vetoModifiers=['重新开','另开','新建','新开','新的','新','再','使用','启动','启用','派','创建','委派','给','调用','用','让',
+  '开启','开','受管','只读','其他','任何','一个','一位','个','位','start','use','launch','create','run','spawn','open',
+  'any','a','new','fresh','managed','read-only']
+const vetoTargets=['worker','子智能体','子代理','subagent','sub-agent',...executorNames]
+const newOnly=new Set(['重新开','另开','新建','新开','新的','新','new','fresh'])
+
+function workerVeto(text:string) {
+  let reuseOnly=false
+  for (const match of text.matchAll(/不要|请勿|禁止|不许|不必|不得|(?<!分)别|无需|不用|\b(?:do not|don't|never|without|no)\b/gu)) {
+    let rest=text.slice(match.index+match[0].length,match.index+120).trimStart()
+    let fresh=false
+    for (let i=0;i<8;i++) {
+      const word=vetoModifiers.find(w=>rest.startsWith(w))
+      if (!word) break
+      if (newOnly.has(word)) fresh=true
+      rest=rest.slice(word.length).trimStart()
+    }
+    if (!vetoTargets.some(w=>rest.startsWith(w))) continue
+    if (!fresh) return {disabled:true,reuseOnly:false}
+    reuseOnly=true
+  }
+  return {disabled:false,reuseOnly}
+}
+
 export function managerWorkerLimits(prose:string,original=prose) {
   const text=constraintText(prose).toLowerCase()
-  const vetoes=text.replaceAll('’',"'").replaceAll('另开','新开').replaceAll('新建','新开').replaceAll('fresh ','new ')
-  const restrictions=Array.from(vetoes.matchAll(new RegExp(denied,'giu')),match=>match[0])
-  const disabled=restrictions.some(rule=>!rule.includes('新') && !rule.includes('new '))
-  const reuseOnly=restrictions.length>0 && !disabled
+  const {disabled,reuseOnly}=workerVeto(text.replaceAll('’',"'"))
   return {disabled,...(reuseOnly && {reuseOnly}),provider:disabled?undefined:executorLock(text),workRef:managerWorkReference(original),
-    fresh:!reuseOnly && managerRequiresIsolation(text),concurrency:serial.test(text)?1:undefined,
+    fresh:!disabled && !reuseOnly && managerRequiresIsolation(text),concurrency:serial.test(text)?1:undefined,
     explicit:false,write:false,followUp:false,reviewLast:false}
 }
 

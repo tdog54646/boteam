@@ -108,7 +108,7 @@ test('declining new workers keeps the original thread reachable without authoriz
       if (dispatch && stage>1) assert.ok(turn.threadId)
       await done(turn)
     } else if (++stage===1) dispatch=id((await action(turn,'worker_start',{spec:'调查旧记录'})).dispatchId)
-    else if (stage===3 || stage===5) {
+    else if ([3,5,7,9].includes(stage)) {
       assert.ok(!names(turn).includes('orchestration_worker_start'))
       assert.ok(!names(turn).includes('orchestration_run_start'))
       assert.equal(rows((await invoke(turn,'bot_work_list')).work)[0]?.canContinue,true)
@@ -119,11 +119,12 @@ test('declining new workers keeps the original thread reachable without authoriz
     return '已处理'
   })
   for (const input of ['调查 issue #79','不要新开 Worker，继续原会话 issue #79',
-    'Do not start a new worker. Continue on issue #79.']) {
+    'Do not start a new worker. Continue on issue #79.',
+    '不要新开一个 Worker，继续原来的 Issue #79','请勿另开个只读 Worker，继续 Issue #79']) {
     await f.send(input)
     await f.drain()
   }
-  assert.equal(f.jobs().length,3)
+  assert.equal(f.jobs().length,5)
   assert.equal(new Set(f.turns.filter(worker).map(turn=>turn.bot.id)).size,1)
 })
 
@@ -134,7 +135,8 @@ test('open questions about a new session do not force one or hide a separate vet
     assert.equal(policy(choice)?.fresh,false)
     assert.equal(policy(choice+' 但不要使用 Worker')?.disabled,true)
   }
-  for (const choice of ['不要另开 Worker','不要新建 Worker','Don’t start a fresh worker']) {
+  for (const choice of ['不要另开 Worker','不要新建 Worker','Don’t start a fresh worker',
+    '不要重新开一个 Worker','别新建一位子代理','Do not open a new Worker','不要新开 一个 Worker']) {
     assert.equal(policy(choice)?.reuseOnly,true,choice)
     assert.equal(policy(choice)?.fresh,false,choice)
   }
