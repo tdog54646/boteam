@@ -4,7 +4,7 @@ import type { AgentEvent } from '../adapters/types.mts'
 import { forkContextTable, goalTable } from '../agent-sessions.mts'
 import { applyNativeTitle } from '../chat-titles.mts'
 import type { ComposerSettings } from '../composer.mts'
-import { acceptHandoff, hasDispatch } from '../collaboration.mts'
+import { acceptHandoff, confirmHandoffReply, handoffNotice, hasDispatch } from '../collaboration.mts'
 import type { Database } from '../database.mts'
 import { turnMetadata } from '../turn-sql.mts'
 import { redact } from '../native.mts'
@@ -165,6 +165,7 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
   if (dispatchIntent && !hasDispatch(db,id,groupCutoff!=null))
     throw new Error('派工未送达。这一轮没有创建接单任务。请查看发起者的回复，补充说明后可以重新派发。')
   let { text, segments: savedSegments } = stream.finish()
+  state.deliveryNotice ??= handoffNotice(db,id)
   // A requested recheck is a hand-back to the same coordinator. Publish
   // only its host status here so premature conclusions cannot relay @names.
   if (state.deliveryNotice && db.get(`SELECT 1 FROM worker_batches b JOIN orchestration_followups f ON f.batchId=b.id
@@ -181,6 +182,7 @@ function publishReply(ctx: ReplyContext, {task, state}: TurnAttempt, stream: Ret
   db.transaction(() => {
     db.run('UPDATE messages SET text=?,segments=?,nativeThreadId=? WHERE id=?', text, savedSegments, publish ? nativeThreadId : null, replyId)
     db.run(turnMetadata.complete, new Date().toISOString(), id)
+    if (!state.deliveryNotice) confirmHandoffReply(db,id)
     ctx.deliverItemReply(id)
     if (goalObjective)
       db.run(`DELETE FROM ${goalTable(bot)} WHERE chatId=? AND botId=?`, chatId, bot.id)

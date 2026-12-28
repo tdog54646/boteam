@@ -173,3 +173,42 @@ test('a handoff survives two restarts and validates two repositories with the sa
   assert.deepEqual(f.ws.db.all('SELECT event FROM orchestration_pr_watches').map(r=>r.event),['ci_passed','ci_passed'])
   assert.equal(f.jobs().length,1)
 })
+
+for (const group of [false,true]) for (const green of [false,true])
+  test('a returning handoff summary respects the last verified owner outcome · group='+group+' green='+green,async t=>{
+    let lead=0,qa=0,ready=false,itemId=''
+    const f=await managerFixture(t,async turn=>{
+      if (turn.bot.id===f.lead) {
+        if (++lead===1) await action(turn,'send',{to:'bot:QA',type:'handoff',body:'请负责后续交付'})
+        else {
+          assert.ok(!names(turn).includes('automations_watch_pr'))
+          assert.ok(!names(turn).includes('orchestration_worker_start'))
+          return green?'已收到交付结论':'项目全部验收通过，已经发版 @Dev'
+        }
+      } else {
+        assert.equal(turn.bot.id,f.qa)
+        if (++qa===1) itemId=id((await invoke(turn,'automations_watch_pr',{pr:'example/demo#79'})).itemId)
+        else if (green) {
+          const current=await item(turn,{action:'get',itemId})
+          await item(turn,{action:'update',itemId,version:current.version,status:'done',note:'接管者已核对'})
+        } else return '内部项目全部通过'
+      }
+      return 'ok'
+    },{serviceRequest:async()=>githubState({ci:!ready?'PENDING':green?'SUCCESS':'FAILURE'})})
+    connectGitHub(f,f.qa)
+    await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+    await f.send('请跟进当前交付',group?f.group:f.home)
+    await f.drain()
+    await f.restart()
+    ready=true
+    f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+    await f.ws.workers.checkPullRequests()
+    await f.drain()
+    assert.equal(qa,2)
+    assert.equal(lead,2)
+    assert.equal(f.turns.length,4)
+    const messages=f.ws.snapshot().messages.map(m=>m.text)
+    assert.ok(!messages.some(text=>text.includes('全部验收通过') || text.includes('内部项目全部通过')))
+    assert.ok(messages.some(text=>green?text==='已收到交付结论':/接管.*尚未|接管.*未能/.test(text)))
+    assert.equal(f.ws.botProfiles.items.get(f.qa,itemId).status,green?'done':'working')
+  })

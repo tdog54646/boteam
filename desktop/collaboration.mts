@@ -365,6 +365,7 @@ export function acceptHandoff(db: Database, taskId: string, verifiedKey: string)
 // continuation after C has replied can be delivered to A.
 interface Forwarded {
   status: string
+  settledTaskId?: string
   error?: string
   text?: string
   segments?: string | null
@@ -377,12 +378,35 @@ export function forwardedReport(db: Database, taskId: string, remaining=maxActio
   if (!next) return
   if (next.stopped) return {status:'failed',error:'下一级交接未完成。',text:'',segments:null}
   if (!next.resumeTaskId) return {status:'waiting_parent'}
-  const reply=db.required<{status:string;error:string;events:string;replyId:string;publishSeq:number|null;text:string;segments:string|null}>(
-    `SELECT CASE WHEN t.status='interrupted' AND t.startedAt IS NULL AND t.completedAt IS NULL THEN 'waiting_parent'
+  const reply=db.required<{settledTaskId:string;status:string;error:string;events:string;replyId:string;publishSeq:number|null;text:string;segments:string|null}>(
+    `SELECT t.id AS settledTaskId,CASE WHEN t.status='interrupted' AND t.startedAt IS NULL AND t.completedAt IS NULL THEN 'waiting_parent'
         ELSE t.status END AS status,t.error,t.events,m.id AS replyId,m.publishSeq,m.text,m.segments
       FROM tasks t JOIN messages m ON m.taskId=t.id WHERE t.id=?`,next.resumeTaskId)
   if (reply.status==='done') return forwardedReport(db,next.resumeTaskId,remaining-1) ?? reply
   return reply
+}
+
+// A previous owner may relay a settled handoff. Share a single host decision,
+// never the recipient's item data, GitHub grant or native conversation.
+export function handoffNotice(db:Database,taskId:string) {
+  const offer=db.get<{rootId:string;targetId:string|null}>(`SELECT m.rootId,m.targetId FROM collaboration_turns c
+    JOIN orchestration_messages m ON m.rootId=c.rootId AND m.sourceId=c.parentTaskId AND m.sender=c.actorId
+    WHERE c.taskId=? AND c.kind='return' AND m.type='handoff'`,taskId)
+  if (!offer) return
+  const result=offer.targetId && forwardedReport(db,offer.targetId)
+  const id=result ? result.status==='done' && result.settledTaskId : offer.targetId
+  if (!id || !db.get(`SELECT 1 FROM orchestration_handoff_results h JOIN tasks t ON t.id=h.taskId
+    JOIN collaboration_turns c ON c.taskId=h.taskId AND c.rootId=?
+    WHERE h.taskId=? AND t.status='done' AND t.verifiedKey<>''`,offer.rootId,id))
+    return 'BoTeam 接管方尚未确认交付，请核实接管回报中的阻塞和待办。'
+  return undefined
+}
+
+export function confirmHandoffReply(db:Database,taskId:string) {
+  db.run(`INSERT INTO orchestration_handoff_results(taskId)
+    SELECT c.taskId FROM collaboration_turns c JOIN collaboration_roots r ON r.id=c.rootId
+    WHERE c.taskId=? AND c.kind IN ('handoff','return') AND r.handoffs>0 AND r.stopped=0
+      AND json_valid(r.policy) AND json_type(r.policy,'$.manager')='object'`,taskId)
 }
 
 // A question may be waiting for its authorized read-only helper. Only the

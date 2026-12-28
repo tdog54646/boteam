@@ -147,6 +147,9 @@ export function initManagerTables(db: Database) {
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
     sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
   );
+  CREATE TABLE IF NOT EXISTS orchestration_handoff_results(
+    taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS orchestration_messages(
     id TEXT PRIMARY KEY, rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
     runId TEXT REFERENCES orchestration_runs(id) ON DELETE CASCADE, dispatchId TEXT REFERENCES worker_jobs(id) ON DELETE CASCADE,

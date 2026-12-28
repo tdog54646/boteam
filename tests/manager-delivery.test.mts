@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { action, done, id, invoke, managerFixture, rows, worker } from './fixtures/project-manager.mts'
+import { action, decide, done, id, invoke, managerFixture, rows, worker } from './fixtures/project-manager.mts'
 import { connectGitHub, githubState, item } from './fixtures/manager-github.mts'
 
 for (const link of ['start','late'] as const) test('an item adopted by '+link+' gates its whole Run and cannot cancel a running Worker',async t=>{
@@ -217,4 +217,61 @@ test('a scoped item with no Run can be checked before and after the owner asks t
   await f.ws.handle('botItemComment',{id:f.lead,itemId:created.id,text:'请核对这个事项，符合要求就结案。'})
   await f.drain()
   assert.equal(f.ws.botProfiles.items.get(f.lead,created.id).status,'done')
+})
+
+test('a standalone working item gates the creating turn but never an unrelated direct reply',async t=>{
+  let stage=0,itemId=''
+  const f=await managerFixture(t,async turn=>{
+    if (++stage===1) {
+      itemId=id((await item(turn,{action:'create',title:'核对方案',doneMeans:'交付完整方案',status:'working'})).id)
+      const check=await action(turn,'run_check')
+      assert.equal(check.complete,false)
+      assert.deepEqual(rows(check.items).map(i=>i.itemId),[itemId])
+      return '全部完成'
+    }
+    assert.deepEqual((await action(turn,'run_check')).items,[])
+    return '这个问题可以直接回答'
+  })
+  await f.send('核对方案')
+  await f.drain()
+  await f.restart()
+  await f.send('聊个别的问题')
+  await f.drain()
+  const messages=f.ws.snapshot().messages.map(m=>m.text)
+  assert.ok(!messages.includes('全部完成'))
+  assert.ok(messages.some(text=>text.includes('事项仍需核对')))
+  assert.ok(messages.includes('这个问题可以直接回答'))
+})
+
+test('abandoning a report cannot cancel an item while its Worker is still executing',async t=>{
+  const running=Promise.withResolvers<AbortSignal>()
+  const finish=Promise.withResolvers<void>()
+  let dispatchId='',itemId=''
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      running.resolve(turn.signal)
+      await finish.promise
+    } else if (!dispatchId) {
+      itemId=id((await item(turn,{action:'create',title:'必须等进程退出'})).id)
+      dispatchId=id((await action(turn,'worker_start',{itemId,spec:'核对'})).dispatchId)
+    } else if (turn.prompt.endsWith('终止本次工作')) {
+      try {
+        await decide(f.ws,turn,action(turn,'worker_abandon',{dispatchId}),true)
+        const state=await action(turn,'worker_show',{dispatchId})
+        assert.equal(state.live,true)
+        assert.equal((await running.promise).aborted,false)
+        const current=await item(turn,{action:'get',itemId})
+        await assert.rejects(item(turn,{action:'update',itemId,version:current.version,status:'canceled',reason:'停止'}),/在途|执行/)
+      } finally { finish.resolve() }
+    }
+    return 'ok'
+  })
+  await f.send()
+  await running.promise
+  await f.send('终止本次工作')
+  await f.drain(false)
+  assert.equal(f.jobs()[0]?.state,'cancelled')
+  assert.notEqual(f.ws.botProfiles.items.get(f.lead,itemId).status,'canceled')
+  f.ws.botProfiles.items.update({botId:f.lead,itemId,status:'canceled',reason:'已退出'})
+  assert.equal(f.ws.botProfiles.items.get(f.lead,itemId).status,'canceled')
 })

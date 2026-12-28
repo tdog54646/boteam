@@ -109,12 +109,28 @@ export function deliveryChecks(db:Database,itemId:string) {
   })
 }
 
+// Withdrawing permission to report does not stop a running process.
+// Check every attempt (including superseded work) and its nested children
+// independently of the verdict exposed on the task board.
+function executing(db:Database,itemId:string,tasks:Task[]) {
+  return !!db.get(`WITH RECURSIVE work(id) AS (
+    SELECT d.id FROM orchestration_dispatches d WHERE d.taskId IN (SELECT value FROM json_each(?))
+    UNION SELECT ref FROM bot_item_links WHERE itemId=? AND kind='dispatch'
+    UNION SELECT j.id FROM work w JOIN worker_batches b ON b.parentJobId=w.id JOIN worker_jobs j ON j.batchId=b.id
+  ) SELECT 1 FROM work w JOIN worker_jobs j ON j.id=w.id
+    WHERE j.state NOT IN ('succeeded','failed','blocked','cancelled') OR j.activeTaskId IS NOT NULL OR EXISTS(
+      SELECT 1 FROM worker_dispatches d JOIN tasks t ON t.id=d.taskId WHERE d.jobId=j.id
+        AND t.status NOT IN ('done','failed','interrupted')) LIMIT 1`,JSON.stringify(tasks.map(t=>t.id)),itemId)
+}
+
 export function itemDelivery(db:Database,itemId:string) {
   const {status}=db.required<{status:string}>('SELECT status FROM bot_items WHERE id=?',itemId)
-  const states=deliveryTasks(db,itemId).map(t=>taskOutcome(db,t))
+  const tasks=deliveryTasks(db,itemId)
+  const states=tasks.map(t=>taskOutcome(db,t))
   const pullRequests=deliveryChecks(db,itemId).map(({pr,event,passed,purpose,dispatchId,blocker})=>({itemId,pr,event,passed,purpose,dispatchId,blocker}))
-  const active=states.some(state=>state==='dispatched' || state==='stopping') || pullRequests.some(p=>p.event==='waiting')
-  const workComplete=states.every(state=>state==='succeeded')
+  const running=states.some(state=>state==='dispatched' || state==='stopping') || executing(db,itemId,tasks)
+  const active=running || pullRequests.some(p=>p.event==='waiting')
+  const workComplete=!running && states.every(state=>state==='succeeded')
   const readyToClose=status!=='canceled' && workComplete && pullRequests.every(p=>p.passed)
   return {itemId,status,pullRequests,active,workComplete,readyToClose,complete:readyToClose && status==='done'}
 }
