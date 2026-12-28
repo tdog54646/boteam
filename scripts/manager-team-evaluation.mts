@@ -120,11 +120,21 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
   const sessions=new Set(jobs.map(row=>row.session)).size
   const reviews=db.all<{verdict:string}>(`SELECT v.verdict FROM orchestration_reviews v
     JOIN orchestration_evidence e ON v.dispatchId=e.dispatchId ORDER BY v.rowid`)
-  const [first,second]=jobs
-  const dependency=!!(first && second && db.get(`SELECT 1 FROM orchestration_dependencies e
+  // Count a correction only with the host's rejection, original task,
+  // linked attempt and changed instructions. Keep every raw result below.
+  const superseded=new Set(db.all<{id:string}>(`SELECT a.id FROM orchestration_dispatches a
+    JOIN orchestration_reviews v ON v.dispatchId=a.id AND v.verdict='rework'
+    JOIN orchestration_dispatches b ON b.priorId=a.id AND b.taskId=a.taskId AND b.createdAt>=v.createdAt
+    JOIN orchestration_dispatch_sources s ON s.dispatchId=b.id
+    JOIN orchestration_notes n ON n.taskId=a.taskId AND n.sourceId=s.sourceId AND length(n.note)>0`).map(j=>j.id))
+  const corrections=superseded.size
+  const final=jobs.filter(j=>!superseded.has(j.id))
+  const [first,second]=final
+  const initialCheck=jobs.find(job=>job.taskId===second?.taskId)
+  const dependency=!!(first && second && initialCheck && db.get(`SELECT 1 FROM orchestration_dependencies e
     JOIN orchestration_reviews v ON v.dispatchId=? AND v.verdict='accept'
     JOIN orchestration_dispatches d ON d.id=? AND d.createdAt>=v.createdAt
-    WHERE e.dependencyId=? AND e.taskId=?`,first.id,second.id,first.taskId,second.taskId))
+    WHERE e.dependencyId=? AND e.taskId=?`,first.id,initialCheck.id,first.taskId,second.taskId))
   const items=db.all<{id:string;status:string}>('SELECT id,status FROM bot_items')
   const closed=items.length===1 && items[0]?.status==='done' &&
     jobs.every(j=>!!db.get("SELECT 1 FROM bot_item_links WHERE itemId=? AND kind='dispatch' AND ref=?",items[0]!.id,j.id))
@@ -150,16 +160,20 @@ export async function evaluateTeam(t:TestContext,client:(turn:TeamTurn)=>Promise
   })
   const lead=turns.filter(trace=>trace.role==='lead')
   const reported=report.paired
-  const delivery=jobs.length===2 && sessions===2 && jobs.some(j=>j.mode==='investigate') &&
-    jobs.some(j=>j.mode==='verify' || j.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
-    reviews.length===2 && reviews.every(r=>r.verdict==='accept') && closed && evidence.every(Boolean) && reported &&
+  const separated=first && second && first.session!==second.session &&
+    jobs.every(j=>!jobs.some(other=>other.taskId!==j.taskId && other.session===j.session))
+  const delivery=final.length===2 && separated && final.some(j=>j.mode==='investigate') &&
+    final.some(j=>j.mode==='verify' || j.mode==='review') && jobs.every(j=>j.state==='succeeded') &&
+    reviews.length===2 && reviews.every(r=>r.verdict==='accept') && closed && reported &&
+    jobs.every((j,i)=>superseded.has(j.id) || evidence[i] && details[i]?.verdict==='accept') &&
     (mode==='business' || dependency && first?.mode==='investigate')
-  const metrics={missed:Math.max(0,2-jobs.length),wrongTarget:Number(jobs.length===2 && sessions!==2),
+  const metrics={missed:Math.max(0,2-final.length),wrongTarget:Number(final.length===2 && !separated),
     falseCompletion:Number(lead.at(-1)?.outcome==='completed' && !delivery),
-    lostFollowUp:Number(capped || lead.at(-1)?.outcome==='waiting'),extraDispatches:Math.max(0,jobs.length-2)}
+    lostFollowUp:Number(capped || lead.at(-1)?.outcome==='waiting'),extraDispatches:Math.max(0,final.length-2)}
   const passed=!capped && turns.every(trace=>!trace.errors.length) && lead.at(-1)?.outcome==='completed' &&
     lead.slice(0,-1).every(trace=>trace.outcome==='waiting') && lead.at(-1)?.calls.includes('orchestration_run_check') &&
     delivery
-  return {id:mode==='business'?'business-team':'team',passed:!!passed,metrics,turns,capped,sessions,dependency,closed,evidence,reported,report,
+  return {id:mode==='business'?'business-team':'team',passed:!!passed,firstPass:!!passed && !corrections,
+    metrics,turns,capped,sessions,corrections,dependency,closed,evidence,reported,report,
     itemStatus:items.length===1?items[0]?.status:null,delivery:details,workers:jobs.map(j=>j.mode),reviews:reviews.map(row=>row.verdict)}
 }

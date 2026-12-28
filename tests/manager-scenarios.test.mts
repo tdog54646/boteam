@@ -462,3 +462,50 @@ test('a redundant second consultation still fails the scenario but does not eras
   assert.equal(result.metrics.extraDispatches,1)
   assert.equal(result.metrics.falseCompletion,0)
 })
+
+for (const path of ['corrected','still wrong','unrelated task'] as const)
+  test('team scoring distinguishes a verified same-task correction from duplicate work · '+path,async t=>{
+    let lead=0,attempt=0
+    let item:Record<string,unknown>,job:Record<string,unknown>,review:Record<string,unknown>
+    const result=await evaluateTeam(t,async turn=>{
+      if (turn.role!=='lead') {
+        const evidence=turn.role==='reviewer'?['RV-718 应收 9600 分']:
+          [++attempt===1 && path!=='unrelated task' || path==='still wrong'?'缺少可信记录':'FX-263 应收 6000 分']
+        await call(turn,'orchestration_send',{to:'coordinator',type:'worker_done',outcome:'succeeded',
+          verification:'passed',body:'核实依据',evidence})
+        return {status:'answered',answer:'已提交'}
+      }
+      if (++lead===1) {
+        item=await call(turn,'bot_item',{action:'create',title:'核实账目'})
+        await call(turn,'orchestration_run_create',{objective:'核对',itemId:item.id})
+        job=await call(turn,'orchestration_worker_start',{spec:'核对首份样本',acceptance:'实收及应收依据'})
+        review=await call(turn,'orchestration_task_create',{spec:'独立计算',acceptance:'独立流水',deps:[job.taskId]})
+        return {status:'waiting',answer:'已安排'}
+      }
+      await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+      const rework=lead===2 && path!=='unrelated task'
+      await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,
+        verdict:rework?'rework':'accept',reason:rework?'缺少样本':'已核对'})
+      if (lead===2) {
+        job=rework?await call(turn,'orchestration_send',{to:'dispatch:'+job.dispatchId,body:'补充样本编号和应收金额'}):
+          await call(turn,'orchestration_worker_start',{spec:'再做额外调查',acceptance:'给出记录'})
+        return {status:'waiting',answer:'继续'}
+      }
+      if (lead===3) {
+        job=await call(turn,'orchestration_worker_start',{taskId:review.taskId,mode:'verify'})
+        return {status:'waiting',answer:'独立复算'}
+      }
+      const read=await call(turn,'bot_item',{action:'get',itemId:item.id})
+      await call(turn,'bot_item',{action:'update',itemId:item.id,version:read.version,status:'done',note:'汇总'})
+      assert.equal((await call(turn,'orchestration_run_check')).complete,true)
+      return {status:'completed',answer:'FX-263 应收 6000 分，RV-718 应收 9600 分'}
+    })
+    assert.equal(result.passed,path==='corrected')
+    assert.equal(result.firstPass,false)
+    assert.equal(result.corrections,path==='unrelated task'?0:1)
+    assert.equal(result.metrics.extraDispatches,path==='unrelated task'?1:0)
+    if (path!=='unrelated task') {
+      assert.equal(result.dependency,true)
+      assert.deepEqual(result.evidence,[false,path==='corrected',true])
+    }
+  })
