@@ -244,3 +244,45 @@ test('a discovered PR reuses its existing commitment even when the Worker had no
   await f.drain()
   assert.equal(phase,2)
 })
+
+test('a merged PR with an unresolved review blocks GitHub acceptance without waking the manager again',async t=>{
+  const cwd=await repository(t)
+  const head=git(cwd,'rev-parse','HEAD')
+  let phase=0,itemId='',dispatchId='',taskId='',merged=false
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) await done(turn)
+    else if (++phase===1) {
+      itemId=id((await item(turn,{action:'create',title:'跟进发布'})).id)
+      const started=await action(turn,'worker_start',{itemId,spec:'核实提交',evidenceSource:'github'})
+      dispatchId=id(started.dispatchId)
+      taskId=id(started.taskId)
+    } else if (phase===2) {
+      await action(turn,'worker_read',{dispatchId})
+      await invoke(turn,'automations_watch_pr',{dispatchId,itemId,pr:'example/demo#79'})
+    } else {
+      const check=await action(turn,'run_check')
+      const observed=rows(check.pullRequests)[0]
+      assert.equal(observed?.event,'merged')
+      assert.equal(observed?.passed,false)
+      await assert.rejects(action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'只看合并'}),/PR/)
+      await assert.rejects(invoke(turn,'automations_watch_pr',{dispatchId,itemId,pr:'example/demo#79'}),/结束/)
+      await assert.rejects(item(turn,{action:'update',itemId,version:(await item(turn,{action:'get',itemId})).version,
+        status:'done',note:'不能结案'}))
+      return '我宣布交付完成'
+    }
+    return '等待'
+  },{cwd,serviceRequest:async()=>githubState({head,branch:'feature',ci:merged?'SUCCESS':'PENDING',
+    state:merged?'MERGED':'OPEN',unresolved:merged?1:0})})
+  connectGitHub(f)
+  await f.send('检查 PR 并跟进')
+  await f.drain()
+  merged=true
+  f.ws.db.run('UPDATE orchestration_pr_watches SET nextCheck=0')
+  await f.ws.workers.checkPullRequests()
+  await f.drain()
+  assert.equal(phase,3)
+  assert.equal(f.ws.db.required("SELECT count(*) AS n FROM orchestration_followups WHERE kind='decision'").n,0)
+  const replies=f.ws.snapshot().messages
+  assert.ok(replies.some(m=>m.text.includes('example/demo#79') && m.text.includes('未解决')))
+  assert.ok(!replies.some(m=>m.text.includes('我宣布')))
+})

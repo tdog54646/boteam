@@ -79,9 +79,13 @@ export function taskView(ctx: Manager, task: Task) {
 function tasks(ctx: Manager, runId: string) {
   return ctx.ws.db.all<Task>('SELECT * FROM orchestration_tasks WHERE runId=? ORDER BY rowid',runId).map(task=>taskView(ctx,task))
 }
-function nextAction(task:ReturnType<typeof taskView>) {
+function nextAction(task:ReturnType<typeof taskView>,observations:{dispatchId:string|null;event:string;passed:boolean}[]) {
   switch (task.status) {
-    case 'awaiting_acceptance': return 'review'
+    case 'awaiting_acceptance': {
+      const pr=task.evidenceSource==='github' && task.dispatchId && observations.find(p=>p.dispatchId===task.dispatchId)
+      if (pr && !pr.passed && pr.event!=='unverified') return pr.event==='waiting'?'wait':'inspect_pr'
+      return 'review'
+    }
     case 'ready': return 'decide'
     case 'dispatched':
     case 'stopping': return 'wait'
@@ -98,12 +102,6 @@ export function runCheck(ctx:Manager, runId?:string) {
     WHERE rootId=? AND chatId=? AND actorId=? AND binding=? AND (? IS NULL OR id=?) ORDER BY rowid`,
     ctx.rootId,ctx.chatId,ctx.actorId,ctx.binding,runId ?? null,runId ?? null)
   const all=runs.flatMap(r=>tasks(ctx,r.id))
-  const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
-    runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
-    waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t),
-    verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
-      reportVerification(db,t.dispatchId) : undefined,
-  }))
   const itemIds=new Set(runs.flatMap(r=>runItems(db,r.id,ctx.actorId,ctx.chatId)))
   if (!runId) {
     if (ctx.itemScope) itemIds.add(ctx.itemScope)
@@ -127,8 +125,14 @@ export function runCheck(ctx:Manager, runId?:string) {
     JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?
       AND NOT EXISTS(SELECT 1 FROM bot_item_links l WHERE l.kind='dispatch' AND l.ref=d.id)`,run.id))
   const pullRequests=[...records.flatMap(record=>record.pullRequests),...unlinked.map(p=>({
-    ...p,itemId:null,purpose:'delivery',event:'unverified',passed:false,
+    ...p,itemId:null,purpose:'delivery',event:'unverified',passed:false,blocker:undefined,
   }))]
+  const unfinished=all.filter(t=>t.status!=='completed').map(t=>({
+    runId:t.runId,taskId:t.taskId,status:t.status,dispatchId:t.dispatchId,
+    waitingFor:t.waitingFor,pendingGates:t.pendingGates,next:nextAction(t,pullRequests),
+    verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
+      reportVerification(db,t.dispatchId) : undefined,
+  }))
   const items=records.map(({itemId,status,workComplete,readyToClose,complete})=>({itemId,status,workComplete,readyToClose,complete}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=workComplete && !unlinked.length && items.every(i=>i.readyToClose)
@@ -184,7 +188,7 @@ export async function completionNotice(ctx: Manager) {
   const detail=decisions.size?'\n'+[...decisions].slice(0,5).map(msg=>msg.slice(0,500)).join('\n'):''
   const blocked=pullRequests.filter(p=>!p.passed)
   if (blocked.length) {
-    const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.event==='unverified'?'未核实':p.event==='waiting'?'等待检查':p.event)+'）')
+    const details=blocked.slice(0,8).map(p=>p.pr+'（'+(p.blocker ?? (p.event==='unverified'?'未核实':p.event==='waiting'?'等待检查':p.event))+'）')
     return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'+detail
   }
   if (!unfinished.length) {

@@ -134,7 +134,7 @@ export async function coordinate(ctx:Manager) {
   }
   if (started) return '已按计划安排 '+started+' 项只读工作，等待回报。'
   if (task.managed && task.managed!=='summary') return notice
-  const missing=open.filter(t=>t.status==='awaiting_acceptance' || t.status==='ready' && chain.policy.worker && !chain.policy.worker.reuseOnly)
+  const missing=open.filter(t=>t.next==='review' || t.status==='ready' && chain.policy.worker && !chain.policy.worker.reuseOnly)
   if (!missing.length) return notice
   const key=hash(missing.map(t=>[t.taskId,t.status,t.dispatchId]))
   const inode=await identity(ctx.cwd)

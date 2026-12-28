@@ -8,7 +8,7 @@ export function connectGitHub(f:Awaited<ReturnType<typeof managerFixture>>,botId
 }
 
 export function githubState(options:{ci?:string;head?:string;number?:number;repository?:string;branch?:string;
-    headRepo?:string;state?:string;review?:string;mergeable?:string;draft?:boolean}={}) {
+    headRepo?:string;unresolved?:number;state?:string;review?:string;mergeable?:string;draft?:boolean}={}) {
   const {head='a'.repeat(40),ci='PENDING',number=79,repository='Example/Demo',branch='feature',state='OPEN',
     headRepo=repository,review=null,mergeable='MERGEABLE',draft=false}=options
   const empty={totalCount:0,nodes:[]}
@@ -16,7 +16,8 @@ export function githubState(options:{ci?:string;head?:string;number?:number;repo
     number,state,isDraft:draft,headRefOid:head,headRefName:branch,headRepository:{nameWithOwner:headRepo},
     mergeable,reviewDecision:review,
     commits:{nodes:[{commit:{oid:head,statusCheckRollup:{state:ci}}}]},comments:empty,reviews:empty,
-    reviewThreads:{pageInfo:{hasNextPage:false},nodes:[]},
+    reviewThreads:{pageInfo:{hasNextPage:false},
+      nodes:Array.from({length:options.unresolved ?? 0},()=>({isResolved:false,comments:empty}))},
   }}}})
 }
 

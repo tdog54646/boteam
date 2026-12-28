@@ -40,10 +40,22 @@ export function eventOf(initial:PullRequestState,now:PullRequestState):PrEvent|u
   return undefined
 }
 
+function snapshotBlocker(p:PullRequestState,merge:boolean) {
+  if (p.state==='CLOSED') return 'PR 已关闭'
+  if (p.draft) return 'PR 仍为草稿'
+  if (p.checks!=='SUCCESS') return 'CI 未通过或未确认'
+  if (p.unresolved) return '仍有 '+p.unresolved+' 条未解决的评审讨论'
+  if (p.truncated) return '未能核实全部评审讨论'
+  if (p.review==='CHANGES_REQUESTED' || p.review==='REVIEW_REQUIRED') return '评审尚未通过'
+  if (p.mergeable==='CONFLICTING') return '存在合并冲突'
+  if (p.state==='MERGED') return
+  if (merge) return '尚未合并'
+  if (p.state!=='OPEN' || p.mergeable!=='MERGEABLE') return '尚未确认能否合并'
+  return undefined
+}
+
 export function snapshotPasses(p:PullRequestState,merge=false) {
-  return (p.state==='MERGED' || !merge && p.state==='OPEN' && p.mergeable==='MERGEABLE') &&
-    !p.draft && p.checks==='SUCCESS' && !p.truncated && !p.unresolved &&
-    p.review!=='CHANGES_REQUESTED' && p.review!=='REVIEW_REQUIRED' && p.mergeable!=='CONFLICTING'
+  return !snapshotBlocker(p,merge)
 }
 
 export function deliveryTasks(db:Database,itemId:string) {
@@ -87,16 +99,17 @@ export function deliveryChecks(db:Database,itemId:string) {
     const parsed=prSnapshot.safeParse(storedJson(row.snapshot))
     const event=row.bound && row.dispatchId!==row.bound ? 'unverified' : row.event ?? (!row.batchId ? 'unverified' : row.batchState==='cancelled'?'cancelled':'waiting')
     const valid=typeof row.pr==='string' && pullRequest(row.pr)?.ref===row.pr
-    const passed=valid && parsed.success && (event==='ci_passed' || event==='merged') &&
-      (!row.head || parsed.data.head===row.head) && snapshotPasses(parsed.data,row.purpose==='merge')
-    return {...row,dispatchId:row.bound ?? row.dispatchId,pr:valid?row.pr:'invalid',event,passed,expected:parsed.success?parsed.data:undefined}
+    const observed=event==='ci_passed' || event==='merged'
+    const blocker=observed && parsed.success ? snapshotBlocker(parsed.data,row.purpose==='merge') : undefined
+    const passed=valid && parsed.success && observed && (!row.head || parsed.data.head===row.head) && !blocker
+    return {...row,dispatchId:row.bound ?? row.dispatchId,pr:valid?row.pr:'invalid',event,blocker,passed,expected:parsed.success?parsed.data:undefined}
   })
 }
 
 export function itemDelivery(db:Database,itemId:string) {
   const {status}=db.required<{status:string}>('SELECT status FROM bot_items WHERE id=?',itemId)
   const states=deliveryTasks(db,itemId).map(t=>taskOutcome(db,t))
-  const pullRequests=deliveryChecks(db,itemId).map(({pr,event,passed,purpose,dispatchId})=>({itemId,pr,event,passed,purpose,dispatchId}))
+  const pullRequests=deliveryChecks(db,itemId).map(({pr,event,passed,purpose,dispatchId,blocker})=>({itemId,pr,event,passed,purpose,dispatchId,blocker}))
   const active=states.some(state=>state==='dispatched' || state==='stopping') || pullRequests.some(p=>p.event==='waiting')
   const workComplete=states.every(state=>state==='succeeded')
   const readyToClose=status!=='canceled' && workComplete && pullRequests.every(p=>p.passed)
