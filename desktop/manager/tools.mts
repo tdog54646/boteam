@@ -6,7 +6,7 @@ import { maxDepth } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, specsFor, type WorkerContext } from '../workers/store.mts'
 import { z } from 'zod'
 import { handoffReview } from './handoffs.mts'
-import { goalFor } from './scope.mts'
+import { focus, goalFor } from './scope.mts'
 import { signOff } from './sign-off.mts'
 import { boardTools, checkedRun, runCheck } from './board.mts'
 import { coordinate, coordinatorTools } from './coordinator.mts'
@@ -90,6 +90,7 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
       runCheck(ctx).unfinished.slice(0,16) : undefined,
     wake:managed || chain.kind}
   return {
+    focusItem:enabled && allowed ? (id:string)=>focus(ctx,id) : undefined,
     beforeClose:enabled && allowed ? (id:string)=>beforeClose(ctx,id) : undefined,
     itemTool:managed && role==='coordinator' && enabled && allowed ? returnItems(ctx,chain) : undefined,
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',

@@ -1,3 +1,4 @@
+import { focus } from './scope.mts'
 import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
 import { workerAccount } from '../workers/access.mts'
@@ -124,9 +125,18 @@ export function workerViews(ctx: Manager) {
         .map(d=>describe(ctx,owned(ctx,d.id))):[]}
     }),
     tool(ctx,'orchestration_worker_show','查看派发状态、当前回合及资源状态。',z.strictObject({dispatchId:ref}),
-      async args=>describe(ctx,await lookup(ctx,args.dispatchId))),
+      async args=>{
+        const row=await lookup(ctx,args.dispatchId)
+        focus(ctx,'',row.runId)
+        return describe(ctx,row)
+      }),
     tool(ctx,'orchestration_worker_read','读取进度、已核实的回报和证据，不返回原生会话历史。',z.strictObject({dispatchId:ref}),
-      async args=>read(ctx,await lookup(ctx,args.dispatchId))),
+      async args=>{
+        const row=await lookup(ctx,args.dispatchId)
+        const result=read(ctx,row)
+        focus(ctx,'',row.runId)
+        return result
+      }),
     ...methods.map(method=>tool(ctx,'orchestration_worker_'+method,title[method]+'，需要用户确认。',
       z.strictObject({dispatchId:ref,...request}),args=>once(ctx,'worker_'+method,args,async op=>{
         authority(ctx)

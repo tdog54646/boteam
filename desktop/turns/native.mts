@@ -129,7 +129,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     // Recovery can safely replay an interrupted preflight until this point.
     db.run(turnMetadata.start,new Date().toISOString(),id)
     const input = task.managed ? {prompt,ownServers:[],itemTool:manager?.itemTool} : await prepareBot(bots, attempt, session, activity, {
-      item, prompt, quotaMemory, relay, beforeClose:manager?.beforeClose, recoverSession:history.recoverSession,
+      item, prompt, quotaMemory, relay, beforeClose:manager?.beforeClose, focusItem:manager?.focusItem, recoverSession:history.recoverSession,
     })
     // Opening a Bot's service relay may have yielded to cancel or shutdown.
     signal.throwIfAborted()

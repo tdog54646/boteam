@@ -21,10 +21,14 @@ export function BotItemLinks({links = [],onOpenChat,onOpenUrl}: {links?: ItemLin
     {shown.map(link=>{
       const worker=link.kind==="dispatch", Icon=worker ? MessagesSquare : GitPullRequest;
       const url=prUrl(link);
+      const detail = worker ? link.state==="awaiting_acceptance" ? t("待验收","Awaiting review") :
+        link.state==="failed" ? t("未通过","Failed") : link.state==="running" ? t("执行中","Running") : null :
+        link.purpose==="merge" ? t("须合并","Merge required") :
+        link.purpose==="reference" ? t("参考","Reference") : link.purpose==="unconfirmed" ? t("待确认用途","Confirm purpose") : null;
       return <button type="button" key={link.kind+":"+link.ref} title={[link.title,link.ref,worker && link.state].filter(Boolean).join(" · ")}
         data-web-link={url ?? undefined}
         onClick={()=>worker ? onOpenChat(link.chatId) : url && onOpenUrl(url)}>
-        <Icon size={14} aria-hidden="true"/><span>{link.title || link.ref}</span></button>;
+        <Icon size={14} aria-hidden="true"/><span>{link.title || link.ref}</span>{detail && <small>{detail}</small>}</button>;
     })}
     {shown.length<rows.length && <button type="button" className="item-more" onClick={()=>setLimit(n=>n+50)}>
       {t(`再显示 ${Math.min(50,rows.length-shown.length)} 项`,`Show ${Math.min(50,rows.length-shown.length)} more`)}</button>}

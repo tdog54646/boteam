@@ -60,7 +60,21 @@ export type ItemCommitment = {
 } & ({source: 'github'; pr: string; stopAt: 'merge'|'delivery'} |
   {source: 'manager'|'report'|'artifact'|'independent'})
 
+export interface DeliveryVerdict {
+  scope:'item'
+  active:boolean
+  workComplete:boolean
+  readyToClose:boolean
+  complete:boolean
+  needsReview:boolean
+  blockers:string[]
+  checkedAt:number|null
+  evidenceVersion:string
+  closedBy?:'bot'|'user'
+}
+
 export interface BotItem extends ItemRecord {
+  delivery?:DeliveryVerdict
   commitments?: ItemCommitment[]
   description: string
   activity: ItemEvent[]

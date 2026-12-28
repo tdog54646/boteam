@@ -5,6 +5,7 @@ import { identity, sourceDirectory, verifyPath } from '../workers/directory.mts'
 import { maxSteps } from '../workers/plan.mts'
 import { active, authority, body, hash, once, ref, request, tool, type Manager } from './context.mts'
 import type { Run } from './store.mts'
+import { focus } from './scope.mts'
 import { bindRunItem, runItem, uniqueItem } from './items.mts'
 
 export function currentRun(ctx: Manager) {
@@ -119,7 +120,9 @@ export function runTools(ctx:Manager, tasks:(ctx:Manager,runId:string)=>unknown[
     tool(ctx,'orchestration_run_show','查看指定 Run 和依赖，不切换绑定。',z.strictObject({runId:ref}),async args=>{
       const row=visible(ctx,await scope(ctx),args.runId)[0]
       if (!row) throw new Error('找不到当前范围内的 Run。')
-      return {...runView(ctx,row),tasks:tasks(ctx,row.id)}
+      const view={...runView(ctx,row),tasks:tasks(ctx,row.id)}
+      focus(ctx,'',row.id)
+      return view
     }),
     tool(ctx,'orchestration_run_use','选择当前 Run 或续办已空闲的历史 Run。不会启动工作或复制旧权限。',z.strictObject({runId:ref,...request}),
       args=>once(ctx,'run_use',args,async op=>{

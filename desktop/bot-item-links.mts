@@ -1,9 +1,10 @@
+import type { Task } from './manager/store.mts'
 import type { Database } from './database.mts'
 import type { BotItem, ItemRow } from './bot-item-types.mts'
 
 import { needsPurpose, readCommitments } from './bot-item-commitments.mts'
 import { pullRequest } from '../shared/pull-request-ref.mts'
-import { deliveryTasks, itemDelivery } from './manager/delivery.mts'
+import { deliveryTasks, deliveryVerdict, itemDelivery, taskOutcome } from './manager/delivery.mts'
 
 export { pullRequest }
 
@@ -126,7 +127,7 @@ export function linkItemRefs(db: Database, item: Pick<ItemRow, 'id' | 'botId' | 
   return additions
 }
 
-export function attachItemLinks(db: Database, items: Map<string, BotItem>, filters: string, args: string[]) {
+export function attachItemLinks(db: Database, items: Map<string, BotItem>, filters: string, args: string[],detail=false) {
   if (!items.size) return
   const taskJoin = has(db,'tasks')
   const managed=taskJoin && has(db,'orchestration_run_items')
@@ -147,6 +148,16 @@ export function attachItemLinks(db: Database, items: Map<string, BotItem>, filte
     const item=items.get(row.itemId)
     if (item) item.commitments=readCommitments(row.criteria)
   }
+  if (managed) {
+    // Keep ordinary items cheap. Follow the same read model on the card,
+    // in the detail view, on the board and in a patrol.
+    const tracked=new Set(detail?items.keys():db.all<{id:string}>(`SELECT itemId AS id FROM orchestration_run_items
+      UNION SELECT itemId FROM orchestration_verdicts UNION SELECT sourceItem FROM orchestration_handoffs
+      UNION SELECT recipientItem FROM orchestration_handoffs WHERE recipientItem IS NOT NULL`).map(r=>r.id))
+    for (const row of rows) if (row.kind==='pr') tracked.add(row.itemId)
+    for (const item of items.values()) if (item.commitments || tracked.has(item.id))
+      item.delivery=deliveryVerdict(itemDelivery(db,item.id))
+  }
   for (const {itemId,kind,ref,purpose,status,chatId,name} of rows) {
     const item = items.get(itemId)
     if (!item) continue
@@ -154,7 +165,10 @@ export function attachItemLinks(db: Database, items: Map<string, BotItem>, filte
       const pr = pullRequest(ref)
       if (pr) item.links.push({...pr,purpose:purpose==='reference'||purpose==='merge'||purpose==='unconfirmed'?purpose:'delivery',title:ref,url:'https://github.com/'+pr.ref.replace('#','/pull/')})
     } else if (kind==='dispatch' && chatId) {
-      item.links.push({kind,ref,title:name,chatId,state:status})
+      const task=managed && status==='succeeded' ? db.get<Task>(`SELECT t.* FROM orchestration_tasks t
+        JOIN orchestration_dispatches d ON d.taskId=t.id WHERE d.id=? AND d.rowid=(
+          SELECT max(rowid) FROM orchestration_dispatches WHERE taskId=t.id)`,ref) : undefined
+      item.links.push({kind,ref,title:name,chatId,state:task?taskOutcome(db,task):status})
     }
   }
 }

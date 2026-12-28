@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 export type BeforeClose=(itemId:string)=>Promise<(()=>void)|undefined>
 interface ItemToolOptions {
   beforeClose?:BeforeClose
+  focusItem?(itemId:string):void
   botId: string
   chatId: string
   taskId: string
@@ -50,7 +51,7 @@ const itemRules = [
   '核对实际交付是否符合 doneMeans。符合时先用 comment 记录结果或证据，再主动 update 原事项为 done 后答复；仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
 ].join('\n')
 
-export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, itemScope, beforeClose, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
+export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, itemScope, beforeClose, focusItem, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
   const actions = readOnly ? ['list', 'get'] : Object.keys(fields).filter(action=>!itemScope || action!=='create')
   const definition = {
     name: itemToolName,
@@ -112,7 +113,10 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
       targetChatId = item.chatId
       if (targetChatId !== chatId && (input.files?.length || input.attachmentIds?.length))
         throw new Error('请在事项的来源聊天中附加文件。')
-      if (action === 'get') return item
+      if (action === 'get') {
+        if (targetChatId===chatId) focusItem?.(item.id)
+        return item
+      }
       input.itemId = item.id
     }
     if (action === 'update' && (!Number.isSafeInteger(input.version) || (input.version ?? 0) < 1))
@@ -142,6 +146,7 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
         try { item = await receipt } finally { pendingFiles.delete(requestKey) }
       }
     } else item = write()
+    if (targetChatId===chatId) focusItem?.(item.id)
     notify()
     return {id:item.id, number:item.number, title:item.title, status:item.status, version:item.version,
       ...(item.waitNote && {waitNote:item.waitNote}), ...(item.ask && {ask:item.ask,options:item.options}), ...(item.questions?.length && {questions:item.questions,answers:item.answers})}

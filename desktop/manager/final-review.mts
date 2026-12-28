@@ -132,8 +132,29 @@ export async function finalReview(ctx:Manager,target:Target) {
   const blockers:Blocker[]=[]
   const turn=ctx.attempt.state.controller.signal
   const signal=AbortSignal.any([turn,AbortSignal.timeout(30_000)])
-  const failed=(message:string)=>({blockers:[{message}],confirm:()=>{throw new Error(message)}})
   signOff(ctx)
+  const {db}=ctx.ws
+  const subjects=target.itemIds.map(id=>itemDelivery(db,id,true))
+  function record(issues:Blocker[]) {
+    turn.throwIfAborted()
+    signOff(ctx)
+    const checkedAt=Date.now()
+    db.transaction(()=>{
+      for (const item of subjects) {
+        if (itemDelivery(db,item.itemId,true).evidenceVersion!==item.evidenceVersion) continue
+        const failure=issues.find(b=>(!b.itemId || b.itemId===item.itemId) &&
+          (!b.taskId || deliveryTasks(db,item.itemId).some(t=>t.id===b.taskId)))
+        db.run(`INSERT INTO orchestration_verdicts(itemId,evidenceVersion,checkedAt,blocker) VALUES(?,?,?,?)
+          ON CONFLICT(itemId) DO UPDATE SET evidenceVersion=excluded.evidenceVersion,
+          checkedAt=excluded.checkedAt,blocker=excluded.blocker`,item.itemId,item.evidenceVersion,checkedAt,
+          failure ? failure.event ?? (failure.taskId?'artifact_changed':'unverified') : '')
+      }
+    })
+  }
+  const failed=(message:string)=>{
+    record([{message}])
+    return {blockers:[{message}],confirm:()=>{throw new Error(message)}}
+  }
   let initial:ReturnType<typeof snapshot>
   try { initial=snapshot(ctx,target) }
   catch { return failed('验收报告、交付证据或授权发生变更，请重新核实。') }
@@ -183,6 +204,7 @@ export async function finalReview(ctx:Manager,target:Target) {
     turn.throwIfAborted()
     return failed('交付证据、PR 或授权已变更，请重新核实。')
   }
+  record(blockers)
   return {blockers,confirm}
 }
 
@@ -192,9 +214,10 @@ export async function beforeClose(ctx:Manager,itemId:string) {
   const {itemIds,runs}=deliveryScope(ctx)
   if (itemIds.has(itemId) && unassignedWork(db,runs.map(r=>r.id)).length)
     throw new Error('仍有未关联的派发，请先核实所属事项。')
-  const record=itemDelivery(db,itemId)
+  const record=itemDelivery(db,itemId,true)
   if (!record.readyToClose || !record.pullRequests.length && !deliveryTasks(db,itemId).length) return
   if (ctx.itemScope && ctx.itemScope!==itemId) throw new Error('请核实交付事项。')
   const result=await ctx.ws.accountOperation(finalReview(ctx,{itemIds:[itemId],runIds:[]}))
+  if (result.blockers.length) result.confirm()
   return result.confirm
 }

@@ -152,3 +152,42 @@ test('portable restore preserves stops and unconfirmed links without carrying li
     await assert.rejects(stageWorkspaceRestore(root,path),/损坏/)
   } finally {archive.close()}
 })
+
+test('a portable handoff keeps its unfulfilled relationship but carries no original account or invitation',async t=>{
+  let lead=0,source='',goal='',target=''
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.lead) {
+      if (++lead===1) {
+        const receipt=await action(turn,'send',{to:'bot:QA',type:'handoff',body:'核实',acceptance:'查验文档'})
+        source=id(receipt.itemId)
+        goal=id(receipt.goalId)
+      }
+    } else {
+      target=id(rows((await action(turn,'run_check')).items)[0]?.itemId)
+    }
+    return '还需跟进'
+  })
+  await f.ws.handle('botConfigure',{id:f.qa,proactiveDelegation:true})
+  await f.send('请跟进',f.group)
+  await f.drain()
+  const dir=await mkdtemp(join(tmpdir(),'manager-archive-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const path=join(dir,'transfer.boteam'),root=join(dir,'restored')
+  const options={root,adapters:{codex:fixtureAdapter({})}}
+  await exportWorkspaceBackup(f.root,path)
+  await new Workspace(options).close()
+  await stageWorkspaceRestore(root,path)
+  await applyWorkspaceRestore(root)
+  const restored=new Workspace(options)
+  try {
+    const edge=restored.db.get('SELECT * FROM orchestration_handoffs WHERE goalId=? AND sourceItem=? AND recipientItem=?',
+      goal,source,target)
+    assert.ok(edge)
+    assert.equal(edge.binding,'')
+    assert.equal(edge.messageId,null)
+    assert.equal(restored.db.all('SELECT * FROM orchestration_messages').length,0)
+    const item=restored.botProfiles.items.get(f.lead,source)
+    assert.equal(item.delivery?.readyToClose,false)
+    assert.ok(item.delivery?.blockers.includes('handoff_pending'))
+  } finally {await restored.close()}
+})

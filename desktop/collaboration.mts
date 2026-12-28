@@ -49,7 +49,7 @@ interface Link {
 }
 export const maxRelayMembers = 3
 export const maxHops = 3
-const maxHandoffs = 2
+export const maxHandoffs = 2
 const maxActions = maxSteps
 
 export function initCollaboration(db: Database) {

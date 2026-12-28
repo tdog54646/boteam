@@ -113,7 +113,10 @@ export async function coordinate(ctx:Manager) {
   const chain=active(ctx)
   if (!chain.policy.manager || !chain.proactive || chain.blocked || chain.ownerId!==ctx.actorId) return notice
   const config=schedules(ctx)
-  const open=runCheck(ctx).unfinished.filter(t=>!config.some(c=>c.runId===t.runId && c.paused))
+  // Historical inspection adds evidence to the answer, never a wake or
+  // an election. Only explicitly bound runs can spend the current budget.
+  const open=runCheck(ctx).unfinished.filter(t=>!config.some(c=>c.runId===t.runId && c.paused) &&
+    db.get('SELECT 1 FROM orchestration_runs WHERE id=? AND rootId=?',t.runId,ctx.rootId))
   let started=0
   for (const schedule of config) {
     if (schedule.paused) continue

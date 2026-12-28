@@ -1,14 +1,40 @@
-import type { Manager } from './context.mts'
+import { active, type Manager } from './context.mts'
 import { runItems } from './delivery.mts'
+
+// Focus is a read obligation, not a new grant. The original Run keeps
+// its actor, binding and root until the coordinator explicitly resumes it.
+export function focus(ctx:Manager,itemId='',runId='') {
+  if (!['coordinator','handoff'].includes(ctx.role) || !itemId && !runId) return
+  const {db}=ctx.ws
+  const chain=active(ctx)
+  if (chain.ownerId!==ctx.actorId || !chain.proactive || chain.policy.blocked) return
+  if (itemId && (ctx.itemScope && itemId!==ctx.itemScope ||
+      !db.get('SELECT 1 FROM bot_items WHERE id=? AND botId=? AND chatId=?',itemId,ctx.actorId,ctx.chatId))) return
+  if (runId && !db.get('SELECT 1 FROM orchestration_runs WHERE id=? AND actorId=? AND chatId=? AND binding=?',
+      runId,ctx.actorId,ctx.chatId,ctx.binding)) return
+  db.run(`INSERT OR IGNORE INTO orchestration_focus(rootId,actorId,chatId,binding,itemId,runId,sourceId)
+    VALUES(?,?,?,?,?,?,?)`,ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding,itemId,runId,ctx.attempt.task.id)
+}
 
 export function deliveryScope(ctx:Manager,runId?:string) {
   const {db}=ctx.ws
   const runs=db.all<{id:string}>(`SELECT id FROM orchestration_runs
-    WHERE rootId=? AND chatId=? AND actorId=? AND binding=? AND (? IS NULL OR id=?) ORDER BY rowid`,
-    ctx.rootId,ctx.chatId,ctx.actorId,ctx.binding,runId ?? null,runId ?? null)
+    WHERE (rootId=? OR id IN (SELECT runId FROM orchestration_focus WHERE rootId=? AND actorId=? AND chatId=? AND binding=?))
+      AND chatId=? AND actorId=? AND binding=? AND (? IS NULL OR id=?) ORDER BY rowid`,
+    ctx.rootId,ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding,ctx.chatId,ctx.actorId,ctx.binding,runId ?? null,runId ?? null)
   const itemIds=new Set(runs.flatMap(r=>runItems(db,r.id,ctx.actorId,ctx.chatId)))
   if (!runId) {
     if (ctx.itemScope) itemIds.add(ctx.itemScope)
+    const address=ctx.ws.db.get<{ref:string}>(`SELECT json_extract(policy,'$.worker.workRef') AS ref FROM collaboration_roots
+      WHERE id=? AND json_valid(policy)`,ctx.rootId)?.ref
+    if (address?.startsWith('item:') && !ctx.itemScope && ctx.role==='coordinator') {
+      const selected=db.get<{id:string}>('SELECT id FROM bot_items WHERE number=? AND botId=? AND chatId=?',Number(address.slice(5)),ctx.actorId,ctx.chatId)
+      if (selected) itemIds.add(selected.id)
+    }
+    for (const {itemId} of db.all<{itemId:string}>(`SELECT f.itemId FROM orchestration_focus f
+      JOIN bot_items i ON i.id=f.itemId AND i.botId=f.actorId AND i.chatId=f.chatId
+      WHERE f.rootId=? AND f.actorId=? AND f.chatId=? AND f.binding=?`,ctx.rootId,ctx.actorId,ctx.chatId,ctx.binding))
+      itemIds.add(itemId)
     const local=goalFor(ctx)
     if (local) itemIds.add(local.itemId)
     // A new item is itself a commitment. No Run, dispatch or PR is

@@ -243,7 +243,7 @@ export class BotProfiles {
         soulPending:Boolean(row.soulPending && config.tidyUp.autoLearn),
         lastPatrol:row.lastPatrol ?? null,lastTidy:row.lastTidy ?? null,memoryVersion:memoryVersions.get(bot.id),soulVersion:this.turnMemory.soulVersions.get(bot.id),
         patrolRuns:maintenanceRuns(row.patrolRuns),tidyRuns:maintenanceRuns(row.tidyRuns),
-        items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now,liveTasks.has(item.taskId) || liveItems.has(item.id) || item.links.some(link => link.kind==='dispatch' && liveTasks.has(link.ref))))})
+        items:(items.get(bot.id) || []).map(item => this.maintenance.itemView(item,config.itemsStale,now,!!item.delivery?.active || liveTasks.has(item.taskId) || liveItems.has(item.id) || item.links.some(link => link.kind==='dispatch' && liveTasks.has(link.ref))))})
     })
     for (const chat of state.chats) {
       if (homes.has(chat.id)) chat.homeBotId = homes.get(chat.id)

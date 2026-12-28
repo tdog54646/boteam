@@ -1,7 +1,7 @@
 import { isItemClosed } from '../../shared/bot-item-status.mts'
 import { dispatchItem } from '../bot-item-links.mts'
 import { botItemTool } from '../bot-item-tool.mts'
-import { deliveryScope } from './scope.mts'
+import { deliveryScope, focus } from './scope.mts'
 import { active, authority, type Manager } from './context.mts'
 import { beforeClose } from './final-review.mts'
 import { writeScope } from './executors.mts'
@@ -103,7 +103,7 @@ export function returnItems(ctx:Manager, chain:ReturnType<typeof authority>) {
   const readOnly=task.managed!=='summary' || !writeScope(ctx,chain)
   return botItemTool(ctx.ws.botProfiles.items,{
     botId:ctx.actorId,chatId:ctx.chatId,taskId:task.id,replyId:task.replyId,readOnly,itemScope:ctx.itemScope,
-    beforeClose:id=>beforeClose(ctx,id),
+    beforeClose:id=>beforeClose(ctx,id),focusItem:id=>focus(ctx,id),
     verify:()=>{
       const live=authority(ctx)
       if (!readOnly && !writeScope(ctx,live)) throw new Error('事项写入权限已变更。')

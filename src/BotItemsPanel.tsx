@@ -219,7 +219,7 @@ export function BotItemsHome({bot,members,chats,needsYouOnly,onOpenItem,act,busy
             </label>
             <button type="button" className="item-open" title={[owner?.name,place,item.waitNote || item.ask || item.title].filter(Boolean).join(" · ")} onClick={() => onOpenItem(item.id,rows.map(row => row.id))}>
               {owner && <BotAvatar bot={owner} size={16}/>}
-              <span className="item-number">#{item.number}</span><span className="item-row-title">{item.title}</span>
+              <span className="item-number">#{item.number}</span><span className="item-row-title">{item.delivery?.needsReview && <strong>{t("需复核","Recheck")} · </strong>}{item.title}</span>
             </button>
             <small className="item-age" title={timeLabel(key === "snoozed" ? item.snoozedUntil! : item.updatedAt,t)}>
               {key === "snoozed" ? timeLabel(item.snoozedUntil!,t) : ageLabel(item.updatedAt,now,t)}</small>
@@ -388,6 +388,19 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
       <dl className="item-fields">
         {chat && <><dt>{t("聊天","Chat")}</dt><dd><button type="button" className="item-chat-link" onClick={() => onOpenChat(item.chatId)}>
           {chat.homeBotId === bot.id ? <House size={13}/> : <MessageSquare size={13}/>} {chatLabel} <ExternalLink size={12}/></button></dd></>}
+        {item.delivery && <><dt>{t("交付核对","Delivery")}</dt><dd role="status">
+          {item.delivery.needsReview ? <strong>{t("已结案，当前证据需复核","Closed, evidence needs review")}</strong> :
+            item.delivery.complete ? t("已通过验收","Accepted") :
+            item.delivery.active ? t("正在执行或等待外部结果","Running or waiting for an external result") :
+            item.delivery.readyToClose ? t("等待负责人最终确认","Ready for final review") :
+            t("仍有未满足的条件","Conditions remain unmet")}
+          {item.delivery.closedBy && <span> · {item.delivery.closedBy==="user" ? t("主人结案","Closed by owner") : t("Bot 结案","Closed by bot")}</span>}
+          {item.delivery.checkedAt && <span> · {timeLabel(item.delivery.checkedAt,t)}</span>}
+        </dd></>}
+        {item.commitments?.map(c=><React.Fragment key={c.criterion}>
+          <dt>{c.reviewer==="user"?t("主人验收","Owner review"):t("负责人验收","Manager review")}</dt>
+          <dd>{c.criterion}{c.source==="github" && <> · {c.pr} · {c.stopAt==="merge" ? t("已合并才通过","Merge required") : t("须可合并","Mergeable required")}</>}</dd>
+        </React.Fragment>)}
         {item.doneMeans && <><dt>{t("完成标准","Completion criteria")}</dt><dd><MarkdownContent text={item.doneMeans} {...markdownProps}/></dd></>}
         {status === "waiting" && <><dt>{t("等待原因","Waiting on")}</dt><dd>{item.waitNote}
           <button type="button" className="item-text-action" disabled={busy} onClick={() => setWaiting(true)}>{t("编辑","Edit")}</button></dd></>}

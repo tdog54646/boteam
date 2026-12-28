@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { handoffNotice } from '../collaboration.mts'
+import { handoffNotice, maxHandoffs } from '../collaboration.mts'
 import { active, body, once, ref, request, tool, type Manager } from './context.mts'
 import { itemDelivery } from './delivery.mts'
 import { writeScope } from './executors.mts'
@@ -36,6 +36,8 @@ export function bindHandoff(ctx:Manager,messageId:string,childId:string,
   if (db.get('SELECT 1 FROM orchestration_handoffs WHERE sourceItem=?',source.id))
     throw new Error('此交付仍有接管记录，请核对原接管结果，不能重复移交。')
   const goalId=origin?.goalId ?? randomUUID()
+  if (db.required<{n:number}>('SELECT count(*) AS n FROM orchestration_handoffs WHERE goalId=?',goalId).n>=maxHandoffs)
+    throw new Error('此交付已达到移交上限，请由原负责人验收。')
   const target=db.required<{botId:string;chatId:string}>(`SELECT t.botId,t.chatId FROM tasks t JOIN orchestration_messages m
     ON m.targetId=t.id AND m.recipient=t.botId WHERE t.id=? AND m.id=?`,childId,messageId)
   if (db.get(`SELECT 1 FROM orchestration_handoffs h JOIN bot_items i ON i.id IN (h.sourceItem,h.recipientItem)

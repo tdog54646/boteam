@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { hash } from './version.mts'
 import { z } from 'zod'
 import { isRecord, storedJson } from '../../shared/guards.mts'
 import type { AgentApprove, HostTool } from '../adapters/types.mts'
@@ -31,7 +31,7 @@ export interface Manager {
 export const ref = z.string().trim().min(1).max(160).refine(v=>!v.includes('\0'))
 export const body = (max=6000) => z.string().trim().min(1).max(max).refine(v=>!v.includes('\0')).transform(v=>redact(v))
 export const request = {requestId:ref.optional()}
-export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+export { hash }
 
 export function transferStopped(ctx:Manager) {
   return !!ctx.ws.db.get(`SELECT 1 FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId

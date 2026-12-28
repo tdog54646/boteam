@@ -10,7 +10,7 @@ import { criteria, decision, evidenceChecks, evidenceSource, proofSource, report
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
 import { candidatesFor, unassignedWork, unresolved } from './associations.mts'
 import { deliveryScope, goalFor } from './scope.mts'
-import { itemDelivery, taskOutcome } from './delivery.mts'
+import { deliveryVerdict, itemDelivery, relatedGoals, taskOutcome } from './delivery.mts'
 import { finalReview, githubProof, type Blocker } from './final-review.mts'
 import { discoverPrs } from './pr-discovery.mts'
 import { createRun, currentRun, findRun, runTools } from './runs.mts'
@@ -74,7 +74,8 @@ export function taskView(ctx: Manager, task: Task) {
   const status=ready ? 'ready' : state==='pending' && waiting.some(dep=>['failed','blocked','cancelled'].includes(taskState(ctx,dep))) ?
     'blocked' : state==='succeeded' ? 'completed' : state
   const dispatch=latest(ctx,task.id)
-  return {taskId:task.id,runId:task.runId,workRef:taskWork(ctx,task.id),parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
+  return {scope:'task' as const,evidenceVersion:hash([task.id,state,dispatch?.id,dispatch && jobFor(db,dispatch.id).artifact]),
+    taskId:task.id,runId:task.runId,workRef:taskWork(ctx,task.id),parentId:task.parentId,title:task.title,spec:task.spec,status,ready,
     deps:deps.map(d=>d.id),waitingFor:waiting.map(d=>d.id),pendingGates:gates.map(g=>g.id),
     acceptance:criteria(db,task.id),evidenceSource:evidenceSource(db,task.id),requirements:requirements(db,task.id),review:dispatch ? decision(db,dispatch.id) : undefined,
     version:dispatch ? jobFor(db,dispatch.id).artifact : undefined,
@@ -103,11 +104,11 @@ function nextAction(task:ReturnType<typeof taskView>,observations:{dispatchId:st
 
 // Supply identifiers and observed state, not instructions copied from earlier
 // tasks. New work still needs an explicit decision and a fresh tool receipt.
-export function runCheck(ctx:Manager, runId?:string) {
+export function runCheck(ctx:Manager, runId?:string,refresh=false) {
   const {db}=ctx.ws
   const {runs,itemIds}=deliveryScope(ctx,runId)
   const all=runs.flatMap(r=>tasks(ctx,r.id))
-  const records=[...itemIds].map(id=>itemDelivery(db,id))
+  const records=[...itemIds].map(id=>itemDelivery(db,id,refresh))
   const unlinked=runs.flatMap(run=>db.all<{pr:string;dispatchId:string}>(`SELECT p.pr,p.dispatchId
     FROM orchestration_worker_prs p JOIN orchestration_dispatches d ON d.id=p.dispatchId
     JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?
@@ -124,30 +125,31 @@ export function runCheck(ctx:Manager, runId?:string) {
     verification:t.dispatchId && (t.status==='failed' || t.status==='awaiting_acceptance') ?
       reportVerification(db,t.dispatchId) : undefined,
   }))
-  const items=records.map(({itemId,status,criteria,workComplete,readyToClose,complete})=>({itemId,status,criteria,workComplete,readyToClose,complete,
-    version:db.required<{version:number}>('SELECT version FROM bot_items WHERE id=?',itemId).version}))
+  const items=records.map(r=>({...deliveryVerdict(r),itemId:r.itemId,status:r.status,criteria:r.criteria,version:r.version}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=workComplete && (!items.length || !unassigned.length) && pullRequests.every(p=>p.passed) && items.every(i=>i.readyToClose)
-  const complete=readyToClose && items.every(i=>i.complete)
-  const goal=!runId && goalFor(ctx)
-  const goalComplete=complete && (!goal || !db.get(`SELECT 1 FROM orchestration_handoffs h
-    LEFT JOIN bot_items i ON i.id=h.sourceItem WHERE h.goalId=? AND i.status IS NOT 'done'`,goal.goalId))
-  return {...(goal && {goalId:goal.goalId,goalComplete}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
+  const localComplete=readyToClose && items.every(i=>i.complete)
+  const goals=relatedGoals(db,[...itemIds])
+  const goalComplete=localComplete && goals.every(g=>g.othersComplete)
+  const complete=runId?localComplete:goalComplete
+  const scope=runId?'run':goals.length?'goal':ctx.itemScope?'item':'request'
+  const evidenceVersion=hash([scope,runs,items.map(i=>i.evidenceVersion),all.map(t=>[t.taskId,t.dispatchId,t.status,t.version]),pullRequests])
+  return {scope,evidenceVersion,localComplete,...(goals.length?{goals,goalId:goals.length===1?goals[0]?.goalId:undefined,goalComplete}:{}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
 }
 
 export async function checkedRun(ctx:Manager,runId?:string) {
-  const {runIds,...current}=runCheck(ctx,runId)
+  const {runIds,...current}=runCheck(ctx,runId,true)
   const blockers:Blocker[]=[]
   if (current.readyToClose) {
     const result=await finalReview(ctx,{itemIds:current.items.map(i=>i.itemId),runIds})
     blockers.push(...result.blockers)
-    const {runIds:latestIds,...after}=runCheck(ctx,runId)
+    const {runIds:latestIds,...after}=runCheck(ctx,runId,true)
     if (hash([runIds,current])!==hash([latestIds,after]))
       blockers.push({message:'交付记录已更新，请重新核对。'})
   }
   if (blockers.length) {
-    current.readyToClose=current.complete=false
-    if (current.goalId) current.goalComplete=false
+    current.localComplete=current.readyToClose=current.complete=false
+    if (current.goals) current.goalComplete=false
     for (const item of current.items) if (blockers.some(b=>!b.itemId || b.itemId===item.itemId))
       item.readyToClose=item.complete=false
     for (const pr of current.pullRequests) {
@@ -155,13 +157,22 @@ export async function checkedRun(ctx:Manager,runId?:string) {
       if (issue) { pr.passed=false; pr.event=issue.event ?? 'unverified' }
     }
   }
-  return {...current,blockers,awaitSummary:ctx.attempt.task.managed==='progress'}
+  for (const item of current.items) {
+    const latest=itemDelivery(ctx.ws.db,item.itemId)
+    if (latest.evidenceVersion===item.evidenceVersion) {
+      item.checkedAt=latest.checkedAt
+      item.blockers=latest.blockers
+      item.needsReview=latest.needsReview
+    }
+  }
+  return {...current,checkedAt:Date.now(),blockers,awaitSummary:ctx.attempt.task.managed==='progress'}
 }
 
 export async function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
   if (ctx.role!=='coordinator' && ctx.role!=='handoff' && !(ctx.role==='summary' && goalFor(ctx)) || task.managed==='progress') return
-  const {unfinished,items,pullRequests,blockers,unassigned}=await checkedRun(ctx)
+  const {unfinished,items,pullRequests,blockers,unassigned,localComplete,goalComplete}=await checkedRun(ctx)
+  if (localComplete && goalComplete===false && !goalFor(ctx)) return '本环节已完成，整体交付仍待其他负责人核对。'
   if (blockers.length) return 'BoTeam 暂不能确认交付。'+blockers.map(b=>b.message).slice(0,5).join('')
   // Communicate the manager's explicit next decision. Do not replay the
   // model's draft, a worker's private report or an external comment.
@@ -221,7 +232,7 @@ export function boardTools(ctx: Manager) {
   return [
     ...runTools(ctx,tasks),
     tool(ctx,'orchestration_run_check','收尾前核对任务、关联事项与 PR。workComplete 仅表示工作通过，readyToClose 可进入最终验收，核对后逐项结案再查 complete。discover=true 通过授权 GitHub 按本地版本反查候选，不会自动认领。',z.strictObject({...runArgs,discover:z.boolean().optional()}),async args=>{
-      if (args.runId) findRun(ctx,args.runId)
+      if (args.runId && !deliveryScope(ctx,args.runId).runs.length) throw new Error('请指定当前会话中有权核对的 Run。')
       const discovery=args.discover ? await discoverPrs(ctx,args.runId) : undefined
       return {...await checkedRun(ctx,args.runId),discovery}
     }),

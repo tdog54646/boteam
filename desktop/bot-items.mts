@@ -165,7 +165,7 @@ export class BotItems {
     const row = this.row(botId,ref)
     const history = this.db.all<ItemEventRow>('SELECT * FROM bot_item_events WHERE itemId=? ORDER BY createdAt,rowid',row.id)
     const item: BotItem = {...row,description:row.detail,activity:history.map(decodeEvent),links:[]}
-    attachItemLinks(this.db,new Map([[item.id,item]]),'WHERE i.id=?',[item.id])
+    attachItemLinks(this.db,new Map([[item.id,item]]),'WHERE i.id=?',[item.id],true)
     return item
   }
 

@@ -45,7 +45,7 @@ const supportedTables = new Set((
   'members messages tasks subagent_entries threads group_delivery composer_settings context_usage token_metrics ' +
   'pending_chat_goals quota_usage attachments attachment_folders fork_attachments fork_member_context ' +
   'chat_title_requests native_fork_attachments schedules schedule_runs channel_chats channel_deliveries channel_events ' +
-  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_item_events bot_item_requests bot_item_links bot_item_pr_purposes bot_item_commitments bot_item_unconfirmed_prs bot_item_journal_pending bot_suggestions bot_shared_automation bot_memory_tidy_runs bot_memory_versions bot_memory_suggestions bot_side_chats chat_agent_permissions agent_terminal_chats ' +
+  'bot_permission_defaults project_permission_defaults bot_profiles bot_pictures bot_groups bot_items bot_item_events bot_item_requests bot_item_links bot_item_pr_purposes bot_item_commitments bot_item_unconfirmed_prs orchestration_handoffs bot_item_journal_pending bot_suggestions bot_shared_automation bot_memory_tidy_runs bot_memory_versions bot_memory_suggestions bot_side_chats chat_agent_permissions agent_terminal_chats ' +
   'agent_sessions agent_composer_settings agent_pending_goals agent_fork_context panel_side_chats panel_side_requests bot_topic_guard'
 ).split(' '))
 const allowedSetting = (key: unknown) => typeof key === 'string' &&
@@ -156,6 +156,10 @@ const archiveFields: Record<string, Record<string, Validator>> = {
 function archiveRow(name: string, cells: unknown): RawRow {
   const row = archivedJSON(cells)
   if (!scalarRow(row)) throw corrupt()
+  if (name==='orchestration_handoffs' && (row.binding!=='' || row.messageId!==null ||
+      row.accepted!==0 && row.accepted!==1 || !Number.isSafeInteger(row.createdAt) ||
+      typeof row.goalId!=='string' || !row.goalId || typeof row.sourceItem!=='string' || !row.sourceItem ||
+      row.recipientItem!==null && typeof row.recipientItem!=='string')) throw corrupt()
   if (name === 'schedules' && (typeof row.rule !== 'string' || !storedScheduleRule(row.rule))) throw corrupt()
   for (const [key, valid] of Object.entries(archiveFields[name] || {})) {
     // Older records omit columns. SQLite supplies their local schema defaults.
@@ -332,6 +336,9 @@ export async function exportWorkspaceBackup(root: string, destination: string, s
           if (!(row.png instanceof Uint8Array) || row.png.length > botAvatarBytes) throw corrupt()
           row.png = Buffer.from(row.png).toString('base64')
         }
+        // Transfer edges express obligations only. A portable archive
+        // cannot reauthorize a sender, recipient or an invitation.
+        if (name==='orchestration_handoffs') { row.messageId=null; row.binding='' }
         if (name === 'accounts') row.info = safeAccount(row.info, row.provider, row.identity)
         if (name === 'settings' && !allowedSetting(row.key)) continue
         for (const key of ['path','cwd']) {

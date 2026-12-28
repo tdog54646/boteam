@@ -4,6 +4,8 @@ import { candidatesFor, unresolved } from './associations.mts'
 import { commitments } from '../bot-item-commitments.mts'
 import type { Database } from '../database.mts'
 import { prSnapshot, type PullRequestState } from '../github-pr-state.mts'
+import { hash } from './version.mts'
+import type { DeliveryVerdict } from '../../shared/contracts/bot-items.mts'
 import type { Task } from './store.mts'
 
 // Board, dependencies, final replies and item closure must agree on the
@@ -138,19 +140,31 @@ function transferred(db:Database,itemId:string) {
   return {complete:children.every(c=>c?.complete),active:children.some(c=>c?.active),count:rows.length}
 }
 
-export function itemDelivery(db:Database,itemId:string) {
-  const result=localDelivery(db,itemId)
+export function itemDelivery(db:Database,itemId:string,refresh=false) {
+  const result=localDelivery(db,itemId,refresh)
   const handoff=transferred(db,itemId)
+  const complete=result.complete && handoff.complete
+  const actor=result.status==='done' && db.get<{actor:string}>(`SELECT actor FROM bot_item_events
+    WHERE itemId=? AND kind IN ('created','status') ORDER BY createdAt DESC,rowid DESC LIMIT 1`,itemId)?.actor
+  const closedBy:DeliveryVerdict['closedBy']=actor==='bot'||actor==='user'?actor:undefined
+  const blockers=[...result.blockers,...(handoff.complete?[]:['handoff_pending'])]
   return {...result,handoff,active:result.active || handoff.active,workComplete:result.workComplete && handoff.complete,
-    readyToClose:result.readyToClose && handoff.complete,complete:result.complete && handoff.complete}
+    readyToClose:result.readyToClose && handoff.complete,complete,blockers,closedBy,needsReview:result.status==='done' && !complete}
 }
 
-function localDelivery(db:Database,itemId:string) {
-  const {status}=db.required<{status:string}>('SELECT status FROM bot_items WHERE id=?',itemId)
+export function deliveryVerdict(record:ReturnType<typeof itemDelivery>):DeliveryVerdict {
+  const {active,workComplete,readyToClose,complete,blockers,closedBy,needsReview,checkedAt,evidenceVersion}=record
+  return {scope:'item',active,workComplete,readyToClose,complete,blockers,closedBy,needsReview,checkedAt,evidenceVersion}
+}
+
+function localDelivery(db:Database,itemId:string,refresh=false) {
+  const {status,version,doneMeans}=db.required<{status:string;version:number;doneMeans:string}>(
+    'SELECT status,version,doneMeans FROM bot_items WHERE id=?',itemId)
   const tasks=deliveryTasks(db,itemId)
   const states=tasks.map(t=>taskOutcome(db,t))
   const candidates=candidatesFor(db,itemId,tasks.map(t=>t.id))
-  const pullRequests=[...deliveryChecks(db,itemId).map(({pr,event,passed,purpose,dispatchId,blocker})=>
+  const checks=deliveryChecks(db,itemId)
+  const pullRequests=[...checks.map(({pr,event,passed,purpose,dispatchId,blocker})=>
     ({itemId,pr,event,passed,purpose,dispatchId,blocker})),...unresolved(candidates)]
   const running=states.some(state=>state==='dispatched' || state==='stopping') || executing(db,itemId,tasks)
   const active=running || pullRequests.some(p=>p.event==='waiting')
@@ -167,6 +181,37 @@ function localDelivery(db:Database,itemId:string) {
       WHERE itemId=? AND kind='status' ORDER BY createdAt DESC,rowid DESC LIMIT 1`,itemId)?.actor==='user'
     return {...c,evidence:!!evidence,approved,ready:!!evidence && approved}
   })
-  const readyToClose=status!=='canceled' && workComplete && pullRequests.every(p=>p.passed) && criteria.every(c=>c.ready)
-  return {itemId,status,criteria,candidates,pullRequests,active,workComplete,readyToClose,complete:readyToClose && status==='done'}
+  const dispatches=tasks.length?db.all(`SELECT d.id,d.taskId,j.artifact,v.verdict,v.version FROM orchestration_dispatches d
+    LEFT JOIN worker_jobs j ON j.id=d.id LEFT JOIN orchestration_reviews v ON v.dispatchId=d.id
+    WHERE d.taskId IN (SELECT value FROM json_each(?)) ORDER BY d.rowid`,JSON.stringify(tasks.map(t=>t.id))):[]
+  const evidenceVersion=hash([itemId,doneMeans,criteria,tasks.map((t,i)=>[t.id,states[i],t.result]),dispatches,
+    checks.map(p=>[p.pr,p.purpose,p.event,p.dispatchId,p.bound,p.snapshot,p.head,p.revision,p.binding]),candidates])
+  const cached=!refresh && db.get<{checkedAt:number;blocker:string}>(`SELECT checkedAt,blocker
+    FROM orchestration_verdicts WHERE itemId=? AND evidenceVersion=?`,itemId,evidenceVersion)
+  const blockers=[...new Set([
+    ...states.filter(s=>s!=='succeeded'),...pullRequests.filter(p=>!p.passed).map(p=>p.pr+' '+p.event),
+    ...(running?['running']:[]),...(status==='canceled'?['canceled']:[]),
+    ...(criteria.some(c=>!c.evidence)?['missing_evidence']:[]),...(criteria.some(c=>!c.approved)?['user_decision']:[]),
+    ...(cached && cached.blocker?[cached.blocker]:[]),
+  ])]
+  const readyToClose=workComplete && !blockers.length
+  return {itemId,status,version,criteria,candidates,pullRequests,active,workComplete,readyToClose,complete:readyToClose && status==='done',
+    evidenceVersion,checkedAt:cached?cached.checkedAt:null,blockers}
+}
+
+// Only the opaque goal and a boolean leave this projection. Never return
+// an upstream title, PR address, item id, prompt or report to a recipient.
+export function relatedGoals(db:Database,itemIds:string[]) {
+  if (!itemIds.length) return []
+  const edges=db.all<{goalId:string;sourceItem:string;recipientItem:string|null;accepted:number}>(`WITH visible(id) AS (
+    SELECT value FROM json_each(?)
+  ) SELECT goalId,sourceItem,recipientItem,accepted FROM orchestration_handoffs WHERE goalId IN (
+      SELECT goalId FROM orchestration_handoffs WHERE sourceItem IN visible OR recipientItem IN visible
+    ) ORDER BY rowid`,JSON.stringify(itemIds))
+  return [...new Set(edges.map(e=>e.goalId))].map(goalId=>{
+    const others=edges.filter(e=>e.goalId===goalId)
+    const ids=new Set(others.flatMap(e=>[e.sourceItem,e.recipientItem]))
+    return {goalId,othersComplete:others.every(e=>e.accepted===1) && [...ids].every(id=>
+      !!id && (itemIds.includes(id) || itemDelivery(db,id).complete))}
+  })
 }
