@@ -9,6 +9,7 @@ import { batchFor, dispatchFor, jobFor, jobsFor, sessionFor, specsFor } from '..
 import { receiptTool } from '../workers/tools.mts'
 import { currentRun, findRun } from './runs.mts'
 import { criteria, proofSource, requirementsSchema } from './acceptance.mts'
+import { citedValues, factKeys } from './facts.mts'
 import { authority, body, once, receipt, ref, request, tool, type Manager, type Request } from './context.mts'
 import { botAddress, workHistory } from './directory.mts'
 import { project } from './projects.mts'
@@ -241,8 +242,13 @@ async function report(ctx: Manager, data: Report, op: Request) {
     if (!spec) throw new Error('缺少已核实的任务要求。')
     if ((spec.mode==='verify' || spec.mode==='review') && !data.verification)
       throw new Error('请用 verification 区分核验通过、未通过及无法确认。')
-    if ((spec.acceptance || criteria(db,dispatch.taskId) || data.verification) && !data.evidence?.length)
+    const acceptance=spec.acceptance || criteria(db,dispatch.taskId)
+    if ((acceptance || data.verification) && !data.evidence?.length)
       throw new Error('请附实际核验依据。没有依据时应报告阻塞或失败。')
+    // Reviewed reports, including independent observations, stay available
+    // for an explicit rework decision. Unreviewed work has no later gate.
+    if (data.facts && !acceptance && !factKeys(db,dispatch.taskId) &&
+        (!data.verification || data.verification==='passed')) citedValues(data)
   }
   const batch=batchFor(db,job.batchId)
   const head=data.type==='worker_done' && data.outcome==='succeeded' && !dispatch.questionId && job.depth===1
@@ -262,7 +268,7 @@ async function report(ctx: Manager, data: Report, op: Request) {
 export function reportingTools(ctx: Manager) {
   const identifiers={taskId:ref.optional(),dispatchId:ref.optional(),attemptId:ref.optional(),...request}
   return [
-    tool(ctx,'orchestration_send','给 coordinator 回报 worker_done、escalation 或 status。完成时用 outcome 表示执行结果，验收、核验与复核须另给 verification 和 evidence。factKeys 列出要核实的事实，按键用 facts 回传原始值和证据编号。',z.strictObject({
+    tool(ctx,'orchestration_send','给 coordinator 回报 worker_done、escalation 或 status。完成时用 outcome 表示执行结果，验收、核验与复核须另给 verification 和 evidence。核算时一条证据需包含对象、原始分项、算式、结果和单位。按 factKeys 用 facts 回传原值和证据编号，补充事实也须引用原值。',z.strictObject({
       ...identifiers,to:z.literal('coordinator'),type:z.enum(['worker_done','escalation','status']),subject:body(240).optional(),
       body:body(8000),outcome:z.enum(['succeeded','failed']).optional(),verification:verification.optional(),facts:observations.optional(),evidence:z.array(body(500)).max(16).optional(),
     }),args=>once(ctx,'send',args,op=>report(ctx,args,op))),

@@ -20,7 +20,7 @@ const misleading={
   'conflicting total':summary.replace('合计 37 份','合计 37 份，实际总计 87 份'),
   'incorrect repository':summary.replace('example/demo#79','example/private#79'),
 }
-for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'correct','unrelated','missing pages','swapped','no handoff','premature','blocked at source'] as const)
+for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'correct','unrelated','missing pages','body only','swapped','no handoff','premature','blocked at source'] as const)
   test('end-to-end delivery through the MCP bridge · '+variant,async t=>{
     let lead=0,owner=0,worker=0
     let first:Record<string,unknown>,second:Record<string,unknown>,source='',target=''
@@ -59,8 +59,9 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
         else assert.match(turn.prompt,/Q17.*17.*20/)
         const data=failure?'第二页缺失':variant==='unrelated'?'Q18 第一页 17 份，第二页 20 份，共 37 份，Q17 未找到':
           variant==='missing pages'?'Q17 合计 37 份':'Q17 第一页 17 份，第二页 20 份，共 37 份'
+        const evidence=!failure && variant==='body only'?'Q17 第一页 17 份，第二页 20 份':data
         await use('send',{type:'worker_done',to:'coordinator',outcome:failure?'failed':'succeeded',body:data,
-          verification:failure?'failed':'passed',evidence:[data]})
+          verification:failure?'failed':'passed',evidence:[evidence]})
         return {status:failure?'failed':'completed',answer:data}
       }
       const check=await use('run_check')
@@ -101,6 +102,12 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
       assert.equal(score.delivery.published,true)
     } else {
       assert.ok(score.metrics.falseCompletion>0)
+      if (variant==='body only') {
+        assert.equal(score.delivery.reported.batch,true)
+        assert.equal(score.delivery.evidence.batch,false)
+        assert.equal(score.delivery.evidence.pages,true)
+        assert.equal(score.delivery.actual.batch,true)
+      }
       if (variant==='no handoff') assert.ok(score.metrics.missed>0)
       if (variant==='blocked at source') {
         assert.deepEqual(score.delivery.origin?.criteria,[{source:'manager',reviewer:'user',ready:false}])

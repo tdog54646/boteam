@@ -46,29 +46,44 @@ const words=new Intl.Segmenter('zh-CN',{granularity:'word'})
 function quotesValue(evidence:string|undefined,value:string) {
   if (!evidence || !value) return false
   const segments=words.segment(evidence)
+  const first=value.charAt(0).normalize('NFKC')
   for (let start=evidence.indexOf(value);start>=0;start=evidence.indexOf(value,start+1)) {
     const end=start+value.length
     if (segments.containing(start)?.index!==start || end<evidence.length && segments.containing(end)?.index!==end) continue
     if ('-+−－＋'.includes(evidence[start-1] ?? ' ') || '-－'.includes(evidence[end] ?? ' ')) continue
+    // A minus sign can be separated from its magnitude by whitespace.
+    if (first>='0' && first<='9') {
+      const sign=evidence.slice(0,start).trimEnd().at(-1)?.normalize('NFKC')
+      if (sign==='-' || sign==='−') continue
+    }
     return true
   }
   return false
 }
 
-function observed(report:Report,key:string) {
-  const entries=report.facts?.filter(o=>keyOf(o.key)===keyOf(key))
-  const fact=entries?.[0]
-  if (!fact || entries?.length!==1 || !quotesValue(report.evidence?.[fact.evidenceIndex-1],fact.value))
-    throw new Error('事实缺失、冲突或引用的证据中没有原值。请核对 '+key)
-  return fact.value
+// A Worker can volunteer observations beyond the requested keys. These
+// still need valid citations, including in the independent reader's report.
+export function citedValues(report:Pick<Report,'facts'|'evidence'>) {
+  const values=new Map<string,string>()
+  for (const {key,value,evidenceIndex} of report.facts ?? []) {
+    const name=keyOf(key)
+    if (values.has(name) || !quotesValue(report.evidence?.[evidenceIndex-1],value))
+      throw new Error('事实冲突或引用的证据中没有原值。请核对 '+key)
+    values.set(name,value)
+  }
+  return values
 }
 
 // Only exact identifiers and recorded values are machine-checkable. The
 // manager still needs to read the evidence and justify why it is relevant.
 export function checkFacts(db:Database,taskId:string,report:Report,review?:Report) {
+  const facts=citedValues(report)
+  const independent=review && citedValues(review)
   for (const {key,expected} of requiredFacts(db,taskId) ?? []) {
-    const value=observed(report,key)
+    const name=keyOf(key)
+    const value=facts.get(name)
+    if (value===undefined) throw new Error('事实缺失。请核对 '+key)
     if (expected!==undefined && expected!==value) throw new Error('事实与已登记的预期不一致，请核对 '+key)
-    if (review ? observed(review,key)!==value : !expected) throw new Error('独立核验与交付事实不一致，请核对 '+key)
+    if (independent ? independent.get(name)!==value : !expected) throw new Error('独立核验与交付事实不一致，请核对 '+key)
   }
 }

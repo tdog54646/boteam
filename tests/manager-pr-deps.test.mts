@@ -134,21 +134,82 @@ test('accepted version and owner decision are cumulative and rechecked against a
   assert.equal(f.jobs().length,1)
 })
 
-for (const variant of ['unrelated','similar','conflict','partial-id','partial-amount','decimal','negative','attached-unit','matched'] as const)
+test('facts on a simple task must be supported before automatic completion',async t=>{
+  let completed=false
+  const f=await managerFixture(t,async turn=>{
+    if (worker(turn)) {
+      const report={to:'coordinator',type:'worker_done',outcome:'succeeded',body:'库存 82 件',
+        facts:[{key:'count',value:'82',evidenceIndex:1}]}
+      await assert.rejects(action(turn,'send',report),/事实|证据/)
+      await assert.rejects(action(turn,'send',{...report,verification:'passed',evidence:['库存 182 件']}),/事实|证据/)
+      await action(turn,'send',{...report,evidence:['库存 82 件，来源为仓库盘点表']})
+    } else if (!f.jobs().length) {
+      await action(turn,'worker_start',{spec:'读取盘点表'})
+    } else {
+      assert.equal((await action(turn,'run_check')).complete,true)
+      completed=true
+    }
+    return '查询中'
+  })
+  await f.send()
+  await f.drain()
+  assert.ok(completed)
+  assert.equal(f.jobs().length,1)
+})
+
+for (const variant of ['body only','wrong line','duplicate key','cited'] as const)
+  test('a volunteered fact also needs the original value on the cited evidence line · '+variant,async t=>{
+    let taskId='',dispatchId='',checked=false
+    const f=await managerFixture(t,async turn=>{
+      if (worker(turn)) {
+        if (variant==='cited') {
+          const send=turn.workerTools?.find(t=>t.definition.name==='orchestration_send')
+          assert.match(send?.definition.description ?? '',/evidence.*原始.*结果.*单位/)
+        }
+        const facts=[{key:'total',value:'216',evidenceIndex:variant==='wrong line'?1:2}]
+        if (variant==='duplicate key') facts.push({key:'ＴＯＴＡＬ',value:'217',evidenceIndex:3})
+        const evidence=['原件第 2 页有 119 份',variant==='body only'?'另一批为 1216 份':'发货单 97 + 119 = 216 份','备份中另有 217 份']
+        await action(turn,'send',{to:'coordinator',type:'worker_done',outcome:'succeeded',verification:'passed',
+          body:'共 216 份',facts,evidence})
+      } else if (!dispatchId) {
+        const job=await action(turn,'worker_start',{spec:'核实出货单据',acceptance:'原始单据和核算结果'})
+        taskId=id(job.taskId)
+        dispatchId=id(job.dispatchId)
+      } else {
+        await action(turn,'worker_read',{dispatchId})
+        const review=action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'核实数量'})
+        if (variant==='cited') await review
+        else {
+          await assert.rejects(review,/事实|证据/)
+          await action(turn,'task_review',{taskId,dispatchId,verdict:'rework',reason:'证据没有支持所列事实'})
+        }
+        assert.equal((await action(turn,'run_check')).complete,variant==='cited')
+        checked=true
+      }
+      return '核对中'
+    })
+    await f.send()
+    await f.drain()
+    assert.ok(checked)
+  })
+
+for (const variant of ['unrelated','similar','conflict','partial-id','partial-amount','decimal','negative','spaced minus','negative cited','extra in audit','attached-unit','matched'] as const)
   test('evidence with fixed identifiers and independent observations · '+variant,async t=>{
     let taskId='',dispatchId='',reviewDispatchId='',stage=0
     const f=await managerFixture(t,async turn=>{
       if (worker(turn)) {
         const primary=stage===1
         const receipt=primary && variant==='similar'?'ORDER-124':'ORDER-123'
-        const total=!primary && variant==='conflict'?'9610':'9600'
+        const total=variant==='negative cited'?'-9600':!primary && variant==='conflict'?'9610':'9600'
         const facts=[{key:'order',value:receipt,evidenceIndex:1},{key:'cents',value:total,evidenceIndex:1}]
+        if (!primary && variant==='extra in audit') facts.push({key:'supplement',value:'124',evidenceIndex:2})
         const line=receipt+' 应收 '+total+' 分'
         const evidence=variant==='attached-unit'?'订单ORDER-123应收9600分。':
           primary && variant==='unrelated'?'今天天气晴朗':
           primary && variant==='partial-id'?'ORDER-1234 应收 9600 分':
           !primary && variant==='partial-amount'?'ORDER-123 应收 19600 分':
           primary && variant==='decimal'?'ORDER-123 应收 9600.55 分':
+          !primary && variant==='spaced minus'?'ORDER-123 应收 −　9600 分':
           !primary && variant==='negative'?'ORDER-123 应收 -9600 分':line
         assert.ok(turn.prompt.includes('cents'))
         assert.ok(!turn.prompt.includes('ORDER-123'))
@@ -167,7 +228,7 @@ for (const variant of ['unrelated','similar','conflict','partial-id','partial-am
       } else {
         await action(turn,'worker_read',{dispatchId:reviewDispatchId})
         const accept=action(turn,'task_review',{taskId,dispatchId,reviewDispatchId,verdict:'accept',reason:'再次核实订单与金额'})
-        const valid=variant==='matched' || variant==='attached-unit'
+        const valid=variant==='matched' || variant==='attached-unit' || variant==='negative cited'
         if (valid) await accept
         else {
           await assert.rejects(accept,/事实|独立|证据/)

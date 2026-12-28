@@ -41,6 +41,14 @@ test('coordinators get actionable discovery, dispatch and wake guidance without 
   assert.match(managerInstructions('participant',[]),/直接回答/)
 })
 
+test('formal reports keep computed results with the evidence for each reviewer', () => {
+  const worker=managerInstructions('worker',['orchestration_send'])
+  assert.match(worker,/evidence.*编号.*原始.*计算.*结果.*单位/)
+  assert.match(worker,/只.*body/)
+  for (const role of ['coordinator','handoff'] as const)
+    assert.match(managerInstructions(role,['orchestration_task_review']),/evidence.*body.*退回/)
+})
+
 test('on-demand orchestration references expose bounded pages and reject unknown names', () => {
   const index = orchestrationGuide()
   for (const page of ['coordinator-loop', 'messages', 'worker', 'acceptance', 'recovery-and-cleanup']) {
