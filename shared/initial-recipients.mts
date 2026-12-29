@@ -28,8 +28,8 @@ export function managerInitialRoute(prose: string, {owner, mode, directory, rost
   const allowed = (id:string) => !excluded.includes(id)
   const addressed = [...new Set([...selected,...tokens.flatMap(t=>t.ids)])].filter(allowed)
   const defaults = roster.filter(member=>mode?.kind==='all' || mode?.kind==='bot' && mode.botId===member.id)
-  // A leading address list names the first responders. Once the brief
-  // starts, later names are context for the lead, never a scheduling rule.
+  // Preserve the leading recipients by default. Groups may explicitly
+  // invite all direct mentions at once, including later ones in the brief.
   // Explicit picker recipients remain independent of textual references.
   const leading: string[] = []
   const prefix = prose.trimStart().toLowerCase()
@@ -42,7 +42,7 @@ export function managerInitialRoute(prose: string, {owner, mode, directory, rost
     leading.push(...token.ids)
     end = token.end
   }
-  const first = leading.length ? [...new Set([...selected,...leading])].filter(allowed) : addressed
+  const first = leading.length && !mode?.allMentions ? [...new Set([...selected,...leading])].filter(allowed) : addressed
   const recipients = owner ? [owner] : addressed.length || leading.length ? first : defaults.map(member=>member.id).filter(allowed)
   return {tokens,addressed,recipients,unknown:!!mode && unknownLeadingMention(prose,tokens,start)}
 }

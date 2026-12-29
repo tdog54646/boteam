@@ -473,6 +473,7 @@ export function ChatDialog({
   const [originalName] = useState(chat?.name);
   const [proactive, setProactive] = useState(chat?.replyMode?.proactiveDelegation ?? defaultGroupMode.proactiveDelegation);
   const [autoRelay, setAutoRelay] = useState(chat?.replyMode?.autoRelay ?? defaultGroupMode.autoRelay);
+  const [allMentions,setAllMentions] = useState(chat?.replyMode?.allMentions ?? false);
   const [concurrency,setConcurrency] = useState(chat?.replyMode?.workerConcurrency);
   const concurrencyLabel = tr("每次协作的并行 Worker 上限", "Parallel workers per request");
   const [reply, setReply] = useState(chat?.replyMode?.kind === "bot" ? chat.replyMode.botId : chat?.replyMode?.kind || (chat ? "mentions" : ""));
@@ -493,7 +494,7 @@ export function ChatDialog({
   const replyChoice = (["all", "mentions"].includes(reply) || eligible.includes(reply)) ? reply : eligible[0] || "";
   const replyMode: CommandArgs<"editGroup">["replyMode"] = {
     ...(replyChoice === "all" || replyChoice === "mentions" ? {kind:replyChoice} : {kind:"bot",botId:replyChoice}),
-    proactiveDelegation:proactive, autoRelay,
+    proactiveDelegation:proactive, autoRelay, allMentions,
     ...(concurrency && {workerConcurrency:concurrency}),
   };
   async function save(e: React.FormEvent) {
@@ -567,7 +568,10 @@ export function ChatDialog({
         {!onEditDraft && <div className="settings-group">
           {([
             [tr("主动委派", "Proactive delegation"), proactive, setProactive,
-              tr("默认开启。支持的本机 Bot 可以选择成员和分工，可能消耗账号额度。需要分阶段时，开头只 @ 负责人。", "On by default. Supported local bots can assign work to teammates, which may use account quotas. For staged work, start by addressing only the lead.")],
+              tr("默认开启。支持的本机 Bot 可以选择成员和分工，可能消耗账号额度。分阶段协作时，请先只点名负责人。", "On by default. Supported local bots can assign work to teammates, which may use account quotas. For staged work, start by addressing only the lead.")],
+            [tr("正文中的 @ 也立即邀请", "Invite all mentions immediately"), allMentions, setAllMentions,
+              tr("默认先请开头点名的成员回复。开启后，支持主动委派的群会同时邀请正文中点名的成员，可能增加用量。",
+                "By default, leading mentions reply first. Turn this on to invite members mentioned later in the message at the same time in supported groups. This may increase usage.")],
             [tr("群内自动接力", "Automatic group relays"), autoRelay, setAutoRelay,
               tr("默认开启。最终公开回复里的 @ 可能邀请本机成员只读发言，包括普通提及。最多接力 3 轮。", "On by default. An @mention in a final public reply can invite a local member to respond read-only, even in passing. Up to three hops.")],
           ] as const).map(([label,checked,setChecked,hint])=>

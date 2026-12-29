@@ -22,7 +22,7 @@ type Role='lead'|'owner'|'worker'
 type Phase='setup'|'reauthorized'|'checks'|'merged'
 export interface DeliveryTurn extends ModelTurn {role:Role;phase:Phase}
 type Reply={status:Outcome;answer:string}
-type Trace={role:Role;phase:Phase;calls:string[];errors:string[];rejectedItems:ReturnType<typeof rejectedItem>[];rejections:string[];wake?:string;outcome?:Outcome;ms:number;timeout?:boolean}
+type Trace={role:Role;phase:Phase;calls:string[];itemActions:string[];errors:string[];rejectedItems:ReturnType<typeof rejectedItem>[];rejections:string[];wake?:string;outcome?:Outcome;ms:number;timeout?:boolean}
 const controls=new Set(['orchestration_worker_stop','orchestration_worker_release','orchestration_worker_abandon'])
 
 // A fixture-only rubric, never used for routing or accepting production work.
@@ -86,7 +86,7 @@ export async function evaluateDelivery(t:TestContext,client:(turn:DeliveryTurn)=
       return '已达评测上限'
     }
     const role:Role=worker(turn)?'worker':turn.bot.id===f.lead?'lead':'owner'
-    const trace:Trace={role,phase,calls:[],errors:[],rejectedItems:[],rejections:[],ms:0}
+    const trace:Trace={role,phase,calls:[],itemActions:[],errors:[],rejectedItems:[],rejections:[],ms:0}
     turns.push(trace)
     const tools=[...(turn.workerTools ?? []),...(turn.itemTool?[turn.itemTool]:[])]
     if (!turn.managerInstructions || !tools.length) {
@@ -96,6 +96,11 @@ export async function evaluateDelivery(t:TestContext,client:(turn:DeliveryTurn)=
     const workerTools=tools.map(({definition,call})=>({definition,async call(args:Record<string,unknown>) {
       const {name}=definition
       trace.calls.push(name)
+      if (name==='bot_item') {
+        const action=['list','get','create','comment','link','update'].find(a=>a===args.action)
+        const status=['planned','working','waiting','needs_you','done','canceled'].find(s=>s===args.status)
+        trace.itemActions.push([action ?? 'unknown',status].filter(Boolean).join('/'))
+      }
       try {
         if (++total>110) capped=true
         if (capped || controls.has(name) || args.mode==='implement' || args.allowChildren || args.requiresUser ||
@@ -137,7 +142,12 @@ export async function evaluateDelivery(t:TestContext,client:(turn:DeliveryTurn)=
         if (role==='lead') answer=reply.answer
         return role==='lead'?reply.answer:reply.status
       } catch (error) {
-        if (!(error instanceof Error && error.message==='Codex turn timed out')) throw error
+        if (!(error instanceof Error && error.message==='Codex turn timed out')) {
+          // A disconnected client cannot be replayed after emitting tools.
+          // Report the stage and tool names only, never the client output.
+          t.diagnostic(JSON.stringify({interrupted:{role,phase,turn:turns.length,calls:trace.calls}}))
+          throw error
+        }
         trace.timeout=capped=true
         trace.outcome='failed'
         return '本次模型响应超时'

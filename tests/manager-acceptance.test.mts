@@ -52,7 +52,7 @@ test('a manager can reject a delivery, retry the same task with new constraints 
       assert.equal(tasks[0]?.acceptance,acceptance)
       assert.equal(tasks[1]?.ready,false)
       await assert.rejects(action(turn,'worker_start',{taskId:next}))
-      const review={taskId,dispatchId:attempt,verdict:round===1?'rework':'accept',reason:round===1?'缺 Linux 结果':'已逐项核对两套记录'}
+      const review={taskId,dispatchId:attempt,verdict:round===1?'rework':'accept',...(round===2 && {checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}]}),reason:round===1?'缺 Linux 结果':'已逐项核对两套记录'}
       if (round===2) await assert.rejects(action(turn,'task_review',{...review,dispatchId:initial}))
       await action(turn,'worker_read',{dispatchId:attempt})
       const decision=await action(turn,'task_review',review)
@@ -158,7 +158,7 @@ test('run_check separates a queued dispatch from a ready task, an acceptance and
       const pending=rows((await action(turn,'run_check')).unfinished)
       assert.equal(pending[0]?.next,'review')
       await action(turn,'worker_read',{dispatchId})
-      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'证据有效'})
+      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'证据有效'})
       const ready=rows((await action(turn,'run_check')).unfinished)
       assert.deepEqual(ready.map(i=>[i.taskId,i.status,i.next]),[[next,'ready','decide']])
       await action(turn,'run_pause',{reason:'等待新的测试输入'})

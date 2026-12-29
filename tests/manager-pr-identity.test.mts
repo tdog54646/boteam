@@ -443,7 +443,7 @@ test('a shared item never makes one explicitly addressed PR an alias for its sib
       assert.equal(pending.length,2)
       for (const {taskId,dispatchId} of pending) {
         await action(turn,'worker_read',{dispatchId})
-        await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'已分别核对仓库报告'})
+        await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'已分别核对仓库报告'})
       }
     } else if (stage===3) {
       const work=rows((await invoke(turn,'bot_work_list')).work)
@@ -459,7 +459,7 @@ test('a shared item never makes one explicitly addressed PR an alias for its sib
       const {taskId,dispatchId}=pending[0]!
       assert.equal(pending[0]?.status,'awaiting_acceptance')
       await action(turn,'worker_read',{dispatchId})
-      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'只核实此次服务端的回报'})
+      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'只核实此次服务端的回报'})
     }
     return 'ok'
   })

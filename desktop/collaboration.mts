@@ -24,7 +24,7 @@ const workerPolicy = z.object({
   explicit:z.boolean(), disabled:z.boolean(), write:z.boolean(), fresh:z.boolean(), followUp:z.boolean(),
   reviewLast:z.boolean().optional(), provider:z.string().optional(), reviewerId:z.string().optional(),
   workRef:workReference.optional(),prHints:z.array(workReference).optional(),reuseOnly:z.boolean().optional(),
-  concurrency:z.number().int().min(1).max(maxParallel).optional(),
+  concurrency:z.number().int().min(1).max(maxParallel).optional(),readOnly:z.boolean().optional(),
 })
 const policySchema = z.object({
   manager:z.object({version:z.literal(1),deadline:z.number().int().positive()}).optional(),
@@ -134,8 +134,18 @@ export function collaboration(db: Database, id: string) {
   const proactive = policy.proactive && (policy.group ? !!settings?.proactiveDelegation :
     !!botPolicy(db,row.actorId)?.proactiveDelegation &&
       (!policy.manager && row.kind!=='handoff' || !!botPolicy(db,policy.initiator)?.proactiveDelegation))
+  // The original manager may make a new public invitation only from
+  // its verified sign-off, never from a partial or intermediate return.
+  const signed=policy.relay && row.kind==='return' && row.actorId!==row.ownerId && !!db.get(`
+    SELECT 1 FROM orchestration_handoff_results x JOIN tasks t ON t.id=x.taskId
+    JOIN orchestration_messages m ON m.sourceId=? AND m.rootId=? AND m.sender=? AND m.type='handoff'
+    JOIN orchestration_handoffs h ON h.messageId=m.id AND h.accepted=1
+    JOIN bot_items i ON i.id=h.sourceItem AND i.status='done' AND i.botId=m.sender
+    WHERE x.taskId=? AND t.status='done' AND t.verifiedKey<>''
+      AND NOT EXISTS(SELECT 1 FROM orchestration_handoffs p WHERE p.recipientItem=h.sourceItem)`,
+    row.parentTaskId,row.rootId,row.actorId,id)
   const relaySpeaker = policy.relay && (['initial','relay','handoff'].includes(row.kind) ||
-    row.kind==='return' && row.ownerId===row.actorId)
+    row.kind==='return' && (row.ownerId===row.actorId || signed))
   const relay = relaySpeaker && !blocked && !!settings?.autoRelay && row.hops<maxHops
   const visited = new Set([...policy.excluded,...db.all<{actorId:string}>(
     `SELECT actorId FROM collaboration_turns WHERE rootId=? AND kind<>'return'
@@ -414,10 +424,10 @@ function renewedHandoff(db:Database,targetId:string):Forwarded|undefined {
     LEFT JOIN orchestration_handoff_reports p ON p.messageId=m.id AND p.version=i.version
     LEFT JOIN tasks t ON t.id=p.sourceId AND t.botId=i.botId AND t.chatId=i.chatId
     LEFT JOIN orchestration_handoff_results x ON x.taskId=t.id
-    WHERE m.targetId=? AND h.accepted=1 AND h.requireReport=1 AND EXISTS(
+    WHERE m.targetId=? AND h.accepted=1 AND h.requireReport=1 AND (x.taskId IS NOT NULL OR EXISTS(
       SELECT 1 FROM orchestration_pr_watches w JOIN worker_batches b ON b.id=w.batchId
       WHERE w.itemId=i.id AND b.rootId=m.rootId AND w.event IN ('expired','timeout','revoked','unavailable')
-    )`,targetId)
+    ))`,targetId)
   if (!row) return
   // Closing the original item in the elected return must not turn the
   // same verified receipt back into a wait during publication.

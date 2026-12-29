@@ -15,67 +15,63 @@ function references(prose:string) {
   return {workRef:refs.size===1?[...refs][0]:undefined,multiple:refs.size>1}
 }
 
-// Only a direct single-provider instruction locks all steps. A comparison,
-// a quoted example, or different providers per step is for the model.
-function directiveClauses(text:string) {
-  // Positive routing limits have to be instructions, never alternatives or
-  // questions. Apply hard refusals separately to the entire original prose.
-  return text.split(/[，。！,!:：;；\n]/u).map(part=>part.trim()).filter(part=>
-    !!part && !['是否','还是','或者','？','?',' or '].some(word=>part.includes(word)) &&
-    !['比较','对比','解释','should ','can ','could ','would ','compare ','explain '].some(q=>part.startsWith(q)))
+// Recognize only an explicit instruction at the beginning of a clause.
+// Never elect a new session just because a narrative mentions one.
+function afterPrefix(text:string,prefixes:readonly string[]) {
+  const prefix=prefixes.find(word=>text.startsWith(word))
+  return prefix ? text.slice(prefix.length).trimStart() : undefined
 }
 
-function executorLock(text:string) {
+function directiveClauses(text:string) {
+  const clauses=[]
+  for (const raw of text.split(/[，。！,!:：;；\n]/u)) {
+    let part=raw.trim().replace(/\s+/gu,' ')
+    if (part.startsWith('@') || part.startsWith('＠')) part=part.slice(part.indexOf(' ')+1)
+    part=afterPrefix(part,['请你','请','please ']) ?? part
+    if (part && !['是否','还是','或者','？','?',' or '].some(word=>part.includes(word))) clauses.push(part)
+  }
+  return clauses
+}
+
+function executorLock(text:string,clauses:string[]) {
   const providers=executorNames.filter(name=>text.includes(name))
   if (providers.length!==1) return
-  const commands=['使用','用','启动','调用','让','交给','use ','start ','ask ','run ','delegate to ']
-  for (const clause of directiveClauses(text)) {
-    const instruction=clause.trim().replace(/^(?:[@＠]\S+\s+)?(?:请你|请|please )?\s*/u,'')
-    const command=commands.find(c=>instruction.startsWith(c))
-    if (command && instruction.slice(command.length).trimStart().split(/[^\w-]/u,1)[0]===providers[0]) return providers[0]
+  for (const clause of clauses) {
+    const target=afterPrefix(clause,['使用','用','启动','调用','让','交给','use ','start ','ask ','run ','delegate to '])
+    if (target && target.split(/[^\w-]/u,1)[0]===providers[0]) return providers[0]
   }
   return undefined
 }
 
-// Freshness only vetoes reuse. Ignore adjectives attached to inputs ("new
-// logs") and references to someone else's session ("logs from another thread").
 function requiresReuse(clause:string) {
-  const request=clause.replace(/^(?:[@＠]\S+\s+)?(?:请你|请|please )?\s*/u,'')
-  const verbs=['只用','仅用','继续使用','继续用','使用','用','复用','沿用','让','reuse ','use ','continue with ','continue ','stay with ']
-  const verb=verbs.find(v=>request.startsWith(v))
-  if (!verb) return false
-  const rest=request.slice(verb.length).trimStart()
-  const same=['同一个','同一位','同一','原来的','原来那位','原有的','原','之前的','the same ','the original ','the existing ']
-    .find(word=>rest.startsWith(word))
-  if (!same && !['复用','沿用','reuse '].includes(verb)) return false
-  const target=rest.slice(same?.length ?? 0).trimStart()
-  return sessionNames.some(name=>target.startsWith(name))
+  const target=afterPrefix(clause,['复用','沿用','reuse '])
+  const rest=target ?? afterPrefix(clause,['只用','仅用','继续使用','继续用','使用','用','让','use ','continue with ','continue ','stay with '])
+  if (!rest) return false
+  const same=afterPrefix(rest,['同一个','同一位','同一','原来的','原来那位','原有的','原','之前的','the same ','the original ','the existing '])
+  return (same!==undefined || !!target) && sessionNames.some(name=>(same ?? rest).startsWith(name))
 }
 
-function isolatedSession(text:string) {
-  if (['盲审','换个人','换一个人','找其他人','blind review','blind-review'].some(s=>text.includes(s))) return true
-  let stripped=text.replaceAll('read only','readonly').replaceAll('claude code','claude')
-  for (const label of ['只读','独立','原生','受管'])
-    stripped=stripped.replaceAll(label+'的',' ').replaceAll(label,' ')
-  const qualifiers=['read-only','readonly','native','managed','independent',...executorNames]
-  const simplified=stripped.split(/\s+/u).filter(s=>!qualifiers.includes(s)).join(' ')
-  for (const match of simplified.matchAll(/workers?\b|(?:sub-?)?agents?\b|executor\b|session\b|thread\b|conversation\b|context\b|子智能体|子代理|执行者|执行人|会话|线程|对话|上下文/gu)) {
-    const prefix=simplified.slice(Math.max(0,match.index-60),match.index).trimEnd()
-    const words=prefix.split(' ')
-    if (['fresh','new','different','another','separate'].includes(words.at(-1) ?? '')) {
-      words.pop()
-      if (words.at(-1)==='a') words.pop()
-      if (!words.length || ['use','start','ask','launch','create','open','spawn','in','to'].includes(words.at(-1)!)) return true
-    }
-    const head=prefix.replace(/(?:一?个)?\s*的?$/u,'').trimEnd()
-    if (['重新开','另开','新开','新建','换','换成'].some(c=>head.endsWith(c))) return true
-    for (const adjective of ['全新','新','另一','其他']) {
-      if (!head.endsWith(adjective)) continue
-      const before=head.slice(0,-adjective.length).trimEnd()
-      if (!before || ['让','请','用','找','给','由','在','开','开启','启动','创建','切换到'].some(c=>before.endsWith(c))) return true
-    }
+// Explicit isolation is a veto on reusing a thread. Interpret less
+// literal instructions in the manager and record them via constrain.
+function isolatedSession(clause:string) {
+  if (['盲审','换个人','换一个人','找其他人'].some(word=>clause.startsWith(word))) return true
+  const instruction=afterPrefix(clause,['让','用','找','给','由','在','启用','启动','创建','切换到',
+    'switch to ','run in ','in ','use ','start ','ask ','launch ','create ','open ','spawn ','perform ']) ?? clause
+  let target=afterPrefix(instruction,executorNames) ?? instruction
+  target=afterPrefix(target,['a ','an ']) ?? target
+  if (target.startsWith('blind review') || target.startsWith('blind-review')) return true
+  const fresh=afterPrefix(target,['重新开','另开','新开','新建','换成','换','全新','另一','其他','新','fresh ','new ','different ','another ','separate '])
+  if (!fresh) return false
+  let subject=afterPrefix(fresh,['一个','个','的']) ?? fresh
+  const qualifiers=['只读','独立','原生','受管','read-only ','read only ','readonly ','native ','managed ','independent ','claude code ',...executorNames]
+  while (subject) {
+    const next=afterPrefix(subject,qualifiers)
+    if (next===undefined) break
+    subject=afterPrefix(next,['的']) ?? next
   }
-  return false
+  return ['worker','workers','agent','agents','subagent','subagents','sub-agent','executor','session','thread','conversation','context']
+    .includes(subject.split(/[^\w-]/u,1)[0] ?? '') ||
+    ['子智能体','子代理','执行者','执行人','会话','线程','对话','上下文'].some(name=>subject.startsWith(name))
 }
 
 // Read only explicit prohibitions. Quantifiers in a veto do not create
@@ -115,8 +111,8 @@ export function managerWorkerLimits(prose:string,original=prose) {
   const fresh=clauses.some(c=>isolatedSession(c) && !workerVeto(c).reuseOnly)
   const disabled=veto.disabled || reuseOnly && fresh
   const refs=workReferences(original)
-  const prHints=refs.filter(ref=>ref.startsWith('pr:') && ref.includes('#'))
-  return {disabled,...(reuseOnly && {reuseOnly}),provider:disabled?undefined:executorLock(text),
+  const prHints=refs.filter(ref=>ref.startsWith('pr:') || ref.startsWith('github:'))
+  return {disabled,...(reuseOnly && {reuseOnly}),provider:disabled?undefined:executorLock(text,clauses),
     workRef:refs.length===1?refs[0]:undefined,...(prHints.length && {prHints}),
     fresh:!disabled && !reuseOnly && fresh,concurrency:serial.test(text)?1:undefined,
     explicit:false,write:false,followUp:false,reviewLast:false}

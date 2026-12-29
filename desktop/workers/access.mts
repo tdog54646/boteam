@@ -182,7 +182,7 @@ export function verifyDispatch(ws: WorkerContext, dispatch: Dispatch, task: Queu
     if (!(task.permission==='read-only' || task.permission==='plan' && task.planMode)) throw new Error('此 Worker 仅可只读运行。')
   } else if (question || isReadOnlyItemRun(policy) || (record ? !record.writeApproved :
       isReadOnlyItemRun(owner.settings) || !chain.policy.worker?.write) ||
-      chain.policy.readOnly || !['ask','default'].includes(task.permission))
+      chain.policy.readOnly || chain.policy.worker?.readOnly || !['ask','default'].includes(task.permission))
     throw new Error('Worker 写入权限已收紧。')
   if (job.reviewerId && (ws.chatBot(job.reviewerId).accountId!==account.id ||
       !db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',task.chatId,job.reviewerId)))

@@ -135,6 +135,8 @@ function CollaborationSettings({bot, supported, configure, busy}: {
   const [role,setRole] = useState(bot.publicRole || "");
   const label = t("私聊主动委派", "Proactive delegation in private chats");
   const concurrency = t("每次协作的并行 Worker 上限","Parallel workers per request");
+  const codeWork = t("代码工作", "Code work");
+  const questions = t("向我提问", "Questions for me");
   return <>
     <Group>
       <Row label={<>{label}<small>{supported
@@ -143,6 +145,23 @@ function CollaborationSettings({bot, supported, configure, busy}: {
         : t("此智能体暂不支持发起委派。", "This agent cannot initiate delegation.")}</small></>}>
         <Switch label={label} checked={supported && !!bot.proactiveDelegation} disabled={busy || !supported}
           onChange={() => configure({proactiveDelegation:!bot.proactiveDelegation})}/>
+      </Row>
+      {supported && <Row label={<>{codeWork}<small>{t(
+        "适用于已开启主动委派的会话。你可以在消息中另行指定。",
+        "Applies in chats with proactive delegation. You can override it in your message."
+      )}</small></>}>
+        <Select aria-label={codeWork} disabled={busy} value={bot.codeWork ?? "workers"}
+          onChange={e=>configure({codeWork:e.target.value === "self" ? "self" : "workers"})}>
+          <option value="workers">{t("优先委派给 Worker","Prefer workers")}</option>
+          <option value="self">{t("由此 Bot 亲自处理","Prefer this bot")}</option>
+        </Select>
+      </Row>}
+      <Row label={questions}>
+        <Select aria-label={questions} disabled={busy} value={bot.questions ?? "needs-you"}
+          onChange={e=>configure({questions:e.target.value === "chat" ? "chat" : "needs-you"})}>
+          <option value="needs-you">{t("在事项中跟进","Track in items")}</option>
+          <option value="chat">{t("在聊天里提问","Ask in chat")}</option>
+        </Select>
       </Row>
       {supported && bot.proactiveDelegation && <Row label={concurrency}>
         <Select aria-label={concurrency} disabled={busy} value={bot.workerConcurrency ?? 4}

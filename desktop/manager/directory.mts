@@ -5,7 +5,8 @@ import { pullRequest } from '../bot-item-links.mts'
 import { isReadOnlyItemRun } from '../bot-item-tool.mts'
 import { answeredQuestion, botPolicy, nativeDispatchProviders, workReference } from '../collaboration.mts'
 import { errorCode } from '../errors.mts'
-import { activeItems, openPrs, projectKey } from './activity.mts'
+import { activeItems, openPrs, projectKey, unfinishedPlans } from './activity.mts'
+import { restoreScope } from './scope.mts'
 import { itemDelivery } from './delivery.mts'
 import { workspaceHead } from '../github-pr-state.mts'
 import { accountBinding, workerAccount } from '../workers/access.mts'
@@ -135,7 +136,7 @@ export function workHistory(ctx: Manager, source: string, sourceIdentity: string
 // from another turn. All actions still re-read the live grant and history.
 export async function currentWork(ctx:Manager, chain:ReturnType<typeof active>) {
   const {ws,attempt:{task}}=ctx
-  if (!['coordinator','handoff'].includes(ctx.role) || chain.blocked) return
+  if (!['coordinator','handoff','summary'].includes(ctx.role) || chain.blocked && chain.kind==='initial') return
   const project=await sourceDirectory(ws.db,ws.root,task,ctx.cwd,false).then(async source=>{
     // The per-chat private sandbox need not exist yet. Its address is
     // deterministic. Never create a project just to assemble context.
@@ -149,10 +150,24 @@ export async function currentWork(ctx:Manager, chain:ReturnType<typeof active>) 
   if (!project || ws.closed || !ctx.attempt.isActive()) return
   const {source,inode}=project
   ctx.itemProject=projectKey(ctx,source,inode)
-  if (chain.kind!=='initial' || ctx.role!=='coordinator') return
-  const {items,more}=activeItems(ctx,source,inode,8)
+  if (chain.kind!=='initial') {
+    restoreScope(ctx,projectKey(ctx,source,null))
+    return
+  }
+  if (ctx.role!=='coordinator') return
   const recent=inode && chain.policy.worker && !chain.policy.worker.fresh ?
     history(ctx,chain,source,inode,undefined,undefined,true) : []
+  const reference=ctx.itemScope || task.managed ? undefined : chain.policy.worker?.workRef
+  const matches=reference ? recent.filter(row=>matchesWork(row,row.pullRequests,reference)) : []
+  const lookup=reference ? {address:reference,items:new Set(matches.map(row=>row.itemId)),plans:new Set(matches.map(row=>row.runId))} : undefined
+  const {items,more}=activeItems(ctx,source,inode,8,lookup)
+  if (!ctx.itemScope && !task.managed) {
+    const itemIds=items.filter(i=>reference || i.status!=='done' || i.needsReview || i.reportDue || i.goalComplete===false).map(i=>i.itemId)
+    const plans=unfinishedPlans(ctx,ctx.itemProject,lookup)
+    const truncated=plans.length>8 || more>0
+    if (itemIds.length || plans.length || truncated)
+      ctx.continuity={itemIds,runIds:plans.slice(0,8),locked:!!reference || !!chain.policy.worker?.reuseOnly,more:truncated}
+  }
   const work=recent.filter(row=>row.canContinue).slice(0,4).map((row,i)=>({
     mostRecent:i===0,to:'dispatch:'+row.dispatchId,runId:row.runId,taskId:row.taskId,
     workRef:row.workRef,mode:row.mode,agent:row.agent,state:row.status,
@@ -160,7 +175,7 @@ export async function currentWork(ctx:Manager, chain:ReturnType<typeof active>) 
   const workers=recent.filter(row=>address.safeParse(row).success && (!terminalStates.has(row.status) || row.awaitingReview) &&
     !items.some(i=>i.itemId===row.itemId) && !work.some(w=>w.to==='dispatch:'+row.dispatchId))
     .slice(0,4).map(row=>({dispatchId:row.dispatchId,status:row.status,awaitingReview:!!row.awaitingReview}))
-  return {currentWork:work.length?work:undefined,activeItems:items.length?items:undefined,
+  return {priorDelivery:ctx.continuity,currentWork:work.length?work:undefined,activeItems:items.length?items:undefined,
     moreItems:more || undefined,activeWorkers:workers.length?workers:undefined}
 }
 

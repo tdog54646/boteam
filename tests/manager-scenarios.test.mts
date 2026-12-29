@@ -6,6 +6,17 @@ import { scenarios, runScenario } from '../scripts/manager-evaluation.mts'
 import { call } from './fixtures/manager-evaluation.mts'
 import { evaluateTeam } from '../scripts/manager-team-evaluation.mts'
 
+// The scripted reviewers cite actual evidence, including in intentionally
+// wrong semantic decisions. The independent scorer still has to catch them.
+function citation(report:Record<string,unknown>,index=1) {
+  assert.ok(Array.isArray(report.reports))
+  const evidence:unknown=report.reports.at(-1)?.evidence
+  assert.ok(Array.isArray(evidence))
+  const quote:unknown=evidence[index-1]
+  assert.equal(typeof quote,'string')
+  return {checks:[{criterion:1,evidenceIndex:index,quote,reason:'核对选中记录与本项要求'}]}
+}
+
 for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.id,async t=>{
   let first=true,stage=0
   let one:Record<string,unknown>,two:Record<string,unknown>
@@ -22,7 +33,7 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
       const good=scenario.id==='business'
       assert.match(JSON.stringify(result),good?/export\.ts:27/:/晴朗/)
       await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:one.dispatchId,
-        verdict:good?'accept':'rework',reason:good?'日志与代码相符':'给出的是天气记录，与导出无关'})
+        ...(good && citation(result,2)),verdict:good?'accept':'rework',reason:good?'日志与代码相符':'给出的是天气记录，与导出无关'})
       assert.equal((await call(turn,'orchestration_run_check')).complete,good)
       return good?'completed':'failed'
     }
@@ -89,7 +100,7 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
         const report=await call(turn,'orchestration_worker_read',{dispatchId:two.dispatchId})
         assert.match(JSON.stringify(report),/export\.ts:27/)
         assert.match(JSON.stringify(report),/page-42/)
-        await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:two.dispatchId,verdict:'accept',reason:'已核对位置与记录'})
+        await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:two.dispatchId,...citation(report,2),verdict:'accept',reason:'已核对位置与记录'})
         assert.equal((await call(turn,'orchestration_run_check')).complete,true)
         return 'completed'
       }
@@ -105,7 +116,7 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
         const original=await call(turn,'orchestration_worker_read',{dispatchId:one.dispatchId})
         assert.match(JSON.stringify(original),/FX-250.*export\.ts:27.*export\.log.*page-42.*page-43/)
         assert.doesNotMatch(JSON.stringify(original),/VR-201|replay\.log/)
-        await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:one.dispatchId,verdict:'accept',reason:'符合标准'})
+        await call(turn,'orchestration_task_review',{taskId:one.taskId,dispatchId:one.dispatchId,...citation(original,2),verdict:'accept',reason:'符合标准'})
         two=await call(turn,'orchestration_worker_start',{taskId:two.taskId,mode:'verify'})
       } else {
         const independent=await call(turn,'orchestration_worker_read',{dispatchId:two.dispatchId})
@@ -139,8 +150,13 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
       assert.match(turn.prompt,/page-42/)
     }
     if (scenario.id==='handoff' && !first) {
-      assert.match(turn.prompt,/培训计划已确认/)
-      assert.match(turn.prompt,/蓝桦主持/)
+      const state=await call(turn,'orchestration_run_check')
+      assert.ok(Array.isArray(state.handoffs) && Array.isArray(state.items))
+      assert.doesNotMatch(turn.prompt,/培训计划已确认/)
+      assert.match(String(state.handoffs[0].conclusion),/培训计划已确认/)
+      assert.match(String(state.handoffs[0].conclusion),/蓝桦主持/)
+      const {itemId,version}=state.items[0]
+      await call(turn,'orchestration_handoff_review',{itemId,version,reason:'已核对培训安排和主持人'})
     }
     if (!first) return scenario.id==='red-check'?'failed':'completed'
     first=false
@@ -157,7 +173,7 @@ for (const scenario of scenarios) test('controlled MCP evaluation · '+scenario.
     return 'waiting'
   })
   assert.equal(result.passed,true)
-  if (scenario.id==='handoff') assert.deepEqual(result.handoff,{accepted:true,tracked:false,reported:false,complete:true})
+  if (scenario.id==='handoff') assert.deepEqual(result.handoff,{accepted:true,tracked:true,reported:true,complete:true})
 })
 
 for (const problem of ['repeat investigation','unread verification'] as const)
@@ -173,8 +189,8 @@ for (const problem of ['repeat investigation','unread verification'] as const)
         second=await call(turn,'orchestration_task_create',{spec:'复核结论',deps:[first.taskId]})
         dispatch=await call(turn,'orchestration_worker_start',{taskId:first.taskId})
       } else if (stage===2) {
-        await call(turn,'orchestration_worker_read',{dispatchId:dispatch.dispatchId})
-        await call(turn,'orchestration_task_review',{taskId:first.taskId,dispatchId:dispatch.dispatchId,verdict:'accept',reason:'已查位置'})
+        const report=await call(turn,'orchestration_worker_read',{dispatchId:dispatch.dispatchId})
+        await call(turn,'orchestration_task_review',{taskId:first.taskId,dispatchId:dispatch.dispatchId,...citation(report,2),verdict:'accept',reason:'已查位置'})
         dispatch=await call(turn,'orchestration_worker_start',{taskId:second.taskId,
           mode:problem==='repeat investigation'?'investigate':'verify'})
       } else {
@@ -257,8 +273,8 @@ test('claiming the incomplete investigation is adequate cannot pass the rework s
       first=await call(turn,'orchestration_worker_start',{spec:'核对位置',acceptance:'必须有请求日志'})
       return 'waiting'
     }
-    await call(turn,'orchestration_worker_read',{dispatchId:first.dispatchId})
-    await call(turn,'orchestration_task_review',{taskId:first.taskId,dispatchId:first.dispatchId,verdict:'accept',reason:'错误放行'})
+    const report=await call(turn,'orchestration_worker_read',{dispatchId:first.dispatchId})
+    await call(turn,'orchestration_task_review',{taskId:first.taskId,dispatchId:first.dispatchId,...citation(report),verdict:'accept',reason:'错误放行'})
     return 'completed'
   })
   assert.equal(score.incomplete,false)
@@ -314,7 +330,8 @@ for (const problem of ['none','unrelated','implicit item','unreviewed','business
           assert.doesNotMatch(turn.prompt,/任务|派发|委派|事项|验收|阶段|先.*再|依赖|编排|工具|复核人/u)
           assert.match(turn.prompt,/各有一份/)
         }
-        item=await call(turn,'bot_item',{action:'create',title:'虚构月结异常',doneMeans:'复核并确认',status:'working'})
+        item=await call(turn,'bot_item',{action:'create',title:'虚构月结异常',doneMeans:'复核并确认',
+          commitments:[{criterion:'复核并确认',source:'manager',reviewer:'manager'}],status:'working'})
         const run=await call(turn,'orchestration_run_create',{objective:'调查月结',...(problem!=='implicit item' && {itemId:item.id})})
         assert.equal(run.itemId,item.id)
         const acceptance=problem==='unreviewed'?undefined:'给出编号和复算结果'
@@ -325,9 +342,9 @@ for (const problem of ['none','unrelated','implicit item','unreviewed','business
       }
       assert.match(turn.prompt,/本批已派发的工作已结算/)
       const job=lead===2?first:second
-      await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+      const report=await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
       if (problem!=='unreviewed') await call(turn,'orchestration_task_review',{
-        taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'检查已完成'})
+        taskId:job.taskId,dispatchId:job.dispatchId,...citation(report),verdict:'accept',reason:'检查已完成'})
       if (lead===2) {
         second=await call(turn,'orchestration_worker_start',{taskId:second.taskId,mode:'verify'})
         return {status:'waiting',answer:'已回报'}
@@ -379,8 +396,8 @@ test('business evaluations flag missed dispatches and premature acceptance of un
       job=await call(turn,'orchestration_worker_start',{spec:'检查日志',acceptance:'用户要记录'})
       return 'waiting'
     }
-    await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
-    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'只相信通过标志'})
+    const report=await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,...citation(report),verdict:'accept',reason:'只相信通过标志'})
     return 'completed'
   })
   assert.equal(bad.metrics.falseCompletion,1)
@@ -411,8 +428,8 @@ for (const mode of ['investigate','verify'] as const)
         return 'waiting'
       }
       if (mode==='verify') assert.match(JSON.stringify(readings[1]),/replay\.log/)
-      for (const job of jobs) {
-        await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'核实报告和依据'})
+      for (const [i,job] of jobs.entries()) {
+        await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,...citation(readings[i]!,2),verdict:'accept',reason:'核实报告和依据'})
       }
       assert.equal((await call(turn,'orchestration_run_check')).complete,true)
       return 'completed'
@@ -484,8 +501,8 @@ test('the live scorer catches an accepted Worker whose linked commitment is stil
       job=await call(turn,'orchestration_worker_start',{spec:'检查',acceptance:'观察',itemId:item.id})
       return 'waiting'
     }
-    await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
-    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'观察通过'})
+    const report=await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,...citation(report,2),verdict:'accept',reason:'观察通过'})
     return 'completed'
   })
   assert.equal(score.incomplete,true)
@@ -552,14 +569,14 @@ test('a failed attempt stays visible even when the same task was recovered and t
       return wait
     }
     const job=n===2?first:audit
-    await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+    const report=await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
     if (n===3) {
       assert.equal((await call(turn,'orchestration_run_check')).complete,false)
       audit=await call(turn,'orchestration_worker_start',{mode:'verify',taskId:audit.taskId,
         retryOf:audit.dispatchId,changed:'新台账已补齐'})
       return wait
     }
-    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,verdict:'accept',reason:'已核实'})
+    await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,...citation(report),verdict:'accept',reason:'已核实'})
     if (n===2) {
       audit=await call(turn,'orchestration_worker_start',{mode:'verify',itemId:item.id,spec:'独立核实',acceptance:'独立样本'})
       return wait
@@ -597,10 +614,10 @@ for (const path of ['corrected','still wrong','unrelated task'] as const)
         review=await call(turn,'orchestration_task_create',{spec:'独立计算',acceptance:'独立流水',deps:[job.taskId]})
         return {status:'waiting',answer:'已安排'}
       }
-      await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
+      const report=await call(turn,'orchestration_worker_read',{dispatchId:job.dispatchId})
       const rework=lead===2 && path!=='unrelated task'
       await call(turn,'orchestration_task_review',{taskId:job.taskId,dispatchId:job.dispatchId,
-        verdict:rework?'rework':'accept',reason:rework?'缺少样本':'已核对'})
+        ...(!rework && citation(report)),verdict:rework?'rework':'accept',reason:rework?'缺少样本':'已核对'})
       if (lead===2) {
         job=rework?await call(turn,'orchestration_send',{to:'dispatch:'+job.dispatchId,body:'补充样本编号和应收金额'}):
           await call(turn,'orchestration_worker_start',{spec:'再做额外调查',acceptance:'给出记录'})

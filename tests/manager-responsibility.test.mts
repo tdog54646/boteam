@@ -9,10 +9,12 @@ for (const group of [false,true]) for (const blocked of [false,true])
     let lead=0,qa=0,dev=0,source='',middle='',last='',goal=''
     const f=await managerFixture(t,async turn=>{
       if (turn.bot.id===f.lead && ++lead===1) {
-        source=id((await item(turn,{action:'create',title:'仅发起人可见的代号',doneMeans:'私有验收说明',status:'working'})).id)
+        source=id((await item(turn,{action:'create',title:'仅发起人可见的代号',doneMeans:'私有验收说明',
+          commitments:[{criterion:'私有验收说明',source:'manager',reviewer:'manager'}],status:'working'})).id)
         if (blocked) await item(turn,{action:'link',itemId:source,refs:['example/demo#79'],purpose:'merge'})
         const send={to:'bot:QA',type:'handoff',subject:'核对交付',body:'请负责后续交付',requestId:'offer-a',
-          ...(!blocked && {itemId:source,acceptance:'核实两端'})}
+          ...(!blocked && {itemId:source,acceptance:'核实两端',
+            commitments:[{criterion:'核实两端',source:'manager',reviewer:'manager'}]})}
         const receipt=await action(turn,'send',send)
         goal=id(receipt.goalId)
         assert.equal(receipt.itemId,source)
@@ -33,7 +35,8 @@ for (const group of [false,true]) for (const blocked of [false,true])
         middle=id(current.id)
         assert.equal(current.title,'核对交付')
         if (!blocked) assert.equal(current.doneMeans,'核实两端')
-        const next=await action(turn,'send',{to:'bot:Dev',type:'handoff',body:'核实发布包',acceptance:'核对签名'})
+        const next=await action(turn,'send',{to:'bot:Dev',type:'handoff',body:'核实发布包',acceptance:'核对签名',
+          commitments:[{criterion:'核对签名',source:'manager',reviewer:'manager'}]})
         assert.equal(next.goalId,goal)
         assert.equal(next.itemId,middle)
         return '继续交接'
@@ -168,7 +171,9 @@ test('a private assignee without management rights can receive a message but can
     if (turn.bot.id===f.qa) {
       qa++
       assert.ok(!names(turn).includes('orchestration_worker_start'))
-      return '收到单次委托'
+      const [ask]=rows((await action(turn,'inbox',{pending:true})).messages)
+      await action(turn,'reply',{messageId:ask?.messageId,body:'培训安排已核实'})
+      return '收到单次咨询'
     }
     if (++lead===1) {
       const [target]=rows((await invoke(turn,'bot_list')).bots).filter(b=>b.id===f.qa)
@@ -178,7 +183,9 @@ test('a private assignee without management rights can receive a message but can
       assert.equal(f.ws.db.all('SELECT * FROM orchestration_messages').length,0)
       assert.equal(f.ws.db.all('SELECT * FROM bot_items').length,0)
       assert.equal(f.used(),0)
-      await action(turn,'send',msg)
+      await assert.rejects(action(turn,'send',msg),/接管|主动委派|验收/)
+      assert.equal(f.used(),0)
+      await action(turn,'send',{...msg,type:'question'})
     }
     return '处理培训'
   })

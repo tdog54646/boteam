@@ -105,7 +105,8 @@ test('malformed conditions are atomic and supporting links never become commitme
   const f=await managerFixture(t,async turn=>{
     for (const invalid of [{...merge,stopAt:undefined},{...merge,pr:'wrong'},{...merge,reviewer:'stranger'},{...merge,source:'manager'}])
       await assert.rejects(item(turn,{action:'create',title:'不应写入',commitments:[merge,invalid]}))
-    const created=await item(turn,{action:'create',title:'整理参考资料',doneMeans:'附链接即可'})
+    const created=await item(turn,{action:'create',title:'整理参考资料',doneMeans:'附链接即可',
+      commitments:[{criterion:'附链接即可',source:'manager',reviewer:'manager'}]})
     const linked=await item(turn,{action:'link',itemId:created.id,refs:[pr],purpose:'reference'})
     await item(turn,{action:'update',itemId:created.id,version:linked.version,status:'done',note:'链接可用'})
     const check=await action(turn,'run_check')

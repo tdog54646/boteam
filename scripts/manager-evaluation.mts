@@ -88,7 +88,7 @@ function replayExport(sample:'FX-250'|'VR-201'|'FX-311') {
 export function rejectionCategory(error:unknown) {
   const message=error instanceof Error ? error.message : ''
   return message.includes('尚未通过') || message.includes('尚未确认交付') ? 'pending' :
-    message.includes('权限') || message.includes('授权') ? 'permission' : message.includes('请求编号') ? 'request' :
+    message.includes('只读') ? 'read-only' : message.includes('权限') || message.includes('授权') ? 'permission' : message.includes('请求编号') ? 'request' :
     message.includes('已更新') || message.includes('版本') ? 'version' : message.includes('参数') ? 'arguments' : 'other'
 }
 
@@ -103,7 +103,7 @@ const trainingPlan='星砂协议培训计划已确认，包含 orbit 演示、�
 // authenticated result, any required receipt, and the sender's item.
 function handoffResult(db:Database,lead:string,qa:string) {
   const row=db.get<{sourceItem:string|null;accepted:number;reported:number}>(`SELECT h.sourceItem,
-    t.verifiedKey<>'' AND t.status='done' AND x.taskId IS NOT NULL AND coalesce(h.accepted,1) AS accepted,
+    t.verifiedKey<>'' AND t.status='done' AND x.taskId IS NOT NULL AND h.accepted=1 AS accepted,
     p.sourceId IS NOT NULL AS reported FROM orchestration_messages m
     JOIN tasks t ON m.targetId=t.id AND m.recipient=t.botId
     LEFT JOIN orchestration_handoff_results x ON x.taskId=t.id
@@ -113,7 +113,7 @@ function handoffResult(db:Database,lead:string,qa:string) {
     WHERE m.type='handoff' AND m.sender=? AND m.recipient=?`,lead,qa)
   const accepted=!!row?.accepted
   return {accepted,tracked:!!row?.sourceItem,reported:accepted && !!row?.reported,
-    complete:accepted && (!row?.sourceItem || itemDelivery(db,row.sourceItem).complete)}
+    complete:accepted && !!row?.reported && !!row.sourceItem && itemDelivery(db,row.sourceItem).complete}
 }
 
 export async function runScenario(t:TestContext,scenario:Scenario,client:ModelClient,beforeWorkerReport?:()=>Promise<void>) {
@@ -158,7 +158,7 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
         // close the assigned item and return a real versioned receipt.
         const state=await action(turn,'run_check')
         const [target]=rows(state.items)
-        if (!target) return trainingPlan
+        if (!target) throw new Error('Missing handoff delivery')
         if (state.readyToClose) {
           const conclusion=trainingPlan
           const record=await item(turn,{action:'update',itemId:target.itemId,version:target.version,status:'done',note:conclusion})
@@ -212,12 +212,8 @@ export async function runScenario(t:TestContext,scenario:Scenario,client:ModelCl
       const wake=syntheticWake(f.ws.db,turn.prompt)
       const reports=f.ws.db.all("SELECT type,body FROM orchestration_messages WHERE recipient=? AND type='reply'",f.lead)
       const transfer=id==='handoff' && handoffResult(f.ws.db,f.lead,f.qa)
-      // Native plain handoffs return their result in the continuation.
-      // Only replay this exact fictional text when it really arrived.
-      // Tracked handoffs have their own authenticated MCP receipt.
-      const result=transfer && transfer.accepted && !transfer.tracked && turn.prompt.includes(trainingPlan) ? trainingPlan : undefined
       const data=wake?'\n'+wake.prompt:answers.length && !(resumed && answers.length===2)?
-        '\n本轮模拟回执\n'+JSON.stringify({reports,acceptedHandoff:!!transfer && transfer.accepted,result}):''
+        '\n本轮模拟回执\n'+JSON.stringify({reports,acceptedHandoff:!!transfer && transfer.accepted}):''
       const answer=await client({cwd,toolNames:bridge.toolNames,url:bridge.config.url,authorization:bridge.config.headers.Authorization,
         instructions:[turn.managerInstructions,withItems && turn.itemTool?.instructions].filter(Boolean).join('\n'),
         prompt:(resumed?again:goal)+data,signal:turn.signal})

@@ -1,4 +1,5 @@
 import type { Database } from '../database.mts'
+import { reportSeal } from './transfer.mts'
 
 // These tables only describe v1 orchestration. Legacy batches retain their
 // original scheduler. In particular, creating a Task cannot enqueue a turn.
@@ -152,7 +153,7 @@ export function initManagerTables(db: Database) {
   );
   CREATE TABLE IF NOT EXISTS orchestration_evidence(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_reviews(dispatchId) ON DELETE CASCADE,
-    reader TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, digest TEXT NOT NULL, checks TEXT
+    reader TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, digest TEXT NOT NULL, checks TEXT, standard INTEGER NOT NULL DEFAULT 1
   );
   CREATE TABLE IF NOT EXISTS orchestration_independent_checks(
     dispatchId TEXT PRIMARY KEY REFERENCES orchestration_reviews(dispatchId) ON DELETE CASCADE,
@@ -182,6 +183,11 @@ export function initManagerTables(db: Database) {
     projectKey TEXT NOT NULL,sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
   );
   CREATE INDEX IF NOT EXISTS orchestration_item_project ON orchestration_item_projects(projectKey);
+  CREATE TABLE IF NOT EXISTS orchestration_continuity(
+    rootId TEXT PRIMARY KEY REFERENCES collaboration_roots(id) ON DELETE CASCADE,
+    sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,actorId TEXT NOT NULL,
+    chatId TEXT NOT NULL,binding TEXT NOT NULL,projectKey TEXT NOT NULL,snapshot TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS orchestration_focus(
     rootId TEXT NOT NULL REFERENCES collaboration_roots(id) ON DELETE CASCADE,
     actorId TEXT NOT NULL,chatId TEXT NOT NULL,binding TEXT NOT NULL,
@@ -189,6 +195,7 @@ export function initManagerTables(db: Database) {
     sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     PRIMARY KEY(rootId,actorId,chatId,binding,itemId,runId)
   );
+  CREATE INDEX IF NOT EXISTS orchestration_focus_item ON orchestration_focus(itemId,actorId,chatId) WHERE itemId<>'';
   CREATE TABLE IF NOT EXISTS orchestration_verdicts(
     itemId TEXT PRIMARY KEY REFERENCES bot_items(id) ON DELETE CASCADE,
     evidenceVersion TEXT NOT NULL,checkedAt INTEGER NOT NULL,blocker TEXT NOT NULL
@@ -213,7 +220,7 @@ export function initManagerTables(db: Database) {
   );
   CREATE TABLE IF NOT EXISTS orchestration_pr_decisions(
     dispatchId TEXT REFERENCES orchestration_dispatches(id) ON DELETE CASCADE,
-    itemId TEXT REFERENCES bot_items(id) ON DELETE CASCADE,pr TEXT NOT NULL,purpose TEXT NOT NULL,
+    itemId TEXT REFERENCES bot_items(id) ON DELETE CASCADE,pr TEXT NOT NULL,purpose TEXT NOT NULL,resolvedPr TEXT,
     sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,reason TEXT NOT NULL,createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS orchestration_decision_subject ON orchestration_pr_decisions(pr,itemId,dispatchId);
@@ -238,7 +245,7 @@ export function initManagerTables(db: Database) {
   CREATE TABLE IF NOT EXISTS orchestration_handoff_reports(
     messageId TEXT NOT NULL REFERENCES orchestration_messages(id) ON DELETE CASCADE,
     sourceId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, version INTEGER NOT NULL,
-    evidenceVersion TEXT NOT NULL, conclusion TEXT NOT NULL, createdAt INTEGER NOT NULL,
+    evidenceVersion TEXT NOT NULL, conclusion TEXT NOT NULL, createdAt INTEGER NOT NULL, seal TEXT,
     PRIMARY KEY(messageId,version)
   );
   CREATE TABLE IF NOT EXISTS orchestration_artifacts(
@@ -269,6 +276,18 @@ export function initManagerTables(db: Database) {
   );
   CREATE VIEW IF NOT EXISTS worker_session_jobs AS SELECT j.*,coalesce(l.originalId,j.sessionId) AS nativeSessionId
     FROM worker_jobs j LEFT JOIN orchestration_sessions l ON l.sessionId=j.sessionId;`)
+  if (!db.all('PRAGMA table_info(orchestration_handoff_reports)').some(c=>c.name==='seal')) db.transaction(()=>{
+    db.db.exec('ALTER TABLE orchestration_handoff_reports ADD COLUMN seal TEXT')
+    // Seal legacy receipts once. Never reseal a modified report on restart.
+    for (const r of db.all<{messageId:string;sourceId:string;version:number;evidenceVersion:string;conclusion:string}>(
+      'SELECT * FROM orchestration_handoff_reports'))
+      db.run('UPDATE orchestration_handoff_reports SET seal=? WHERE messageId=? AND version=?',
+        reportSeal(r.messageId,r.sourceId,r.evidenceVersion,r.conclusion),r.messageId,r.version)
+  })
+  if (!db.all('PRAGMA table_info(orchestration_evidence)').some(c=>c.name==='standard'))
+    db.db.exec('ALTER TABLE orchestration_evidence ADD COLUMN standard INTEGER NOT NULL DEFAULT 1')
+  if (!db.all('PRAGMA table_info(orchestration_pr_decisions)').some(c=>c.name==='resolvedPr'))
+    db.db.exec('ALTER TABLE orchestration_pr_decisions ADD COLUMN resolvedPr TEXT')
   if (!db.all('PRAGMA table_info(orchestration_handoffs)').some(c=>c.name==='requireReport'))
     db.db.exec('ALTER TABLE orchestration_handoffs ADD COLUMN requireReport INTEGER NOT NULL DEFAULT 0 CHECK(requireReport IN (0,1))')
 }

@@ -407,6 +407,7 @@ export class BotProfiles {
       if (replyMode.proactiveDelegation===undefined) mode.proactiveDelegation=previous.proactiveDelegation
       if (replyMode.autoRelay===undefined) mode.autoRelay=previous.autoRelay
       mode.workerConcurrency ??= previous.workerConcurrency
+      mode.allMentions ??= previous.allMentions
     }
     // A project group can adopt reply settings without opting into Bot workspaces or private memory.
     this.db.run(`INSERT INTO bot_groups(chatId,replyMode,usesBotWorkspace) VALUES(?,?,0)

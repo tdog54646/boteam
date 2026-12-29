@@ -9,7 +9,7 @@ import { isItemClosed as closed, isItemStatus } from '../shared/bot-item-status.
 import { decodeItem, decodeEvent } from './bot-item-data.mts'
 import { normalizeItemQuestions, answerItemQuestions } from '../shared/bot-item-questions.mts'
 import { randomUUID } from 'node:crypto'
-import { addCommitments, commitments } from './bot-item-commitments.mts'
+import { addCommitments, commitments, managedItem } from './bot-item-commitments.mts'
 import { attachItemLinks, checkItemDelivery, linkItemRefs, recordItemSignOff, recordItemWorker } from './bot-item-links.mts'
 
 type StatusDetails = Pick<ItemRecord, 'waitNote' | 'ask' | 'options'> & Partial<QuestionState> & { status: ItemStatus | null }
@@ -88,6 +88,21 @@ function transaction<T>(db: Database, action: () => T) {
     db.db.exec('ROLLBACK TO write_bot_item; RELEASE write_bot_item')
     throw error
   }
+}
+
+// A progress note from the verified coordinator can update the display
+// version of its own pending observations. Never cross an intervening edit,
+// adopt another request's watch or extend its lease. Run inside the item write.
+function retainWaitingProgress(db:Database,item:ItemRecord,input:ItemWrite) {
+  if (input.actor!=='bot' || !input.taskId || item.status!=='waiting' || !managedItem(db,item.id)) return
+  db.run(`UPDATE orchestration_pr_watches SET itemVersion=itemVersion+1
+    WHERE itemId=? AND itemVersion=? AND event IS NULL AND batchId IN (
+      SELECT b.id FROM worker_batches b JOIN collaboration_turns c ON c.rootId=b.rootId AND c.actorId=b.actorId
+      JOIN collaboration_roots r ON r.id=c.rootId AND r.stopped=0 AND r.ownerId=b.actorId
+      JOIN tasks t ON t.id=c.taskId AND t.botId=c.actorId AND t.chatId=b.chatId
+      WHERE t.id=? AND t.status='running' AND t.verifiedKey<>'' AND b.actorId=? AND b.chatId=?
+        AND c.kind IN ('initial','return','handoff') AND b.state IN ('waiting','active','returning','closed'))`,
+    item.id,item.version,input.taskId,item.botId,item.chatId)
 }
 
 export class BotItems {
@@ -282,7 +297,8 @@ export class BotItems {
         if (after !== item[key]) { changes.push({field,before:item[key],after}); item[key] = after }
       }
       const original=commitments(this.db,item.id)
-      if (original.length && changes.some(c=>c.field==='doneMeans'))
+      const terms=changes.find(c=>c.field==='doneMeans')
+      if (terms && (original.length || actor==='bot' && (terms.before || input.status==='done') && managedItem(this.db,item.id)))
         throw new Error('不能改写已登记的验收条件。请追加新的核查要求。')
       if (has(input,'commitments') && (closed(item.status) || input.status && closed(input.status)))
         throw new Error('请在结案前单独登记并复核验收条件。')
@@ -322,6 +338,8 @@ export class BotItems {
       item.updatedAt = Math.max(Date.now(),item.updatedAt+1)
       this.db.run(`UPDATE bot_items SET title=?,detail=?,doneMeans=?,status=?,waitNote=?,ask=?,options=?,questionState=?,snoozedUntil=?,updatedAt=?,version=version+1 WHERE id=?`,
         item.title,item.detail,item.doneMeans,status,detail.waitNote,detail.ask,JSON.stringify(detail.options),detail.state,until,item.updatedAt,item.id)
+      if (beforeStatus==='waiting' && !statusChanged && !added && !changes.length && !snoozeChanged)
+        retainWaitingProgress(this.db,item,input)
       const source = {taskId:input.taskId}
       if (changes.length || added) this.event(item,'edited',{...source,text:added && '新增验收条件 '+added},actor,changes)
       if (statusChanged && snoozeChanged && !has(input,'snoozedUntil') && (item.snoozedUntil ?? 0) > Date.now())
@@ -396,6 +414,7 @@ export class BotItems {
         options=CASE WHEN ?='needs_you' THEN options ELSE '[]' END,questionState=? WHERE id=?`,
         item.status,item.snoozedUntil,item.updatedAt,item.status,item.status,
         item.status === 'needs_you' && item.askId ? JSON.stringify({askId:item.askId,questions:item.questions,answers:answer?.answers || item.answers}) : '',item.id)
+      if (!attachmentIds.length) retainWaitingProgress(this.db,item,input)
       return item.id
     })
   }

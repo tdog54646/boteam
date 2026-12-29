@@ -125,7 +125,7 @@ export async function submitPlan(ws: WorkerContext, attempt: TurnAttempt, cwd: s
     const seen = new Set<string>()
     const entries = steps.map(step=>{
       const writable = step.mode==='implement'
-      if (writable && (!(manager ? manager.writeApproved : policy.write) || chain.policy.readOnly ||
+      if (writable && (!(manager ? manager.writeApproved : policy.write) || chain.policy.readOnly || policy.readOnly ||
           isReadOnlyItemRun(task) && !(manager && (task.managed==='summary' || progress)) ||
           parent && !sessionFor(db,parent.sessionId).writable))
         throw new Error('写入步骤需要用户授权，不能扩大上级的只读权限。')

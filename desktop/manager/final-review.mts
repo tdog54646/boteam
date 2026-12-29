@@ -7,6 +7,7 @@ import { confirmedReport, criteria, evidenceSource, requirements } from './accep
 import { unassignedWork } from './associations.mts'
 import { deliveryScope } from './scope.mts'
 import { signOff } from './sign-off.mts'
+import { downstreamOwners, proofReader, verifyDownstreamSource, type DownstreamOwner, type EvidenceReader } from './downstream.mts'
 import { active, authority, hash, type Manager } from './context.mts'
 import { deliveryChecks, deliveryTasks, eventOf, itemDelivery, snapshotPasses, taskOutcome } from './delivery.mts'
 import { connected, matchesPr, reportedHead, workerHead } from './pr-identity.mts'
@@ -23,7 +24,7 @@ function latest(db:Database,taskId:string) {
 
 // Resolve the entire delivery again after external reads. An extra link,
 // dispatch, change of owner or new observation invalidates this decision.
-function snapshot(ctx:Manager,target:Target) {
+function snapshot(ctx:EvidenceReader,target:Target) {
   const {db}=ctx.ws
   const tasks=new Map<string,Task>()
   for (const id of target.runIds) for (const task of db.all<Task>('SELECT * FROM orchestration_tasks WHERE runId=? ORDER BY rowid',id))
@@ -32,7 +33,7 @@ function snapshot(ctx:Manager,target:Target) {
     const item=db.required<{version:number;status:string}>(`SELECT version,status FROM bot_items
       WHERE id=? AND chatId=? AND botId=?`,itemId,ctx.chatId,ctx.actorId)
     for (const task of deliveryTasks(db,itemId)) tasks.set(task.id,task)
-    return {itemId,...item,checks:deliveryChecks(db,itemId)}
+    return {itemId,...item,checks:deliveryChecks(db,itemId),evidenceVersion:itemDelivery(db,itemId,true).evidenceVersion}
   })
   const blockers:Blocker[]=[]
   const invalid=(taskId:string)=>blockers.push({taskId,event:'unverified',message:'验收报告、交付证据或授权发生变更，请重新核实。'})
@@ -80,16 +81,20 @@ function githubRecord(db:Database,id:string,version:string|null,contract:string)
 
 type Check=ReturnType<typeof deliveryChecks>[number]
 
-export async function inspectPr(ctx:Manager,check:Check,signal:AbortSignal) {
-  const {actorId,ws}=ctx
+export async function inspectPr(ctx:Manager,check:Check,signal:AbortSignal,owner?:DownstreamOwner) {
+  const {ws}=ctx
+  const {actorId,binding}=owner ?? ctx
   const {pr,revision,expected,dispatchId}=check
-  if (!expected || !revision || !check.passed || ctx.binding!==check.binding || connected(ws,actorId)!==revision)
+  if (!expected || !revision || !check.passed || binding!==check.binding || connected(ws,actorId)!==revision)
     throw new Error('GitHub 连接或上次 PR 核对已失效。')
   if (check.head && dispatchId) {
-    const current=await project(ctx,undefined,dispatchId)
-    const original=sessionFor(ws.db,jobFor(ws.db,dispatchId).sessionId)
-    if (current.source!==original.source || current.sourceIdentity!==original.sourceIdentity)
-      throw new Error('PR 关联项目已变更。')
+    if (owner) await verifyDownstreamSource(ws,owner,dispatchId)
+    else {
+      const current=await project(ctx,undefined,dispatchId)
+      const original=sessionFor(ws.db,jobFor(ws.db,dispatchId).sessionId)
+      if (current.source!==original.source || current.sourceIdentity!==original.sourceIdentity)
+        throw new Error('PR 关联项目已变更。')
+    }
   }
   const fresh=await ws.botServices.nativeConnectors.pullRequest(actorId,revision,pr,signal)
   if (!snapshotPasses(fresh,check.purpose==='merge') || fresh.head!==expected.head ||
@@ -134,7 +139,7 @@ export async function recheckDependencies(ctx:Manager,runId?:string) {
   }
 }
 
-function requiredPr(ctx:Manager,dispatchId:string,rechecking=false) {
+function requiredPr(ctx:EvidenceReader,dispatchId:string,rechecking=false) {
   const {db}=ctx.ws
   const itemId=dispatchItem(db,dispatchId)
   const check=itemId && deliveryChecks(db,itemId,rechecking).find(p=>p.dispatchId===dispatchId && p.head && p.passed)
@@ -155,25 +160,99 @@ export async function githubProof(ctx:Manager,dispatchId:string) {
   }
 }
 
-export async function inspectArtifact(ctx:Manager,id:string,version:string,signal:AbortSignal) {
+export async function inspectArtifact(ctx:Manager,id:string,version:string,signal:AbortSignal,owner?:DownstreamOwner) {
   const {ws}=ctx
   const session=sessionFor(ws.db,jobFor(ws.db,id).sessionId)
-  const scope=await project(ctx,undefined,id)
-  if (scope.source!==session.source || scope.sourceIdentity!==session.sourceIdentity ||
-      session.chatId!==ctx.chatId || session.ownerId!==ctx.actorId) throw new Error('原交付目录已变更。')
+  if (owner) await verifyDownstreamSource(ws,owner,id)
+  else {
+    const scope=await project(ctx,undefined,id)
+    if (scope.source!==session.source || scope.sourceIdentity!==session.sourceIdentity ||
+        session.chatId!==ctx.chatId || session.ownerId!==ctx.actorId) throw new Error('原交付目录已变更。')
+  }
   const {row}=await deliveredCheckout(ws.db,ws.root,session,signal)
   if (await artifactVersion(row,signal)!==version) throw new Error('交付版本已变更。')
 }
 
+type Inspection={owner?:DownstreamOwner;data:ReturnType<typeof snapshot>}
+
+function inspectionPlan(ctx:Manager,target:Target) {
+  const root=snapshot(ctx,target)
+  const plan:Inspection[]=[{data:root}]
+  for (const origin of target.itemIds) {
+    try {
+      for (const owner of downstreamOwners(ctx,[origin])) {
+        const data=snapshot(proofReader(ctx.ws,owner),{itemIds:[owner.itemId],runIds:[]})
+        plan.push({owner,data})
+      }
+    } catch {
+      // Persist a failure for this origin even if its downstream grant
+      // was lost before the first read. Do not invalidate sibling items.
+      root.blockers.push(downstreamFailure(origin))
+    }
+  }
+  return plan
+}
+
+async function inspect(ctx:Manager,{owner,data:initial}:Inspection,signal:AbortSignal,guard:()=>void) {
+  const turn=ctx.attempt.state.controller.signal
+  const blockers:Blocker[]=[]
+  for (const item of initial.items) for (const check of item.checks) {
+    let event:string|undefined
+    try {
+      guard()
+      signal.throwIfAborted()
+      event=await inspectPr(ctx,check,signal,owner)
+      if (!event) continue
+    } catch {
+      turn.throwIfAborted()
+      event='unavailable'
+    }
+    blockers.push({itemId:item.itemId,pr:check.pr,event,
+      message:'PR '+check.pr+' 的提交、检查或 GitHub 授权无法复核（'+event+'），请更新观察记录。'})
+  }
+  // A correction may intentionally replace the previous bytes on the same
+  // session. Only a newer successful delivery in this scope can supersede it.
+  const replaced=new Set(initial.jobs.flatMap(j=>j.dispatch?.priorId && j.artifact ? [j.dispatch.priorId] : []))
+  const seen=new Set<string>()
+  for (const job of initial.jobs) {
+    if (!job.dispatch || !job.artifact || replaced.has(job.dispatch.id)) continue
+    const writer=job.dispatch.writer ?? job.dispatch.id
+    const key=writer+':'+job.artifact
+    if (seen.has(key)) continue
+    seen.add(key)
+    try {
+      guard()
+      signal.throwIfAborted()
+      await inspectArtifact(ctx,writer,job.artifact,signal,owner)
+    } catch {
+      turn.throwIfAborted()
+      blockers.push({taskId:job.taskId,message:'交付版本或工作区已改变，需重新核实产物与验收。'})
+    }
+  }
+  return blockers
+}
+
+// Only an opaque result crosses a handoff. Keep the failed observation
+// on its owner's item as well, so that owner can diagnose it and retry.
+const downstreamFailure=(itemId:string):Blocker=>({itemId,event:'handoff_changed',
+  message:'接管交付的最新证据或授权未通过复核，请由接管方核实。'})
+
 // The caller invokes confirm synchronously inside the write transaction.
 // Never trust a prior run_check, a model-provided flag, or a cached green PR.
 export async function finalReview(ctx:Manager,target:Target) {
-  const blockers:Blocker[]=[]
   const turn=ctx.attempt.state.controller.signal
   const signal=AbortSignal.any([turn,AbortSignal.timeout(30_000)])
   signOff(ctx)
   const {db}=ctx.ws
-  const subjects=target.itemIds.map(id=>itemDelivery(db,id,true))
+  const invalid=()=>{
+    turn.throwIfAborted()
+    const message='交付记录、接管证据或授权已变更，请重新核实。'
+    return {blockers:[{message}],confirm:()=>{throw new Error(message)}}
+  }
+  let plan:Inspection[]
+  try { plan=inspectionPlan(ctx,target) } catch { return invalid() }
+  const fingerprint=hash(plan)
+  const subjects=plan.flatMap(({data})=>data.items)
   function record(issues:Blocker[],partial=false) {
     turn.throwIfAborted()
     signOff(ctx)
@@ -199,63 +278,36 @@ export async function finalReview(ctx:Manager,target:Target) {
       }
     })
   }
-  const failed=(issues:Blocker[])=>{
-    if (issues.every(b=>b.taskId || b.itemId)) record(issues,true)
-    return {blockers:issues,confirm:()=>{throw new Error(issues[0]!.message)}}
+  const blockers:Blocker[]=[]
+  const privateFailures:Blocker[]=[]
+  function guard() {
+    turn.throwIfAborted()
+    signOff(ctx)
+    if (hash(downstreamOwners(ctx,target.itemIds))!==owners)
+      throw new Error('接管交付或授权已变化。')
   }
-  let initial:ReturnType<typeof snapshot>
-  try { initial=snapshot(ctx,target) }
-  catch { return failed([{message:'验收报告、交付证据或授权发生变更，请重新核实。'}]) }
-  if (initial.blockers.length) return failed(initial.blockers)
-  const fingerprint=hash(initial)
-  for (const item of initial.items) for (const check of item.checks) {
-    let event:string|undefined
-    try {
-      signOff(ctx)
-      signal.throwIfAborted()
-      event=await inspectPr(ctx,check,signal)
-      if (!event) continue
-    } catch {
-      turn.throwIfAborted()
-      event='unavailable'
-    }
-    blockers.push({itemId:item.itemId,pr:check.pr,event,
-      message:'PR '+check.pr+' 的提交、检查或 GitHub 授权无法复核（'+event+'），请更新观察记录。'})
-  }
-  // A correction may intentionally replace the previous bytes on the same
-  // session. Only a newer successful delivery in this scope can supersede it.
-  const replaced=new Set(initial.jobs.flatMap(j=>j.dispatch?.priorId && j.artifact ? [j.dispatch.priorId] : []))
-  const seen=new Set<string>()
-  for (const job of initial.jobs) {
-    if (!job.dispatch || !job.artifact || replaced.has(job.dispatch.id)) continue
-    const writer=job.dispatch.writer ?? job.dispatch.id
-    const key=writer+':'+job.artifact
-    if (seen.has(key)) continue
-    seen.add(key)
-    try {
-      signOff(ctx)
-      signal.throwIfAborted()
-      await inspectArtifact(ctx,writer,job.artifact,signal)
-    } catch {
-      turn.throwIfAborted()
-      blockers.push({taskId:job.taskId,message:'交付版本或工作区已改变，需重新核实产物与验收。'})
-    }
+  const owners=hash(plan.flatMap(p=>p.owner?[p.owner]:[]))
+  const partial=plan.some(entry=>entry.data.blockers.length)
+  for (const entry of plan) {
+    const issues=partial ? entry.data.blockers : await inspect(ctx,entry,signal,guard)
+    if (!issues.length) continue
+    if (entry.owner) {
+      privateFailures.push(...issues)
+      blockers.push(downstreamFailure(entry.owner.origin))
+    } else blockers.push(...issues)
   }
   function confirm() {
     turn.throwIfAborted()
     signOff(ctx)
     if (blockers.length) throw new Error(blockers[0]!.message)
-    for (const item of initial.items) for (const check of item.checks)
-      if (connected(ctx.ws,ctx.actorId)!==check.revision) throw new Error('GitHub PR 授权已变更。')
-    const current=snapshot(ctx,target)
-    if (current.blockers.length) blockers.push(...current.blockers)
-    if (hash(current)!==fingerprint) throw new Error('交付记录已更新，请重新核实。')
+    try {
+      for (const {data,owner} of plan) for (const item of data.items) for (const check of item.checks)
+        if (connected(ctx.ws,owner?.actorId ?? ctx.actorId)!==check.revision) throw new Error()
+      if (hash(inspectionPlan(ctx,target))!==fingerprint) throw new Error()
+    } catch { throw new Error('交付记录、接管证据或授权已更新，请重新核实。') }
   }
-  if (!blockers.length) try { confirm() } catch {
-    turn.throwIfAborted()
-    return failed(blockers.length ? blockers : [{message:'交付证据、PR 或授权已变更，请重新核实。'}])
-  }
-  record(blockers)
+  if (!blockers.length) try { confirm() } catch { return invalid() }
+  record([...blockers,...privateFailures],partial)
   return {blockers,confirm}
 }
 
@@ -266,7 +318,7 @@ export async function beforeClose(ctx:Manager,itemId:string) {
   if (itemIds.has(itemId) && unassignedWork(db,runs.map(r=>r.id)).length)
     throw new Error('仍有未关联的派发，请先核实所属事项。')
   const record=itemDelivery(db,itemId,true)
-  if (!record.readyToClose || !record.pullRequests.length && !deliveryTasks(db,itemId).length) return
+  if (!record.readyToClose || !record.handoff.count && !record.pullRequests.length && !deliveryTasks(db,itemId).length) return
   if (ctx.itemScope && ctx.itemScope!==itemId) throw new Error('请核实交付事项。')
   const result=await ctx.ws.accountOperation(finalReview(ctx,{itemIds:[itemId],runIds:[]}))
   if (result.blockers.length) result.confirm()

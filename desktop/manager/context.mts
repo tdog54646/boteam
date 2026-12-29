@@ -23,6 +23,8 @@ export interface Manager {
   observed: Map<string,string>
   itemScope?:string
   itemProject?:string
+  continuity?:{itemIds:string[];runIds:string[];locked:boolean;more:boolean;separate?:boolean}
+  selectedItem?:string
   job?: Job
   question?: Mail
   approve: AgentApprove

@@ -185,7 +185,9 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
     writeApproved:mode==='implement',executor,
     folder:host.projectId && host.sourceIdentity ? {source:host.source,sourceIdentity:host.sourceIdentity} : undefined,
     before:(live,identity,primary,primaryIdentity)=>{
-      authority(ctx,true)
+      const current=authority(ctx,true).policy.worker
+      if (!current || current.disabled || current.reuseOnly && !follow || current.fresh && follow)
+        throw new Error('本轮 Worker 会话限制已改变，请重新核实。')
       if (selectExecutor(ctx,executor,mode==='implement').binding!==selectedAgent.binding)
         throw new Error('所选执行器的本机账号已变更。')
       if (host.projectId && (primary!==host.main.source || primaryIdentity!==host.main.sourceIdentity ||
@@ -236,10 +238,12 @@ export async function launch(ctx: Manager, args: Start, op: Request, follow?: st
       const itemId=attachWork(ctx,dispatchId,args.itemId)
       if (sender && policy.prHints) {
         if (itemId) requestHints(db,attempt.task.id,itemId)
-        else for (const ref of policy.prHints) recordHint(db,dispatchId,'request',ref.slice(3))
+        else for (const ref of policy.prHints) recordHint(db,dispatchId,'request',ref)
       }
-      if (!ctx.job && !ctx.question && reference?.startsWith('pr:'))
-        recordHint(db,dispatchId,declared || args.workRef?'workRef':'request',reference.slice(3))
+      if (!ctx.job && !ctx.question && reference && (reference.startsWith('pr:') || reference.startsWith('github:')) &&
+          (!(sender && policy.prHints?.includes(reference) && !declared && !args.workRef) ||
+            reference.startsWith('pr:') && reference.includes('#')))
+        recordHint(db,dispatchId,declared || args.workRef?'workRef':'request',reference)
       if (itemId && (mode==='investigate' || mode==='implement')) claimRepair(ctx,itemId,dispatchId,follow ?? args.retryOf)
       return op.save({runId:assigned.runId,taskId:assigned.id,dispatchId,agent,worktree:placement,status:'queued',itemId,
         ...(prior && {priorDispatchId:prior.dispatchId,delivery:terminalStates.has(prior.status)?'reopen':'queued'}),

@@ -177,7 +177,7 @@ for (const variant of ['body only','wrong line','duplicate key','cited'] as cons
         dispatchId=id(job.dispatchId)
       } else {
         await action(turn,'worker_read',{dispatchId})
-        const review=action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'核实数量'})
+        const review=action(turn,'task_review',{taskId,dispatchId,verdict:'accept',checks:[{criterion:1,evidenceIndex:2,quote:'发货单 97 + 119 = 216 份',reason:'已复算两页记录'}],reason:'核实数量'})
         if (variant==='cited') await review
         else {
           await assert.rejects(review,/事实|证据/)

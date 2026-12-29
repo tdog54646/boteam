@@ -69,7 +69,8 @@ for (const source of ['workRef','request','report','criterion','evidence','orpha
       }
       if (++phase===1) {
         if (source!=='orphan') itemId=id((await item(turn,{action:'create',title:'导出',
-          doneMeans:source==='criterion'?'跟进 '+url+'。':''})).id)
+          doneMeans:source==='criterion'?'跟进 '+url+'。':'',...(source==='criterion' && {
+            commitments:[{criterion:'核对调查结论',source:'manager',reviewer:'manager'}]})})).id)
         const workRef=source==='workRef'||source==='orphan'?'pr:'+pr:undefined
         const job=await action(turn,'worker_start',{spec:'检查交付',workRef})
         dispatchId=id(job.dispatchId)
@@ -148,7 +149,8 @@ for(const route of ['link','decision','noHint']) test('a provisional link can be
   let itemId='',reads=0
   const f=await managerFixture(t,async turn=>{
     itemId=id((await item(turn,{action:'create',title:'调查报告',status:'working',
-      doneMeans:route==='noHint'?'核对资料':'说明差异 '+url})).id)
+      doneMeans:route==='noHint'?'核对资料':'说明差异 '+url,
+        commitments:[{criterion:'提交调查说明',source:'manager',reviewer:'manager'}]})).id)
     await item(turn,{action:'link',itemId,refs:[pr]})
     const before=await action(turn,'run_check')
     assert.equal(before.readyToClose,false)

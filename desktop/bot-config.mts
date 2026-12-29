@@ -8,7 +8,7 @@ const workerConcurrency = z.number().int().min(1).max(4).optional()
 // or group mode. Missing rows and damaged data must not grant permission.
 const enabled = z.boolean().default(true)
 const collaborationEnabled = enabled.optional()
-const collaboration = {workerConcurrency,proactiveDelegation:collaborationEnabled,autoRelay:collaborationEnabled}
+const collaboration = {workerConcurrency,allMentions:z.boolean().optional(),proactiveDelegation:collaborationEnabled,autoRelay:collaborationEnabled}
 export const groupModeSchema = z.union([
   z.object({...collaboration,kind:z.literal('bot'), botId:z.string().min(1)}),
   z.object({...collaboration,kind:z.enum(['mentions','all'])}),
@@ -33,6 +33,8 @@ export const botConfigSchema = z.object({
   paused: disabled,
   proactiveDelegation:collaborationEnabled,
   workerConcurrency,
+  codeWork:z.enum(['workers','self']).optional(),
+  questions:z.enum(['needs-you','chat']).optional(),
   publicRole:z.string().trim().max(240).refine(text=>!text.includes('\0')).optional(),
   lookAround: z.object({
     on:enabled, weekdaysOnly:enabled,
@@ -67,7 +69,7 @@ export function readBotConfig(text: string): BotConfig {
 export function changeBotConfig(previous: BotConfig, patch: BotConfigPatch): BotConfig {
   const invalid = () => new Error('Bot 设置无效，请检查选项。')
   const merged: Record<string, unknown> = {...previous}
-  for (const key of ['paused','proactiveDelegation','workerConcurrency','publicRole','itemsStale','access','connectors'] as const) {
+  for (const key of ['paused','proactiveDelegation','workerConcurrency','codeWork','questions','publicRole','itemsStale','access','connectors'] as const) {
     if (!(key in patch)) continue
     if (patch[key] === undefined) throw invalid()
     merged[key] = patch[key]

@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { reportDelivery, signDelivery } from './fixtures/handoff.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { action, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
@@ -123,8 +124,8 @@ test('a private mention can be semantic, paired questions use the original threa
       asked=true
       assert.ok(!turn.prompt.includes('本轮由你直接回答'))
       await invoke(turn,'bot_list')
-      const status=await action(turn,'send',{type:'status',to:'bot:QA',body:'已收到'})
-      assert.equal(status.woke,false)
+      await assert.rejects(action(turn,'send',{type:'status',to:'bot:QA',body:'已收到'}),/事项/)
+      assert.equal(f.ws.db.all("SELECT * FROM orchestration_messages WHERE type='status'").length,0)
       assert.equal(f.used(),0)
       const args={type:'question',to:'bot:QA',body:'请只给建议',requestId:'consult'}
       const [a,b]=await Promise.all([action(turn,'send',args),action(turn,'send',args)])
@@ -169,11 +170,14 @@ test('group handoff cannot return to an ancestor, old owners only relay, final @
     if (turn.bot.id===f.dev) {
       assert.equal(f.ws.db.required('SELECT ownerId FROM collaboration_roots').ownerId,f.dev)
       await assert.rejects(action(turn,'send',{to:'bot:'+f.lead,type:'handoff',body:'不能返派'}))
-      return '做完了，请 @QA 补充'
+      await reportDelivery(turn,'核验通过')
+      return '未经签收的草稿 @QA'
     }
     assert.ok(!names(turn).includes('orchestration_worker_start'))
     assert.equal(turn.permission,'read-only')
-    return turn.bot.id===f.qa?'好的 @Lead':'转达结果'
+    if (turn.bot.id===f.qa) return '好的 @Lead'
+    assert.equal(await signDelivery(turn),'核验通过')
+    return '做完了，请 @QA 补充'
   })
   await f.send('@Lead 请让开发负责',f.group)
   await f.drain()
@@ -326,7 +330,7 @@ for (const group of [false,true]) test((group?'group':'private')+' handoff waits
         return '移交'
       }
       assert.equal(stage,3)
-      assert.match(turn.prompt,/最终核验/)
+      assert.equal(await signDelivery(turn),'最终核验')
       assert.ok(!names(turn).includes('orchestration_send'))
       return '转达'
     }
@@ -335,6 +339,7 @@ for (const group of [false,true]) test((group?'group':'private')+' handoff waits
       await action(turn,'worker_start',{spec:'阶段'+stage})
       return '阶段安排'+stage
     }
+    await reportDelivery(turn,'最终核验')
     return '最终核验'
   })
   await f.ws.handle('botConfigure',{id:f.dev,proactiveDelegation:true})

@@ -25,7 +25,7 @@ export function executors(ctx:Manager) {
   const chain=active(ctx)
   const policy=chain.policy.worker
   if (!policy || policy.disabled || chain.blocked || !ctx.job && !chain.proactive || chain.policy.reviewers?.includes(ctx.actorId)) return []
-  const canWrite=writeScope(ctx,chain)
+  const canWrite=!policy.readOnly && writeScope(ctx,chain)
   const owner=ctx.attempt.task.account
   const locked=ctx.job || ctx.question ? owner.provider : policy.provider
   return nativeDispatchProviders.flatMap(agent=>{

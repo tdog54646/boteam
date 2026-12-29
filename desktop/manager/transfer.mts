@@ -1,22 +1,31 @@
 import type { Database } from '../database.mts'
-import { accountBinding } from './version.mts'
+import { accountBinding, hash } from './version.mts'
 
 export const maxHandoffs=2
+
+// The host can advance an item version when it publishes the final comment.
+// Bind immutable report fields separately from the current version join.
+export const reportSeal=(messageId:string,sourceId:string,evidenceVersion:string,conclusion:string)=>
+  hash([messageId,sourceId,evidenceVersion,conclusion])
 
 // A local item may outlive either bot or be imported without its original
 // request. That history is useful, but it cannot authorize a current receipt.
 export function boundTransfer(db:Database,messageId:string|null) {
   if (!messageId) return false
-  const row=db.get<{source:string;target:string;binding:string;targetBinding:string}>(`
-    SELECT a.accountId AS source,b.accountId AS target,h.binding,m.targetBinding
+  const row=db.get<{source:string;target:string;binding:string;targetBinding:string;
+    sourceId:string|null;evidenceVersion:string;conclusion:string;seal:string|null}>(`
+    SELECT a.accountId AS source,b.accountId AS target,h.binding,m.targetBinding,
+      p.sourceId,p.evidenceVersion,p.conclusion,p.seal
     FROM orchestration_handoffs h JOIN orchestration_messages m ON m.id=h.messageId
     JOIN bot_items s ON s.id=h.sourceItem AND s.botId=m.sender
     JOIN bot_items i ON i.id=h.recipientItem AND i.botId=m.recipient
+    LEFT JOIN orchestration_handoff_reports p ON p.messageId=m.id AND p.version=i.version
     JOIN bots a ON a.id=s.botId AND a.archived=0 JOIN bots b ON b.id=i.botId AND b.archived=0
     JOIN members sa ON sa.chatId=s.chatId AND sa.botId=a.id
     JOIN members sb ON sb.chatId=i.chatId AND sb.botId=b.id
     WHERE m.id=? AND h.accepted=1 AND m.type='handoff'`,messageId)
   if (!row || !row.source || !row.target) return false
+  if (row.sourceId && row.seal!==reportSeal(messageId,row.sourceId,row.evidenceVersion,row.conclusion)) return false
   try {
     return accountBinding(db.account(row.source))===row.binding && accountBinding(db.account(row.target))===row.targetBinding
   } catch { return false }

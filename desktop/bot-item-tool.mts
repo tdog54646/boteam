@@ -16,7 +16,8 @@ interface ItemToolOptions {
   replyId: string
   itemScope?:string
   readOnly?: boolean
-  verify(): void
+  questions?: 'needs-you' | 'chat'
+  verify(writing?:boolean): void
   notify(): void
   attachFiles?(paths: string[], record: (ids: string[]) => BotItem): Promise<BotItem>
   canAccessOwnerChat?(chatId: string): boolean
@@ -42,16 +43,18 @@ function isItemAction(value: unknown): value is keyof typeof fields {
 export const isReadOnlyItemRun = ({permission,planMode}: { permission: string, planMode?: boolean }) => Boolean(planMode || ['read-only','plan'].includes(permission))
 
 // Included in the actual native turn once its item tool is connected.
-const itemRules = [
+const itemRules = (questions:ItemToolOptions['questions']) => [
   'BoTeam 事项由你通过 bot_item 管理。只有主人明确要求建待办，或你接下需要追踪的交付、审查或决定时，才建事项。寒暄、即问即答、小查询和仅供参考的状态消息直接回复即可。',
-  '先看现有事项；同一项交付或决定只跟踪一条。用 create 记下标题和可验收的 doneMeans。尚待开展的工作设 planned，已经接手执行的设 working。修改前 get 最新版本，再 update 原事项。',
+  '先看现有事项；同一项交付或决定只跟踪一条。用 create 记下标题和可验收的 doneMeans。受管事项有 doneMeans 时，须在结案或移交前用 commitments 逐项登记验收人、验收条件及证据来源。尚待开展的工作设 planned，已经接手执行的设 working。修改前 get 最新版本，再 update 原事项。',
   '在支持编排时给 run_create 或 worker_start 传 itemId，也可以用 link 关联返回的 dispatch:派工编号或 GitHub Pull Request。PR 默认为交付条件。要求合并时用 purpose=merge，仅作参考的链接用 purpose=reference。先核对所有关联交付和已登记的 PR 等待。',
-  '下一步需要主人提供资料、数量、选择或批准时，用 needs_you，并通过 ask 或 questions 把问题放在同一事项上。一次可提 1 至 5 个独立问题，每题可有选项、推荐项与多选。收到全部答复后继续工作。',
+  questions==='chat'
+    ? '主人偏好在聊天里直接提问。一次只问一个必要问题，先给建议，放在答复末尾。保留已跟踪的交付和未决问题，聊天回复不代替正式审批。'
+    : '下一步需要主人提供资料、数量、选择或批准时，用 needs_you，并通过 ask 或 questions 把问题放在同一事项上。一次可提 1 至 5 个独立问题，每题可有选项、推荐项与多选。收到全部答复后继续工作。',
   'waiting 专指主人、你和你的协作 Bot 都无法推进的外部条件，例如 CI 或部署。waitNote 中写明外部依赖和到时唤醒你的机制。自己或协作 Bot 仍在执行时保持 working。',
   '核对实际交付是否符合 doneMeans。符合时用 comment 传 itemId、text 记录证据。comment 和 link 都不要传 version。评论、关联或登记等待后，重新 get 核对最新 version，再用 update 将原事项设为 done 后答复。有 commitments 时，结案的 update 须同时传 note 写明验收理由和依据。仅建了计划、写了进度、尚缺证据或这轮回复结束，都不足以结项。取消工作时用 canceled 并给出 reason。',
 ].join('\n')
 
-export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, itemScope, beforeClose, focusItem, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
+export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, readOnly, questions, itemScope, beforeClose, focusItem, verify, notify, attachFiles, canAccessOwnerChat}: ItemToolOptions): ItemTool {
   const actions = readOnly ? ['list', 'get'] : Object.keys(fields).filter(action=>!itemScope || action!=='create')
   const signature=(action:keyof typeof fields)=>action+'('+fields[action].filter(field=>
     (field!=='scope' || canAccessOwnerChat) && (field!=='files' || attachFiles)).join(', ')+')'
@@ -88,8 +91,8 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
   }
   const pendingFiles = new Map<string, Promise<BotItem>>()
   async function call(args: Record<string, unknown>) {
-    verify()
     const action = args?.action
+    verify(action!=='list' && action!=='get')
     if (!isItemAction(action) || !actions.includes(action)) throw new Error('事项操作或参数无效。')
     const allowed: readonly string[] = fields[action]
     if (Object.keys(args).some(key => key !== 'action' && !allowed.includes(key)))
@@ -130,10 +133,14 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
     // a single turn share a receipt, including edits made from an old version.
     const requestKey = createHash('sha256').update(JSON.stringify([taskId,action,input])).digest('hex')
     const {files, ...data} = input
+    // A version can come from list without a preceding get. Apply the same
+    // delivery rules to a legacy item before attempting to edit its terms.
+    if (action==='update' && targetChatId===chatId && typeof data.itemId==='string' &&
+        (data.status==='done' || data.doneMeans!==undefined)) focusItem?.(data.itemId)
     const confirm = beforeClose && action==='update' && data.status==='done' && typeof data.itemId==='string' && !items.replay(botId,requestKey)
       ? await beforeClose(data.itemId) : undefined
     const write = (ids?: string[]) => {
-      verify()
+      verify(true)
       if (action==='update') return items.update({...data,botId,taskId,actor:'bot',requestKey},confirm)
       return items[action]({...data, ...(ids && {attachmentIds:[...(data.attachmentIds ?? []), ...ids]}),
         ...(action === 'comment' && targetChatId === chatId && {messageId:replyId}), botId, chatId:targetChatId, taskId, actor:'bot', requestKey})
@@ -156,7 +163,7 @@ export function botItemTool(items: BotItems, {botId, chatId, taskId, replyId, re
     return {id:item.id, number:item.number, title:item.title, status:item.status, version:item.version,
       ...(item.waitNote && {waitNote:item.waitNote}), ...(item.ask && {ask:item.ask,options:item.options}), ...(item.questions?.length && {questions:item.questions,answers:item.answers})}
   }
-  return {definition, call, instructions: readOnly ? '' : itemRules}
+  return {definition, call, instructions: readOnly ? '' : itemRules(questions)}
 }
 
 export function linkedItemPrompt(item: BotItem, prompt: string, delegated?: boolean) {

@@ -39,6 +39,26 @@ export function addCommitments(db:Database,itemId:string,value:unknown) {
   return parsed.data.slice(current.length)
 }
 
+// Older standalone item stores have no orchestration tables. A managed
+// commitment must be classified by the owner, never guessed from prose.
+export function managedItem(db:Database,itemId:string) {
+  return !!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orchestration_item_projects'") &&
+    !!db.get(`SELECT 1 FROM bot_items i WHERE i.id=? AND (
+      EXISTS(SELECT 1 FROM orchestration_item_projects WHERE itemId=i.id)
+      OR EXISTS(SELECT 1 FROM orchestration_run_items WHERE itemId=i.id)
+      OR EXISTS(SELECT 1 FROM orchestration_handoffs WHERE sourceItem=i.id OR recipientItem=i.id)
+      OR EXISTS(SELECT 1 FROM orchestration_focus f
+        WHERE f.itemId<>'' AND f.itemId=i.id AND f.chatId=i.chatId AND f.actorId=i.botId)
+      OR EXISTS(SELECT 1 FROM collaboration_turns c JOIN collaboration_roots r ON r.id=c.rootId
+        WHERE c.taskId=i.taskId AND c.actorId=i.botId AND json_valid(r.policy) AND json_type(r.policy,'$.manager')='object')
+      OR EXISTS(SELECT 1 FROM tasks t JOIN collaboration_turns c ON c.taskId=t.id AND c.kind='initial'
+        JOIN collaboration_roots r ON r.id=c.rootId AND r.chatId=i.chatId
+        WHERE t.botId=i.botId AND t.chatId=i.chatId AND t.verifiedKey<>'' AND c.actorId=i.botId AND json_valid(r.policy)
+          AND json_type(r.policy,'$.manager')='object' AND json_extract(r.policy,'$.initiator')=i.botId
+          AND (t.chatItemId=i.id OR json_extract(r.policy,'$.worker.workRef')=('item:'||i.number)))
+    )`,itemId)
+}
+
 export function needsPurpose(db:Database,itemId:string,pr:string) {
   return !!db.get(`SELECT 1 FROM bot_items i LEFT JOIN bot_item_pr_purposes p ON i.id=p.itemId AND p.ref=?
     LEFT JOIN bot_item_unconfirmed_prs u ON u.itemId=i.id AND u.ref=?

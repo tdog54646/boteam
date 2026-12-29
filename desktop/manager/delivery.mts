@@ -1,7 +1,7 @@
 import { storedJson } from '../../shared/guards.mts'
 import { pullRequest } from '../../shared/pull-request-ref.mts'
 import { candidatesFor, unresolved } from './associations.mts'
-import { commitments } from '../bot-item-commitments.mts'
+import { commitments, managedItem } from '../bot-item-commitments.mts'
 import type { Database } from '../database.mts'
 import { prSnapshot, type PullRequestState } from '../github-pr-state.mts'
 import { grantRevision } from './pr-grants.mts'
@@ -146,7 +146,7 @@ function executing(db:Database,itemId:string,tasks:Task[]) {
 // Walk persisted item edges even after the original coordination window
 // has expired. A cycle or missing destination can never prove completion.
 type Transfer={complete:boolean;active:boolean;count:number;signature?:string}
-function transferred(db:Database,itemId:string,remaining:number):Transfer {
+function transferred(db:Database,itemId:string,remaining:number,refresh=false):Transfer {
   const rows=db.all<{id:string|null;messageId:string|null;version:number;requireReport:number;receipt:string|null;sourceId:string|null}>(`
     SELECT h.recipientItem AS id,h.messageId,h.requireReport,i.version,p.sourceId,
       CASE WHEN t.status='done' AND t.verifiedKey<>'' AND x.taskId IS NOT NULL THEN p.evidenceVersion END AS receipt
@@ -160,7 +160,7 @@ function transferred(db:Database,itemId:string,remaining:number):Transfer {
   // as outstanding, without recursing past the dispatch depth limit.
   if (remaining<1 || rows.length!==1 || !row.id || row.id===itemId || !row.version)
     return {complete:false,active:false,count:rows.length}
-  const child=projectDelivery(db,row.id,false,remaining-1)
+  const child=projectDelivery(db,row.id,refresh,remaining-1)
   const complete=child.complete && boundTransfer(db,row.messageId) &&
     (!row.requireReport || row.receipt===child.evidenceVersion)
   return {complete,active:child.active,count:1+child.handoff.count,
@@ -176,7 +176,7 @@ export function recordSignOff(db:Database,itemId:string) {
 }
 
 function projectDelivery(db:Database,itemId:string,refresh:boolean,remaining:number) {
-  const handoff=transferred(db,itemId,remaining)
+  const handoff=transferred(db,itemId,remaining,refresh)
   const result=localDelivery(db,itemId,refresh,handoff.signature)
   const stale=result.status==='done' && handoff.signature && !db.get(
     'SELECT 1 FROM orchestration_handoff_signoffs WHERE sourceItem=? AND evidenceVersion=?',itemId,handoff.signature)
@@ -194,9 +194,9 @@ export function itemDelivery(db:Database,itemId:string,refresh=false) {
   return projectDelivery(db,itemId,refresh,maxHandoffs)
 }
 
-export function deliveryVerdict(db:Database,record:ReturnType<typeof itemDelivery>):DeliveryVerdict {
+export function deliveryVerdict(db:Database,record:ReturnType<typeof itemDelivery>,refresh=false):DeliveryVerdict {
   const {active,workComplete,readyToClose,complete,blockers,closedBy,needsReview,checkedAt,evidenceVersion}=record
-  const goals=relatedGoals(db,[record.itemId])
+  const goals=relatedGoals(db,[record.itemId],refresh)
   const goal=goals.length ? {goalComplete:complete && goals.every(g=>g.othersComplete),
     reportDue:complete && outstandingReport(db,record.itemId)} : undefined
   return {scope:'item',active,workComplete,readyToClose,complete,...goal,blockers,closedBy,needsReview,checkedAt,evidenceVersion}
@@ -226,6 +226,8 @@ function localDelivery(db:Database,itemId:string,refresh:boolean,recipient?:stri
       WHERE itemId=? AND kind='status' ORDER BY createdAt DESC,rowid DESC LIMIT 1`,itemId)?.actor==='user'
     return {...c,evidence:!!evidence,approved,ready:!!evidence && approved}
   })
+  const missingContract=!!doneMeans && !criteria.length && managedItem(db,itemId) &&
+    !(status==='done' && db.get("SELECT actor FROM bot_item_events WHERE itemId=? AND kind='status' ORDER BY createdAt DESC,rowid DESC LIMIT 1",itemId)?.actor==='user')
   const dispatches=tasks.length?db.all(`SELECT d.id,d.taskId,j.artifact,v.verdict,v.version FROM orchestration_dispatches d
     LEFT JOIN worker_jobs j ON j.id=d.id LEFT JOIN orchestration_reviews v ON v.dispatchId=d.id
     WHERE d.taskId IN (SELECT value FROM json_each(?)) ORDER BY d.rowid`,JSON.stringify(tasks.map(t=>t.id))):[]
@@ -247,6 +249,7 @@ function localDelivery(db:Database,itemId:string,refresh:boolean,recipient?:stri
   const blockers=[...new Set([
     ...states.filter(s=>s!=='succeeded'),...pullRequests.filter(p=>!p.passed).map(p=>p.pr+' '+p.event),
     ...(running?['running']:[]),...(status==='canceled'?['canceled']:[]),
+    ...(missingContract?['missing_contract']:[]),
     ...(criteria.some(c=>!c.evidence)?['missing_evidence']:[]),...(criteria.some(c=>!c.approved)?['user_decision']:[]),
     ...(cached && cached.blocker?[cached.blocker]:[]),
   ])]
@@ -257,7 +260,7 @@ function localDelivery(db:Database,itemId:string,refresh:boolean,recipient?:stri
 
 // Only the opaque goal and a boolean leave this projection. Never return
 // an upstream title, PR address, item id, prompt or report to a recipient.
-export function relatedGoals(db:Database,itemIds:string[]) {
+export function relatedGoals(db:Database,itemIds:string[],refresh=false) {
   if (!itemIds.length) return []
   const edges=db.all<{goalId:string;sourceItem:string;recipientItem:string|null;accepted:number}>(`WITH visible(id) AS (
     SELECT value FROM json_each(?)
@@ -268,6 +271,6 @@ export function relatedGoals(db:Database,itemIds:string[]) {
     const others=edges.filter(e=>e.goalId===goalId)
     const ids=new Set(others.flatMap(e=>[e.sourceItem,e.recipientItem]))
     return {goalId,othersComplete:others.every(e=>e.accepted===1) && [...ids].every(id=>
-      !!id && (itemIds.includes(id) || itemDelivery(db,id).complete))}
+      !!id && (itemIds.includes(id) || itemDelivery(db,id,refresh).complete))}
   })
 }

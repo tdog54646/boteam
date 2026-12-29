@@ -19,15 +19,16 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 
 ## 主动委派与群内接力
 
-[输入框](../src/composer/input.ts)和[主进程](../desktop/turns/message-input.mts)共用[首轮收件规则](../shared/initial-recipients.mts)。本机用户普通消息才会开启新的主动协作。定时任务、渠道、受邀成员、侧聊、原生命令、目标、插件和事项等入口不因此获得权限。私聊先给当前 Bot。群聊有开头连续点名时，仅该组和手选收件人先收到，正文提及保留给协调者判断。没有开头点名时合并正文点名与手选收件人，再按群默认设置兜底。主进程复核客户端预览，名单变化时要求重新确认。多人直接收件可在本群咨询新成员，或由首个申请移交者原子认领责任。接力发言者只可咨询新成员。这两种角色均无 Worker 和计划管理工具。
+[输入框](../src/composer/input.ts)和[主进程](../desktop/turns/message-input.mts)共用[首轮收件规则](../shared/initial-recipients.mts)。本机用户普通消息才会开启新的主动协作。定时任务、渠道、受邀成员、侧聊、原生命令、目标、插件和事项等入口不因此获得权限。私聊先给当前 Bot。群聊有开头连续点名时，默认仅该组和手选收件人先收到，正文提及保留给协调者判断。开启 `allMentions` 后合并全部有效点名。没有开头点名时合并正文点名与手选收件人，再按群默认设置兜底。主进程复核客户端预览，名单变化时要求重新确认。多人直接收件可在本群咨询新成员，或由首个申请移交者原子认领责任。接力发言者只可咨询新成员。这两种角色均无 Worker 和计划管理工具。
 
-开启主动委派且支持本地 MCP 时，[原生回合](../desktop/turns/native.mts)按[角色](../desktop/manager/tools.mts)登记工具，在新建和续用会话中提供[版本化提示](../desktop/manager/instructions.mts)。Codex 使用开发者指令，Claude Code 追加系统提示，Antigravity 使用主机提供的会话前言。模型决定是否委派、谁负责以及何时推进。文本解析保留公开点名、只读、禁止联系、明确指定的执行器等边界。工具缺失或身份无法核实时停止有依赖的操作。
+开启主动委派且支持本地 MCP 时，[原生回合](../desktop/turns/native.mts)按[角色](../desktop/manager/tools.mts)登记工具，在新建和续用会话中提供[版本化提示](../desktop/manager/instructions.mts)。Codex 使用开发者指令，Claude Code 追加系统提示，Antigravity 使用主机提供的会话前言。模型结合 Bot 的 `codeWork` 和 `questions` 偏好决定是否委派、谁负责以及何时推进。文本解析保留公开点名、只读、禁止联系、明确指定的执行器等边界。工具缺失或身份无法核实时停止有依赖的操作。
 
 | 目的 | MCP 入口 | 主机约束 |
 | --- | --- | --- |
 | [选人和定位项目](../desktop/manager/directory.mts) | `bot_list`、`bot_chats`、`agent_list`、`repo_list`、`worktree_ps`、`bot_work_list`、`skills_get` | `specialty` 来自 SOUL 的安全简介，兼容字段 `publicRole` 也只返回该简介。`linked` 仅列服务种类。群内只看当前群，私聊邀请使用隔离会话 |
-| [咨询、移交、续办](../desktop/manager/messages.mts) | `orchestration_send`、`orchestration_ask`、`orchestration_reply` | `bot:ID` 接收 question、handoff 或被动 status。接管以原生身份核实为准。Worker 的 ask 只交给直属上级。对 `dispatch:ID` 续办时关联前次派发 |
+| [咨询、移交、续办](../desktop/manager/messages.mts) | `orchestration_send`、`orchestration_ask`、`orchestration_reply` | `bot:ID` 接收咨询或移交。私聊 status 记录在发送方事项，群内 status 不唤醒成员。每次接管都建立双方事项，核验身份后提交回执并逐级签收。Worker 的 ask 只交给直属上级。对 `dispatch:ID` 续办时关联前次派发 |
 | [读取和重放](../desktop/manager/context.mts) | `orchestration_check`、`orchestration_inbox`、`orchestration_request_show` | check 默认领取未读，peek、all 和 inbox 只读。领取批次与 requestId 回执同事务保存。查回执核对根、成员、聊天和账号。相同编号更换参数或复用旧执行回报会被拒绝 |
+| [限制协作](../desktop/manager/constraints.mts)与[选择历史目标](../desktop/manager/scope.mts) | `orchestration_constrain`、`orchestration_request_scope` | 原负责人可以在派工前收紧限制，明确接续的原事项或计划，或说明独立话题。核对旧交付不会重新授权派工 |
 | [管理工作](../desktop/manager/board.mts) | `orchestration_run_create/current/list/show/use/check/start/pause`、`orchestration_task_create/list/update/review`、`orchestration_gate_create/list/resolve` | 斜线分隔同前缀的工具。查看不切换 Run。任务依赖只指向同一 Run 已有任务，外部条件可约束已验收的版本或关联 PR 事件。涉及用户决策的门须通过真实审批 |
 | [关联事项](../desktop/manager/items.mts)和 [PR 跟进](../desktop/manager/pr-watches.mts) | `bot_item`、`bot_work_pr`、`orchestration_pr_decide`、`automations_watch_pr/list/cancel/resume` | 通过同一事项关联计划、真实派发和 GitHub PR。等待按原会话、身份、权限及期限结算 |
 | [启动](../desktop/manager/launch.mts)与[控制](../desktop/manager/controls.mts) | `orchestration_worker_start/list/show/read/stop/abandon/release` | 每次启动一个就绪任务或传入 spec。停止、放弃和释放分别审批。放弃撤销回报资格，释放保留工作树和交付记录 |
@@ -40,9 +41,11 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 
 群内咨询按问题编号收取 `orchestration_reply`，核实答复者身份和执行状态后，将各成员的正式答复或失败原因交给协调者。成员无需再发一份公开答复。群内的咨询完成通知只报告收到的有效答复数和咨询人数。
 
+[完成判定](../desktop/manager/delivery.mts)将事项、Worker、PR、验收条件和移交联系起来。[最终复核](../desktop/manager/final-review.mts)按下游各自的身份核对真实产物和 PR 状态。上游只获得可共享结论与阻塞提示。主机在提交签收的事务中再次核对绑定、版本和证据。跨轮续办保留原交付范围，同一请求中负责人写进度不会延长或撤销有效的 PR 等待。详见[项目经理的委派、跟进与验收](manager-delegation.md)。
+
 - **群内接力**。[发布回复](../desktop/turns/replies.mts)时检查最后一次工具之后的有效最终段。[接力模块](../desktop/group-relays.mts)按全群名字消歧，在同一事务标记来源回合已处理，保存各次点名的位置和新任务，提交后进入成员队列。零接收人也会留下判定。接力直接引用公开回复，重启沿用原预约。主机生成的等待、阻塞和验收状态不触发接力。
 - **防止循环**。[协作记录](../desktop/collaboration.mts)以 `collaboration_roots` 保存用户约束、当前负责人、接管次数、自动联系数和停止标记。`collaboration_turns` 关联原生任务、上级、成员和接力深度。按根和成员建立唯一索引，回送和咨询另行核验。只有同一负责人收到同一成员、同一绑定的正式答复后可再问一次，规范化后相同的问题会被拒绝。原请求编号重放时返回原回执。对同一根下的原生 Worker 线程，按实际会话合并别名。最近两次成功派发的任务说明、回报和产物版本都相同时，拒绝第三次同文续办。停止先封闭整条链，再中断任务并释放审批和工作目录。回执沿用原派工关系，额度续跑和重启都不能重新派一份。
-- **升级与回退**。启动时增建协作表、Worker 表和索引，在事务内更新旧联系索引。无项目指纹的旧 Run 仅限原请求，未指定验收条件的旧任务保留原结算规则。旧群派工补可空的 `purpose` 来区分咨询、接管，原有 `task` 和 `review` 保持原义。旧配置缺少开关时均关闭，旧记录不补算历史接力。便携备份保留经校验的个人和群设置，按既有规则不迁移可执行派工关系和接力队列。需要回退行为时关闭开关，等已接单的工作完成或停止整条链。切回旧版本前先备份，旧版无法识别新协作状态。
+- **升级与回退**。启动时增建协作表、Worker 表和索引，在事务内更新旧联系索引。无项目指纹的旧 Run 仅限原请求，未指定验收条件的旧任务保留原结算规则。旧群派工补可空的 `purpose` 来区分咨询、接管，原有 `task` 和 `review` 保持原义。有效的旧配置缺少开关时采用主动委派和群内自动接力的新默认值。已写入的 `false` 继续生效。正文里被点名的成员默认不会加入已有的开头名单，旧记录不补算历史接力。便携备份保留经校验的个人和群设置，按既有规则不迁移可执行派工关系和接力队列。需要回退行为时关闭开关，等已接单的工作完成或停止整条链。切回旧版本前先备份，旧版无法识别新协作状态。
 
 协议参考 Orca 固定版本的[跨 Bot 请求](https://github.com/stablyai/orca/blob/3ff412733e22b2d1b4b7d620af4b38dd36654fab/src/main/bots/requests/bot-request-policy.ts#L87-L133)、[点名解析](https://github.com/stablyai/orca/blob/3ff412733e22b2d1b4b7d620af4b38dd36654fab/src/shared/bots/groups/bot-group-mentions.ts#L200-L228)和[群内投递](https://github.com/stablyai/orca/blob/3ff412733e22b2d1b4b7d620af4b38dd36654fab/src/main/bots/groups/bot-group-mention-handoffs.ts#L22-L131)。根级成员去重、2 次接管、3 次接力、每条 3 人和全链 8 次新增动作是 BoTeam 的限制。
 

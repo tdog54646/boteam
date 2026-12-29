@@ -131,8 +131,8 @@ export async function forkConversation(workspace: ForkContext, sourceId: string,
       // Inherit collaboration choices without inheriting a broadcast or Bot workspaces.
       const mode = source.kind === 'group' && workspace.botProfiles.groupMode(sourceId)
       if (mode) {
-        const {proactiveDelegation,autoRelay,workerConcurrency} = mode
-        workspace.botProfiles.editGroup({id:chatId, replyMode:{kind:'mentions',proactiveDelegation,autoRelay,workerConcurrency}})
+        const {proactiveDelegation,autoRelay,workerConcurrency,allMentions} = mode
+        workspace.botProfiles.editGroup({id:chatId, replyMode:{kind:'mentions',proactiveDelegation,autoRelay,workerConcurrency,allMentions}})
       }
       db.run('INSERT INTO chat_forks VALUES(?,?)', chatId, sourceId)
       inheritProject(db, sourceId, chatId, first ? worktrees?.directories.get(first.id) : undefined)

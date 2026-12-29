@@ -10,7 +10,7 @@ import { itemDelivery } from './delivery.mts'
 import { writeScope } from './executors.mts'
 import { finalReview } from './final-review.mts'
 import { deliveryScope, focus, goalFor } from './scope.mts'
-import { boundTransfer } from './transfer.mts'
+import { boundTransfer, reportSeal } from './transfer.mts'
 import { signOff } from './sign-off.mts'
 
 // This runs in the same transaction as both the invitation and the receipt.
@@ -23,19 +23,33 @@ export function bindHandoff(ctx:Manager,messageId:string,childId:string,
   const candidates=[...itemIds].map(id=>items.row(actorId,id)).filter(i=>!['done','canceled'].includes(i.status))
   if (!input.itemId && candidates.length>1) throw new Error('有多份交付，请用 itemId 明确本次移交的事项。')
   let source=input.itemId ? items.row(actorId,input.itemId) : candidates[0]
+  if (!source && ctx.continuity && !ctx.continuity.separate &&
+      !runs.some(r=>ctx.continuity?.runIds.includes(r.id)))
+    throw new Error('仍有原交付，请传入原事项 itemId，或用 orchestration_request_scope 选定原计划或说明是独立话题。')
   const standalone=runs.filter(r=>db.get(`SELECT 1 FROM orchestration_tasks t WHERE t.runId=?
     AND NOT EXISTS(SELECT 1 FROM orchestration_run_items WHERE runId=t.runId)`,r.id))
-  // One-off untracked messages still deliver the final reply. Every new
-  // tracked transfer needs a separate, shareable, versioned conclusion.
-  if (!source && !input.acceptance && !input.requireReport && !input.commitments && !standalone.length) return
+  if (!source && standalone.some(r=>!db.get('SELECT 1 FROM orchestration_runs WHERE id=? AND rootId=?',r.id,ctx.rootId)))
+    throw new Error('核对历史计划不会转移归属。请先用 orchestration_run_use 续办，再移交。')
+  // Ownership always creates a durable, versioned return path. One-off
+  // requests for advice use question and never pass through this branch.
   if (!writeScope(ctx,chain) || chain.policy.reviewers?.includes(actorId)) throw new Error('只读回合不能移交事项。')
   const child=db.required<{runSettings:string}>('SELECT runSettings FROM tasks WHERE id=?',childId)
   if (!collaboration(db,childId)?.proactive || isReadOnlyItemRun(turnSettings(child.runSettings)))
     throw new Error('此接管人没有主动委派或事项验收权限。请保留原交付，查询 bot_list 选择可接管的成员。')
   const title=input.subject?.slice(0,200) || '接管交付'
   const doneMeans=input.acceptance ?? ''
+  if (source) focus(ctx,source.id)
+  if (source && itemDelivery(db,source.id).blockers.includes('missing_contract'))
+    throw new Error('请在移交前为原事项登记验收条件和证据来源。')
   if (!source) {
-    source=items.row(actorId,items.create({botId:actorId,chatId,taskId:task.id,title,doneMeans,status:'working'}).id)
+    // The original owner reviews the authenticated receipt. The recipient
+    // must independently satisfy the supplied acceptance terms.
+    // Preserve the shared brief in the detail. Repeating its PR addresses
+    // as *local* criteria would force the sender to watch the same PRs
+    // with a second GitHub account. Never rewrite a pre-existing item.
+    const review='逐项核对接管条件和交付回执'
+    source=items.row(actorId,items.create({botId:actorId,chatId,taskId:task.id,title,status:'working',
+      ...(doneMeans && {description:doneMeans,doneMeans:review,commitments:[{criterion:review,source:'manager',reviewer:'manager'}]})}).id)
     focus(ctx,source.id)
     for (const {id} of standalone)
       db.run('INSERT INTO orchestration_run_items(runId,itemId) VALUES(?,?)',id,source.id)
@@ -78,7 +92,7 @@ export function handoffReview(ctx:Manager) {
         throw new Error('没有此交付的验收权限。')
       const pending=handoffNotice(db,task.id)
       if (pending) throw new Error(pending)
-      if (!itemDelivery(db,args.itemId).readyToClose) throw new Error('接管工作、原交付或 PR 尚未通过。')
+      if (!itemDelivery(db,args.itemId,true).readyToClose) throw new Error('接管工作、原交付或 PR 尚未通过。')
     }
     check()
     const result=await finalReview(ctx,{itemIds:[args.itemId],runIds:[]})
@@ -137,14 +151,15 @@ export function handoffReport(ctx:Manager) {
           throw new Error('移交证据已变化，请重新核对。')
         db.run(`DELETE FROM orchestration_handoff_reports WHERE messageId=? AND version=?
           AND sourceId IN (SELECT id FROM tasks WHERE status IN ('failed','interrupted','cancelled'))`,current.messageId,args.version)
-        db.run(`INSERT INTO orchestration_handoff_reports(messageId,sourceId,version,evidenceVersion,conclusion,createdAt)
-          VALUES(?,?,?,?,?,?)`,current.messageId,ctx.attempt.task.id,args.version,current.evidenceVersion,args.conclusion,Date.now())
+        db.run(`INSERT INTO orchestration_handoff_reports(messageId,sourceId,version,evidenceVersion,conclusion,createdAt,seal)
+          VALUES(?,?,?,?,?,?,?)`,current.messageId,ctx.attempt.task.id,args.version,current.evidenceVersion,args.conclusion,Date.now(),
+          reportSeal(current.messageId,ctx.attempt.task.id,current.evidenceVersion,args.conclusion))
         return op.save({itemId:args.itemId,version:args.version,status:'submitted'})
       })
     }))
 }
 
-export function handoffSummaries(ctx:Manager,itemIds:string[]) {
+export function handoffSummaries(ctx:Manager,itemIds:string[],refresh=false) {
   if (!itemIds.length || ctx.job || ctx.question) return []
   const {db}=ctx.ws
   const records=db.all<{messageId:string;criteria:string|null;itemId:string;goalId:string;recipientItem:string|null;requireReport:number;
@@ -161,7 +176,7 @@ export function handoffSummaries(ctx:Manager,itemIds:string[]) {
     WHERE h.binding=? AND h.sourceItem IN (SELECT value FROM json_each(?)) ORDER BY h.rowid`,
     ctx.actorId,ctx.chatId,ctx.binding,JSON.stringify(itemIds))
   return records.map(({messageId,criteria,itemId,goalId,recipientItem,requireReport,evidenceVersion,verified,conclusion})=>{
-    const item=recipientItem ? itemDelivery(db,recipientItem) : undefined
+    const item=recipientItem ? itemDelivery(db,recipientItem,refresh) : undefined
     const current=item?.complete && verified && boundTransfer(db,messageId) && evidenceVersion===item.evidenceVersion
     return {itemId,goalId,requireReport:!!requireReport,...(criteria && {commitments:readCommitments(criteria)}),
       conclusion:current?conclusion:undefined}

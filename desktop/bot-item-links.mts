@@ -43,8 +43,9 @@ export function checkItemDelivery(db:Database,itemId:string,status:'done'|'cance
     return
   }
   if (record.pullRequests.some(pr=>!pr.passed)) throw new Error('PR 尚未确认通过，请先核对结果。')
+  if (record.blockers.includes('missing_contract')) throw new Error('请先用 commitments 登记验收条件、证据来源与验收人。')
   if (!record.readyToClose) throw new Error('关联工作尚未全部通过，请先核对交付、阻塞和验收状态。')
-  if (record.pullRequests.length || deliveryTasks(db,itemId).length) {
+  if (record.handoff.count || record.pullRequests.length || deliveryTasks(db,itemId).length) {
     if (!confirm) throw new Error('请由当前负责人复核交付后再关闭事项。')
     confirm()
   }
@@ -163,6 +164,7 @@ export function attachItemLinks(db: Database, items: Map<string, BotItem>, filte
     // Keep ordinary items cheap. Follow the same read model on the card,
     // in the detail view, on the board and in a patrol.
     const tracked=new Set(detail?items.keys():db.all<{id:string}>(`SELECT itemId AS id FROM orchestration_run_items
+      UNION SELECT itemId FROM orchestration_item_projects
       UNION SELECT itemId FROM orchestration_verdicts UNION SELECT sourceItem FROM orchestration_handoffs
       UNION SELECT recipientItem FROM orchestration_handoffs WHERE recipientItem IS NOT NULL`).map(r=>r.id))
     for (const row of rows) if (row.kind==='pr') tracked.add(row.itemId)

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { storedJson } from '../../shared/guards.mts'
-import { pullRequest } from '../../shared/pull-request-ref.mts'
 import { writeScope } from './executors.mts'
 import { workReference } from '../collaboration.mts'
 import { maxSteps } from '../workers/plan.mts'
@@ -10,9 +9,10 @@ import { criteria, decision, evidenceChecks, evidenceSource, independentAttempts
 import { requestedFacts, requiredFacts, requireFacts } from './facts.mts'
 import { conditionView, prerequisites, registerConditions, verifyConditions } from './conditions.mts'
 import { authority, body, hash, once, ref, request, tool, update, type Manager } from './context.mts'
-import { candidatesFor, unassignedWork, unresolved, type Candidate } from './associations.mts'
+import { candidatesFor, unassignedWork, unlinkedPullRequests, unresolved, type Candidate } from './associations.mts'
 import { handoffSummaries, reportTarget } from './handoffs.mts'
-import { deliveryScope, goalFor } from './scope.mts'
+import { claimKey, resolveClaim } from './pr-claims.mts'
+import { deliveryScope, inspectionScope, goalFor } from './scope.mts'
 import { deliveryVerdict, itemDelivery, relatedGoals, taskOutcome } from './delivery.mts'
 import { finalReview, githubProof, recheckDependencies, type Blocker } from './final-review.mts'
 import { discoverPrs } from './pr-discovery.mts'
@@ -125,13 +125,10 @@ function nextAction(task:ReturnType<typeof taskView>,observations:{dispatchId:st
 // tasks. New work still needs an explicit decision and a fresh tool receipt.
 export function runCheck(ctx:Manager, runId?:string,refresh=false) {
   const {db}=ctx.ws
-  const {runs,itemIds}=deliveryScope(ctx,runId)
+  const {runs,itemIds,needsSelection}=inspectionScope(ctx,runId)
   const all=runs.flatMap(r=>tasks(ctx,r.id))
   const records=[...itemIds].map(id=>itemDelivery(db,id,refresh))
-  const unlinked=runs.flatMap(run=>db.all<{pr:string;dispatchId:string}>(`SELECT p.pr,p.dispatchId
-    FROM orchestration_worker_prs p JOIN orchestration_dispatches d ON d.id=p.dispatchId
-    JOIN orchestration_tasks t ON t.id=d.taskId WHERE t.runId=?
-      AND NOT EXISTS(SELECT 1 FROM bot_item_links l WHERE l.kind='dispatch' AND l.ref=d.id)`,run.id))
+  const unlinked=runs.flatMap(run=>unlinkedPullRequests(db,run.id))
   const unassigned=unassignedWork(db,runs.map(r=>r.id))
   const orphanCandidates=candidatesFor(db,null,unassigned.map(u=>u.taskId))
   // Don't guess which of several commitments owns a link in the initial
@@ -173,17 +170,17 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
         reportVerification(db,t.dispatchId) : undefined,
     }
   })
-  const items=records.map(r=>({...deliveryVerdict(db,r),itemId:r.itemId,status:r.status,criteria:r.criteria,version:r.version}))
+  const items=records.map(r=>({...deliveryVerdict(db,r,refresh),itemId:r.itemId,status:r.status,criteria:r.criteria,version:r.version}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
-  const readyToClose=workComplete && (!items.length || !unassigned.length) && pullRequests.every(p=>p.passed) && items.every(i=>i.readyToClose)
+  const readyToClose=!needsSelection && workComplete && (!items.length || !unassigned.length) && pullRequests.every(p=>p.passed) && items.every(i=>i.readyToClose)
   const localComplete=readyToClose && items.every(i=>i.complete)
-  const goals=relatedGoals(db,[...itemIds])
+  const goals=relatedGoals(db,[...itemIds],refresh)
   const goalComplete=localComplete && goals.every(g=>g.othersComplete)
-  const complete=runId?localComplete:goalComplete
+  const complete=goalComplete
   const scope=runId?'run':goals.length?'goal':ctx.itemScope?'item':'request'
   const evidenceVersion=hash([scope,runs,items.map(i=>i.evidenceVersion),all.map(t=>t.evidenceVersion),pullRequests])
-  const handoffs=handoffSummaries(ctx,[...itemIds])
-  return {scope,evidenceVersion,localComplete,...(handoffs.length && {handoffs}),...(goals.length?{goals,goalId:goals.length===1?goals[0]?.goalId:undefined,goalComplete}:{}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
+  const handoffs=handoffSummaries(ctx,[...itemIds],refresh)
+  return {scope,evidenceVersion,...(needsSelection && {needsSelection}),localComplete,...(handoffs.length && {handoffs}),...(goals.length?{goals,goalId:goals.length===1?goals[0]?.goalId:undefined,goalComplete}:{}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
 }
 
 export async function checkedRun(ctx:Manager,runId?:string) {
@@ -213,13 +210,22 @@ export async function checkedRun(ctx:Manager,runId?:string) {
     if (pr.event==='revoked' && pr.itemId && !blockers.some(b=>b.itemId===pr.itemId && b.pr===pr.pr))
       blockers.push({itemId:pr.itemId,pr:pr.pr,event:pr.event,message:'PR '+pr.pr+' 的 GitHub 授权已变化，请核实后恢复观察。'})
   }
+  // A scoped inspection describes the selected Run, but completion is a
+  // claim about the whole request. Recheck any siblings before making it.
+  if (runId && current.complete && !ctx.job) {
+    const whole=inspectionScope(ctx)
+    if (whole.needsSelection || whole.runs.some(r=>r.id!==runId) ||
+        [...whole.itemIds].some(id=>!current.items.some(item=>item.itemId===id)))
+      current.complete=(await checkedRun(ctx)).complete
+  }
   return {...current,checkedAt:Date.now(),blockers,awaitSummary:ctx.attempt.task.managed==='progress'}
 }
 
 export async function completionNotice(ctx: Manager) {
   const {ws:{db},attempt:{task}}=ctx
   if (ctx.role!=='coordinator' && ctx.role!=='handoff' && !(ctx.role==='summary' && goalFor(ctx)) || task.managed==='progress') return
-  const {unfinished,items,pullRequests,blockers,unassigned,localComplete,goalComplete}=await checkedRun(ctx)
+  const {unfinished,items,pullRequests,blockers,unassigned,localComplete,goalComplete,needsSelection,handoffs}=await checkedRun(ctx)
+  if (needsSelection) return '仍有多份待核实的工作，请指明要继续的事项或计划。'
   const report=localComplete && reportTarget(ctx)
   if (report && report.requireReport && !report.sent) return '本环节已验收，仍需向原负责人提交交付结论。'
   // A later comment has a new root. Its local success can never replace
@@ -228,6 +234,8 @@ export async function completionNotice(ctx: Manager) {
       ctx.itemScope && !db.get('SELECT 1 FROM orchestration_handoff_reports WHERE sourceId=?',task.id)))
     return '本环节已完成，整体交付仍待其他负责人核对。'
   if (blockers.length) return 'BoTeam 暂不能确认交付。'+blockers.map(b=>b.message).slice(0,5).join('')
+  if (handoffs?.some(h=>h.requireReport && !h.conclusion))
+    return 'BoTeam 接管方尚未确认交付，请核实接管回报中的阻塞和待办。'
   // Communicate the manager's explicit next decision. Do not replay the
   // model's draft, a worker's private report or an external comment.
   const decisions=new Set<string>()
@@ -253,6 +261,8 @@ export async function completionNotice(ctx: Manager) {
     return 'BoTeam 交付尚未通过，待核对 PR '+details.join('、')+'。'+detail
   }
   if (items.length && unassigned.length) return 'BoTeam 还有 '+unassigned.length+' 次派发需要确认关联事项。'
+  if (items.some(i=>i.blockers.includes('missing_contract')))
+    return 'BoTeam 关联事项仍需核对验收条件，请先确认每项要求的证据来源与验收人。'
   const pendingCriteria=items.flatMap(i=>i.criteria).filter(c=>!c.ready)
   if (pendingCriteria.length) return 'BoTeam 仍有 '+pendingCriteria.length+' 项验收条件待确认。'+
     (pendingCriteria.some(c=>!c.approved)?'需要主人验收。':'需核对约定的证据。')+detail
@@ -291,27 +301,33 @@ export function boardTools(ctx: Manager) {
       if (args.discover) await recheckDependencies(ctx,args.runId)
       return {...await checkedRun(ctx,args.runId),discovery}
     }),
-    ...(!ctx.job ? [tool(ctx,'orchestration_pr_decide','对 run_check 的待确认 PR 指明用途及理由。交付 PR 还需单独核实并跟踪，不会因认领而自动通过。',
-      z.strictObject({pr:ref,dispatchId:ref.optional(),itemId:ref.optional(),
-        purpose:z.enum(['delivery','merge','reference']),reason:body(800),...request}),args=>
+    ...(!ctx.job ? [tool(ctx,'orchestration_pr_decide','用 run_check 候选原值 pr 和归属确认用途及理由。pr:? 或 pr:编号 要用 resolvedPr 补充完整仓库和编号。github:仓库#编号 可核为 issue。确认交付后仍须核实并跟踪。',
+      z.strictObject({pr:ref,resolvedPr:ref.optional(),dispatchId:ref.optional(),itemId:ref.optional(),
+        purpose:z.enum(['delivery','merge','reference','issue']),reason:body(800),...request}),args=>
         update(ctx,'pr_decide',args,()=>{
           const live=authority(ctx)
           if (!writeScope(ctx,live) || live.policy.reviewers?.includes(ctx.actorId)) throw new Error('只读回合不能确认交付关系。')
           const {db,botProfiles:{items}}=ctx.ws
-          const pr=pullRequest(args.pr)?.ref
-          const candidate=runCheck(ctx).candidates.find(c=>c.pr===pr && c.status==='unconfirmed' &&
+          const claim=claimKey(args.pr)
+          const candidate=runCheck(ctx).candidates.find(c=>c.pr===claim && c.status==='unconfirmed' &&
             (c.eligibleItemIds ? !!args.itemId && c.eligibleItemIds.includes(args.itemId) : c.itemId===(args.itemId ?? null)) &&
             c.dispatchId===(args.dispatchId ?? null))
-          if (!candidate || !pr) throw new Error('请核实本轮尚未确认的 PR 候选及其归属。')
-          if (args.itemId) {
+          if (!candidate || !claim) throw new Error('请核实本轮尚未确认的 PR 候选及其归属。')
+          const scope=deliveryScope(ctx)
+          if (args.itemId ? !scope.itemIds.has(args.itemId) :
+              !unassignedWork(db,scope.runs.map(r=>r.id)).some(w=>w.dispatchId===args.dispatchId))
+            throw new Error('请先用 request_scope 选择要确认的原事项或计划。')
+          const pr=resolveClaim(claim,args.purpose,args.resolvedPr)
+          if (args.itemId && pr && args.purpose!=='issue') {
             const item=items.row(ctx.actorId,args.itemId)
             if (item.chatId!==ctx.chatId || ctx.itemScope && ctx.itemScope!==item.id) throw new Error('要核实的事项已超出授权。')
             items.link({botId:ctx.actorId,taskId:ctx.attempt.task.id,itemId:item.id,refs:[pr],purpose:args.purpose})
             db.afterCommit(()=>{items.afterWrite?.(ctx.actorId);ctx.ws.notify()})
-          } else if (args.purpose!=='reference') throw new Error('请先为交付派发关联事项。')
-          db.run(`INSERT INTO orchestration_pr_decisions(dispatchId,itemId,pr,purpose,sourceId,reason,createdAt)
-            VALUES(?,?,?,?,?,?,?)`,candidate.dispatchId,args.itemId ?? null,pr,args.purpose,ctx.attempt.task.id,args.reason,Date.now())
-          return {pr,status:args.purpose,reason:args.reason}
+          } else if (args.purpose==='delivery' || args.purpose==='merge') throw new Error('请先为交付派发关联事项。')
+          db.run(`INSERT INTO orchestration_pr_decisions(dispatchId,itemId,pr,purpose,sourceId,reason,createdAt,resolvedPr)
+            VALUES(?,?,?,?,?,?,?,?)`,candidate.dispatchId,args.itemId ?? null,claim,args.purpose,ctx.attempt.task.id,args.reason,Date.now(),
+            pr && pr!==claim ? pr : null)
+          return {pr:pr ?? claim,status:args.purpose,reason:args.reason}
         }))] : []),
     tool(ctx,'orchestration_task_create','同一 Run 中 deps 等前序完成。waitFor 可等前序 accepted、验收版本 version、事项 PR 的 ci_passed 或 merged。acceptance 或 requirements 须经明确验收。独立复核用 parentId 关联原任务，不将其列为 deps。',taskSchema,
       args=>update(ctx,'task_create',args,()=>taskView(ctx,createTask(ctx,args)))),
@@ -344,7 +360,7 @@ export function boardTools(ctx: Manager) {
         return op.save(taskView(ctx,findTask(ctx,task.id)))
       })
     })),
-    tool(ctx,'orchestration_task_review','worker_read 后验收或退回。产物须传精确 version。独立复核传 reviewDispatchId。验收 requirements 时 checks 每项给 criterion 和 evidenceIndex（均从 1 开始）及 reason。',z.strictObject({
+    tool(ctx,'orchestration_task_review','worker_read 后验收或退回。产物须传精确 version。独立复核传 reviewDispatchId。citationRequired=true 须传单条 checks，criterion=1、evidenceIndex、quote 原文摘录和 reason。验收 requirements 时 checks 每项给 criterion 和 evidenceIndex（均从 1 开始）及 reason。',z.strictObject({
       taskId:ref,dispatchId:ref,version:ref.optional(),verdict:z.enum(['accept','rework']),reason:body(2000),
       checks:evidenceChecks.optional(),reviewDispatchId:ref.optional(),...request,
     }),args=>once(ctx,'task_review',args,async op=>{
@@ -369,7 +385,7 @@ export function boardTools(ctx: Manager) {
         const read=args.verdict==='accept' && verifiedDelivery(ctx,args.dispatchId,args.version,args.checks,args.reviewDispatchId)
         db.run(`INSERT INTO orchestration_reviews(dispatchId,sourceId,verdict,reason,version,createdAt) VALUES(?,?,?,?,?,?)`,
           args.dispatchId,ctx.attempt.task.id,args.verdict,args.reason,jobFor(db,args.dispatchId).artifact,Date.now())
-        if (read) db.run('INSERT INTO orchestration_evidence(dispatchId,reader,digest,checks) VALUES(?,?,?,?)',
+        if (read) db.run('INSERT INTO orchestration_evidence(dispatchId,reader,digest,checks,standard) VALUES(?,?,?,?,2)',
           args.dispatchId,read.reader,read.digest,args.checks?JSON.stringify(args.checks):null)
         if (read && read.proof) db.run(`INSERT INTO orchestration_independent_checks(dispatchId,reviewDispatchId,reader,digest)
           VALUES(?,?,?,?)`,args.dispatchId,read.proof.reviewDispatchId,read.proof.reader,read.proof.digest)

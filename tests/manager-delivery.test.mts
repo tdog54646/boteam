@@ -187,6 +187,7 @@ test('a standalone PR linked in this request gates the public answer without a W
       assert.deepEqual(rows(state.pullRequests).map(p=>[p.pr,p.purpose,p.event]),[['example/demo#17','merge','unverified']])
       return '我宣布已经合并 @QA'
     }
+    await action(turn,'request_scope',{relation:'separate',reason:'用户独立询问术语'})
     assert.equal(rows((await action(turn,'run_check')).items).length,0)
     return '独立的后续答复'
   })
@@ -229,6 +230,7 @@ test('a standalone working item gates the creating turn but never an unrelated d
       assert.deepEqual(rows(check.items).map(i=>i.itemId),[itemId])
       return '全部完成'
     }
+    await action(turn,'request_scope',{relation:'separate',reason:'用户明确更换了话题'})
     assert.deepEqual((await action(turn,'run_check')).items,[])
     return '这个问题可以直接回答'
   })

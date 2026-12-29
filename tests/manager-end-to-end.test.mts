@@ -17,12 +17,16 @@ for (const group of [false,true]) test('handoff, approval, failure, correction, 
     }
     if (turn.bot.id===f.lead) {
       if (++lead===1) {
-        source=id((await item(turn,{action:'create',title:'主事项',doneMeans:'核对公开交付摘要',status:'working'})).id)
+        source=id((await item(turn,{action:'create',title:'主事项',doneMeans:'核对公开交付摘要',
+          commitments:[{criterion:'核对公开交付摘要',source:'manager',reviewer:'manager'}],status:'working'})).id)
         const team=rows((await invoke(turn,'bot_list')).bots)
         const owner=team.find(b=>b.id===f.qa)
         assert.ok(owner)
         const send={to:'bot:'+owner.id,type:'handoff',itemId:source,requireReport:true,
-          subject:'交付 Q17',body:'核对导出并负责跟进两份 PR',acceptance:'给出 Q17 总数和两个 PR 状态',requestId:'transfer'}
+          subject:'交付 Q17',body:'核对导出并负责跟进两份 PR',acceptance:'给出 Q17 总数和两个 PR 状态',requestId:'transfer',
+          commitments:[{criterion:'核实 Q17 数量',source:'report',reviewer:'manager'},
+            {criterion:'主仓合并',source:'github',pr:main,stopAt:'merge',reviewer:'manager'},
+            {criterion:'联动仓通过',source:'github',pr:other,stopAt:'delivery',reviewer:'manager'}]}
         const receipt=await action(turn,'send',send)
         assert.deepEqual(await action(turn,'send',send),receipt)
         goal=id(receipt.goalId)
@@ -71,7 +75,7 @@ for (const group of [false,true]) test('handoff, approval, failure, correction, 
       assert.deepEqual(await action(turn,'worker_start',retry),receipt)
     } else if (qa===3) {
       await action(turn,'worker_read',{dispatchId:second})
-      await action(turn,'task_review',{taskId,dispatchId:second,verdict:'accept',reason:'两页数据一致'})
+      await action(turn,'task_review',{taskId,dispatchId:second,verdict:'accept',checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'两页数据一致'})
       await invoke(turn,'automations_watch_pr',{pr:main,purpose:'merge',itemId:recipient})
       await invoke(turn,'automations_watch_pr',{pr:other,purpose:'delivery',itemId:recipient})
     } else if (phase===1) {
@@ -130,7 +134,8 @@ for (const expired of [false,true]) test('renewed PR observation hands back only
     if (turn.bot.id===f.lead) {
       if (++lead===1) {
         const offer=await action(turn,'send',{to:'bot:QA',type:'handoff',body:'盯到合并',
-          acceptance:'确认 GitHub 合并',requireReport:true})
+          acceptance:'确认 GitHub 合并',requireReport:true,
+          commitments:[{criterion:'核实合并',source:'github',pr:main,stopAt:'merge',reviewer:'manager'}]})
         source=id(offer.itemId)
       } else {
         assert.equal(phase,3)
@@ -216,7 +221,8 @@ for (const forget of [false,true]) test('a missing delivery report asks exactly 
     if (turn.bot.id===f.lead) {
       if (++lead===1) {
         source=id((await action(turn,'send',{type:'handoff',to:'bot:QA',subject:'结算',body:'复算并交还结果',
-          acceptance:'可对外核实的数额',requireReport:true})).itemId)
+          acceptance:'可对外核实的数额',
+            commitments:[{criterion:'可对外核实的数额',source:'manager',reviewer:'manager'}],requireReport:true})).itemId)
         return '移交中'
       }
       const check=await action(turn,'run_check')
@@ -263,7 +269,8 @@ test('a parent signature only covers the authenticated child version the parent 
   const f=await managerFixture(t,async turn=>{
     if (turn.bot.id===f.lead) {
       if (++lead===1) {
-        source=id((await action(turn,'send',{type:'handoff',to:'bot:QA',body:'核对交付',acceptance:'核对归档'})).itemId)
+        source=id((await action(turn,'send',{type:'handoff',to:'bot:QA',body:'核对交付',acceptance:'核对归档',
+          commitments:[{criterion:'核对归档',source:'manager',reviewer:'manager'}]})).itemId)
         return '交给验收人'
       }
       const current=await item(turn,{action:'get',itemId:source})
@@ -323,7 +330,9 @@ for (const group of [true,false]) test('late conclusion after a settled interrup
       }
       assert.equal(summary?.conclusion,'已查核')
       const current=await item(turn,{action:'get',itemId:source})
-      await item(turn,{action:'update',itemId:source,version:current.version,status:'done',note:'已据公开结论签收'})
+      assert.equal(turn.permission,'read-only')
+      assert.ok(!names(turn).includes('orchestration_worker_start'))
+      await action(turn,'handoff_review',{itemId:source,version:current.version,reason:'已据公开结论签收'})
       assert.equal((await action(turn,'run_check')).goalComplete,true)
       return '重新签收成功'
     }
@@ -357,10 +366,8 @@ for (const group of [true,false]) test('late conclusion after a settled interrup
   recovering=true
   await f.ws.handle('botItemComment',{id:f.qa,itemId:target,text:'请把可共享的结论提交给最初的负责人'})
   await f.drain()
-  assert.deepEqual([lead,qa],[2,4])
-  assert.equal(f.ws.botProfiles.items.get(f.lead,source).status,'needs_you')
-  await f.ws.handle('botItemComment',{id:f.lead,itemId:source,text:'请按原条件核对后签收'})
-  await f.drain()
+  assert.deepEqual([lead,qa],[3,4])
+  assert.equal(f.ws.botProfiles.items.get(f.lead,source).status,'done')
   assert.equal(itemDelivery(f.ws.db,source).complete,true)
   await f.restart()
   await f.drain()
@@ -490,8 +497,13 @@ test('reports and upstream sign-off remain visible in item details and scoped ac
       assert.equal(info.goalComplete,false)
       assert.equal(!!info.reportDue,!isLead)
       assert.doesNotMatch(turn.managerInstructions ?? '',/仅接管人可见/)
-      assert.ok(!names(turn).includes('orchestration_handoff_report'))
-      assert.equal(rows((await action(turn,'run_check')).items).length,0)
+      assert.equal(names(turn).includes('orchestration_handoff_report'),!isLead)
+      const state=await action(turn,'run_check')
+      assert.equal(state.complete,false)
+      const [record]=rows(state.items)
+      assert.equal(record?.itemId,expected)
+      if (!isLead) await assert.rejects(action(turn,'handoff_report',{
+        itemId:expected,version:record?.version,conclusion:'未经明确选择的旧工作'}),/权限/)
       return '请在对应事项下确认下一步'
     }
     if (turn.bot.id===f.lead) {

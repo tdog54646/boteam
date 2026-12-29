@@ -1,12 +1,13 @@
 import type { AgentApprove, HostTool } from '../adapters/types.mts'
-import { collaboration } from '../collaboration.mts'
+import { botPolicy, collaboration } from '../collaboration.mts'
 import type { DelegationScope, DelegationTools, TurnAttempt } from '../workspace-types.mts'
 import { accountBinding } from '../workers/access.mts'
 import { maxDepth } from '../workers/plan.mts'
 import { batchFor, dispatchFor, jobFor, jobsFor, specsFor, type WorkerContext } from '../workers/store.mts'
 import { z } from 'zod'
 import { handoffReport, handoffReview, reportTarget } from './handoffs.mts'
-import { focus, goalFor } from './scope.mts'
+import { focus, goalFor, requestScopeTool, retainScope } from './scope.mts'
+import { constraintTool } from './constraints.mts'
 import { signOff } from './sign-off.mts'
 import { boardTools, checkedRun, completionNotice, runCheck } from './board.mts'
 import { coordinate, coordinatorTools } from './coordinator.mts'
@@ -71,11 +72,13 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     tools.push(...discoveryTools(ctx).filter(t=>['bot_list','bot_chats'].includes(t.definition.name)),sendTool(ctx))
   } else if (enabled && allowed && (role==='coordinator' || role==='handoff')) {
     tools.push(...discoveryTools(ctx),sendTool(ctx),...boardTools(ctx),...workerViews(ctx))
+    if (role==='coordinator' && chain.kind==='initial' && !managed) tools.push(constraintTool(ctx))
     if (launch && managed!=='progress') tools.push(...coordinatorTools(ctx))
     if (managed!=='progress' && !chain.policy.readOnly && !chain.policy.reviewers?.includes(bot.id))
       tools.push(...prTools(ctx))
     if (launch && !chain.policy.reviewers?.includes(bot.id)) tools.push(startTool(ctx))
   }
+  const prior=enabled && allowed && !reportOnly ? await currentWork(ctx,chain) : undefined
   const goal=enabled && allowed && ['summary','handoff','coordinator'].includes(role) ? goalFor(ctx) : undefined
   if (!reportOnly && tools.length) tools.push(guideTool(ctx),...inboxTools(ctx))
   if (role==='summary' && goal && !goal.receiving && chain.kind==='return') {
@@ -84,13 +87,17 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
       return checkedRun(ctx)
     }),handoffReview(ctx))
   }
+  if (ctx.continuity && !managed && chain.kind==='initial') tools.push(requestScopeTool(ctx))
+  if (role==='coordinator' && !reportOnly && !managed && !chain.policy.readOnly &&
+      (goal && !goal.receiving || ctx.continuity?.itemIds.some(id=>db.get('SELECT 1 FROM orchestration_handoffs WHERE sourceItem=?',id))))
+    tools.push(handoffReview(ctx))
   const submission=goal && managed!=='progress' ? reportTarget(ctx) : undefined
-  if (submission && !chain.policy.readOnly && !chain.policy.reviewers?.includes(bot.id)) tools.push(handoffReport(ctx))
+  if ((submission || ctx.continuity?.itemIds.some(id=>db.get('SELECT 1 FROM orchestration_handoffs WHERE recipientItem=?',id))) && !chain.policy.readOnly && !chain.policy.reviewers?.includes(bot.id)) tools.push(handoffReport(ctx))
   const responsibility=role==='participant'?'own_part':
     role==='coordinator' || role==='handoff'?'delivery':role==='summary'?'sign_off':undefined
   const facts={role,responsibility,goal,requireReport:submission ? !!submission.requireReport && !submission.sent : undefined,itemScope:ctx.itemScope,group:chain.policy.group,remaining:chain.remaining,readOnly:chain.policy.readOnly || !!chain.policy.reviewers?.includes(bot.id),
-    ...(enabled && allowed && !reportOnly ? await currentWork(ctx,chain) : undefined),
-    readOnlyReviewers:chain.policy.reviewers,reuseOnly:worker?.reuseOnly,concurrency:worker?.concurrency,
+    ...prior,
+    readOnlyReviewers:chain.policy.reviewers,workersReadOnly:worker?.readOnly,reuseOnly:worker?.reuseOnly,concurrency:worker?.concurrency,
     excluded:chain.policy.excluded,autoRelay:chain.relay,agent:worker?.provider || account.provider,
     messageId:delivery?.id,artifactFrom:question?.dispatchId ?? undefined,
     answeredQuestions:enabled && allowed && chain.kind==='return' ? answeredQuestions(ctx).length || undefined : undefined,
@@ -102,11 +109,13 @@ export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cw
     beforeClose:enabled && allowed ? (id:string)=>beforeClose(ctx,id) : undefined,
     itemTool:managed && role==='coordinator' && enabled && allowed ? returnItems(ctx,chain) : undefined,
     tools:tools.length?tools:undefined,required:tools.length>0,instructions:'',
-    managerInstructions:managerInstructions(reportOnly?'report':role,tools.map(t=>t.definition.name),managed==='progress')+'\n本轮主机上下文 '+JSON.stringify(facts),
+    managerInstructions:managerInstructions(reportOnly?'report':role,tools.map(t=>t.definition.name),managed==='progress',
+      job ? undefined : botPolicy(db,bot.id))+'\n本轮主机上下文 '+JSON.stringify(facts),
     verify:async()=>{
       if (transferStopped(ctx)) return '原事项已关闭或取消，接管已停止。'
       verifyReply(ctx)
       if (enabled && allowed) {
+        retainScope(ctx)
         if (goal && chain.kind==='handoff') focus(ctx,goal.itemId)
         if (reportOnly) return completionNotice(ctx)
         await followRepairs(ctx)

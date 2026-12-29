@@ -5,6 +5,7 @@ import type { MemoryFactEdit, MemoryFacts, MemoryExcerpt, PendingMemory, MemoryH
 export type BotGroupMode = ({kind: 'bot', botId: string} | {kind: 'mentions' | 'all'}) & {
   proactiveDelegation?: boolean
   autoRelay?: boolean
+  allMentions?: boolean
   workerConcurrency?: number
 }
 export type BotConfig = {
@@ -12,6 +13,8 @@ export type BotConfig = {
   proactiveDelegation?: boolean
   publicRole?: string
   workerConcurrency?: number
+  codeWork?: 'workers' | 'self'
+  questions?: 'needs-you' | 'chat'
   lookAround: {
     on: boolean
     weekdaysOnly: boolean
@@ -66,7 +69,7 @@ export type BotConfigPatch = {
   lookAround?: Partial<BotConfig['lookAround']>
   tidyUp?: Partial<BotConfig['tidyUp']>
   notifications?: Partial<BotConfig['notifications']>
-} & Partial<Pick<BotConfig, 'paused' | 'proactiveDelegation' | 'workerConcurrency' | 'publicRole' | 'itemsStale' | 'access' | 'connectors'>>
+} & Partial<Pick<BotConfig, 'paused' | 'proactiveDelegation' | 'workerConcurrency' | 'codeWork' | 'questions' | 'publicRole' | 'itemsStale' | 'access' | 'connectors'>>
 
 export interface BotGroupInput { members: string[], name: string, replyMode?: BotGroupMode }
 

@@ -17,11 +17,12 @@ for (const route of ['run','dispatch','link']) test(route+' connects an item, wo
       assert.ok(!turn.itemTool)
       await done(turn,'复现记录在测试日志第 27 行')
     } else if (!dispatchId) {
-      const initial=await item(turn,{action:'create',title:'导出卡顿',doneMeans:'复现记录',status:'planned'})
+      const initial=await item(turn,{action:'create',title:'导出卡顿',doneMeans:'复现记录',
+        commitments:[{criterion:'复现记录',source:'report',reviewer:'manager'}],status:'planned'})
       itemId=id(initial.id)
       const run=await action(turn,'run_create',{objective:'检查复现',...(route==='run' && {itemId:'#'+initial.number})})
       runId=id(run.runId)
-      const args={runId,spec:'复现',acceptance:'复现记录',requestId:'start',...(route==='dispatch' && {itemId})}
+      const args={runId,spec:'复现',acceptance:'复现记录',evidenceSource:'report',requestId:'start',...(route==='dispatch' && {itemId})}
       const start=await action(turn,'worker_start',args)
       dispatchId=id(start.dispatchId)
       taskId=id(start.taskId)
@@ -44,10 +45,15 @@ for (const route of ['run','dispatch','link']) test(route+' connects an item, wo
       assert.equal(row?.runId,runId)
       await assert.rejects(item(turn,{action:'update',itemId,version:current.version,status:'done',note:'还没验收'}))
       await action(turn,'worker_read',{dispatchId})
-      await action(turn,'task_review',{taskId,dispatchId,reason:'第 27 行与复现记录一致',verdict:'accept'})
+      await action(turn,'task_review',{taskId,dispatchId,checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'第 27 行与复现记录一致',verdict:'accept'})
+      const pending=await action(turn,'run_check')
+      assert.equal(pending.readyToClose,false)
+      assert.deepEqual(rows(pending.candidates).map(p=>p.pr),['pr:79'])
+      await action(turn,'pr_decide',{itemId,pr:'pr:79',resolvedPr:'example/demo#79',purpose:'reference',reason:'已核对完整仓库，只以复现记录作为交付'})
       assert.equal((await action(turn,'run_check')).readyToClose,true)
       assert.equal((await action(turn,'run_check')).complete,false)
-      await item(turn,{action:'update',itemId,version:current.version,status:'done',note:'已核查复现日志'})
+      const verified=await item(turn,{action:'get',itemId})
+      await item(turn,{action:'update',itemId,version:verified.version,status:'done',note:'已核查复现日志'})
       assert.equal((await action(turn,'run_check')).complete,true)
     }
     return '已处理'

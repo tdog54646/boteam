@@ -22,6 +22,7 @@ for (const focus of ['get','comment','run_show','address','owner comment'] as co
         return '已登记'
       }
       if (phase===3) {
+        await action(turn,'request_scope',{relation:'separate',reason:'用户单独提问'})
         const check=await action(turn,'run_check')
         assert.deepEqual(check.items,[])
         return '独立问题只需答复'
@@ -148,7 +149,7 @@ test('Worker execution, review and acceptance project consistently into patrol a
     assert.equal(detail.delivery?.readyToClose,false)
     const report=await action(turn,'worker_read',{dispatchId})
     assert.equal(report.state,'succeeded')
-    await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'已核实回报'})
+    await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'已核实回报'})
     const approved=await f.ws.handle('botItemDetail',{id:f.lead,itemId})
     assert.equal(approved.delivery?.readyToClose,true)
     assert.notEqual(approved.delivery?.evidenceVersion,detail.delivery?.evidenceVersion)
@@ -262,7 +263,7 @@ for (const invalid of ['report','account']) test('a missing '+invalid+' affects 
     if ((await action(turn,'run_check')).awaitSummary) return '等待其他记录'
     for(const {itemId,taskId,dispatchId} of work) {
       await action(turn,'worker_read',{dispatchId})
-      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',reason:'核对原报告'})
+      await action(turn,'task_review',{taskId,dispatchId,verdict:'accept',checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'核对原报告'})
       const stored=await item(turn,{action:'get',itemId})
       await item(turn,{action:'update',itemId,version:stored.version,status:'done',note:'已核对'})
     }
@@ -329,7 +330,7 @@ for (const path of ['direct','planned','late','separate']) test('each independen
     for (const row of tasks) {
       const report=await action(turn,'worker_read',{dispatchId:row.dispatchId})
       if (report.acceptance!=='算出实收金额') check=id(report.acceptance)
-      await action(turn,'task_review',{taskId:row.taskId,dispatchId:row.dispatchId,verdict:'accept',reason:'核对实收计算和台账原始记录'})
+      await action(turn,'task_review',{taskId:row.taskId,dispatchId:row.dispatchId,verdict:'accept',checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'核对实收计算和台账原始记录'})
       const record=await item(turn,{action:'get',itemId})
       const close=()=>item(turn,{action:'update',status:'done',version:record.version,itemId,note:'复核两份证据'})
       if (!checked) {

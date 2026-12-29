@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { pullRequest } from '../../shared/pull-request-ref.mts'
 import { storedJson } from '../../shared/guards.mts'
 import { commitmentsSchema } from '../bot-item-commitments.mts'
 import { answeredQuestion } from '../collaboration.mts'
@@ -15,6 +16,8 @@ import { botAddress, workHistory } from './directory.mts'
 import { project } from './projects.mts'
 import { reportHints } from './associations.mts'
 import { reportHead } from './pr-identity.mts'
+import { openItem, runItem, uniqueItem } from './items.mts'
+import { focus } from './scope.mts'
 import { bindHandoff } from './handoffs.mts'
 import { launch } from './launch.mts'
 import { dispatchRecord, verifyArtifactGrant, type Mail } from './store.mts'
@@ -91,6 +94,30 @@ export function inboxTools(ctx: Manager) {
   ]
 }
 
+// A private status records progress on the sender's own open item.
+// It is not mail, an answer to an outstanding ask, or a new wake.
+function statusNote(ctx:Manager,target:{id:string;name:string},subject:string|undefined,body:string,itemId?:string,runId?:string) {
+  const {ws:{db,botProfiles:{items}},actorId,chatId}=ctx
+  const linked=runId ? runItem(ctx,runId) : undefined
+  const ref=itemId ?? ctx.itemScope ?? linked ?? uniqueItem(ctx)
+  if (!ref) throw new Error('进度仅记在本人的未结事项中，请指定 itemId。')
+  const item=openItem(ctx,ref)
+  if (linked && item.id!==linked) throw new Error('请使用本计划的事项。')
+  if (db.get(`SELECT 1 FROM orchestration_messages m JOIN tasks t ON t.id=m.targetId AND t.chatId=?
+    JOIN collaboration_roots r ON r.id=m.rootId AND r.stopped=0
+    LEFT JOIN orchestration_handoffs h ON h.messageId=m.id
+    WHERE m.sender=? AND m.recipient=? AND m.targetBinding=? AND m.createdAt>=? AND (
+      m.type='question' AND NOT EXISTS(SELECT 1 FROM orchestration_messages a JOIN tasks ans ON ans.id=a.sourceId
+        WHERE a.replyTo=m.id AND a.type='reply' AND ans.status='done' AND ans.verifiedKey<>'')
+      OR m.type='handoff' AND h.recipientItem=? AND h.accepted=1)`,chatId,target.id,actorId,ctx.binding,Date.now()-86400000,item.id))
+    throw new Error('对方仍在等待回报。请按原请求正式答复或提交交付回执，进度记录不能代替答复。')
+  const text=['进展记录 · '+target.name,subject,body].filter(Boolean).join('\n')
+  const note=items.comment({actor:'bot',botId:actorId,itemId:item.id,taskId:ctx.attempt.task.id,text})
+  focus(ctx,item.id)
+  db.afterCommit(()=>{items.afterWrite?.(actorId);ctx.ws.notify()})
+  return {itemId:note.id,version:note.version,status:'recorded',delivered:false,woke:false}
+}
+
 const send=z.strictObject({
   to:ref.transform(v=>v.replace(/^bot:\s*/iu,'bot:')),type:z.enum(['question','handoff','status','dispatch','message','followup']).optional(),
   subject:body(240).optional(),body:body(),reason:body(240).optional(),
@@ -99,7 +126,7 @@ const send=z.strictObject({
 })
 
 export function sendTool(ctx: Manager) {
-  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。移交用 itemId 选原事项。subject、acceptance 和 commitments 只写可分享的目标。commitments 在接手人的本地事项登记，由对方核验并提交回执。凡跟踪事项都须回执。没有事项时可用 requireReport=true 建立双方事项。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。评审退回时用 body 明确补证要求，重试原任务。执行失败请改用 worker_start 和 retryOf。',
+  return tool(ctx,'orchestration_send','向 bot:ID 发送 question、handoff 或无唤醒的 status。私聊 status 用 itemId 在自己的事项记进度，对方收不到。移交用 itemId 选原事项。subject、acceptance 和 commitments 只写可分享的目标。commitments 在接手人的本地事项登记，由对方核验并提交回执。每次 Bot 移交都建立双方事项、需要回执和逐级签收。仅需答复用 question。向 dispatch:ID 续办原工作仅需 to 和 body，保留既有验收要求。评审退回时用 body 明确补证要求，重试原任务。执行失败请改用 worker_start 和 retryOf。',
     send,args=>once(ctx,'send',args,async op=>{
       const {db}=ctx.ws
       if (ctx.attempt.task.managed==='progress' && !args.to.startsWith('dispatch:') && args.type!=='status')
@@ -137,8 +164,9 @@ export function sendTool(ctx: Manager) {
         return launch(ctx,{spec:args.body,runId,title:args.subject,itemId:args.itemId,
           acceptance:args.acceptance,requirements:args.requirements,evidenceSource:args.evidenceSource},op,dispatchId)
       }
-      if ((args.itemId || args.acceptance) && args.type!=='handoff' || args.requirements || args.evidenceSource)
-        throw new Error('Bot 仅在移交时支持 itemId 和可公开的 acceptance。')
+      if ((args.acceptance || args.itemId && (args.type!=='status' || chain.policy.group)) && args.type!=='handoff' ||
+          args.requirements || args.evidenceSource)
+        throw new Error('Bot 仅在正式移交或私聊记录进度时支持事项编号，验收条件只用于移交。')
       const mode=args.type
       if (!args.to.startsWith('bot:') || mode!=='question' && mode!=='handoff' && mode!=='status')
         throw new Error('请指定 Bot 地址和投递类型。')
@@ -159,6 +187,7 @@ export function sendTool(ctx: Manager) {
       const mail={type:mode,subject:args.subject,body:args.body,recipient:bot.id,runId,dispatchId:args.artifactFrom,targetBinding}
       if (mode==='status') return db.transaction(()=>{
         authority(ctx)
+        if (!chain.policy.group) return op.save(statusNote(ctx,bot,args.subject,args.body,args.itemId,args.runId))
         const messageId=deliver(ctx,mail)
         return op.save({messageId,status:'recorded',woke:false,to:'bot:'+bot.id})
       })
@@ -222,6 +251,7 @@ interface Report {
   subject?: string
   outcome?: 'succeeded'|'failed'
   evidence?: string[]
+  pullRequests?: string[]
   facts?: z.infer<typeof observations>
   verification?: z.infer<typeof verification>
   taskId?: string
@@ -235,8 +265,10 @@ async function report(ctx: Manager, data: Report, op: Request) {
   if (!job || !dispatch || data.taskId && data.taskId!==dispatch.taskId ||
       data.dispatchId && data.dispatchId!==job.id || data.attemptId && data.attemptId!==attempt.task.id)
     throw new Error('报告只能关联本次执行的任务与派发。')
-  if (data.type!=='worker_done' && (data.facts || data.evidence || data.outcome || data.verification) || data.type==='worker_done' && !data.outcome)
+  if (data.type!=='worker_done' && (data.facts || data.evidence || data.outcome || data.verification || data.pullRequests) || data.type==='worker_done' && !data.outcome)
     throw new Error('只有 worker_done 需要 outcome 和验收证据。')
+  if (data.pullRequests && dispatch.questionId)
+    throw new Error('咨询助手请把地址告知直属负责人，由主派发统一回报。')
   if (data.type==='worker_done' && data.outcome==='succeeded') {
     const spec=specsFor(jobsFor(db,job.batchId)).get(job.key)
     if (!spec) throw new Error('缺少已核实的任务要求。')
@@ -256,8 +288,8 @@ async function report(ctx: Manager, data: Report, op: Request) {
   return receiptTool(ws,attempt,ctx.cwd,job,()=>{
     if (head) db.run(`INSERT INTO orchestration_report_heads(dispatchId,attemptId,repository,branch,head)
       VALUES(?,?,?,?,?)`,job.id,attempt.task.id,head.repository,head.branch,head.head)
-    if (data.type==='worker_done' && !dispatch.questionId && job.depth===1)
-      reportHints(db,job.id,data.body,data.evidence ?? [],head?.repository)
+    if (data.type==='worker_done' && !dispatch.questionId)
+      reportHints(db,job.id,data.body,data.evidence ?? [],head?.repository,data.pullRequests)
     const messageId=deliver(ctx,{id:data.type==='ask'?attempt.task.id:undefined,
       recipient:batch.actorId,type:data.type,body:data.body,subject:data.subject,dispatchId:job.id,runId:dispatchRun(ctx,job.id)})
     return op.save({messageId,taskId:dispatch.taskId,dispatchId:job.id,attemptId:attempt.task.id,
@@ -268,8 +300,9 @@ async function report(ctx: Manager, data: Report, op: Request) {
 export function reportingTools(ctx: Manager) {
   const identifiers={taskId:ref.optional(),dispatchId:ref.optional(),attemptId:ref.optional(),...request}
   return [
-    tool(ctx,'orchestration_send','给 coordinator 回报 worker_done、escalation 或 status。完成时用 outcome 表示执行结果，验收、核验与复核须另给 verification 和 evidence。核算时一条证据需包含对象、原始分项、算式、结果和单位。按 factKeys 用 facts 回传原值和证据编号，补充事实也须引用原值。',z.strictObject({
+    tool(ctx,'orchestration_send','给 coordinator 回报 worker_done、escalation 或 status。PR 交付用 pullRequests 逐一附完整地址，仅作为待核实线索。完成时用 outcome 表示执行结果，验收、核验与复核须另给 verification 和 evidence。核算时一条证据需包含对象、原始分项、算式、结果和单位。按 factKeys 用 facts 回传原值和证据编号，补充事实也须引用原值。',z.strictObject({
       ...identifiers,to:z.literal('coordinator'),type:z.enum(['worker_done','escalation','status']),subject:body(240).optional(),
+      pullRequests:z.array(body(500).refine(s=>!!pullRequest(s),'请提供完整 PR 地址。')).min(1).max(16).optional(),
       body:body(8000),outcome:z.enum(['succeeded','failed']).optional(),verification:verification.optional(),facts:observations.optional(),evidence:z.array(body(500)).max(16).optional(),
     }),args=>once(ctx,'send',args,op=>report(ctx,args,op))),
     tool(ctx,'orchestration_ask','向直属上级提问并结束当前回合。主机在答复到达时恢复。',z.strictObject({

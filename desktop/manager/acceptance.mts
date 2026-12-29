@@ -1,11 +1,12 @@
 import { z } from 'zod'
+import type { EvidenceReader } from './downstream.mts'
 import { storedJson } from '../../shared/guards.mts'
 import type { Database } from '../database.mts'
 import { workerAccount } from '../workers/access.mts'
 import { artifactVersion, checkout } from '../workers/directory.mts'
 import { parseReport } from '../workers/plan.mts'
 import { jobFor, sessionFor, terminalStates, type JobState } from '../workers/store.mts'
-import { checkFacts } from './facts.mts'
+import { checkFacts, requiredFacts } from './facts.mts'
 import { criteria, evidenceSource, expectation, registerCriteria, type ProofSource } from './criteria.mts'
 import { active, body, hash, type Manager } from './context.mts'
 
@@ -15,7 +16,7 @@ const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().trim()
 export const requirementsSchema=z.array(body(400)).min(1).max(16)
   .refine(values=>new Set(values.map(normalized)).size===values.length)
 const index=z.number().int().min(1).max(16)
-export const evidenceChecks=z.array(z.strictObject({criterion:index,evidenceIndex:index,reason:body(500)})).min(1).max(16)
+export const evidenceChecks=z.array(z.strictObject({criterion:index,evidenceIndex:index,quote:body(600).optional(),reason:body(500)})).min(1).max(16)
 export type Checks=z.output<typeof evidenceChecks>
 
 export function requirements(db:Database,taskId:string) {
@@ -53,7 +54,7 @@ export function noteRead(ctx:Manager,dispatchId:string,version:string|null,recor
 
 // Only an actual read of this report and version counts. A previously
 // completed turn may supply it within this request if its identity was verified.
-function checkedRead(ctx:Manager,dispatchId:string,digest:string) {
+function checkedRead(ctx:EvidenceReader,dispatchId:string,digest:string) {
   const read=ctx.ws.db.get<{sourceId:string}>(`SELECT r.sourceId FROM orchestration_report_reads r
     JOIN tasks t ON t.id=r.sourceId AND t.chatId=? AND t.botId=r.actorId
     WHERE r.dispatchId=? AND r.rootId=? AND r.actorId=? AND r.binding=? AND r.digest=?
@@ -63,7 +64,20 @@ function checkedRead(ctx:Manager,dispatchId:string,digest:string) {
   return read.sourceId
 }
 
-function checkCoverage(requested:string[]|undefined,evidence:string[],checks:Checks|undefined) {
+// A single, purely textual judgment has neither a separate evidence map
+// nor an independent fact/version check. It must point to the actual report.
+export function citationRequired(db:Database,taskId:string,version:string|null) {
+  const source=evidenceSource(db,taskId)
+  return (source==='report' || !source && !version) && !!criteria(db,taskId) &&
+    !requirements(db,taskId) && !requiredFacts(db,taskId)
+}
+
+function checkCoverage(requested:string[]|undefined,evidence:string[],checks:Checks|undefined,cite:boolean) {
+  if (cite) {
+    if (checks?.length!==1 || checks[0]?.criterion!==1 || !checks[0].quote)
+      throw new Error('请在 checks 中以 criterion=1、evidenceIndex、quote 原文摘录及 reason 说明证据如何支持验收。')
+    requested=['report']
+  }
   if (!requested && !checks) return
   if (!requested || checks?.length!==requested.length) throw new Error('请为每条验收条件提供对应的证据编号与理由。')
   const used=new Set<string>(),covered=new Set<number>()
@@ -71,6 +85,7 @@ function checkCoverage(requested:string[]|undefined,evidence:string[],checks:Che
     const entry=evidence[check.evidenceIndex-1]
     if (!entry || !requested[check.criterion-1] || used.has(normalized(entry)) || covered.has(check.criterion))
       throw new Error('验收条件与证据必须逐项对应，不能缺失或重复。')
+    if (check.quote && !entry.includes(check.quote)) throw new Error('quote 必须是指定 evidence 的原文摘录。')
     used.add(normalized(entry))
     covered.add(check.criterion)
   }
@@ -94,10 +109,10 @@ export function reportVerification(db:Database,dispatchId:string) {
 
 // Read-only verification on a later turn. Do not manufacture a new read
 // receipt, and do not carry the original reader's write permissions forward.
-export function confirmedReport(ctx:Manager,taskId:string,dispatchId:string) {
+export function confirmedReport(ctx:EvidenceReader,taskId:string,dispatchId:string) {
   const {db}=ctx.ws
   const job=jobFor(db,dispatchId)
-  const read=db.get<{digest:string;checks:string|null;reader:string;sourceId:string}>(`SELECT e.*,v.sourceId
+  const read=db.get<{digest:string;checks:string|null;reader:string;sourceId:string;standard:number}>(`SELECT e.*,v.sourceId
     FROM orchestration_evidence e JOIN orchestration_reviews v ON v.dispatchId=e.dispatchId
     JOIN orchestration_report_reads r ON r.sourceId=e.reader AND r.dispatchId=e.dispatchId AND r.digest=e.digest
     JOIN tasks t ON t.id=e.reader AND t.botId=r.actorId AND t.chatId=?
@@ -111,7 +126,8 @@ export function confirmedReport(ctx:Manager,taskId:string,dispatchId:string) {
   const report=parseReport(storedJson(record.report))
   if (report.type!=='worker_done' || report.outcome!=='succeeded' || report.verification!=='passed' || !report.evidence?.length)
     throw new Error('尚无有效的验收证据。')
-  checkCoverage(requirements(db,taskId),report.evidence,read.checks?evidenceChecks.parse(storedJson(read.checks)):undefined)
+  checkCoverage(requirements(db,taskId),report.evidence,read.checks?evidenceChecks.parse(storedJson(read.checks)):undefined,
+    read.standard>=2 && citationRequired(db,taskId,job.artifact))
   const source=evidenceSource(db,taskId)
   if (source==='artifact' && !job.artifact) throw new Error('验收版本已遗失。')
   if (source==='independent') {
@@ -126,7 +142,7 @@ export function confirmedReport(ctx:Manager,taskId:string,dispatchId:string) {
 
 // For code use the same delivered bytes. For a read-only investigation
 // the verifier must be a separate, explicitly attached task in this Run.
-function linkedReviews(ctx:Manager,dispatchId:string) {
+function linkedReviews(ctx:EvidenceReader,dispatchId:string) {
   return ctx.ws.db.all<{taskId:string;dispatchId:string;reviewOf:string|null;state:JobState;control:string|null}>(`
     SELECT d.taskId,d.id AS dispatchId,d.control,j.state,json_extract(j.spec,'$.reviewOf') AS reviewOf
     FROM orchestration_dispatches d JOIN worker_jobs j ON j.id=d.id
@@ -141,7 +157,7 @@ function linkedReviews(ctx:Manager,dispatchId:string) {
 }
 
 type ReviewLink=ReturnType<typeof linkedReviews>[number]
-function reviewCandidate(ctx:Manager,dispatchId:string,link:ReviewLink) {
+function reviewCandidate(ctx:EvidenceReader,dispatchId:string,link:ReviewLink) {
   const {db}=ctx.ws
   const {dispatchId:reviewDispatchId}=link
   if (link.control!==null || link.state!=='succeeded') throw new Error('尚无可用的独立核验报告。')
@@ -185,7 +201,7 @@ export function independentAttempts(ctx:Manager,dispatchId:string) {
   })
 }
 
-function independent(ctx:Manager,dispatchId:string,reviewDispatchId:string,reader?:string) {
+function independent(ctx:EvidenceReader,dispatchId:string,reviewDispatchId:string,reader?:string) {
   const {db}=ctx.ws
   const link=linkedReviews(ctx,dispatchId).find(r=>r.dispatchId===reviewDispatchId)
   if (!link) throw new Error('请指定同一计划中独立核验本次交付的派发。用 run_check 查看原任务 parentId 和已有复核。')
@@ -221,7 +237,7 @@ export function verifiedDelivery(ctx:Manager, dispatchId:string, version?:string
   const requested=requirements(db,taskId)
   if (report.verification!=='passed') throw new Error('验收需要已通过的核验结果。')
   checkFacts(db,taskId,report,proof?.report)
-  checkCoverage(requested,report.evidence,checks)
+  checkCoverage(requested,report.evidence,checks,citationRequired(db,taskId,job.artifact))
   const session=sessionFor(db,job.sessionId)
   workerAccount(ctx.ws,session.accountId,session.binding)
   if (db.get(`SELECT 1 FROM worker_session_jobs newer WHERE newer.nativeSessionId=?

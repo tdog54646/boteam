@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises'
 import type { TaskEvent } from '../../shared/renderer-models.mts'
 import type { AgentTask } from '../adapters/types.mts'
 import type { AttachmentStore } from '../attachments.mts'
-import { collaboration } from '../collaboration.mts'
+import { botPolicy, collaboration } from '../collaboration.mts'
 import { type BeforeClose, botItemTool, isReadOnlyItemRun, linkedItemPrompt } from '../bot-item-tool.mts'
 import type { MemoryTurn, TurnSelection } from '../bot-memory-types.mts'
 import { botOwnSkills, botSkillPrompt, type BotSkill } from '../bot-own-skills.mts'
@@ -89,13 +89,18 @@ async function itemTools(ctx: BotContext, {task, state, isActive}: TurnAttempt, 
   const ownerPrivate = !guest && !relation && !botDelegation && !linkedId &&
     ctx.botProfiles.workspaceKind(chatId,bot.id) === 'private'
   const itemTool = botItemTool(items, {beforeClose,focusItem,botId:bot.id, chatId, taskId:id, replyId,
+    questions:botPolicy(db,bot.id)?.questions,
     itemScope:linkedId && policy?.itemScope===linkedId ? linkedId : undefined,
     canAccessOwnerChat:ownerPrivate ? target => ctx.botProfiles.workspaceKind(target,bot.id) === 'private' : undefined,
     attachFiles: readOnly ? undefined : (paths,record) => ctx.attachments.attachBotFiles({chatId,replyId,cwd:itemCwd},paths,record),
     readOnly:readOnly &&
       !(itemContext?.reviewItemWrites && (isolatedReview || botDelegation?.childMode === 'review')),
-    verify: () => {
+    verify: writing => {
       controller.signal.throwIfAborted()
+      if (writing) {
+        const scope=collaboration(db,id)?.policy
+        if (scope?.manager && scope.readOnly) throw new Error('本次协作为只读，不能修改事项。')
+      }
       if (!isActive() || !state.verified || !db.get(`SELECT 1 FROM tasks WHERE id=? AND botId=?
         AND chatId=? AND accountId=? AND verifiedKey<>'' AND status='running'`,id,bot.id,chatId,account.id))
         throw new Error('事项操作需要已核验的原生会话。')

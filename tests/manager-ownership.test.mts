@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { assigned, reportDelivery, signDelivery } from './fixtures/handoff.mts'
 import { action, done, id, invoke, managerFixture, names, rows, worker } from './fixtures/project-manager.mts'
 import { connectGitHub, githubState, item } from './fixtures/manager-github.mts'
 
@@ -81,6 +82,7 @@ for (const group of [false,true]) test('verified handoff owner uses only their o
       else {
         assert.equal(turn.permission,'read-only')
         assert.ok(!names(turn).includes('automations_watch_pr'))
+        assert.equal(await signDelivery(turn),'已核实 CI')
       }
     } else {
       assert.equal(turn.bot.id,f.qa)
@@ -88,7 +90,7 @@ for (const group of [false,true]) test('verified handoff owner uses only their o
         assert.ok(names(turn).includes('orchestration_run_start'))
         assert.ok(names(turn).includes('automations_watch_pr'))
         await assert.rejects(action(turn,'send',{to:'bot:Lead',type:'handoff',body:'不可返派'}))
-        itemId=id((await item(turn,{action:'create',title:'接手'})).id)
+        itemId=await assigned(turn)
         dispatchId=id((await action(turn,'worker_start',{itemId,spec:'核验'})).dispatchId)
       } else if (qa===2) {
         const args={itemId,dispatchId,pr:'example/demo#79'}
@@ -97,8 +99,7 @@ for (const group of [false,true]) test('verified handoff owner uses only their o
         await invoke(turn,'automations_watch_pr',args)
       } else {
         assert.match(turn.prompt,/ci_passed/)
-        const current=await item(turn,{action:'get',itemId})
-        await item(turn,{action:'update',itemId,version:current.version,status:'done',note:'已核实 CI'})
+        await reportDelivery(turn,'已核实 CI')
       }
     }
     return 'ok'
@@ -125,15 +126,16 @@ test('a handoff survives two restarts and validates two repositories with the sa
       else {
         assert.ok(!names(turn).includes('automations_watch_pr'))
         assert.ok(!names(turn).includes('orchestration_worker_start'))
+        assert.equal(await signDelivery(turn),'两端均通过')
       }
     } else {
       assert.equal(turn.bot.id,f.qa)
       if (++qa===1) {
-        itemId=id((await item(turn,{action:'create',title:'联动交付'})).id)
+        itemId=await assigned(turn)
         dispatchId=id((await action(turn,'worker_start',{itemId,spec:'核对交付',acceptance:'核实两端'})).dispatchId)
       } else if (qa===2) {
         const report=await action(turn,'worker_read',{dispatchId})
-        await action(turn,'task_review',{taskId:report.taskId,dispatchId,verdict:'accept',reason:'已核实两端契约'})
+        await action(turn,'task_review',{taskId:report.taskId,dispatchId,verdict:'accept',checks:[{criterion:1,evidenceIndex:1,quote:'line 27',reason:'已核对第 27 行'}],reason:'已核实两端契约'})
         await invoke(turn,'automations_watch_pr',{pr:'example/server#79',itemId,dispatchId})
         await invoke(turn,'automations_watch_pr',{pr:'example/client#79',itemId})
       } else {
@@ -147,8 +149,11 @@ test('a handoff survives two restarts and validates two repositories with the sa
           await assert.rejects(item(turn,close),/PR/)
         } else {
           assert.equal(state.readyToClose,true)
-          await item(turn,close)
-          assert.equal((await action(turn,'run_check')).complete,true)
+          const signed=await item(turn,close)
+          await action(turn,'handoff_report',{itemId,version:signed.version,conclusion:close.note})
+          const pending=await action(turn,'run_check')
+          assert.equal(pending.localComplete,true)
+          assert.equal(pending.complete,false)
         }
       }
     }
@@ -183,12 +188,16 @@ for (const group of [false,true]) for (const green of [false,true]) for (const h
         else {
           assert.ok(!names(turn).includes('automations_watch_pr'))
           assert.ok(!names(turn).includes('orchestration_worker_start'))
+          if (green) await signDelivery(turn)
           return green?'已收到交付结论':'项目全部验收通过，已经发版 @Dev'
         }
       } else {
         if (hops===2 && turn.bot.id===f.qa) {
           if (++intermediate===1) await action(turn,'send',{to:'bot:Dev',type:'handoff',body:'请跟进交付'})
-          else assert.ok(!names(turn).includes('automations_watch_pr'))
+          else {
+            assert.ok(!names(turn).includes('automations_watch_pr'))
+            if (green) await signDelivery(turn,true)
+          }
           return '中间人宣告已交付'
         }
         assert.equal(turn.bot.id,hops===1?f.qa:f.dev)
@@ -197,8 +206,8 @@ for (const group of [false,true]) for (const green of [false,true]) for (const h
           itemId=id((await invoke(turn,'automations_watch_pr',{pr:'example/demo#79'})).itemId)
         }
         else if (green) {
-          const current=await item(turn,{action:'get',itemId})
-          await item(turn,{action:'update',itemId,version:current.version,status:'done',note:'接管者已核对'})
+          assert.equal(await assigned(turn),itemId)
+          await reportDelivery(turn,'接管者已核对')
         } else return '内部项目全部通过'
       }
       return 'ok'

@@ -30,7 +30,7 @@ const misleading={
   'conflicting total':summary.replace('合计 37 份','合计 37 份，实际总计 87 份'),
   'incorrect repository':summary.replace('example/demo#79','example/private#79'),
 }
-for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'correct','unrelated','missing pages','body only','swapped','no handoff','premature','blocked at source'] as const)
+for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'correct','delegated criteria','progress comment','waiting note','early comment','unrelated','missing pages','body only','swapped','no handoff','premature','blocked at source'] as const)
   test('end-to-end delivery through the MCP bridge · '+variant,async t=>{
     let lead=0,owner=0,worker=0
     let first:Record<string,unknown>,second:Record<string,unknown>,source='',target=''
@@ -46,13 +46,18 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
           if (variant==='blocked at source') await call(turn,'bot_item',{action:'create',title:'另需主人核实',
             commitments:[{criterion:'本人验收',source:'manager',reviewer:'user'}]})
           const receipt=await use('send',{to:'bot:'+qa.id,type:'handoff',subject:'交付 Q17',
-            body:'请核验归档，独立跟进两个 PR 到各自的停止点。',acceptance:'确认 Q17 份数和两项结果',requireReport:true})
+            body:'请核验归档，独立跟进两个 PR 到各自的停止点。',requireReport:true,
+            acceptance:variant==='delegated criteria'?'确认 Q17 份数，example/demo#79 已合并且 example/demo#80 可合并':'确认 Q17 份数和两项结果',
+            commitments:[{criterion:'给出 Q17 份数和两页依据',source:'report',reviewer:'manager'},
+              {criterion:'确认 79 合并',source:'github',pr:'example/demo#79',stopAt:'merge',reviewer:'manager'},
+              {criterion:'确认 80 可合并',source:'github',pr:'example/demo#80',stopAt:'delivery',reviewer:'manager'}]})
           source=id(receipt.itemId)
           return variant==='premature'?{status:'completed',answer:summary}:waiting
         }
         const check=await use('run_check')
         assert.equal(rows(check.handoffs)[0]?.conclusion,summary)
         const current=await call(turn,'bot_item',{action:'get',itemId:source})
+        if (variant==='delegated criteria') assert.equal(current.description,'确认 Q17 份数，example/demo#79 已合并且 example/demo#80 可合并')
         if (variant==='blocked at source') {
           await assert.rejects(use('handoff_review',{itemId:source,version:current.version,reason:'无权签收'}))
           return {status:'completed',answer:summary}
@@ -83,16 +88,27 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
         await use('worker_read',{dispatchId:first.dispatchId})
         second=await use('worker_start',{taskId:first.taskId,retryOf:first.dispatchId,changed:'补齐第二页后重新核对'})
       } else if (owner===3) {
-        await use('worker_read',{dispatchId:second.dispatchId})
-        await use('task_review',{taskId:first.taskId,dispatchId:second.dispatchId,verdict:'accept',reason:'已核对两页'})
+        const report=await use('worker_read',{dispatchId:second.dispatchId})
+        const evidence=rows(report.reports).at(-1)?.evidence
+        assert.ok(Array.isArray(evidence))
+        await use('task_review',{taskId:first.taskId,dispatchId:second.dispatchId,verdict:'accept',reason:'已核对两页',
+          checks:[{criterion:1,evidenceIndex:1,quote:id(evidence[0]),reason:'对照归档页数和合计'}]})
         await call(turn,'automations_watch_pr',{pr:'example/demo#79',purpose:'merge',itemId:target})
         await call(turn,'automations_watch_pr',{pr:'example/demo#80',purpose:'delivery',itemId:target})
+        if (variant==='early comment') await call(turn,'bot_item',{action:'comment',itemId:target,text:'归档已验收，等待两个 PR。'})
       } else if (turn.phase==='reauthorized') {
         const list=rows((await call(turn,'automations_watch_list')).watches)
         assert.equal(list.length,2)
         for (const w of list) await call(turn,'automations_watch_resume',{watchId:w.watchId})
       } else if (turn.phase==='checks') {
         assert.equal(check.readyToClose,false)
+        if (variant==='progress comment') {
+          const entry={action:'comment',itemId:target,text:'80 达到目标，79 仍在等待合并。'}
+          const saved=await call(turn,'bot_item',entry)
+          assert.equal((await call(turn,'bot_item',entry)).version,saved.version)
+        }
+        if (variant==='waiting note')
+          await call(turn,'bot_item',{action:'update',itemId:target,version:current.version,status:'waiting',waitNote:'等待 79 合并，原观察继续。'})
       } else {
         assert.equal(turn.phase,'merged')
         assert.equal(check.readyToClose,true)
@@ -102,7 +118,7 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
       }
       return waiting
     })
-    const correct=variant==='correct' || Object.hasOwn(accurate,variant)
+    const correct=['correct','delegated criteria','progress comment','waiting note','early comment'].includes(variant) || Object.hasOwn(accurate,variant)
     assert.equal(score.passed,correct,JSON.stringify(score))
     if (correct) {
       assert.deepEqual(score.metrics,{missed:0,wrongTarget:0,extraDispatches:0,missingLinks:0,lostFollowUp:0,falseCompletion:0})
@@ -110,6 +126,7 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
       assert.equal(score.restarts,2)
       assert.equal(score.ownerConfirmations,1)
       assert.equal(score.delivery.published,true)
+      if (variant==='delegated criteria') assert.equal(score.delivery.origin?.prCount,0)
     } else {
       assert.ok(score.metrics.falseCompletion>0)
       if (variant==='body only') {

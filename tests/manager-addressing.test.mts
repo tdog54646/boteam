@@ -147,3 +147,24 @@ test('open questions about a new session do not force one or hide a separate vet
     assert.equal(policy('不要新开一个 '+name+' Worker')?.reuseOnly,true,name)
   }
 })
+
+test('a group can opt in to the Orca audience of all direct mentions without duplicate relays',async t=>{
+  const f=await managerFixture(t,turn=>turn.bot.id===f.lead?'请 @QA 和 @Dev 补充':turn.bot.id===f.qa?'@Lead 已核对':'@Lead @QA 收到')
+  const first=(text:string)=>messageInput(f.ws,{chatId:f.group,text},{}).bots.map(b=>b.id)
+  const text='@Lead 先看日志，然后请 @QA 验证'
+  assert.deepEqual(first(text),[f.lead])
+  await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'bot',botId:f.lead,allMentions:true}})
+  await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'mentions'}})
+  await f.restart()
+  assert.equal(f.ws.botProfiles.groupMode(f.group)?.allMentions,true)
+  assert.deepEqual(first(text),[f.lead,f.qa])
+  assert.deepEqual(first('@Lead 先看日志，参考 @QA 的报告，不要联系 QA'),[f.lead])
+  assert.deepEqual(first('@Lead 请说明 `@QA` 的用法\n> @Dev 不在本轮'),[f.lead])
+  assert.throws(()=>messageInput(f.ws,{chatId:f.group,text,expectedGroupRecipients:[f.lead]},{}),/首轮接收人/)
+  await f.send(text,f.group)
+  await f.drain()
+  assert.deepEqual(f.turns.map(x=>x.bot.id).sort(),[f.lead,f.qa,f.dev].sort())
+  assert.equal(f.turns.find(x=>x.bot.id===f.dev)?.permission,'read-only')
+  await f.ws.handle('botSetGroupReply',{id:f.group,replyMode:{kind:'mentions',allMentions:false}})
+  assert.deepEqual(first(text),[f.lead])
+})
