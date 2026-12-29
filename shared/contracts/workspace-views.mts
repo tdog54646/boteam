@@ -47,7 +47,16 @@ export type DraftReceipt = { chatId: string } & (
   | { draftDigest: string }
   | { text: string; recipients: string[]; hasAttachments: boolean }
 )
-export type ActiveTask = Pick<Task, 'id' | 'chatId' | 'botId' | 'status' | 'usageLimit'>
+export interface RequestPreview {
+  id: string
+  kind: 'questions' | 'approval' | 'dispatchFiles'
+  preview: string
+  at: number
+}
+export type ActiveTask = Pick<Task, 'id' | 'chatId' | 'botId' | 'status' | 'usageLimit'> & {
+  request?: RequestPreview
+  side?: true
+}
 export interface BotPreview {
   id: string
   chatId: string
@@ -59,6 +68,7 @@ export type AgentTask = Pick<Task, 'id' | 'chatId' | 'botId' | 'accountId' | 'cr
 }
 export interface ViewActivity {
   tasks: ActiveTask[]
+  sideRequests?: ActiveTask[]
   usage: [string, { today: number; week: number; month: number }][]
   previews: BotPreview[]
   live: Pick<WorkspaceSnapshot, 'messages' | 'tasks'>
@@ -88,7 +98,7 @@ export interface ViewReset extends Envelope {
 export interface ViewSummary extends Envelope, Pick<ViewReset, 'directory' | 'delegations' | 'sideChats' | 'refreshAt'> {
   kind: 'summary'
   since: ViewVersion
-  activity: Pick<ViewActivity, 'tasks' | 'previews' | 'usage'>
+  activity: Pick<ViewActivity, 'tasks' | 'previews' | 'usage' | 'sideRequests'>
 }
 export interface ViewDelta extends Envelope {
   kind: 'delta'
@@ -119,7 +129,13 @@ export interface PromptExcerpt {
   text: string
 }
 export type BotRun = Pick<Task, 'id' | 'messageId' | 'createdAt' | 'status' | 'chatId'> & { text: string }
+export type RecentOutcome = Pick<Task, 'id' | 'botId' | 'chatId'> & {
+  status: 'done' | 'failed'
+  text: string
+  at: string
+}
 export type PanelRequest =
+  | { kind: 'outcomes'; status: RecentOutcome['status'] }
   | { kind: 'runs'; botId: string; cursor?: string }
   | { kind: 'bot'; botId: string }
   | { kind: 'turns'; chatId: string; cursor?: string }
@@ -129,6 +145,7 @@ export type PanelRequest =
   | { kind: 'files'; chatId: string; cursor?: string }
   | { kind: 'side'; chatId: string; parentId: string; botId: string; accountId: string; cursor?: string }
 export type PanelResult =
+  | { kind: 'outcomes'; rows: RecentOutcome[] }
   | { kind: 'runs'; runs: BotRun[]; next: string | null }
   | { kind: 'bot'; previews: [string, string][]; agents: AgentTask[] }
   | { kind: 'turns'; turns: string[]; next: string | null }

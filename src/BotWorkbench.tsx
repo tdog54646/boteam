@@ -22,7 +22,7 @@ const tabs: [string, import("lucide-react").LucideIcon, string, string][] = [
 ];
 
 export function BotWorkbench({ bot, tab, section, profileRequest, settingsProps, onTab, onClose, onOpenWorkspace,
-  onOpenHome, onOpenChat, onOpenItemResource, onNewChat, onConfigureChannel, onOpenAgent }: WorkbenchProps) {
+  onOpenHome, onOpenChat, onOpenItemResource, onNewChat, onConfigureChannel, onOpenAgent, activityLinks }: WorkbenchProps) {
   const t = useLanguage();
   const id = useId();
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
@@ -56,7 +56,7 @@ export function BotWorkbench({ bot, tab, section, profileRequest, settingsProps,
       {tab === "settings" ? <BotSettings key={(section || "main") + (profileRequest || "")} {...settingsProps} embedded
         onOpenProfileFile={filename => onTab("files", filename)} initialSection={section}
         onBack={() => onTab("home")}/> :
-        <BotWorkbenchTabs tab={tab} section={section} bot={bot} snapshot={settingsProps.state} invoke={settingsProps.invoke}
+        <BotWorkbenchTabs activityLinks={activityLinks} tab={tab} section={section} bot={bot} snapshot={settingsProps.state} invoke={settingsProps.invoke}
           onTab={onTab} onSettings={onSettings} onRefresh={settingsProps.refresh}
           onOpenHome={onOpenHome} onOpenChat={onOpenChat} onOpenItemResource={onOpenItemResource} onNewChat={onNewChat} onConfigureChannel={onConfigureChannel}
           onOpenAgent={onOpenAgent} onOpenSchedule={id => settingsProps.select("schedule:" + id)}/>}

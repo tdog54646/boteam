@@ -479,6 +479,7 @@ async function pinned(){
   await capture('pinned-drawing')
   await checkNavHint('首页','hint-home')
   await checkHintDismissal()
+  await expect(rail('等我处理')).toHaveCount(0)
   await checkNavHint('定时任务','hint-schedules')
   await checkNavHint('Excalidraw','hint-pinned')
   await rail('图片标注').click()

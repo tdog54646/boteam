@@ -178,6 +178,7 @@ else {
           completed: english ? 'Task completed' : '任务完成',
           failed: english ? 'Task failed' : '运行失败',
           approval: english ? 'Approval needed' : '等待审批',
+          question: english ? 'Answer needed' : '等待回答',
           schedule: status === 'failed'
             ? (english ? 'Scheduled task failed' : '定时任务失败')
             : (english ? 'Scheduled task completed' : '定时任务完成'),

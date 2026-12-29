@@ -83,7 +83,7 @@ type CommandContext = AccountOperations & Pick<WorkspaceResources,'db'|'closed'|
     snapshot(): WorkspaceData
     decide: Operation<'approve'>
     sendSlash: Operation<'send'>
-  } & {[K in 'answerQuestions'|'composerActions'|'createAgentChat'|'createLocalAgentTerminal'|'editGroup'|
+  } & {[K in 'answerQuestions'|'chooseDispatchFiles'|'composerActions'|'createAgentChat'|'createLocalAgentTerminal'|'editGroup'|
     'forkChat'|'removeBot'|'sendDraft'|'slashInfo'|'threadGoal']: Operation<K>}
 
 export type WorkspaceResult<K extends CommandName> = K extends 'snapshot'
@@ -224,6 +224,7 @@ const commands = {
   editGroup: (ws, p) => ws.editGroup(p),
   approve: (ws, p) => ws.decide(p),
   answerQuestions: (ws, p) => ws.answerQuestions(p),
+  chooseDispatchFiles: (ws, p) => ws.chooseDispatchFiles(p),
   cancelUsageLimitContinue: (ws, p) => ws.usageLimits.cancelAuto(p.taskId, p.endedAt),
   continueUsageLimit: (ws, p) => ws.usageLimits.resume(p.taskId, false, p.endedAt, p.switchTo, p.enableAuto),
   cancel: (ws, p) => ws.cancel(p.taskId),

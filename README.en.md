@@ -39,6 +39,9 @@ Of the 44 entries in the [agent catalog](shared/agent-catalog.mts), 22 support b
 
 | Task | How it works |
 | --- | --- |
+| Find requests | **Needs you** leads the items on each Bot’s **Home** and in group chats. Click the **Activity** bell at the top of the window to find questions, approvals, file selections, items and pairing requests across projects. Open one to respond. **Completed** and **Failed** each show the last 100 tasks. Enable **Settings → Notifications → Answer needed** for question alerts. |
+| Review a delivery | Choose **View delivery** on a project member’s or implementation Worker’s receipt. Compare **Committed** with **Working tree**. A later change to the checkout does not replace the recorded commits. |
+| Share original files | Attach files to the request. When a local Bot delegates, confirm the recipient and choose **Share selected files** (up to 64 MiB per recipient) or **Send text only**. Both receipts show the SHA-256 of each read-only copy. Forwarding requires a new selection. |
 | Extend the workspace | Open **Plugins**, second in the left rail. Install Excalidraw or Image Markup and pin it below Channels. The workspace previews DOCX and XLSX files without any plugins. [User guide](docs/plugins.md) · [Plugin development](docs/plugin-development.md) (Chinese) |
 | Run work in stages | In a project group, ask “@Lead investigate the export, fix it and ask @QA to review once tests pass.” The lead receives the first turn, chooses teammates, starts [managed workers](docs/guide.zh-CN.md#受管-worker-和分阶段任务) (Chinese) and checks evidence. Start with `@Lead and @QA` to ask both to reply immediately. |
 | Track a delivery | Ask the lead to link the plan, workers and PR to a single item. With GitHub connected, the lead can [wait for CI or reviews](docs/guide.zh-CN.md#事项和-pr-跟进) (Chinese) and follow up within the original request. |

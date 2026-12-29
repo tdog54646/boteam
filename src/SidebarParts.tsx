@@ -35,7 +35,7 @@ export function RailTaskState({ status, decorative = false }: {status?: string, 
   const tr = useLanguage();
   if (!["running","approval","queued"].includes(status || "")) return null;
   const label = status === "running" ? tr("正在回复", "Replying")
-    : status === "approval" ? tr("等待批准", "Awaiting approval") : tr("排队中", "Queued");
+    : status === "approval" ? tr("等待处理", "Needs attention") : tr("排队中", "Queued");
   if (status === "running") return <BotWorkingIndicator label={decorative ? undefined : label}/>;
   return <i className={`rail-task-dot rail-task-${status}`}
     role={decorative ? undefined : "img"} aria-hidden={decorative || undefined} aria-label={decorative ? undefined : label}/>;

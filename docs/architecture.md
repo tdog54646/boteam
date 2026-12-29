@@ -17,6 +17,15 @@ BoTeam 的桌面端是一个模块化单体。会话、消息、任务和审批�
 
 [模型与命令目录](../desktop/native-catalogs.mts) 按账号、会话、目录、原生线程和设置区分结果。并发读取共享已登记的请求。后台刷新期间允许读取上次成功的结果，实际提交时重新核实能力。账号换绑、设置变化或窗口宿主关闭后，失效结果不得再写回。每个账号保留最近的 64 个命令查询范围，未完成的请求暂时保留。
 
+## 等待请求、交付和移交附件
+
+- [活动摘要](../desktop/queries/activity.mts)只为正在等待的请求附加编号、类型、开始时间和最多 160 字的标题或首个问题。移交申请只预览接收人。侧聊经父会话与账号核验后只提供通用提示。[等我处理](../src/inbox.ts)按请求、事项或频道内的申请编号去重。[Bot 主页](../src/BotWorkbenchTabs.tsx)和[群组主页](../src/BotGroupItemsPanel.tsx)共用[事项列表](../src/BotItemsPanel.tsx)，原生请求排在事项前，沿用原有事项操作。群组默认限本群，切换来源时只扩展事项范围。标题栏的[活动对话框](../src/ActivityDialog.tsx)按需加载，保留当前会话、草稿和事项筛选。审批和回答仍由[原任务](../desktop/turns/requests.mts)逐项校验。完成和失败记录通过 [readPanel](../desktop/queries/panels.mts) 分别按需查询，每类最多 100 条。
+- [交付记录](../desktop/delivery-ranges.mts)在原生执行前保存工作树实际 HEAD、分支、Git 目录和起始改动标记，成功后记录终点和可用的产物指纹。同一 Worker 任务重试保留初始基线，新派发另行取值。[交付面板](../desktop/panel-delivery.mts)从任务关系解析工作树，重查会话、成员和目录。提交差异只接受已记录且能验证祖先关系的提交对。面板版本失效须刷新，缺少端点返回 `files: null`，空数组仅表示两端已核对且没有文件差异。工作区改动始终读取当前目录。
+- [附件移交](../desktop/dispatch-files.mts)从当前用户消息或上一次确认接收的副本取候选。每位本机接收人分别等待用户选择。文件复制和摘要计算在事务外完成，整批子任务和附件关系在同一事务写入。失败回收暂存文件。副本在 `attachments` 中使用 `dispatch:<接单消息编号>` 范围，`messageId` 为空，不进入普通附件列表和 Fork。接单回合启动前复核收件范围和文件摘要。删除接单消息时按消息范围释放副本。
+- **升级与回退**　启动时按需创建 `delivery_ranges` 和 `dispatch_files`，旧任务保留原记录，缺失的历史提交范围不补算。「等待回答」使用独立设置 `notification.question`，旧工作区默认关闭。[便携备份](../desktop/settings-data.mts)保留原消息附件，排除本机副本、可执行派工关系和交付工作树记录。恢复不会重新授权或续发附件。升级前可导出备份。若需回退，先结束或停止在途派工并退出应用，再用旧版恢复升级前的备份。恢复该备份会丢失备份之后的记录。
+
+设计参考 Orca 的[Bot 主页事项](https://github.com/stablyai/orca/blob/eaefb224cf697d25e7ae5a3eecf140428bee7fdf/src/renderer/src/components/bots/panel/BotActivityPanel.tsx#L395-L415)、[群组事项](https://github.com/stablyai/orca/blob/eaefb224cf697d25e7ae5a3eecf140428bee7fdf/src/renderer/src/components/bots/groups/BotGroupItemsPanel.tsx#L65-L98)、[待处理分组](https://github.com/stablyai/orca/blob/eaefb224cf697d25e7ae5a3eecf140428bee7fdf/src/renderer/src/components/bots/needs-you/BotNeedsYouSection.tsx)、[活动收件箱](https://github.com/stablyai/orca/blob/eaefb224cf697d25e7ae5a3eecf140428bee7fdf/src/renderer/src/components/activity/inbox/ActivityInbox.tsx)、[分支比较](https://github.com/stablyai/orca/blob/eaefb224cf697d25e7ae5a3eecf140428bee7fdf/src/main/git/source-control/comparisons/branch-compare.ts)和[事项消息附件](https://github.com/stablyai/orca/blob/eaefb224cf697d25e7ae5a3eecf140428bee7fdf/src/main/runtime/rpc/methods/orchestration/messaging/bot-item-mail-files.ts)。
+
 ## 主动委派与群内接力
 
 [输入框](../src/composer/input.ts)和[主进程](../desktop/turns/message-input.mts)共用[首轮收件规则](../shared/initial-recipients.mts)。本机用户普通消息才会开启新的主动协作。定时任务、渠道、受邀成员、侧聊、原生命令、目标、插件和事项等入口不因此获得权限。私聊先给当前 Bot。群聊有开头连续点名时，默认仅该组和手选收件人先收到，正文提及保留给协调者判断。开启 `allMentions` 后合并全部有效点名。没有开头点名时合并正文点名与手选收件人，再按群默认设置兜底。主进程复核客户端预览，名单变化时要求重新确认。多人直接收件可在本群咨询新成员，或由首个申请移交者原子认领责任。接力发言者只可咨询新成员。这两种角色均无 Worker 和计划管理工具。

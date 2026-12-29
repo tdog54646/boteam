@@ -17,6 +17,7 @@ import "./channel-setup.css";
 interface DialogProps extends ChannelBinding {
   state: RendererState;
   initialBotId?: string;
+  requestId?: string;
   refreshSnapshot: Refresh;
   onClose: () => void;
   onManageBots: () => void;
@@ -283,7 +284,7 @@ function ChannelPermission({ config, state, bot, catalog, action, busy, switchin
   </div>;
 }
 
-function ConfiguredChannel({ platform, config, state, invoke, refreshSnapshot, action, busy, catalog, onManageBots, onBotAccess, onClose, edit }: DialogProps & ChannelControls & {config: Channel, catalog: PermissionCatalog, edit: () => void}) {
+function ConfiguredChannel({ requestId, platform, config, state, invoke, refreshSnapshot, action, busy, catalog, onManageBots, onBotAccess, onClose, edit }: DialogProps & ChannelControls & {config: Channel, catalog: PermissionCatalog, edit: () => void}) {
   const t = useLanguage();
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [pendingBot, setPendingBot] = useState<string | null>(null);
@@ -334,7 +335,7 @@ function ConfiguredChannel({ platform, config, state, invoke, refreshSnapshot, a
       {!bots.length && <button type="button" className="channel-guide-link" onClick={() => { onClose(); onManageBots(); }}>{t("添加 Bot", "Add bot")}</button>}
       <ChannelPermission config={config} state={state} bot={activeBot} catalog={catalog} action={action} busy={busy || switching} switching={switching}/>
     </section>
-    <ChannelAccessSettings config={config} platform={platform} bot={activeBot} bindingBusy={busy || switching}
+    <ChannelAccessSettings requestId={requestId} config={config} platform={platform} bot={activeBot} bindingBusy={busy || switching}
       invoke={invoke} refreshSnapshot={refreshSnapshot}/>
     <div className="setup-actions">
       {!confirmRemove ? <>
@@ -352,7 +353,7 @@ function ConfiguredChannel({ platform, config, state, invoke, refreshSnapshot, a
   </div>;
 }
 
-function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onManageBots, onBotAccess, initialBotId }: DialogProps) {
+function Dialog({ requestId, platform, config, state, invoke, refreshSnapshot, onClose, onManageBots, onBotAccess, initialBotId }: DialogProps) {
   const t = useLanguage();
   const catalog = useChannelPermissionOptions(config, state, invoke);
   const ref = useRef<HTMLDialogElement>(null);
@@ -421,7 +422,7 @@ function Dialog({ platform, config, state, invoke, refreshSnapshot, onClose, onM
     <div className="channel-setup-body">
       <Notice>{error || config?.detail}</Notice>
       {!configured && initialBotId && <p className="setup-qr-hint">{t("连接到", "Connect to")} {state.bots.find(bot => bot.id === initialBotId)?.name}</p>}
-      {config && configured && !edit ? <ConfiguredChannel {...{ platform, config, state, invoke, refreshSnapshot, action, busy, catalog, onManageBots, onBotAccess, onClose }}
+      {config && configured && !edit ? <ConfiguredChannel {...{ requestId, platform, config, state, invoke, refreshSnapshot, action, busy, catalog, onManageBots, onBotAccess, onClose }}
         edit={() => { setError(""); setEdit(true); }}/>
         : platform.qr ? <QrSetup {...{ platform, config, invoke, initialBotId }}/>
         : <CredentialForm {...{ platform, config, invoke, action, busy }} onSaved={() => setEdit(false)} onCancel={edit ? () => setEdit(false) : null}/>}

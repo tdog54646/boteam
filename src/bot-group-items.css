@@ -8,3 +8,5 @@
 .group-items-filter label { min-height: 25px; font-size: 12px; }
 .group-items-filter fieldset { margin: 6px 0 0; padding: 0; border: none; }
 .group-items-filter legend { color: var(--muted); font-size: 12px; }
+.group-item-scope { justify-content: space-between; margin-bottom: 6px; }
+.group-item-scope select { color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 3px; }

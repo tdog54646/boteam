@@ -1,0 +1,37 @@
+.dispatch-files, .dispatch-receipts {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.dispatch-files strong { flex-wrap: wrap; }
+.dispatch-files p { margin: 6px 0; }
+.dispatch-brief { white-space: pre-wrap; max-height: 9.6em; overflow: auto; }
+.dispatch-files small, .dispatch-receipts small { color: var(--muted); font-size: 12px; }
+.dispatch-files [role="alert"] { color: var(--danger); }
+.dispatch-file-choices {
+  display: grid;
+  gap: 2px;
+  max-height: 40vh;
+  overflow: auto;
+  margin: 8px 0;
+}
+.dispatch-file-choices label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  padding: 6px;
+  cursor: pointer;
+}
+.dispatch-file-choices label:hover, .dispatch-file-choices label:has(:checked) { background: var(--hover); }
+.dispatch-file-choices input { margin: 0; }
+.dispatch-receipts {
+  margin: 6px 0 6px 20px;
+  border-left: 2px solid var(--line-strong);
+  padding-left: 10px;
+}
+.dispatch-receipts summary { cursor: pointer; }
+.dispatch-receipts code { font-family: var(--mono); font-size: 0.94em; user-select: all; }
+.dispatch-receipts details > code { display: block; margin: 4px 0; }

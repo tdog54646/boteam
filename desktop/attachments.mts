@@ -1,6 +1,6 @@
 import type { Attachment } from '../shared/renderer-models.mts'
 import { errorCode } from './errors.mts'
-import type { FileInput } from '../shared/chat-commands.mts'
+import { maxDispatchBytes, type FileInput } from '../shared/chat-commands.mts'
 import type { Database } from './database.mts'
 import type { Thumbnailer } from './workspace-types.mts'
 import type { AttachmentRow, FolderRow } from './rows.mts'
@@ -47,7 +47,7 @@ const maxFolderEntries = 512
 const maxFolderDepth = 16
 const ignoredDirectories = new Set(['node_modules', 'vendor', 'bower_components', 'dist', 'build',
   'target', 'coverage', 'out', 'release', 'venv', '__pycache__', 'deriveddata', 'pods'])
-const privateKey = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:[._-].*)?$|\.(?:key|pem|p12|pfx|jks|keystore|keychain(?:-db)?|kdbx)$|\.env(?:[.-].*)?$|-firebase-adminsdk-.*\.json$/i
+const privateKey = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:[._-].*)?$|\.(?:key|pem|p8|ppk|p12|pfx|jks|keystore|keychain(?:-db)?|kdbx)$|\.env(?:[.-].*)?$|-firebase-adminsdk-.*\.json$/i
 const credentialName = /^(?:credentials?|secrets?|api[_-]?keys?|private[_-]?keys?|client[_-]?secrets?|service[_-]?accounts?)(?:[-_.].*)?$|^(?:tokens?|auth)(?:\.(?:json|ya?ml|toml|xml|db|sqlite3?|plist|txt))?$/i
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -91,7 +91,7 @@ function transferredFile(file: FileInput): Entry & {size:number} {
   }
 }
 
-async function copyFileSnapshot(source: string, destination: string, remaining = Infinity, singleLink = false) {
+export async function copyFileSnapshot(source: string, destination: string, remaining = Infinity, singleLink = false) {
   const handle = await open(source, flags)
   try {
     const info = await handle.stat()
@@ -170,6 +170,12 @@ async function selectedEntry(source: string, storeDir: string, protectedPaths: R
     return { name, kind: 'folder', save: destination => copyFolderSnapshot(path, destination, protectedPaths) }
   }
   return { name, kind: 'file', save: async destination => ({ size: await copyFileSnapshot(path, destination) }) }
+}
+
+export function canDispatchFile({id,name,size,kind}: Pick<Attachment,'id'|'name'|'size'|'kind'>) {
+  return typeof id === 'string' && uuid.test(id) && typeof name === 'string' && name === fileName(name) &&
+    !omittedName(name,false) && (kind === 'text' || kind === 'file') &&
+    Number.isSafeInteger(size) && size >= 0 && size <= maxDispatchBytes
 }
 
 export function imageType(bytes: Buffer) {
@@ -262,7 +268,7 @@ export class AttachmentStore {
     }
   }
   validateScope(scope: string) {
-    if (typeof scope === 'string' && scope.startsWith('crop:')) throw new Error('无效的附件草稿。')
+    if (typeof scope === 'string' && (scope.startsWith('crop:') || scope.startsWith('dispatch:'))) throw new Error('无效的附件草稿。')
     if (typeof scope !== 'string' || scope.length > 180) throw new Error('附件草稿无效。')
     if (scope.startsWith('draft:') && uuid.test(scope.slice(6)) &&
         !this.db.get('SELECT 1 FROM chats WHERE id=?', scope.slice(6))) return
@@ -280,7 +286,7 @@ export class AttachmentStore {
     ).map(({ fileCount, skippedCount, ...row }) => row.kind === 'folder' ? { ...row, fileCount, skippedCount } : row)
   }
   visible(scope: string, id: string) {
-    if (typeof scope !== 'string' || !scope || scope.startsWith('crop:') || typeof id !== 'string' || !uuid.test(id)) return null
+    if (typeof scope !== 'string' || !scope || scope.startsWith('crop:') || scope.startsWith('dispatch:') || typeof id !== 'string' || !uuid.test(id)) return null
     return this.db.get<AttachmentRow>(`SELECT a.* FROM attachments a
       WHERE a.id=? AND
       ((a.messageId IS NULL AND a.scope=?) OR EXISTS (

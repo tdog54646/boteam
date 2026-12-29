@@ -234,7 +234,7 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
     case "attachment": view = chatId && <SourceAttachmentView chatId={chatId} attachmentId={tab.attachmentId}
       title={tab.title} invoke={invoke} onOpenUrl={url => open({type:"url",url})} />; break;
     case "files": view = <FilesView initialPath={tab.path} call={call} open={open} />; break;
-    case "changes": view = <ChangesView active={active} call={call} open={open} />; break;
+    case "changes": view = <ChangesView active={active} call={call} open={open} delivery={tab.delivery} botId={tab.botId}/>; break;
     case "terminal": view = <Suspense fallback={<div className="wp-empty"><Spinner /> {tr("正在打开终端…", "Opening terminal…")}</div>}>
       <TerminalView active={active} call={call} />
     </Suspense>; break;
@@ -247,7 +247,7 @@ function TabContent({ tab, chatId, initialProjectCwd, active, invoke, bots, agen
   }
   return <section className="wp-tab-body" role="tabpanel" aria-labelledby={"wp-tab-" + tab.id}
     id={"wp-panel-" + tab.id} hidden={!active}>
-    {bots.length > 1 && (tab.type === "home" || tab.type === "files" || tab.type === "changes") &&
+    {!tab.delivery && bots.length > 1 && (tab.type === "home" || tab.type === "files" || tab.type === "changes") &&
       <label className="wp-scope">
         <Folder size={13} />
         <select aria-label={tr("成员工作目录", "Member working directories")} value={tab.fileTaskId ? "task:" + tab.fileTaskId : tab.botId || bots[0]?.id}
@@ -314,6 +314,7 @@ export function WorkspacePanel({ chatId, botId, draftScope, initialProjectCwd, b
     }
     const existing = tabs.find((tab) => tab.type === details.type &&
       (tab.botId || botId) === (details.botId || botId) && tab.fileTaskId === details.fileTaskId &&
+      JSON.stringify(tab.delivery) === JSON.stringify(details.delivery) &&
       tab.path === details.path && (tab.location || tab.url) === details.url &&
       tab.attachmentId === details.attachmentId);
     if (existing) {

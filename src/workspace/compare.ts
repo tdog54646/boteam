@@ -1,3 +1,4 @@
+import { requestPreview, sideRequests } from "../../shared/request-preview.mts";
 import { accountTokenUsage } from "../../shared/token-usage.mts";
 import { delegationViews } from "../botDelegationViews.ts";
 import type { RendererState, WorkspaceSnapshot } from "../model.ts";
@@ -58,9 +59,12 @@ export function matchesSnapshot(state: RendererState, full: WorkspaceSnapshot, d
   if (rows.some(m => m.taskId && live.has(m.taskId) && !rendered.has(m.id))) return false;
   const active = tasks
     .filter(t => ["queued", "running", "approval", "quota"].includes(t.status))
-    .map(({ id, chatId, botId, status, usageLimit }) => ({ id, chatId, botId, status, usageLimit }));
+    .map(({ id, chatId, botId, status, usageLimit, approval, startedAt, createdAt }) => ({
+      id, chatId, botId, status, request: status === "approval" ? requestPreview(approval, startedAt ?? createdAt) : undefined, usageLimit,
+    }));
   if (
     !equals(view.activity.tasks, active) ||
+    !equals(view.activity.sideRequests ?? [], sideRequests(full)) ||
     !equals(view.activity.agents, agents) ||
     !equals(view.activity.usage, [...accountTokenUsage(tasks)])
   )

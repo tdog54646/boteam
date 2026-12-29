@@ -13,9 +13,30 @@ window.boteam.dropAttachments('draft', ['/file'])
 transport['workspace:unknown']('snapshot')
 
 declare const invoke: Invoke
+await invoke('chooseDispatchFiles',{taskId:'t',requestId:'r',attachmentIds:['a']})
+// @ts-expect-error A recipient cannot be changed in the approval.
+await invoke('chooseDispatchFiles',{taskId:'t',requestId:'r',attachmentIds:['a'],recipientId:'other'})
+// @ts-expect-error File authorization is bound to one pending request.
+await invoke('chooseDispatchFiles',{taskId:'t',attachmentIds:['a']})
+await invoke('setNotificationSetting',{type:'question',enabled:true})
+// @ts-expect-error Notification preferences are boolean.
+await invoke('setNotificationSetting',{type:'question',enabled:'yes'})
+const outcomes = await invoke('readPanel',{kind:'outcomes',status:'failed'})
+outcomes.rows.map(row=>row.chatId)
+// @ts-expect-error Pending requests must come from the synchronized activity snapshot.
+await invoke('readPanel',{kind:'outcomes',status:'approval'})
 invoke('send',{chatId:'group',text:'Status?',recipients:[],expectedGroupRecipients:['lead']})
 // @ts-expect-error A group routing preview contains member IDs.
 invoke('send',{chatId:'group',text:'Status?',expectedGroupRecipients:true})
+const delivery={kind:'worker',parentTaskId:'parent',jobId:'job'} as const
+const changes = await invoke('panelChanges',{chatId:'c',botId:'b',delivery})
+if(changes.comparison?.files) await invoke('panelDiff',{chatId:'c',botId:'b',delivery,path:'one.txt',range:'committed',revision:changes.comparison.revision})
+// @ts-expect-error A receipt must identify both the Worker and its parent.
+await invoke('panelChanges',{delivery:{kind:'worker',jobId:'unbound'}})
+// @ts-expect-error Only the host may choose a Git range.
+await invoke('panelChanges',{base:'HEAD~1',head:'HEAD'})
+// @ts-expect-error A committed diff must be bound to the comparison on display.
+await invoke('panelDiff',{path:'one.txt',range:'committed'})
 const navigation=await invoke('pluginNavigation',{})
 if(navigation[0])await invoke('pluginPin',{...navigation[0].launch,pinned:true})
 // @ts-expect-error Only the installed manifest may choose the icon.

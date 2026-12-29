@@ -7,7 +7,7 @@ import type { Database } from './database.mts'
 type NotificationContext = Pick<WorkspaceResources, 'db' | 'closed'> &
   Pick<WorkspaceOptions, 'isChatVisible' | 'showNotification'>
 
-const types: NotificationKind[] = ['completed', 'failed', 'approval', 'schedule']
+const types: NotificationKind[] = ['completed', 'failed', 'approval', 'question', 'schedule']
 
 export function notificationSettings(db: Database) {
   const values = new Map(db.all<{ key: string; value: string | null }>("SELECT key,value FROM settings WHERE key LIKE 'notification.%'").map(row => [row.key, row.value]))
@@ -31,7 +31,7 @@ export function deliverNotification(workspace: NotificationContext, type: Notifi
   if (botId) {
     const row = workspace.db.get<{ config: string }>('SELECT config FROM bot_profiles WHERE botId=?',botId)
     const preferences = row && readBotConfig(row.config).notifications
-    if (preferences?.muted || preferences?.[detail.status] === false) return
+    if (preferences?.muted || (detail.status !== 'question' && preferences?.[detail.status] === false)) return
   }
   const language = workspace.db.get<{ value: string | null }>("SELECT value FROM settings WHERE key='notification.language'")?.value
   // System notifications are best effort. A desktop service failure must never change a task's outcome.
@@ -66,7 +66,7 @@ export function notifyTask(workspace: NotificationContext, taskId: string, statu
   if (!row) return
   if (row.botChat || row.groupAssignment)
     workspace.db.transaction(() => markUnseenBotChat(workspace,row.chatId,row.groupAssignment))
-  const scheduledResult = row.scheduleName && status !== 'approval'
+  const scheduledResult = row.scheduleName && status !== 'approval' && status !== 'question'
   // Dispatching is an intermediate step. Only the report completes the run.
   if (scheduledResult && row.dispatchId && status === 'completed') return
   deliverNotification(workspace, scheduledResult ? 'schedule' : status,

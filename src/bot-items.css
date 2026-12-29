@@ -11,6 +11,22 @@
 .item-home-row { min-width: 0; padding-inline: 7px 2px; min-height: 29px; gap: 4px; }
 .item-home-row:hover, .item-home-row:focus-within, .item-group-toggle:hover, .item-back:hover { background-color: var(--hover); }
 .item-open { flex: 1; min-width: 0; gap: 7px; text-align: start; line-height: 20px; height: 29px; }
+.item-group.needs_you .item-group-toggle { color: var(--fg); font-weight: 600; }
+.item-group.needs_you .item-group-toggle small {
+  margin-inline-start: 0; padding: 0 5px; border-radius: 5px; background: var(--hover);
+  color: var(--muted); font-weight: 500; font-size: 11px; line-height: 16px;
+}
+.item-request {
+  display: grid; grid-template-columns: 16px minmax(0,1fr) 14px; align-items: center; gap: 8px;
+  width: 100%; padding: 7px; text-align: start; border-radius: 7px; line-height: 1.45;
+}
+.item-request:hover, .item-request:focus-visible { background: var(--hover); }
+.item-request > svg:first-child { color: var(--accent); }
+.item-request:is([data-kind=approval],[data-kind=dispatchFiles]) > svg:first-child { color: var(--warning); }
+.item-request > svg:last-child { color: var(--subtle); }
+.item-request strong, .item-request small { display: block; overflow: hidden; }
+.item-request strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.item-request small { margin-top: 1px; color: var(--muted); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
 .item-mark, .item-number, .item-age { flex: none; color: var(--muted); }
 .item-mark.done { color: var(--success); }
 .item-mark.needs_you, .item-mark.followup { color: var(--warning); }

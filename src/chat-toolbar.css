@@ -6,6 +6,13 @@
   gap: 8px;
   margin-left: auto;
 }
+.header-actions .activity-trigger { position: relative; color: var(--fg); border-radius: 50%; }
+.activity-count {
+  position: absolute; inset-block-start: -2px; inset-inline-end: -3px; pointer-events: none;
+  min-width: 15px; line-height: 15px; padding: 0 4px; border-radius: 999px;
+  background: var(--solid); color: var(--on-solid); font-size: 10px; font-weight: 600;
+  font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--canvas);
+}
 .chat-tools { position: relative; display: flex; align-items: center; gap: 5px; }
 .chat-tools .icon-btn { border-radius: 50%; color: var(--fg); }
 .chat-tools .icon-btn[aria-expanded=true] { background: var(--hover); }

@@ -130,3 +130,40 @@ test('Bot mute, event preferences and unread chat state are independent and surv
   assert.equal(context.viewedChatId,home)
   assert.equal(chatUnread(home),false)
 })
+
+test('native questions have a separate opt-in notification, still honoring Bot mute',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'boteam-question-alert-'))
+  const events:string[]=[]
+  let waiting=Promise.withResolvers<void>()
+  const ws=new Workspace({root,showNotification:notice=>events.push(notice.type),adapters:{codex:partial({
+    async run({emit,ask}:AgentTask) {
+      emit({type:'identity',key:'owner',value:'owner'})
+      const answer=ask!([{id:'one',question:'Which one?'}])
+      waiting.resolve()
+      await answer
+    },
+  })}})
+  t.after(async()=>{await ws.close();await rm(root,{recursive:true,force:true})})
+  ws.db.run("INSERT INTO accounts(id,provider,identity,info) VALUES('a','codex','owner',?)",JSON.stringify({status:'ready'}))
+  const bot=await ws.handle('createBot',{name:'Tester',accountId:'a'})
+  const chatId=await ws.handle('botHome',{id:bot})
+  async function send() {
+    waiting=Promise.withResolvers<void>()
+    await ws.handle('send',{chatId,text:'ask',recipients:[bot]})
+    await waiting.promise
+    const task=ws.snapshot().tasks.find(row=>row.status==='approval')!
+    assert.ok(task.approval?.requestedAt)
+    await ws.handle('answerQuestions',{taskId:task.id,requestId:task.approval.id,answers:{one:'First'}})
+    await Promise.all(ws.lanes.values())
+  }
+  await ws.handle('setNotificationSetting',{type:'approval',enabled:true})
+  await send()
+  assert.deepEqual(events,[])
+  await ws.handle('setNotificationSetting',{type:'question',enabled:true})
+  await ws.handle('setNotificationSetting',{type:'approval',enabled:false})
+  await send()
+  assert.deepEqual(events,['question'])
+  await ws.handle('botConfigure',{id:bot,notifications:{muted:true}})
+  await send()
+  assert.deepEqual(events,['question'])
+})

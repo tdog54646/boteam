@@ -195,6 +195,13 @@ async function launchFixtureMain() {
           emit({ type: 'text', value: '已收到所选文本和评论。' })
           return
         }
+        if (prompt.includes('侧聊待处理验收')) {
+          assert.notEqual(chatId,'engineering-chat')
+          const answer=await ask!([{id:'one',question:'私有侧聊问题',options:[{label:'了解'}]}])
+          assert.equal(answer && answer.one?.answers[0],'了解')
+          emit({type:'text',value:'侧聊回答已记录。'})
+          return
+        }
         if (prompt.includes('侧聊验收问题一') || prompt.includes('侧聊验收问题二') || prompt.includes('群聊侧问验收')) {
           assert.notEqual(chatId, 'engineering-chat')
           assert.notEqual(chatId, groupId)
@@ -1469,6 +1476,19 @@ async function verifySelectionSideChat(page: Page, expect: typeof import('@playw
   await button('在侧边聊天中提问').click()
   await expect(log).toContainText('侧聊第二轮已答复。')
   await expect(log).not.toContainText('群聊侧问验收')
+  await field.fill('侧聊待处理验收')
+  await field.press('Enter')
+  await expect(page.getByRole('radio',{name:'了解'})).toBeVisible()
+  await expect(page.locator('.topbar .activity-count')).toHaveText('1')
+  await button('活动').click()
+  const row=page.locator('.inbox-rows [data-kind=questions]').filter({hasText:'侧边聊天'})
+  await expect(row).not.toContainText('私有侧聊问题')
+  await row.click()
+  await page.getByRole('radio',{name:'了解'}).check()
+  await button('提交回答').click()
+  await expect(log).toContainText('侧聊回答已记录。')
+  await expect(main).toHaveValue('主聊天未发送的草稿')
+  await expect(page.locator('.topbar .activity-count')).toHaveCount(0)
 }
 
 async function drawImageRegion(page: Page, panel: Locator, left: number, right: number) {

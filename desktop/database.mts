@@ -259,6 +259,12 @@ export class Database {
       );
       CREATE INDEX IF NOT EXISTS attachments_by_scope ON attachments(scope,messageId);
       CREATE INDEX IF NOT EXISTS attachments_by_message ON attachments(messageId);
+      CREATE TABLE IF NOT EXISTS dispatch_files(
+        taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        attachmentId TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+        sha256 TEXT NOT NULL, binding TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS dispatch_files_by_task ON dispatch_files(taskId);
       CREATE TABLE IF NOT EXISTS attachment_folders(
         id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
         fileCount INTEGER NOT NULL,skippedCount INTEGER NOT NULL,entries TEXT NOT NULL

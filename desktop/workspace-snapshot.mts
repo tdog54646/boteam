@@ -1,5 +1,7 @@
+import { attachMemberDeliveries } from './delivery-ranges.mts'
 import { attachWorkerProgress } from './workers/views.mts'
 import { pluginRevision } from './plugins/schema.mts'
+import { attachDispatchReceipts } from './dispatch-files.mts'
 import { hideContinuations } from './queries/delegations.mts'
 import { storedAutomation } from './bot-shared-automations.mts'
 import type { Chat, GroupReview } from '../shared/renderer-models.mts'
@@ -65,6 +67,7 @@ type TurnData = ReturnType<Database['history']> & {chats: Chat[]}
 function attachTurns(ws: SnapshotContext, state: TurnData) {
   ws.botServices.cards.attach(state.tasks)
   attachWorkerProgress(ws.db,state.tasks)
+  attachMemberDeliveries(ws.db,state.tasks)
   ws.usageLimits.snapshot(state.tasks)
   attachBotNotices(ws.botProfiles,state)
   ws.peerGroups.snapshot(state)
@@ -100,9 +103,13 @@ export function workspaceSnapshot(ws: SnapshotContext, scope?: ListingScope): Wo
   }
   const groupReviews = db.all<GroupReview>(`SELECT r.chatId,r.parentTaskId,c.taskId AS reviewTaskId,c.detachedSession,c.unread,r.resumeTaskId,r.stopped,coalesce(r.purpose,r.mode) AS mode,
     nullif(l.reason,'') AS selectionReason,CASE WHEN l.kind='handoff' THEN t.verifiedKey<>'' END AS handoffAccepted,
+    (r.mode='task' AND (c.branch IS NOT NULL OR EXISTS(SELECT 1 FROM member_worktrees w
+       WHERE w.chatId=r.chatId AND w.botId=t.botId AND w.gitDir IS NOT NULL))) AS deliveryTree,
     p.botId AS writerId,t.botId AS reviewerId,t.status AS childStatus FROM group_reviews r
     JOIN group_review_children c ON c.delegationId=r.id
     JOIN tasks p ON p.id=r.parentTaskId JOIN tasks t ON t.id=c.taskId LEFT JOIN collaboration_turns l ON l.taskId=t.id ORDER BY r.rowid,c.position`)
+  const botDelegations = ws.botDelegations.snapshot()
+  attachDispatchReceipts(db,[...botDelegations,...groupReviews])
   const agentSettings = readAgentSettings(db)
   agentSettings.providerAccounts = providerAccounts
   const terminalChats = new Set(db.all<{chatId: string}>('SELECT chatId FROM agent_terminal_chats').map(row => row.chatId))
@@ -114,7 +121,7 @@ export function workspaceSnapshot(ws: SnapshotContext, scope?: ListingScope): Wo
   const sideChats = splitSideChatState(db,state)
   return {
     ...state, accounts, bots, groupReviews, sideChats, agentSettings, pluginRevision: pluginRevision(db),
-    botDelegations: ws.botDelegations.snapshot(),
+    botDelegations,
     agentPermissionDefaults: Object.fromEntries(Object.keys(adapters).map(id => [id, ws.agentPermission(id, agentSettings)])),
     chatAgentPermissions: db.all('SELECT * FROM chat_agent_permissions'),
     notifications: notificationSettings(db),

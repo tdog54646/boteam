@@ -89,3 +89,4 @@
 .setup-access-row small { display: block; overflow-wrap: anywhere; }
 .setup-access-row { padding: 8px 0; }
 .setup-configured > .setup-actions { border-top: 1px solid var(--line); padding-top: 16px; }
+.setup-access-row[data-selected] { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }

@@ -28,7 +28,7 @@ type Link = {url: string}
 type Language = {language?: string}
 type CopyText = {text: string}
 export interface GatewayInput {id?: string; url: string; key?: string; name?: string; model?: string}
-export type NotificationKind = 'completed' | 'failed' | 'approval' | 'schedule'
+export type NotificationKind = 'completed' | 'failed' | 'approval' | 'question' | 'schedule'
 
 interface DesktopCommands {
   snapshot: {since?: number; sections?: boolean} | undefined

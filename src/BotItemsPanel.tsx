@@ -8,7 +8,9 @@ import {
   ArrowLeft, BellRing, Check, ChevronDown, ChevronRight, Clock, ExternalLink, House,
   ListTodo, MessageSquare, Pencil, Plus, UserRound, X,
 } from "lucide-react";
-import { changeItemSelection, defaultFolds, groupOf, groupOrder, isClosed, itemGroups, pickerStatuses, visibleGroupRows } from "./botItemGroups";
+import { ActivityRow } from "./ActivityRow.tsx";
+import type { ActivityLinks, InboxEntry } from "./inbox.ts";
+import { changeItemSelection, defaultFolds, groupOf, groupOrder, homeItemGroups, isClosed, pickerStatuses, visibleGroupRows } from "./botItemGroups";
 import { StatusMark, stateLabel } from "./BotItemStatus";
 import { BotItemLinks } from "./BotItemLinks";
 import { BotAvatar } from "./BotAvatar";
@@ -26,6 +28,8 @@ interface ItemsHomeProps extends ItemControls {
   bot: Pick<Bot, "id" | "name" | "items">;
   members?: Bot[];
   chats?: Chat[];
+  requests: InboxEntry[];
+  openRequest: ActivityLinks["open"];
   needsYouOnly?: boolean;
   hidden?: boolean;
 }
@@ -35,6 +39,7 @@ interface ItemDetailProps extends ItemControls, ItemNavigation {
   invoke: Invoke;
   itemId: string;
   walkIds?: string[];
+  navigationItems?: BotItem[];
   onBack: () => void;
 }
 interface EventHistoryProps {
@@ -49,7 +54,7 @@ interface EventHistoryProps {
 }
 
 const emptyItems: BotItem[] = [];
-const groupNames: Labels = {followup:["交付待跟进","Delivery follow-up"], snoozed:["已暂缓","Snoozed"], closed:["已关闭","Closed"]};
+const groupNames: Labels = {needs_you:["等我处理","Needs you"], followup:["交付待跟进","Delivery follow-up"], snoozed:["已暂缓","Snoozed"], closed:["已关闭","Closed"]};
 
 function timeLabel(value: number, t: Translate) {
   const date = new Date(value);
@@ -118,7 +123,7 @@ function loadFolds(key: string): Record<string, boolean> {
   return {...defaultFolds, ...booleanFlags(readStoredObject(key))};
 }
 
-export function BotItemsHome({bot,members,chats,needsYouOnly,onOpenItem,act,busy,hidden}: ItemsHomeProps) {
+export function BotItemsHome({bot,members,chats,requests,openRequest,needsYouOnly=false,onOpenItem,act,busy,hidden}: ItemsHomeProps) {
   const t = useLanguage();
   const cacheKey = "boteam.item-groups." + bot.id;
   const [folded,setFolded] = useState(() => loadFolds(cacheKey));
@@ -142,14 +147,16 @@ export function BotItemsHome({bot,members,chats,needsYouOnly,onOpenItem,act,busy
     return () => window.removeEventListener("storage",sync);
   },[cacheKey]);
   useEffect(() => {
-    if (!items.length || hidden) return;
+    if (hidden || (!items.length && !requests.length)) return;
     const timer = setInterval(() => setNow(Date.now()),30000);
-    const last = items.reduce((max,item) => Math.max(max,item.updatedAt),seenAt);
-    try { localStorage.setItem(cacheKey + ".seen", String(last)); } catch {}
+    if (items.length) {
+      const last = items.reduce((max,item) => Math.max(max,item.updatedAt),seenAt);
+      try { localStorage.setItem(cacheKey + ".seen", String(last)); } catch {}
+    }
     return () => clearInterval(timer);
-  },[items,cacheKey,hidden,seenAt]);
-  const groups = useMemo(() => itemGroups(needsYouOnly
-    ? items.filter(item => (item.storedStatus || item.status) === "needs_you") : items,now,seenAt), [items,now,needsYouOnly,seenAt]);
+  },[items,cacheKey,hidden,seenAt,requests.length]);
+  const groups = useMemo(() => homeItemGroups(items,now,seenAt,needsYouOnly), [items,now,needsYouOnly,seenAt]);
+  const needsCount = requests.length + (groups.get("needs_you")?.length ?? 0);
   const ordered = groupOrder.flatMap(key => groups.get(key) || []);
   const checkedItems = ordered.filter(item => selected.has(item.id));
   function toggleGroup(key: string) {
@@ -183,20 +190,20 @@ export function BotItemsHome({bot,members,chats,needsYouOnly,onOpenItem,act,busy
   return <section className="item-groups" aria-label={t("事项","Items")} onKeyDown={event => {
     if (event.key === "Escape") setSelected(new Set());
   }}>
-    {!items.length ? <div className="item-all-clear"><ListTodo size={20}/>
+    {!items.length && !needsCount ? <div className="item-all-clear"><ListTodo size={20}/>
       <strong>{t("还没有事项","No items yet")}</strong>
       <span>{t(`当 ${bot.name} 为你接手任务时，会在这里显示它正在做什么，以及需要你做什么。`,
         `When ${bot.name} takes on work for you, you’ll see what it’s doing and what it needs from you here.`)}</span>
-    </div> : !groups.has("needs_you") && !groups.has("followup") && <p className="item-no-action">{t("暂无事项需要你","Nothing needs you")}</p>}
-    {groupOrder.filter(key => groups.has(key)).map(key => {
-      const rows = groups.get(key)!;
+    </div> : !needsCount && !groups.has("followup") && <p className="item-no-action">{t("暂无事项需要你","Nothing needs you")}</p>}
+    {groupOrder.filter(key => groups.has(key) || (key === "needs_you" && needsCount > 0)).map(key => {
+      const rows = groups.get(key) || emptyItems;
       const visible = visibleGroupRows(rows,expanded[key] || key === "needs_you" || key === "followup");
       return <section className={'item-group ' + key} key={key}>
         <div className="item-group-heading"><button type="button" className="item-group-toggle" aria-expanded={!folded[key]}
           onClick={() => toggleGroup(key)}>
           {folded[key] ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}
           {groupNames[key] ? t(...groupNames[key]) : stateLabel(key,t)}
-          {folded[key] && <small>{rows.length}</small>}
+          {key === "needs_you" ? <small>{needsCount}</small> : folded[key] && <small>{rows.length}</small>}
         </button>
         {key === "stale" && <button type="button" disabled={busy} className="item-group-action"
           onClick={() => setCancelStale(true)}>{t("全部取消","Cancel all")}</button>}</div>
@@ -205,6 +212,8 @@ export function BotItemsHome({bot,members,chats,needsYouOnly,onOpenItem,act,busy
           <Button onClick={() => setCancelStale(false)}>{t("保留","Keep")}</Button>
           <Button disabled={busy} onClick={() => update(rows,{status:"canceled",reason:t("长期无活动","No recent activity")})}>{t("取消事项","Cancel items")}</Button>
         </div>}
+        {key === "needs_you" && !folded[key] && requests.map(request =>
+          <ActivityRow key={request.key} entry={request} now={now} open={openRequest} context={members ? "group" : "bot"}/>)}
         {!folded[key] && visible.map(item => {
           const status = item.storedStatus || item.status;
           const chosen = selected.has(item.id);
@@ -313,7 +322,7 @@ function EventHistory({item,bot,attachments,onOpenAttachment,markdownProps,onCho
   </div>;
 }
 
-export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBack,onOpenItem,onOpenChat,onOpenItemResource}: ItemDetailProps) {
+export function BotItemDetail({itemId,walkIds,navigationItems,bot,snapshot,invoke,act,busy,onBack,onOpenItem,onOpenChat,onOpenItemResource}: ItemDetailProps) {
   const t = useLanguage();
   const fileMenu = useFileMenu(invoke);
   const summary = bot.items?.find(item => item.id === itemId);
@@ -351,8 +360,9 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
   const now = Date.now();
   const [siblings,setSiblings] = useState(walkIds);
   if (!siblings && item) {
-    const group = itemGroups(bot.items || [],now).get(groupOf(item,now));
-    setSiblings(group?.map(other => other.id) || [itemId]);
+    const groups = homeItemGroups(navigationItems ?? bot.items ?? [],now,Infinity,false);
+    const group = [...groups.values()].find(rows => rows.some(row => row.id === itemId));
+    setSiblings(group?.map(other => other.id) ?? [itemId]);
   }
   const index = siblings?.indexOf(itemId) ?? -1;
   const back = <button type="button" className="item-back" onClick={attachment ? () => setAttachment(null) : onBack}>

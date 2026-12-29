@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import type { BotItem, Channel, Suggestion } from '../shared/renderer-models.mts'
 import type { ReadStore } from '../desktop/queries/history.mts'
 import type { SqlBindings } from '../desktop/sqlite.mts'
-import type { HistoryAnchor, ViewRequest } from '../shared/contracts/workspace-views.mts'
+import type { HistoryAnchor, ViewRequest, PanelRequest } from '../shared/contracts/workspace-views.mts'
 import test from 'node:test'
 import { partial } from './fixtures/partial.mts'
 import { fixture, initialView } from './fixtures/workspace-views.mts'
@@ -332,4 +332,53 @@ test('usage reads one result per account and preserves local calendar windows an
     assert.ok(returned <= expected.length, 'decoded ' + returned + ' rows for ' + expected.length + ' accounts')
     assert.deepEqual(usage, expected)
   }
+})
+
+test('other chats expose only a bounded request preview and retire it on resolution', async t => {
+  const { db, invoke } = await fixture(t,[3,3])
+  const requestedAt=Date.now()
+  const questions=[{id:'q',question:'Choose\n  a design '+ 'a'.repeat(200), options:[{label:'private option'}]}]
+  const put=(id:string,request:unknown)=>db.run("UPDATE tasks SET status='approval',approval=? WHERE id=?",JSON.stringify(request),id)
+  put('t1-0',{id:'r1',kind:'questions',questions,requestedAt})
+  put('t1-1',{id:'r2',title:'Run tests',detail:'private command',requestedAt})
+  put('t1-2',{id:'r3',kind:'questions',questions:42})
+  const home=await initialView(invoke,{chatId:null})
+  const [first,second,broken]=home.activity.tasks
+  assert.deepEqual(first!.request,{id:'r1',kind:'questions',preview:'Choose a design '+'a'.repeat(144),at:requestedAt})
+  assert.deepEqual(second!.request,{id:'r2',kind:'approval',preview:'Run tests',at:requestedAt})
+  assert.equal(broken!.request,undefined)
+  assert.doesNotMatch(JSON.stringify(home.activity),/private (option|command)/)
+  const other=await initialView(invoke,{chatId:'c0'})
+  assert.deepEqual(other.activity.tasks,home.activity.tasks)
+  db.run("UPDATE tasks SET status='running',approval=NULL WHERE id='t1-0'")
+  db.run("UPDATE tasks SET status='interrupted',approval=NULL WHERE id='t1-1'")
+  assert.ok((await initialView(invoke,{chatId:null})).activity.tasks.every(t=>!t.request))
+})
+
+test('the inbox routes a side request through its current parent without exposing the side conversation',async t=>{
+  const {db,invoke}=await fixture(t,[3,3])
+  db.run("INSERT INTO panel_side_chats VALUES('c1','c0','b','a','snapshot')")
+  db.run("UPDATE tasks SET status='approval',approval=? WHERE id='t1-1'",JSON.stringify({id:'ack',title:'Check?',detail:'private',requestedAt:50}))
+  const home=await initialView(invoke,{chatId:null})
+  assert.deepEqual(home.activity.sideRequests,[{id:'t1-1',chatId:'c0',botId:'b',status:'approval',side:true,request:{id:'ack',kind:'approval',preview:'',at:50}}])
+  assert.deepEqual(home.sideChats,[])
+  assert.doesNotMatch(JSON.stringify(home.activity),/private|Check\?/)
+  db.run("UPDATE panel_side_chats SET accountId='different'")
+  assert.deepEqual((await initialView(invoke,{chatId:null})).activity.sideRequests,[])
+})
+
+test('recent outcomes are bounded, on demand and exclude archived chats and side conversations',async t=>{
+  const {db,invoke}=await fixture(t,[120,2,2])
+  db.run("INSERT INTO panel_side_chats VALUES('c1','c0','b','a','snapshot')")
+  db.run("INSERT INTO chat_organization(chatId,archived) VALUES('c2',1)")
+  db.run("UPDATE tasks SET status='failed' WHERE id='t0-3'")
+  const done=await invoke('readPanel',{kind:'outcomes',status:'done'})
+  assert.equal(done.kind,'outcomes')
+  assert.equal(done.rows.length,100)
+  assert.ok(done.rows.every(r=>r.chatId==='c0'&&r.id!=='t0-3'))
+  const failed=await invoke('readPanel',{kind:'outcomes',status:'failed'})
+  assert.equal(failed.kind,'outcomes')
+  assert.deepEqual(failed.rows.map(r=>r.id),['t0-3'])
+  const invalid={kind:'outcomes',status:'approval'}
+  await assert.rejects(invoke('readPanel',invalid as PanelRequest))
 })

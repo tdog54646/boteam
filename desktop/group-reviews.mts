@@ -3,6 +3,7 @@ import {
   memberReason, nativeDispatchProviders, readOnlyMode, receiptSettings, restrictDispatchPermission, type MemberContext,
 } from './collaboration.mts'
 import type { DispatchMode } from '../shared/bot-dispatch-intent.mts'
+import { withDispatchFiles } from './dispatch-files.mts'
 import { recoverDelegatedTurn } from './turn-recovery.mts'
 import { turnSettings } from './turn-data.mts'
 import { errorMessage } from './errors.mts'
@@ -178,7 +179,7 @@ export class GroupReviews {
     return directories
   }
 
-  tool({id,chatId,bot,account,cwd,baseCommit,leaseRoot,permission,planMode,signal,requireAllTargets,requiredProvider,bindRequest}: DelegationScope,
+  tool({id,chatId,bot,account,cwd,baseCommit,leaseRoot,permission,planMode,signal,requireAllTargets,requiredProvider,bindRequest,filePicker}: DelegationScope,
     targetIds?: string[], requestedMode?: DispatchMode | null): DelegationTools | undefined {
     const chain = collaboration(this.db,id)
     if (!nativeDispatchProviders.includes(account.provider)) return
@@ -227,49 +228,53 @@ export class GroupReviews {
         AND purpose='question' AND stopped=0 AND resumeTaskId IS NULL`,id)
       const concurrent = !prior && this.previousDelegation(id,callId,items)
       if (concurrent) return receipt(concurrent)
-      const delegationId = prior ? prior.id : randomUUID()
-      const offset=prior ? this.children(prior.id).length : 0
-      const entries = items.map(({peer,task,mode,reason},position): EnqueuedMessage => {
-        const {bot:target,adapter} = catalog.verify(peer.id)
-        const settings: TurnSettings = this.ws.composer.read(chatId,target)
-        // Only the legacy explicit review flow can write the reviewer's own items.
-        if (mode === 'review' && !chain?.policy.proactive && !chain?.policy.readOnly && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
-          settings.reviewItemWrites = true
-        if (mode === 'review') {
-          settings.permission = 'read-only'
-          settings.planMode = false
-        } else if (chain?.policy.proactive) {
-          restrictDispatchPermission(settings,peer.provider,adapter.permissionModes || [],permission,readOnly || mode==='question')
-        } else if (readOnly) {
-          const restricted = readOnlyMode(adapter.permissionModes)
-          if (!restricted) throw new Error('接收成员无法只读执行。')
-          settings.permission = restricted
-          settings.planMode = restricted==='plan'
-        } else if (settings.permission === 'full' && permission !== 'full') {
-          settings.permission = 'default'
-        }
-        const review = mode === 'review'
-        const directory = directories[position]
-        const runningPeer = review && this.ws.activeNativeTurn(chatId,peer.id)
-        return {submission:{chatId,recipients:[peer.id],text:task},options:{delivery:{
-          sender:bot, settings, independentLane:review, after:Promise.all([this.ws.taskRuns.get(id),runningPeer]),
-          bind: child => {
-            bindContact(this.db,id,child.id,peer.id,mode,reason)
-            if (!prior && position === 0) this.db.run(`INSERT INTO group_reviews
-              (id,chatId,parentTaskId,callId,reviewTaskId,writerThreadId,cwd,canonicalCwd,directoryIdentity,baseCommit,leaseRoot,mode,purpose)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,delegationId,chatId,id,callId,child.id,parent.threadId,cwd,canonicalCwd,
-              info.dev + ':' + info.ino,baseCommit || null,review ? leaseRoot || null : null,review ? 'review' : 'task',
-              mode==='question'||mode==='handoff' ? mode : null)
-            this.db.run(`INSERT INTO group_review_children(delegationId,taskId,position,cwd,branch,detachedSession)
-              VALUES(?,?,?,?,?,?)`,delegationId,child.id,position+offset,directory?.cwd ?? null,directory?.branch ?? null,
-              directory?.detachedSession ? 1 : 0)
-            bindRequest?.(child.id,delegationId)
-            markUnseenBotChat(this.ws,chatId,child.id)
-          },
-        }}}
+      return withDispatchFiles(this.db,id,chatId,items.map(({peer,task})=>({botId:peer.id,task})),filePicker,signal,bindFiles=>{
+        this.verifiedParent(id,cwd)
+        const delegationId = prior ? prior.id : randomUUID()
+        const offset=prior ? this.children(prior.id).length : 0
+        const entries = items.map(({peer,task,mode,reason},position): EnqueuedMessage => {
+          const {bot:target,adapter} = catalog.verify(peer.id)
+          const settings: TurnSettings = this.ws.composer.read(chatId,target)
+          // Only the legacy explicit review flow can write the reviewer's own items.
+          if (mode === 'review' && !chain?.policy.proactive && !chain?.policy.readOnly && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
+            settings.reviewItemWrites = true
+          if (mode === 'review') {
+            settings.permission = 'read-only'
+            settings.planMode = false
+          } else if (chain?.policy.proactive) {
+            restrictDispatchPermission(settings,peer.provider,adapter.permissionModes || [],permission,readOnly || mode==='question')
+          } else if (readOnly) {
+            const restricted = readOnlyMode(adapter.permissionModes)
+            if (!restricted) throw new Error('接收成员无法只读执行。')
+            settings.permission = restricted
+            settings.planMode = restricted==='plan'
+          } else if (settings.permission === 'full' && permission !== 'full') {
+            settings.permission = 'default'
+          }
+          const review = mode === 'review'
+          const directory = directories[position]
+          const runningPeer = review && this.ws.activeNativeTurn(chatId,peer.id)
+          return {submission:{chatId,recipients:[peer.id],text:task},options:{delivery:{
+            sender:bot, settings, independentLane:review, after:Promise.all([this.ws.taskRuns.get(id),runningPeer]),
+            bind: child => {
+              bindContact(this.db,id,child.id,peer.id,mode,reason)
+              if (!prior && position === 0) this.db.run(`INSERT INTO group_reviews
+                (id,chatId,parentTaskId,callId,reviewTaskId,writerThreadId,cwd,canonicalCwd,directoryIdentity,baseCommit,leaseRoot,mode,purpose)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,delegationId,chatId,id,callId,child.id,parent.threadId,cwd,canonicalCwd,
+                info.dev + ':' + info.ino,baseCommit || null,review ? leaseRoot || null : null,review ? 'review' : 'task',
+                mode==='question'||mode==='handoff' ? mode : null)
+              this.db.run(`INSERT INTO group_review_children(delegationId,taskId,position,cwd,branch,detachedSession)
+                VALUES(?,?,?,?,?,?)`,delegationId,child.id,position+offset,directory?.cwd ?? null,directory?.branch ?? null,
+                directory?.detachedSession ? 1 : 0)
+              bindFiles(child.id,peer.id)
+              bindRequest?.(child.id,delegationId)
+              markUnseenBotChat(this.ws,chatId,child.id)
+            },
+          }}}
+        })
+        this.ws.enqueueMessages(entries)
+        return receipt(delegationId)
       })
-      this.ws.enqueueMessages(entries)
-      return receipt(delegationId)
     }
     return {members, request:(item,callId) => submit([item],callId,false),
       ...(members.filter(m=>m.modes.includes('task')).length >= 2 && {requestBatch:(items,callId) => submit(items,callId,true)})}

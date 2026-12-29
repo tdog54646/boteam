@@ -7,6 +7,7 @@ import type {
   PanelRequest,
   PanelResult,
   PromptExcerpt,
+  RecentOutcome,
   SearchPage,
   SearchRequest,
 } from '../../shared/contracts/workspace-views.mts'
@@ -197,6 +198,16 @@ export function createPanelQueries(
   }
 
   function readPanel(p: PanelRequest): PanelResult {
+    if (p.kind === 'outcomes') {
+      if (p.status !== 'done' && p.status !== 'failed') return invalidQuery()
+      const rows = db.all<RecentOutcome>(
+        `SELECT t.id,t.chatId,t.botId,t.status,coalesce(t.completedAt,t.createdAt) AS at,
+          CASE WHEN ${visibleInput} THEN substr(m.text,1,160) ELSE '' END AS text
+          FROM tasks t JOIN messages m ON m.id=t.messageId AND m.chatId=t.chatId
+          WHERE t.status=? AND ${visible} AND NOT coalesce(t.inherited,0)
+          ORDER BY at DESC,t.rowid DESC LIMIT 100`, p.status)
+      return { kind: 'outcomes', rows }
+    }
     if (p.kind === 'runs' || p.kind === 'bot') {
       const { botId } = p
       requireBot(db, botId)

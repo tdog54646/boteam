@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { maxDispatchBytes } from '../../shared/chat-commands.mts'
 import type { CommandArgs } from '../../shared/ipc.mts'
 import type { AgentAnswers, AgentApprove, AgentQuestion } from '../adapters/types.mts'
 import type { Database } from '../database.mts'
 import { redact } from '../native.mts'
+import type { DispatchFileRequest } from '../../shared/renderer-models.mts'
 import type { PendingApproval, RunningTurn } from '../workspace-types.mts'
 
 interface RequestContext {
@@ -11,6 +13,7 @@ interface RequestContext {
   lifetime: AbortSignal
   event(id: string, text: string): void
   notifyApproval(id: string): void
+  notifyQuestion?(id: string): void
   notify(chatId: string): void
 }
 
@@ -65,14 +68,21 @@ export class TurnRequests {
     }))
   }
 
+  requestFiles(id: string, state: RunningTurn, request: Omit<DispatchFileRequest,'id'|'kind'>) {
+    return new Promise<string[] | false>(resolve => this.awaitUser(id,state,{
+      ...request, id:randomUUID(), kind:'dispatchFiles', resolve,
+    }))
+  }
+
   awaitUser(id: string, state: RunningTurn, approval: PendingApproval) {
     if (!this.available(id, state)) return approval.resolve(false)
     const {db, notifyApproval, notify} = this.context
     const {changes} = db.run("UPDATE tasks SET status='approval',approval=? WHERE id=? AND status='running'",
-      JSON.stringify(approval), id)
+      JSON.stringify({...approval, requestedAt: Date.now()}), id)
     if (!changes) return approval.resolve(false)
     state.approval = approval
-    if (approval.kind !== 'questions') notifyApproval(id)
+    if (approval.kind === 'questions') this.context.notifyQuestion?.(id)
+    else notifyApproval(id)
     notify(state.chatId)
   }
 
@@ -92,10 +102,25 @@ export class TurnRequests {
   decide({taskId, approvalId, allow}: CommandArgs<'approve'>) {
     const state = this.current(taskId)
     const pending = state?.approval
-    if (!pending || pending.kind === 'questions' || pending.id !== approvalId || typeof allow !== 'boolean')
+    if (!pending || pending.kind === 'questions' || pending.kind === 'dispatchFiles' || pending.id !== approvalId || typeof allow !== 'boolean')
       throw new Error('此权限请求已结束。')
     this.record(taskId, state, pending, (allow ? '已允许 · ' : '已拒绝 · ') + pending.title)
     pending.resolve(allow)
+    this.context.notify(state.chatId)
+  }
+
+  chooseDispatchFiles({taskId, requestId, attachmentIds}: CommandArgs<'chooseDispatchFiles'>) {
+    const state = this.current(taskId)
+    const pending = state?.approval
+    if (!pending || pending.kind !== 'dispatchFiles' || pending.id !== requestId)
+      throw new Error('此附件移交请求已结束。')
+    const files = Array.isArray(attachmentIds) && attachmentIds.length <= pending.files.length
+      ? pending.files.filter(file => attachmentIds.includes(file.id)) : undefined
+    // Match every slot exactly once, including sparse or duplicate input.
+    if (!files || files.length !== attachmentIds.length) throw new Error('请从本次请求列出的附件中选择。')
+    if (files.reduce((sum,file) => sum+file.size,0) > maxDispatchBytes) throw new Error('每次移交最多支持 64 MiB。')
+    this.record(taskId,state,pending,attachmentIds.length ? '已选择 '+attachmentIds.length+' 份附件给 '+pending.recipientName : '仅发送文字给 '+pending.recipientName)
+    pending.resolve([...attachmentIds])
     this.context.notify(state.chatId)
   }
 

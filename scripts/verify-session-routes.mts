@@ -1,6 +1,7 @@
 // Verify the real renderer, preload and workspace together using isolated, offline agents.
 import { fixtureInvoke } from './fixture-invoke.mts'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +26,7 @@ try {
   const main = join(root, 'main.mjs')
   await writeFile(main, `
     import { app, BrowserWindow, ipcMain } from 'electron'
+    import { readFile } from 'node:fs/promises'
     import { Workspace } from ${JSON.stringify(new URL('../dist/desktop/workspace.mjs', import.meta.url).href)}
     app.whenReady().then(async () => {
     const win = new BrowserWindow({ show:false, width:1300, height:860, webPreferences:{
@@ -39,7 +41,18 @@ try {
       run:async task=>{
         task.emit({type:'identity',key:task.account.identity,value:'Local test CLI'})
         task.emit({type:'session',value:task.chatId+'/'+task.bot.id})
-        const dispatch = task.prompt.match(/Menu acceptance (task|handoff|review|question)$/)
+        if (task.prompt.includes('Inbox parallel test')) {
+          if (task.bot.name==='Atlas') await new Promise(resolve=>task.signal.addEventListener('abort',()=>resolve(),{once:true}))
+          else {
+            const answer = await task.ask([{id:'confirm',question:'确认方案 · '+task.bot.name,options:[{label:'继续'}]}])
+            if (answer && task.bot.name==='Robin') {
+              const ok=await task.approve({title:'确认读取样本',detail:'only-in-the-chat'})
+              task.emit({type:'text',value:ok ? 'yes' : '已取消读取'})
+            }
+          }
+          return
+        }
+        const dispatch = task.prompt.match(/Menu acceptance (task|handoff|review|question)(?:$|\\n)/)
         if (dispatch && task.reviewDelegation?.crossChat) {
           const mode = dispatch[1]
           const tool = task.reviewDelegation
@@ -62,6 +75,9 @@ try {
         const work = task.prompt.match(/Check sample (task|handoff|review|question) for ([A-Za-z]+)/)
         if (work) {
           if (work[1]==='handoff') {
+            if (task.attachments.length!==1 || !task.attachments[0].path.endsWith('/totals.csv') ||
+                await readFile(task.attachments[0].path,'utf8')!=='total,105' || task.prompt.includes('other.csv') ||
+                task.prompt.includes('internal.png')) throw Error('Unexpected transfer')
             await startReport.promise
             task.emit({type:'text',value:'Receipt handoff'})
             await finishReport.promise
@@ -505,6 +521,7 @@ try {
   await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'首页',exact:true}).click()
   async function dispatchFromMenu(box: Locator, mode: string, targets: Bot[], sourceId: string | null, sourceActor: string, automatic = false) {
     const marker = 'Menu acceptance '+mode
+    const digest = createHash('sha256').update('total,105').digest('hex')
     const before = await snap()
     await box.fill('Source note about @Atlas. '+marker)
     await click('添加文件或内容')
@@ -519,9 +536,43 @@ try {
     const command = await box.inputValue()
     assert.ok(command.endsWith('Source note about @Atlas. '+marker), JSON.stringify({mode,command}))
     assert.equal((await snap()).botDelegations.length,before.botDelegations.length)
+    if (mode==='handoff') {
+      await box.evaluate(el=>{
+        const data=new DataTransfer()
+        data.items.add(new File(['total,101'],'other.csv'))
+        data.items.add(new File(['total,105'],'totals.csv'))
+        data.items.add(new File(['unrelated'],'internal.png'))
+        el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))
+      })
+      await expect(page.locator('.attachment-chips > span')).toHaveCount(3)
+    }
     await click('发送消息')
     const expected = targets.map(bot => 'Receipt '+mode+' from '+bot.name)
     if (mode === 'handoff') {
+      const picker = page.getByRole('region',{name:'移交附件'})
+      await expect(picker).toContainText('Robin')
+      const homeRequest=botPanel.locator('.item-group.needs_you .item-request[data-kind=dispatchFiles]')
+      await expect(homeRequest).toContainText('Robin')
+      await expect(homeRequest).not.toContainText('other.csv')
+      await expect(botPanel.locator('.item-all-clear')).toHaveCount(0)
+      if (process.env.BOTEAM_REVIEW_SCREENSHOTS)
+        await page.screenshot({path:join(process.env.BOTEAM_REVIEW_SCREENSHOTS,'inbox-bot.png')})
+      await homeRequest.click()
+      await expect(picker).toBeInViewport()
+      await click('活动')
+      const request = page.locator('.inbox-rows [data-kind=dispatchFiles]')
+      await expect(request).toContainText('Robin')
+      await expect(request).not.toContainText('other.csv')
+      await request.click()
+      const share = picker.getByRole('button',{name:/移交所选附件/})
+      await expect(share).toBeDisabled()
+      await expect(picker.getByRole('checkbox')).toHaveCount(3)
+      await picker.getByLabel(/totals.csv/).check()
+      await expect(share).toBeEnabled()
+      if (process.env.BOTEAM_REVIEW_SCREENSHOTS)
+        await page.screenshot({path:join(process.env.BOTEAM_REVIEW_SCREENSHOTS,'file-picker.png')})
+      await share.click()
+      await expect(picker).toHaveCount(0)
       const receipt = log.locator('.delegation-outgoing li').filter({hasText:'Check sample handoff'})
       await expect(receipt).toHaveAttribute('data-status','queued')
       const elapsed = log.locator('.codex-turn').filter({hasText:'Check sample handoff'}).locator('.delegation-turn-header > button[aria-expanded]')
@@ -583,6 +634,9 @@ try {
       }
       await expect(receipt.locator('.delegation-preview')).toContainText(expected[index]!)
       if (mode === 'handoff') {
+        await receipt.locator('.dispatch-receipts summary').click()
+        await expect(receipt.locator('.dispatch-receipts details > code')).toHaveText(digest)
+        await expect(receipt.locator('.dispatch-receipts')).toContainText('totals.csv')
         await receipt.getByRole('button',{name:'展开',exact:true}).click()
         await expect(receipt.locator('.delegation-preview-clip')).toHaveAttribute('data-clipped','false')
         await receipt.getByRole('button',{name:'收起',exact:true}).click()
@@ -590,6 +644,11 @@ try {
       await receipt.locator('.delegation-target').click()
       await expect(assignment).toBeFocused()
       if (mode === 'handoff') {
+        await assignment.locator('.dispatch-receipts summary').click()
+        await expect(assignment.locator('.dispatch-receipts details > code')).toHaveText(digest)
+        await expect(assignment.locator('.dispatch-receipts summary')).toContainText('9 B')
+        if (process.env.BOTEAM_REVIEW_SCREENSHOTS)
+          await page.screenshot({path:join(process.env.BOTEAM_REVIEW_SCREENSHOTS,'file-receipt.png')})
         await assignment.getByRole('button',{name:'展开',exact:true}).click()
         await expect(assignment.locator('.delegation-preview-clip')).toHaveAttribute('data-clipped','false')
         await assignment.locator('.delegation-assignment-toggle').press('Enter')
@@ -616,6 +675,68 @@ try {
   await dispatchFromMenu(message,'handoff',[robin],home,atlas.id)
   await newSideChat(atlas).click()
   await dispatchFromMenu(input,'question',[robin],null,atlas.id,true)
+  const members=[atlas.id,robin.id,wren.id]
+  const parallel=await invoke('createChat',{kind:'group',name:'两个问题',members})
+  const sent=await invoke('send',{chatId:parallel,recipients:members,text:'Inbox parallel test'})
+  const jobs=async()=>(await snap()).tasks.filter(task=>task.messageId===sent)
+  const room=bots.locator('[data-chat-id="'+parallel+'"]')
+  const badge=page.locator('.topbar .activity-count')
+  await expect.poll(async()=>(await jobs()).map(t=>t.status).sort(),{timeout:12000}).toEqual(['approval','approval','running'])
+  await expect(badge).toHaveText('2')
+  await expect(page.locator('.workspace-navigation,.sidebar').getByRole('button',{name:'等我处理',exact:true})).toHaveCount(0)
+  await room.click()
+  const roomPanel=page.locator('.group-items-panel')
+  const groupRequests=roomPanel.locator('.item-group.needs_you .item-request')
+  await expect(groupRequests).toHaveCount(2)
+  await expect(roomPanel.locator('.item-group.needs_you .item-group-toggle')).toContainText('等我处理')
+  await expect(roomPanel.locator('.item-all-clear')).toHaveCount(0)
+  await roomPanel.getByRole('button',{name:'筛选事项'}).click()
+  await roomPanel.getByLabel('只看需要你的事项').check()
+  await roomPanel.getByLabel('Robin',{exact:true}).check()
+  await expect(groupRequests).toHaveCount(1)
+  await expect(groupRequests).toContainText('Robin')
+  await roomPanel.getByRole('button',{name:'清除筛选'}).click()
+  await roomPanel.getByRole('button',{name:'筛选事项'}).click()
+  await expect(groupRequests).toHaveCount(2)
+  const waiting=await jobs()
+  await click('活动')
+  const questions=page.locator('.inbox-rows [data-kind=questions]')
+  await expect(questions).toHaveCount(2)
+  await questions.filter({hasText:'Robin'}).click()
+  await expect(badge).toHaveText('2')
+  const question=page.locator('.native-questions').filter({hasText:'确认方案 · Robin'})
+  await question.getByRole('radio',{name:'继续'}).check()
+  await question.getByRole('button',{name:'提交回答'}).click()
+  await expect(page.getByText('only-in-the-chat')).toBeVisible()
+  await expect(groupRequests.first()).toContainText('确认读取样本')
+  await expect(groupRequests.first()).not.toContainText('only-in-the-chat')
+  if (process.env.BOTEAM_REVIEW_SCREENSHOTS)
+    await page.screenshot({path:join(process.env.BOTEAM_REVIEW_SCREENSHOTS,'inbox-prompts.png')})
+  await click('活动')
+  const approval=page.locator('.inbox-rows [data-kind=approval]')
+  await expect(approval).toContainText('确认读取样本')
+  await expect(approval).not.toContainText('only-in-the-chat')
+  await expect(questions).toHaveCount(1)
+  if (process.env.BOTEAM_REVIEW_SCREENSHOTS)
+    await page.screenshot({path:join(process.env.BOTEAM_REVIEW_SCREENSHOTS,'inbox-pending.png')})
+  const stop=(bot:Bot)=>invoke('cancel',{taskId:waiting.find(t=>t.botId===bot.id)!.id})
+  await approval.click()
+  await expect(badge).toHaveText('2')
+  await click('拒绝')
+  await expect(badge).toHaveText('1')
+  await expect(log).toContainText('已取消读取')
+  await expect(groupRequests).toHaveCount(1)
+  await groupRequests.click()
+  await expect(page.locator('.native-questions').filter({hasText:'确认方案 · Wren'})).toBeInViewport()
+  await click('活动')
+  await expect(questions).toContainText('确认方案 · Wren')
+  // Cancelling a group collaboration dismisses every remaining request.
+  await stop(wren)
+  await expect(questions).toHaveCount(0)
+  await expect(approval).toHaveCount(0)
+  await expect(badge).toHaveCount(0)
+  await expect(groupRequests).toHaveCount(0)
+  await expect.poll(async()=>(await jobs()).some(t=>t.status==='running' || t.status==='approval')).toBe(false)
   assert.deepEqual(errors,[])
   console.log('Passed session routing, Bot panels and drafts, named mentions, channel delivery, and four dispatch modes. Verified editable and directly sendable follow-ups in ordinary, private and group chats.')
 } finally {

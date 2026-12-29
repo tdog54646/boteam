@@ -1,5 +1,5 @@
 import type { Bot, ChannelAccess, ChannelBinding, ChannelCall, ChannelGroup, Pairing, Refresh } from "./model.ts";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useLanguage } from "./preferences";
 import { Notice, errorText } from "./ui";
 import { pairingGrant, invokeChannel } from "./channelPairing";
@@ -25,7 +25,13 @@ function DeliverySettings({ value, save, busy }: {value: ChannelAccess["delivery
   </form>;
 }
 
-export function ChannelAccessSettings({ config, bot, platform, bindingBusy, invoke, refreshSnapshot }: Required<ChannelBinding> & {bot?: Bot, bindingBusy: boolean, refreshSnapshot: Refresh}) {
+export function ChannelAccessSettings({ requestId, config, bot, platform, bindingBusy, invoke, refreshSnapshot }: Required<ChannelBinding> & {bot?: Bot, bindingBusy: boolean, refreshSnapshot: Refresh, requestId?: string}) {
+  const selected = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!requestId) return;
+    const frame = requestAnimationFrame(() => selected.current?.scrollIntoView({block:"center"}));
+    return () => cancelAnimationFrame(frame);
+  }, [requestId]);
   const t = useLanguage();
   const [error, setError] = useState("");
   const [busy,setBusy] = useState(false);
@@ -112,7 +118,7 @@ export function ChannelAccessSettings({ config, bot, platform, bindingBusy, invo
       const grant = pairingGrant(config, bot, req.sender);
       const grantLabel = grant?.grantConnector ? t("批准并启用", "Approve and enable")
         : grant?.grantBotId ? t("批准并授权", "Approve and grant access") : t("批准", "Approve");
-      return <div className="setup-access-row" key={req.id}><div><strong>{req.name}</strong>
+      return <div className="setup-access-row" key={req.id} ref={requestId === req.id ? selected : null} data-selected={req.id === requestId || undefined}><div><strong>{req.name}</strong>
         <small>{req.sender} · {req.room}{req.code && " · " + t("配对码 ", "Code ") + req.code}</small>
         {grant?.grantBotId && <small>{grantDescription(grant)}</small>}
         {!config.botId && <small>{t("仅批准此频道的配对。选择接收 Bot 并允许此人提问后，Bot 才会回复。",

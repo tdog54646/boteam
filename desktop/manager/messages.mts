@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { pullRequest } from '../../shared/pull-request-ref.mts'
 import { storedJson } from '../../shared/guards.mts'
+import { dispatchReceipts } from '../dispatch-files.mts'
 import { commitmentsSchema } from '../bot-item-commitments.mts'
 import { answeredQuestion } from '../collaboration.mts'
 import { accountBinding } from '../workers/access.mts'
@@ -192,6 +193,7 @@ export function sendTool(ctx: Manager) {
         return op.save({messageId,status:'recorded',woke:false,to:'bot:'+bot.id})
       })
       let saved: Record<string,unknown>|undefined
+      const itemId=mode==='handoff' ? args.itemId ?? uniqueItem(ctx) : ctx.itemScope
       const target=ctx.directory((childId,delegationId)=>{
         authority(ctx,false,peer)
         if (accountBinding(db.account(ctx.ws.chatBot(bot.id).accountId))!==targetBinding)
@@ -204,8 +206,9 @@ export function sendTool(ctx: Manager) {
           verifyArtifactGrant(db,messageId,args.artifactFrom,ctx.rootId,ctx.chatId,bot.id)
         }
         const transfer=mode==='handoff' ? bindHandoff(ctx,messageId,childId,args) : undefined
-        saved=op.save({messageId,delegationId,...transfer,...(prior && {followUpTo:prior.id}),runId:runId ?? null,status:'queued',to:'bot:'+bot.id,type:mode,next:'end_turn'})
-      })
+        const files=dispatchReceipts(db,childId)
+        saved=op.save({messageId,delegationId,...transfer,...(files.length && {files}),...(prior && {followUpTo:prior.id}),runId:runId ?? null,status:'queued',to:'bot:'+bot.id,type:mode,next:'end_turn'})
+      },itemId)
       if (!target) throw new Error('目标不可用，请重新查询 bot_list。')
       await target.request({botId:bot.id,mode,task:[args.subject,args.body].filter(Boolean).join('\n'),reason:args.reason},op.id)
       if (!saved) throw new Error('未取得已提交的消息回执，请按原请求编号核实。')

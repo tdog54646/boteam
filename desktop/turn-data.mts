@@ -41,11 +41,17 @@ export type MessageMetadata = z.infer<typeof metadata>
 
 const approval = z.union([
   z.object({
-    id: z.string(), kind: z.enum(['permission','approval']).optional(),
+    id: z.string(), requestedAt: z.number().int().nonnegative().optional(), kind: z.enum(['permission','approval']).optional(),
     title: z.string().optional(), detail: z.string().optional(),
   }),
   z.object({
-    id: z.string(), kind: z.literal('questions'),
+    id: z.uuid(), requestedAt: z.number().int().nonnegative().optional(), kind: z.literal('dispatchFiles'),
+    recipientId: z.string().min(1), recipientName: z.string().min(1), detail: z.string().min(1).max(8000),
+    item: z.string().optional(),
+    files: z.array(z.object({id:z.uuid(),name:z.string().min(1),size:z.number().int().nonnegative()})).min(1).max(32),
+  }),
+  z.object({
+    id: z.string(), requestedAt: z.number().int().nonnegative().optional(), kind: z.literal('questions'),
     questions: z.array(z.object({
       id: z.string(), question: z.string(), isOther: z.boolean().optional(),
       options: z.array(z.object({ label: z.string(), description: z.string().optional() })),

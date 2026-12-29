@@ -1,4 +1,4 @@
-import type { PanelMethod, PanelScope } from "../shared/panel-commands.mts";
+import type { PanelMethod, PanelScope, DeliveryTarget } from "../shared/panel-commands.mts";
 import type { Annotation, CommandArgs, CommandResult, FileReference } from "./model.ts";
 
 // Bind the workspace context once without changing which payload and response
@@ -20,6 +20,7 @@ export interface FileDraft {
 }
 
 export interface PanelDetails extends Partial<FileReference> {
+  delivery?: DeliveryTarget;
   botId?: string;
   fileTaskId?: string;
   title?: string;

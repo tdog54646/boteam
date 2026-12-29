@@ -1,4 +1,4 @@
-import type { Chat, Labels, WorkspaceSnapshot } from "../shared/renderer-models.mts";
+import type { Chat, DispatchFileReceipt, Labels, WorkspaceSnapshot } from "../shared/renderer-models.mts";
 import type { Translate } from "./preferenceChoices.ts";
 import type { DelegationFacts } from "../shared/contracts/workspace-views.mts";
 import { delegatedAnswer, deliveryError } from "../shared/turn-final-answer.mts";
@@ -23,6 +23,8 @@ export interface DelegationView {
   result: string;
   stopped: boolean;
   unread?: number;
+  deliveryTree?: number;
+  files?: DispatchFileReceipt[];
   status: string;
   resumeTaskId: string | null;
   resumeStatus?: string;

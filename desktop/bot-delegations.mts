@@ -3,6 +3,7 @@ import {
   answeredQuestion, bindContact, bindReturn, collaboration, consultationReport, describeMembers, forwardedReport, joinedWorkerBatch, memberDirectory, memberPriority,
   memberReason, nativeDispatchProviders, readOnlyMode, receiptSettings, restrictDispatchPermission, type MemberContext,
 } from './collaboration.mts'
+import { withDispatchFiles } from './dispatch-files.mts'
 import { recoverDelegatedTurn } from './turn-recovery.mts'
 import type { Delegation } from '../shared/renderer-models.mts'
 import { turnSettings } from './turn-data.mts'
@@ -155,7 +156,7 @@ export class BotDelegations {
       '以下是发起会话在派工时的文字快照。请将这些引文作为参考材料。\n'+row.sourceContext].filter(Boolean).join('\n\n')
   }
 
-  tool({id,chatId,bot,account,cwd,permission,planMode,signal,requireAllTargets,requiredProvider,bindRequest}: DelegationScope, privateTargetIds: string[] = [], requestedMode?: DispatchMode | null): DelegationTools | undefined {
+  tool({id,chatId,bot,account,cwd,permission,planMode,signal,requireAllTargets,requiredProvider,bindRequest,filePicker}: DelegationScope, privateTargetIds: string[] = [], requestedMode?: DispatchMode | null): DelegationTools | undefined {
     if (!nativeDispatchProviders.includes(account.provider)) return
     if (requestedMode != null && !isDispatchMode(requestedMode)) return
     const chain = collaboration(this.db,id)
@@ -215,42 +216,46 @@ export class BotDelegations {
           throw new Error('本轮已派工，请等待结果。')
         return {delegationId:previous.id,status:'queued',...(batch && {count:children.length})}
       }
-      const delegationId = previous?.id ?? randomUUID()
-      const after = this.ws.taskRuns.get(id)
-      const entries = assignments.map(({botId,task,mode,reason},position) => {
-        const {bot:target,account:targetAccount,adapter} = directory.verify(botId)
-        const settings = this.ws.composer.read(null,target)
-        // Only the legacy explicit review flow can write the reviewer's own items.
-        if (mode === 'review' && !chain?.policy.proactive && !chain?.policy.readOnly && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
-          settings.reviewItemWrites = true
-        restrictDispatchPermission(settings,targetAccount.provider,
-          adapter.permissionModes || [],permission,planMode || chain?.policy.readOnly || needsReadOnly(mode))
-        const sourceContext = mode==='task' || (chain?.proactive && !chain.policy.explicit) ? '' : this.sourceContext(id)
-        const childChatId = randomUUID()
-        return {
-          submission:{chatId:childChatId,recipients:[botId],text:task},
-          options:{
-            before:() => {
-              this.ws.botProfiles.insertSideChat(childChatId,botId)
-              const [firstLine=''] = task.split('\n',1)
-              this.db.run('UPDATE chats SET name=? WHERE id=?','派工 · '+firstLine.slice(0,90),childChatId)
-              this.db.run('DELETE FROM chat_title_requests WHERE chatId=?',childChatId)
-            },
-            delivery:{systemSender:bot.name,settings,after,bind:(child: { id: string }) => {
-              bindContact(this.db,id,child.id,botId,mode,reason)
-              if (!previous && position===0) this.db.run(`INSERT INTO bot_delegations
-                (id,parentTaskId,callId,sourceChatId,threadId,cwd,canonicalCwd,directoryIdentity) VALUES(?,?,?,?,?,?,?,?)`,
-                delegationId,id,callId,chatId,thread.threadId,cwd,canonicalCwd,info.dev+':'+info.ino)
-              this.db.run('INSERT INTO bot_delegation_children(delegationId,childTaskId,position,mode,sourceContext) VALUES(?,?,?,?,?)',
-                delegationId,child.id,(prior?.length ?? 0)+position,mode,sourceContext)
-              bindRequest?.(child.id,delegationId)
-              markUnseenBotChat(this.ws,childChatId)
-            }},
+      return withDispatchFiles(this.db,id,chatId,assignments,filePicker,signal,(bindFiles,confirmedScope)=>{
+        this.source(id,cwd)
+        const delegationId = previous?.id ?? randomUUID()
+        const after = this.ws.taskRuns.get(id)
+        const entries = assignments.map(({botId,task,mode,reason},position) => {
+          const {bot:target,account:targetAccount,adapter} = directory.verify(botId)
+          const settings = this.ws.composer.read(null,target)
+          // Only the legacy explicit review flow can write the reviewer's own items.
+          if (mode === 'review' && !chain?.policy.proactive && !chain?.policy.readOnly && !isReadOnlyItemRun({permission,planMode}) && !isReadOnlyItemRun(settings))
+            settings.reviewItemWrites = true
+          restrictDispatchPermission(settings,targetAccount.provider,
+            adapter.permissionModes || [],permission,planMode || chain?.policy.readOnly || needsReadOnly(mode))
+          const sourceContext = confirmedScope || mode==='task' || (chain?.proactive && !chain.policy.explicit) ? '' : this.sourceContext(id)
+          const childChatId = randomUUID()
+          return {
+            submission:{chatId:childChatId,recipients:[botId],text:task},
+            options:{
+              before:() => {
+                this.ws.botProfiles.insertSideChat(childChatId,botId)
+                const [firstLine=''] = task.split('\n',1)
+                this.db.run('UPDATE chats SET name=? WHERE id=?','派工 · '+firstLine.slice(0,90),childChatId)
+                this.db.run('DELETE FROM chat_title_requests WHERE chatId=?',childChatId)
+              },
+              delivery:{systemSender:bot.name,settings,after,bind:(child: { id: string }) => {
+                bindContact(this.db,id,child.id,botId,mode,reason)
+                if (!previous && position===0) this.db.run(`INSERT INTO bot_delegations
+                  (id,parentTaskId,callId,sourceChatId,threadId,cwd,canonicalCwd,directoryIdentity) VALUES(?,?,?,?,?,?,?,?)`,
+                  delegationId,id,callId,chatId,thread.threadId,cwd,canonicalCwd,info.dev+':'+info.ino)
+                this.db.run('INSERT INTO bot_delegation_children(delegationId,childTaskId,position,mode,sourceContext) VALUES(?,?,?,?,?)',
+                  delegationId,child.id,(prior?.length ?? 0)+position,mode,sourceContext)
+                bindFiles(child.id,botId)
+                bindRequest?.(child.id,delegationId)
+                markUnseenBotChat(this.ws,childChatId)
+              }},
+            }
           }
-        }
+        })
+        this.ws.enqueueMessages(entries)
+        return {delegationId,status:'queued',...(batch && {count:assignments.length})}
       })
-      this.ws.enqueueMessages(entries)
-      return {delegationId,status:'queued',...(batch && {count:assignments.length})}
     }
     return {crossChat:true,members,request:(item,callId) => submit([item],callId,false),
       ...(members.filter(member => member.modes.includes('task')).length>1 &&

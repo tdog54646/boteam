@@ -8,6 +8,7 @@ import {
   Activity, ArrowLeft, CalendarClock, ChevronRight, ClipboardList,
   GitBranch, House, ListFilter, MessageCircle, Play, Search, Settings, ShieldCheck, SquarePen, Users,
 } from "lucide-react";
+import { homeRequests, type ActivityLinks } from "./inbox.ts";
 import { BotItemsHome, BotItemDetail } from "./BotItemsPanel";
 import { BotSuggestions } from "./BotSuggestions";
 import { MaintenanceSummary } from "./BotMaintenanceResults";
@@ -26,6 +27,7 @@ import { bindPanel, type PanelTarget, type FileDraft } from "./panels.ts";
 type WorkbenchAction = ItemAction | "botRunPatrol" | "botRunTidy" | "channelSetBot";
 export interface TabNavigation extends ItemNavigation, Pick<BotBinding, "bot"> {
   tab: string;
+  activityLinks: ActivityLinks;
   section?: string;
   onTab: (tab: string, section?: string) => void;
   onOpenHome: OpenBotHome;
@@ -55,7 +57,7 @@ interface ActionProps {
 }
 
 const taskStates: Labels = {
-  queued:["排队中", "Queued"], running:["运行中", "Running"], approval:["等待批准", "Needs approval"],
+  queued:["排队中", "Queued"], running:["运行中", "Running"], approval:["等待处理", "Needs attention"],
   done:["已完成", "Completed"], failed:["运行失败", "Failed"], interrupted:["已中断", "Interrupted"],
   skipped:["已跳过", "Skipped"], stopped:["已停止", "Stopped"], cancelled:["已取消", "Cancelled"],
 };
@@ -81,9 +83,10 @@ function formatTime(value: string | number, t: Translate) {
   });
 }
 
-function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpenChat, onOpenHome, onSettings, onNewChat, onOpenSchedule, onOpenItem, act, busy }: HomeProps) {
+function Home({ hidden, reveal, activityLinks, invoke, onOpenItemResource, bot, snapshot, onOpenChat, onOpenHome, onSettings, onNewChat, onOpenSchedule, onOpenItem, act, busy }: HomeProps) {
   const t = useLanguage();
   const [needsYouOnly, setNeedsYouOnly] = useState(false);
+  const requests = homeRequests(activityLinks.entries, {botId:bot.id});
   const [taskLimit, setTaskLimit] = useState(5);
   const account = snapshot.accounts.find(account => account.id === bot.accountId);
   const activity = usePanel(invoke,snapshot.view ? {kind:"runs",botId:bot.id} : null,snapshot.revision,Math.ceil((taskLimit+1)/50)*50);
@@ -98,11 +101,11 @@ function Home({ hidden, reveal, invoke, onOpenItemResource, bot, snapshot, onOpe
       <div><h2>{bot.name}</h2><small>{providerName(account?.provider)} · {bot.paused ? t("已暂停","Paused") : t("已启用","Enabled")}</small>
         {bot.homeError === true && <small className="bwt-home-issue">{t("无法访问 Bot 目录，请检查目录权限。","Can’t access the bot folder. Check its permissions.")}</small>}
       </div>
-      {bot.items?.length > 0 && <IconButton icon={ListFilter} aria-pressed={needsYouOnly}
+      {(bot.items?.length > 0 || requests.length > 0 || needsYouOnly) && <IconButton icon={ListFilter} aria-pressed={needsYouOnly}
         label={t("只看需要你的事项","Show only items that need you")} onClick={() => setNeedsYouOnly(value => !value)}/>}
       <IconButton icon={Settings} label={t("Bot 设置","Bot settings")} onClick={() => onSettings()}/>
     </div>
-    <BotItemsHome key={bot.id} {...{bot,needsYouOnly,onOpenItem,act,busy,hidden}}/>
+    <BotItemsHome key={bot.id} openRequest={activityLinks.open} {...{bot,requests,needsYouOnly,onOpenItem,act,busy,hidden}}/>
     <div className="bwt-actions">
       <Button icon={House} onClick={() => onOpenHome(bot.id)}>{t("主聊天","Main chat")}</Button>
       <Button icon={SquarePen} disabled={bot.paused} onClick={() => onNewChat(bot.id)}>{t("新建聊天","New chat")}</Button>
@@ -274,7 +277,7 @@ function BotFiles({bot, invoke, profileFile}: BotBinding & {profileFile: string 
   </div>;
 }
 
-export default function BotWorkbenchTabs({tab, section, onTab, bot, snapshot, invoke, onOpenChat, onOpenItemResource, onSettings, onRefresh, onNewChat, onOpenHome, onConfigureChannel, onOpenAgent, onOpenSchedule}: TabProps) {
+export default function BotWorkbenchTabs({tab, section, onTab, bot, activityLinks, snapshot, invoke, onOpenChat, onOpenItemResource, onSettings, onRefresh, onNewChat, onOpenHome, onConfigureChannel, onOpenAgent, onOpenSchedule}: TabProps) {
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const pending = useRef(false);
@@ -298,7 +301,7 @@ export default function BotWorkbenchTabs({tab, section, onTab, bot, snapshot, in
   return <div className="bot-workbench-page" data-bot-tab={tab}>
     <Notice>{error}</Notice>
     {tab === "home" && <Home hidden={Boolean(section && section !== "suggestions")} reveal={section === "suggestions"} onOpenItem={openItem}
-      {...{bot,snapshot,onOpenChat,onOpenHome,onNewChat,onSettings,onOpenSchedule,invoke,onOpenItemResource,act,busy}}/>}
+      {...{bot,activityLinks,snapshot,onOpenChat,onOpenHome,onNewChat,onSettings,onOpenSchedule,invoke,onOpenItemResource,act,busy}}/>}
     {tab === "home" && section && section !== "suggestions" && <BotItemDetail key={section} itemId={section} onBack={backFromItem}
       walkIds={itemWalk.current?.id === section && itemWalk.current.botId === bot.id ? itemWalk.current.ids : undefined}
       onOpenItem={openItem} {...{bot,snapshot,invoke,onOpenChat,onOpenItemResource,act,busy}}/>}

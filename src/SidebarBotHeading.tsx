@@ -41,7 +41,7 @@ export function SidebarBotHeading({ bot, current, expanded, atHome, onActivate, 
   const muted = bot.notifications?.muted;
   const unseen = bot.suggestions?.filter(item => !item.seen).length || 0;
   const detail = status === "running" ? t("正在回复", "Replying")
-    : status === "approval" ? t("等待批准", "Awaiting approval")
+    : status === "approval" ? t("等待处理", "Needs attention")
     : status === "queued" ? t("排队中", "Queued") : "";
   function context(event: ContextTrigger, keyboard = false) {
     if (name !== null) return;

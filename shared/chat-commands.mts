@@ -63,6 +63,8 @@ export interface ThreadGoalInput extends ChatRef {
   status?: string
   replyToMessageId?: null
 }
+export const maxDispatchBytes = 64 * 1024 * 1024
+
 export interface FileInput {
   name: string
   bytes?: Uint8Array | ArrayBuffer
@@ -87,6 +89,7 @@ export interface ChatCommands {
   sendDraft: DraftSubmission
   editMessage: EditMessage
   approve: {taskId: string; approvalId: string; allow: boolean}
+  chooseDispatchFiles: {taskId: string; requestId: string; attachmentIds: string[]}
   answerQuestions: {taskId: string; requestId: string; answers: Record<string, string>}
   cancel: {taskId: string}
   cancelUsageLimitContinue: UsageLimitInput

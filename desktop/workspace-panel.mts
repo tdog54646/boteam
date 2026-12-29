@@ -17,7 +17,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import {
   localPath, panelFiles, panelRead, panelSave, resolveWorkspaceFilePath, type FileScope,
 } from './panel-files.mts'
-import { panelChanges, panelDiff } from './panel-git.mts'
+import { deliveryChanges, deliveryDiff } from './panel-delivery.mts'
 import { PanelTerminals, releaseTerminalProgram } from './panel-terminals.mts'
 import { sendSideChat } from './side-chats.mts'
 import { chatProjectCwd, draftProjectCwd } from './projects.mts'
@@ -335,6 +335,10 @@ export class WorkspacePanel {
 
   private async run(call: PanelRequest, {previewActorId, guest}: PanelContext) {
     const [method, p] = call
+    if ((method === 'panelChanges' || method === 'panelDiff') && p.delivery !== undefined) {
+      if (guest) throw new Error('来宾不能查看其他成员的交付。')
+      return method === 'panelChanges' ? deliveryChanges(this.workspace,p) : deliveryDiff(this.workspace,p)
+    }
     const root = await this.directory(p, guest)
     if (this.workspace.closed) throw new Error('工作台已关闭。')
     // Direct chats and the Files tab can resolve to the same Bot home.
@@ -414,8 +418,8 @@ export class WorkspacePanel {
         this.writes.set(name, save)
         try { return await save } finally { if (this.writes.get(name) === save) this.writes.delete(name) }
       }
-      case 'panelChanges': return panelChanges(root, this.workspace.lifetime.signal)
-      case 'panelDiff': return panelDiff(root, p, this.workspace.lifetime.signal)
+      case 'panelChanges': return deliveryChanges(this.workspace,p,root)
+      case 'panelDiff': return deliveryDiff(this.workspace,p,root)
       default: throw new Error('不支持的工作区操作。')
     }
   }

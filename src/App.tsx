@@ -1,4 +1,6 @@
 import type { Bot, ChatDraft, Timer } from "./model.ts";
+import { pendingEntries, type InboxTarget } from "./inbox.ts";
+import { sideRequests } from "../shared/request-preview.mts";
 import { bindDraft } from "./workspace/drafts";
 import { botSettingsPrefix, channelChatPrefix, chatIdForPage, homeKey, schedulePrefix } from "./workspace/navigation";
 import { invoke, navigationStorage, useWorkspace } from "./workspace/useWorkspace";
@@ -6,6 +8,7 @@ import { usePluginNavigation } from "./plugins/usePluginNavigation.ts";
 import { FileMenuError, OpenPluginFile } from "./fileMenu";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bell,
   CircleAlert,
   PanelLeftOpen,
   UsersRound,
@@ -61,6 +64,7 @@ type AppPanel = {key: string} & (
   | {kind: "closed"}
 );
 
+const ActivityDialog = lazyView(() => import("./ActivityDialog.tsx"), "ActivityDialog");
 const ProviderAccounts = lazyView(() => import("./ProviderAccounts"), "ProviderAccounts");
 const AgentSettings = lazyView(() => import("./AgentSettings"), "AgentSettings");
 const AppSettings = lazyView(() => import("./AppSettings"), "AppSettings");
@@ -440,6 +444,38 @@ export default function App() {
   const schedulePage = page === "schedules" || page.startsWith(schedulePrefix);
   const pluginPage = page === "plugins";
   const profilePage = page === "profile";
+  const activeTasks = state.view?.activity.tasks ?? state.taskTimeline;
+  const pendingSides = state.view?.activity.sideRequests;
+  const inbox = useMemo(() => pendingEntries(state, [
+    ...activeTasks, ...(pendingSides ?? sideRequests(state)),
+  ], Date.now()), [activeTasks, pendingSides, state.bots, state.chats, state.channels, state.projects, state.sideChats]);
+  const activityLinks = { entries: inbox, open: openInboxEntry };
+  const activityTitle = t("活动", "Activity");
+  const pendingTitle = t("等我处理 " + inbox.length, inbox.length + " pending");
+  function openInboxEntry(target: InboxTarget) {
+    if (target.type === "access") {
+      setDialog({ type: "channelSetup", id: target.channelId, requestId: target.requestId });
+      return;
+    }
+    const { chatId, botId } = target;
+    const owner = state.chats.find(c => c.id === chatId);
+    if (target.type === "item" && (!owner || owner.archived)) {
+      void openBotHome(botId, "home", target.itemId);
+      return;
+    }
+    if (!owner) return;
+    select(state.channels.some(channel => channel.chats?.some(c => c.id === chatId)) ? channelChatPrefix + chatId : chatId);
+    if (target.type === "item") {
+      setPanel(owner.kind === "group" && owner.members.includes(botId)
+        ? { kind: "groupItems", key: chatId, itemId: target.itemId }
+        : { kind: "bot", key: chatId, botId, tab: "home", section: target.itemId });
+    } else if (target.side) showPanel({ type: "sidechat", botId }, chatId);
+    else {
+      // A request can be beside the conversation that owns it. Keep the
+      // item's group and its filter in place while the user responds.
+      setChatFocus({ chatId, taskId: target.taskId });
+    }
+  }
   const section = profilePage || (isSettingsPage(page) || chat?.archived) ? "settings"
     : (channelPage || page.startsWith(channelChatPrefix)) ? "channels" : schedulePage ? "schedules" : pluginPage ? "plugins" : "home";
   const settingsPage = chat?.archived ? "archived" : page;
@@ -562,6 +598,15 @@ export default function App() {
           {!hasSecondary && <div className="window-history"><HistoryButtons history={history} disabled={!ready}/></div>}
           {section !== "schedules" && !profilePage && !pluginPage && !isSettingsPage(page) && <div className="window-title">{pageTitle}</div>}
           <div className="header-actions">
+            {ready && (workPage || channelPage || schedulePage) && !currentPlugin && (
+              <button type="button" className="icon-btn activity-trigger" aria-label={activityTitle}
+                title={inbox.length ? activityTitle + " · " + pendingTitle : activityTitle}
+                aria-description={inbox.length ? pendingTitle : undefined} aria-haspopup="dialog"
+                aria-expanded={dialog?.type === "activity"} onClick={() => setDialog({ type:"activity" })}>
+                <Bell size={17} strokeWidth={1.7} aria-hidden/>
+                {inbox.length > 0 && <span className="activity-count" aria-hidden>{inbox.length > 99 ? "99+" : inbox.length}</span>}
+              </button>
+            )}
             {pluginPage && <IconButton label={t("关闭插件页", "Close plugins")} icon={X} onClick={() => history.back ? history.move(-1) : select("home")}/>}
             {session?.kind === "group" && (
               <button
@@ -718,12 +763,12 @@ export default function App() {
           }}
         />
       )}
-      {groupPanelVisible && <BotGroupItemsPanel key={chat.id} group={chat} snapshot={state} invoke={invoke}
+      {groupPanelVisible && <BotGroupItemsPanel key={chat.id} group={chat} snapshot={state} invoke={invoke} activityLinks={activityLinks}
         selectedId={panel?.kind === "groupItems" && panel.key === panelKey ? panel.itemId : null} onSelectItem={showGroupItems}
         onSettings={() => setDialog({type:"group",id:chat.id})} onOpenChat={select}
         onOpenItemResource={(chatId,request) => { select(chatId); showPanel(request,chatId); }}
         onOpenWorkspace={() => showPanel()} onClose={() => setPanel({kind:"closed",key:panelKey})}/>}
-      {inspectorBot && panel?.kind === "bot" && <BotWorkbench key={inspectorBot.id} bot={inspectorBot} tab={panel.tab} section={panel.section}
+      {inspectorBot && panel?.kind === "bot" && <BotWorkbench key={inspectorBot.id} bot={inspectorBot} activityLinks={activityLinks} tab={panel.tab} section={panel.section}
         onOpenItemResource={(chatId, request) => { select(chatId); showPanel(request, chatId); }}
         settingsProps={{...botSettingsProps(inspectorBot), memoryRunId:panel.memoryRunId}} profileRequest={panel.profileRequest} onTab={showBotTab}
         onClose={() => setPanel(null)} onOpenWorkspace={() => showPanel()}
@@ -758,6 +803,9 @@ export default function App() {
         <ChatActionDialog key={dialog.id + dialog.action} chat={dialogChat}
           action={dialog.action} invoke={invoke} onClose={close} onDone={finishDialog} />
       )}
+      {dialog?.type === "activity" && (
+        <ActivityDialog state={state} invoke={invoke} {...activityLinks} onClose={close}/>
+      )}
       {dialog?.type === "search" && (
         <Modal title={t("搜索对话", "Search chats")} onClose={close}>
           <ChatSearch state={state} invoke={invoke} prepareConversation={Conversation.preload} select={(chatId, messageId) => {
@@ -767,7 +815,7 @@ export default function App() {
         </Modal>
       )}
       {dialogPlatform && <ChannelSetupDialog key={dialogPlatform.id} platform={dialogPlatform}
-        initialBotId={dialog.botId}
+        initialBotId={dialog.botId} requestId={dialog.requestId}
         config={state.channels?.find(channel => channel.id === dialogPlatform.id)} state={state}
         invoke={invoke} refreshSnapshot={refresh} onClose={close} onManageBots={() => select("bots")}
         onBotAccess={id => { close(); openBotHome(id,"settings","access"); }}/>}

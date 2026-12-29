@@ -27,6 +27,7 @@ import { conversationSpeakers } from "./conversationActors";
 import { BotAvatar } from "./BotAvatar";
 import { BotServiceCard } from "./BotServiceCard";
 import { BotItemReceipts, chatItemReceipts, ItemCommentLabel, type OpenReceipt } from "./BotItemReceipts";
+import { DispatchFilePicker } from "./DispatchFiles.tsx";
 import { BotDelegationAssignment, BotDelegationCards, ManagedWorkerCards } from "./BotDelegationCards";
 import { delegationFinished } from "./botDelegationViews";
 import { Composer, type ComposerBindings } from "./Composer";
@@ -80,7 +81,7 @@ function UsageSwitch({next,busy,choose}: {
   </>;
 }
 
-type TurnAction = "cancel" | "continueUsageLimit" | "cancelUsageLimitContinue" | "answerQuestions" | "approve";
+type TurnAction = "chooseDispatchFiles" | "cancel" | "continueUsageLimit" | "cancelUsageLimitContinue" | "answerQuestions" | "approve";
 interface ConversationProps extends ComposerBindings {
   refresh: Refresh;
   chat: Chat;
@@ -185,11 +186,16 @@ function useLiveTick(enabled: boolean) {
   return now;
 }
 
+function waitingFor(task: Task, tr: Translate) {
+  if (task.approval?.kind === "dispatchFiles") return tr("等待选择附件", "Awaiting file selection");
+  return task.approval?.kind === "questions" ? tr("等待回答", "Awaiting an answer") : tr("等待审批", "Awaiting approval");
+}
+
 function liveTurnHeadline(task: Task | null | undefined, resolvedAgents: Subagent[], toolEvents: ToolEvent[], tr: Translate) {
   if (!task) return tr("正在运行", "Running");
   if (task.status === "queued") return tr("等待运行", "Queued");
   if (task.status === "approval") {
-    return task.approval?.kind === "questions" ? tr("等待回答", "Awaiting an answer") : tr("等待审批", "Awaiting approval");
+    return waitingFor(task,tr);
   }
   if (resolvedAgents.some((a) => activeAgentStates.has(a.status))) {
     return tr("子智能体正在运行", "Subagents running");
@@ -313,7 +319,7 @@ function DelegationTurnHeader({task, bot, account, showName, duration, expanded,
   let label: string;
   switch (task.status) {
     case "queued": label = tr("等待运行", "Queued"); break;
-    case "approval": label = task.approval?.kind === "questions" ? tr("等待回答", "Awaiting an answer") : tr("等待审批", "Awaiting approval"); break;
+    case "approval": label = waitingFor(task,tr); break;
     case "failed": label = tr("运行失败", "Run failed"); break;
     case "interrupted": label = tr("已中断", "Interrupted"); break;
     case "running": label = duration ? tr(`已工作 ${duration}`, `Working for ${duration}`) : tr("正在工作", "Working"); break;
@@ -567,8 +573,17 @@ function AssistantTurnBody({ message, task, annotationSource, view }: AssistantP
 
       <TurnSteps blocks={timelineBlocks} running={isRunning} open={stepsVisible} regionId={stepsRegionId}
         markdown={markdown} source={annotationSource} onSelectAgent={handleSelectAgent} />
-      <BotDelegationCards work={delegatedWork} onOpenTask={onOpenTask} />
+      <BotDelegationCards work={delegatedWork} onOpenTask={onOpenTask} onDelivery={entry => openWorkspace({
+        type: "changes", botId: entry.childBotId, delivery: {kind:"member",taskId:entry.childTaskId},
+        title: [tr("交付", "Delivery"),entry.targetName].filter(Boolean).join(" · "),
+      })}/>
+      {task?.memberDelivery && <button type="button" className="text-btn delivery-link" onClick={() => openWorkspace({
+        type: "changes", botId: task.botId, delivery: {kind:"member",taskId:task.id},
+        title: [tr("交付", "Delivery"),bot?.name].filter(Boolean).join(" · "),
+      })}>{tr("查看交付", "View delivery")}</button>}
       {task?.workers && <ManagedWorkerCards plan={task.workers} busy={busy}
+        onDelivery={job => openWorkspace({type:"changes", botId:task.botId, title:tr("交付 · ", "Delivery · ")+job.key,
+          delivery:{kind:"worker",jobId:job.id,parentTaskId:task.id}})}
         stop={()=>act("cancel",{taskId:task.id})}/>}
       <BotItemReceipts entries={itemReceipts} onOpen={openBotItem} />
       {task?.serviceCards?.map(card=><BotServiceCard key={card.id} card={card} invoke={invoke}/>)}
@@ -615,7 +630,11 @@ function AssistantTurnBody({ message, task, annotationSource, view }: AssistantP
           submit={(answers) => act("answerQuestions", { taskId: task.id, requestId: approval.id, answers })}
         />
       )}
-      {task?.status === "approval" && approval && approval.kind !== "questions" && (
+      {task?.status === "approval" && approval?.kind === "dispatchFiles" && (
+        <DispatchFilePicker key={approval.id} request={approval} busy={busy}
+          submit={attachmentIds => act("chooseDispatchFiles", { taskId:task.id, requestId:approval.id, attachmentIds })} />
+      )}
+      {task?.status === "approval" && approval && approval.kind !== "questions" && approval.kind !== "dispatchFiles" && (
         <div className="approval">
           <strong>
             <ShieldCheck size={15} />
@@ -965,42 +984,41 @@ export function Conversation({
     if (follow.current && !editingId) alignBottom();
   }, [messages, tasks, editingId, alignBottom]);
 
+  const focusTurn = useCallback((message: HTMLElement, taskId?: string) => {
+    // An initial scroll to the tail can finish while an older page is loading.
+    // Stop following again at the actual jump, after the target is mounted.
+    follow.current = false;
+    const turn = taskId && document.getElementById(`turn-task-${taskId}`);
+    const request = turn && turn.querySelector<HTMLElement>(".approval");
+    const target = taskId && (document.getElementById(`delegation-assignment-${taskId}`) || turn);
+    const focus = target && scroll.current?.contains(target) ? target : message;
+    focus.focus({ preventScroll: true });
+    (request || focus).scrollIntoView({ block: "center" });
+  }, []);
+
   const openMessage = useCallback((id: string, taskId?: string) => {
     follow.current = false;
-    reveal(id, message => {
-      const target = taskId && (document.getElementById(`delegation-assignment-${taskId}`)
-        || document.getElementById(`turn-task-${taskId}`));
-      const focus = target && scroll.current?.contains(target) ? target : message;
-      focus.focus({ preventScroll: true });
-      focus.scrollIntoView({ block: "center" });
-    });
-  }, [reveal]);
+    reveal(id, message => focusTurn(message, taskId));
+  }, [reveal, focusTurn]);
 
   const focusTask = useCallback((taskId: string) => {
     const turn = document.getElementById(`delegation-assignment-${taskId}`)
       || document.getElementById(`turn-task-${taskId}`);
     if (turn && scroll.current?.contains(turn) && !turn.closest('[hidden]')) {
-      follow.current = false;
-      turn.focus({ preventScroll: true });
-      turn.scrollIntoView({ block: "center" });
+      focusTurn(turn, taskId);
       return true;
     }
     const task = byTask.get(taskId);
     if (!task || !parentIds.has(task.messageId) && !timeline.some(m=>m.taskId===taskId)) {
       follow.current = false;
-      return jump({taskId},message=>{
-        const target = document.getElementById(`delegation-assignment-${taskId}`)
-          || document.getElementById(`turn-task-${taskId}`) || message;
-        target.focus({preventScroll:true});
-        target.scrollIntoView({block:"center"});
-      });
+      return jump({taskId}, message => focusTurn(message, taskId));
     }
     const id = delegation.incoming.has(task.messageId) ? task.messageId
       : timeline.find(m => m.taskId === taskId && parentIds.has(m.id))?.id ?? task.messageId;
     if (!parentIds.has(id)) return false;
     openMessage(id, taskId);
     return true;
-  }, [byTask, delegation.incoming, openMessage, parentIds, timeline, jump]);
+  }, [byTask, delegation.incoming, openMessage, parentIds, timeline, jump, focusTurn]);
 
   useEffect(() => {
     if (focusRequest?.chatId !== chat.id || "find" in focusRequest) return;

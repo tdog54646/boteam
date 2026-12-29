@@ -23,7 +23,7 @@ import { answeredQuestions, inboxTools, incoming, replyTool, reportingTools, sen
 import { questionFor } from './store.mts'
 
 export async function projectManager(ws: WorkerContext, attempt: TurnAttempt, cwd: string, eligible: boolean,
-    directory: (bind?: DelegationScope['bindRequest'])=>DelegationTools|undefined, approve: AgentApprove) {
+    directory: (bind?: DelegationScope['bindRequest'],itemId?:string)=>DelegationTools|undefined, approve: AgentApprove) {
   const {task}=attempt
   const {id,bot,account,chatId,managed}=task
   const chain=collaboration(ws.db,id)

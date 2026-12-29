@@ -190,7 +190,7 @@ export async function workerDirectory(db: Database, root: string, job: Job, sign
   signal.throwIfAborted()
   if (!session.directory)
     db.run('UPDATE worker_sessions SET directory=? WHERE id=? AND directory IS NULL',JSON.stringify(row),session.id)
-  return {row, expected:writer?.artifact ?? null,
+  return {row, expected:writer?.artifact ?? null, deliveryJobId:session.writable ? job.id : undefined,
     capture:!!session.writable || !!writer || [...specs.values()].some(s=>s.artifactFrom===job.key)}
 }
 

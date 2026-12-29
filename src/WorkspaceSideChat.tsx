@@ -138,7 +138,7 @@ export function WorkspaceSideChat({ tab, chatId, bots, thread:header, active, ca
           {job?.error && <p className="wp-side-error" role="status">{job.error}</p>}
         </div>;
       })}
-      {task && request && (request.kind === "questions" ? <NativeQuestions key={request.id} request={request} busy={busy}
+      {task && request && request.kind !== "dispatchFiles" && (request.kind === "questions" ? <NativeQuestions key={request.id} request={request} busy={busy}
         submit={answers => act("answerQuestions", {taskId:task.id,requestId:request.id,answers})} /> :
         <section className="approval"><strong>{request.title}</strong>{request.detail && <pre>{request.detail}</pre>}
           <div className="actions">{[false,true].map(allow => <Button key={String(allow)} disabled={busy} variant={allow ? "primary" : undefined}

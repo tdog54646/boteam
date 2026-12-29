@@ -61,6 +61,7 @@ export function applySections(next: SectionData, sections: SectionUpdate[]) {
         break
       case 'notifications':
         if (!isRecord(patch.notifications) ||
+            (patch.notifications.question !== undefined && typeof patch.notifications.question !== 'boolean') ||
             !['completed', 'failed', 'schedule', 'approval'].every(key => typeof patch.notifications[key] === 'boolean')) return false
         next.notifications = patch.notifications
         break

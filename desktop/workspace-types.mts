@@ -5,7 +5,7 @@ import type { ReplyDelta } from '../shared/workspace-updates.mts'
 import type { WorkspaceSection } from '../shared/workspace-sections.mts'
 import type { CommandName, CommandResult, NotificationKind, Payload } from '../shared/ipc.mts'
 import type { BotTemplate } from '../shared/bot-commands.mts'
-import type { Approval, ChatDraft, QuestionRequest, TaskRunSettings } from '../shared/renderer-models.mts'
+import type { Approval, ChatDraft, DispatchFileRequest, QuestionRequest, TaskRunSettings } from '../shared/renderer-models.mts'
 import type { AgentAdapters, AgentAnswers, AgentAttachment, AgentAccount, ReviewDelegation } from './adapters/types.mts'
 import type { ChannelOptions } from './channels/types.mts'
 import type { BotRow, StoredAccount } from './rows.mts'
@@ -75,7 +75,8 @@ export interface ThreadEdit {
 }
 export type PendingApproval =
   | (QuestionRequest & {resolve(answer: AgentAnswers | false): void})
-  | (Exclude<Approval, QuestionRequest> & {resolve(allow: boolean): void})
+  | (DispatchFileRequest & {resolve(ids: string[] | false): void})
+  | (Exclude<Approval, QuestionRequest | DispatchFileRequest> & {resolve(allow: boolean): void})
 export interface RunningTurn {
   controller: AbortController
   chatId: string
@@ -98,6 +99,11 @@ export type TurnSettings = TaskRunSettings & {model: string; effort: string; per
 export type DispatchActor = Pick<Actor,'id' | 'name' | 'ordinary'>
 export type DispatchSettings = Pick<TurnSettings,'permission' | 'planMode'>
 export interface DelegationScope extends DispatchSettings {
+  filePicker?: {
+    directory: string
+    itemId?: string
+    choose(request: Omit<DispatchFileRequest,'id'|'kind'>): Promise<string[] | false>
+  }
   /** Persist the authenticated orchestration message and its receipt with the child. */
   bindRequest?: (childId: string, delegationId: string) => void
   id: string

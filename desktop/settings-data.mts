@@ -249,7 +249,8 @@ function safeIdentifier(id: unknown) {
   return safeRelative(id) && !/[\\/:\x00-\x1f]/.test(id)
 }
 
-async function walkSnapshot(target: string, path: string, archive: DatabaseSync, signal?: AbortSignal, botHome?: BackupHome) {
+async function walkSnapshot(target: string, path: string, archive: DatabaseSync, signal?: AbortSignal,
+  botHome?: BackupHome, attachmentIds?: ReadonlySet<string>) {
   signal?.throwIfAborted()
   const stat = await optionalStat(target)
   if (!stat || stat.isSymbolicLink() || !(stat.isDirectory() || stat.isFile())) return
@@ -259,6 +260,7 @@ async function walkSnapshot(target: string, path: string, archive: DatabaseSync,
     insert.run(path, 'directory', 0, '', 0)
     const entries = await readdir(target)
     for (const name of entries) {
+      if (path==='attachments' && attachmentIds && !attachmentIds.has(name)) continue
       if ((path === 'workspaces' && name === '.catalog') || (path === 'workspaces/.bots' && name === '.owners')) continue
       // A case-sensitive volume may also hold an unrelated lowercase note.
       const profile = botHome?.home === target && Object.values(profileNames).find(file => file.toLowerCase() === name.toLowerCase())
@@ -328,10 +330,18 @@ export async function exportWorkspaceBackup(root: string, destination: string, s
     const portablePaths = homes.flatMap(({home,folder,legacy}) =>
       [home, join(botHomesRoot(profileRoot),folder), join(profileRoot,relative(root,legacy))]
       .map(path => [path,legacy] as const))
+    // Include only snapshots in the portable database. Staged files and
+    // recipient-specific copies must not outlive their local task grants.
+    const attachmentIds = new Set<string>()
     const put = archive.prepare('INSERT INTO records VALUES(?,?)')
     let processed = 0
     for (const name of names.filter(name => supportedTables.has(name) && name !== 'bot_topic_guard')) {
       for (const row of source.prepare('SELECT * FROM ' + sqlName(name) + ' ORDER BY rowid').iterate()) {
+        if (name==='attachments') {
+          if (typeof row.scope==='string' && row.scope.startsWith('dispatch:')) continue
+          if (typeof row.id!=='string' || !safeIdentifier(row.id)) throw corrupt()
+          attachmentIds.add(row.id)
+        }
         if (name === 'threads' && typeof row.botId==='string' && workerId.test(row.botId)) continue
         if (name === 'bot_pictures' && row.png !== null) {
           if (!(row.png instanceof Uint8Array) || row.png.length > botAvatarBytes) throw corrupt()
@@ -355,7 +365,7 @@ export async function exportWorkspaceBackup(root: string, destination: string, s
         }
       }
     }
-    for (const path of folders) await walkSnapshot(join(root, path), path, archive, signal)
+    for (const path of folders) await walkSnapshot(join(root, path), path, archive, signal, undefined, attachmentIds)
     // Snapshot verified physical homes under their portable keys; never follow filesystem links.
     for (const item of backupHomes) {
       await walkSnapshot(item.home, archivedHome(item.botId), archive, signal, item)
@@ -365,6 +375,7 @@ export async function exportWorkspaceBackup(root: string, destination: string, s
     checkArchivedHomes(source, archive)
     const storedFile = archive.prepare('SELECT kind,size FROM files WHERE path=?')
     for (const row of source.prepare('SELECT id,name,kind,size FROM attachments').iterate()) {
+      if (typeof row.id!=='string' || !attachmentIds.has(row.id)) continue
       const file = storedFile.get(['attachments',row.id,row.name].join('/'))
       if (!file || (row.kind === 'folder' ? file.kind !== 'directory' : file.kind !== 'file' || row.size !== file.size))
         throw new Error('附件快照缺失或正在更改，请检查附件后重试。')
@@ -403,7 +414,8 @@ async function unpackFiles(archive: DatabaseSync, incoming: string, signal?: Abo
       }
       if (offset !== size || hash.digest('hex') !== digest) throw corrupt()
     } finally { await output.close() }
-    if (entry.executable === 1) await chmod(target,0o700)
+    if (path.startsWith('attachments/')) await chmod(target,0o400)
+    else if (entry.executable === 1) await chmod(target,0o700)
   }
 }
 
@@ -524,7 +536,7 @@ async function loadRecords(source: DatabaseSync, staged: DatabaseSync, archive: 
     if (name === 'tasks' && typeof row.status === 'string' && ['queued','running','approval','quota','waiting_parent'].includes(row.status)) {
       row.status = 'interrupted'; row.approval = null
     }
-    if (name === 'attachments' && !safeIdentifier(row.name)) throw corrupt()
+    if (name === 'attachments' && (!safeIdentifier(row.name) || typeof row.scope!=='string' || row.scope.startsWith('dispatch:'))) throw corrupt()
     for (const key of ['cwd','path']) {
       if (name === 'threads' && key === 'cwd') continue
       if (typeof row[key] === 'string' && row[key].startsWith(workspacePrefix)) {

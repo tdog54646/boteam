@@ -153,3 +153,63 @@ export async function panelDiff(root: string, { path }: PanelOperations['panelDi
   const limit = 512 * 1024
   return { diff: diff.slice(0, limit), truncated: diff.length > limit || diff.endsWith('\n…') || staged.endsWith('\n…') }
 }
+
+// Never interpret a branch or a path supplied by the renderer as a revision.
+// A delivery is the pinned range, even when the working tree has since moved on.
+export const commitId = (value: unknown): value is string =>
+  typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value)
+
+export async function gitPosition(cwd: string, signal: AbortSignal) {
+  // Read all three fields in one Git process. A directory can contain a
+  // newline, so only split off the final two lines.
+  const result = await git(cwd, ['rev-parse','--absolute-git-dir','HEAD','--abbrev-ref','HEAD'], {signal})
+  const fields = result.replace(/\r?\n$/u,'').split(/\r?\n/u)
+  const branch = fields.pop(), head = fields.pop(), gitDir = fields.join('\n')
+  if (!commitId(head) || !branch || !gitDir) throw new Error('无法确定当前提交。')
+  return {head,branch,gitDir}
+}
+
+export async function pendingPaths(cwd: string, signal: AbortSignal, root?: string) {
+  const top = root ?? (await git(cwd,['rev-parse','--show-toplevel'],{signal})).replace(/\r?\n$/u,'')
+  const prefix = relative(top,cwd).split(sep).join('/')
+  const raw = await git(cwd, ['status','--porcelain=v1','-z','--no-renames','--untracked-files=all','--','.'], {signal})
+  return raw.split('\0').filter(Boolean).map(line => line.slice(3 + (prefix ? prefix.length+1 : 0)))
+}
+
+export async function committedChanges(cwd: string, from: string, to: string, signal: AbortSignal) {
+  if (!commitId(from) || !commitId(to)) throw new Error('无法确定交付提交。')
+  // A force-rewrite or a shallow history must not silently move the starting point.
+  const fork = (await git(cwd, ['merge-base', from, to], {signal})).trim()
+  if (fork !== from) throw new Error('交付基线不在当前提交历史中。')
+  const args = ['diff', ...diffOptions, '-z']
+  const range = [from, to, '--', '.']
+  const [raw, stats] = await Promise.all([
+    git(cwd, [...args,'--name-status',...range], {signal}),
+    git(cwd, [...args,'--numstat',...range], {signal}),
+  ])
+  const parts = raw.split('\0')
+  const files = new Map<string, FileChange>()
+  for (let i = 0; i < parts.length - 1; i += 2) {
+    const status = parts[i], path = parts[i+1]
+    if (!status || !path || files.has(path)) throw new Error('提交文件列表无法解析。')
+    localPath(cwd, path)
+    files.set(path, {path, status, added: 0, removed: 0})
+  }
+  let added = 0, removed = 0
+  numbers(stats, (path, plus, minus) => {
+    const file = files.get(path)
+    if (!file) throw new Error('提交文件统计无法解析。')
+    file.added = plus
+    file.removed = minus
+    added += plus
+    removed += minus
+  })
+  return {files:[...files.values()], added, removed}
+}
+
+export async function committedDiff(cwd: string, from: string, to: string, path: string, signal: AbortSignal) {
+  localPath(cwd,path)
+  if (!path || !commitId(from) || !commitId(to)) throw new Error('请选择交付中的文件。')
+  const diff = await git(cwd, ['diff',...diffOptions,from,to,'--',path], {signal,preview:true})
+  return {diff:diff.slice(0,512*1024), truncated:diff.length > 512*1024 || diff.endsWith('\n…')}
+}

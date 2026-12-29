@@ -2,6 +2,10 @@ import type { Annotation, ChatDraft } from './renderer-models.mts'
 import type { PluginFileOpen } from './contracts/plugins.mts'
 import type { SentMessage } from './contracts/common.mts'
 
+export type DeliveryTarget =
+  | { kind: 'worker'; jobId: string; parentTaskId: string }
+  | { kind: 'member'; taskId: string }
+
 export interface PanelScope {
   chatId?: string | null
   botId?: string | null
@@ -50,8 +54,10 @@ export interface PanelOperations extends TerminalCommands {
   panelRead: PathRef & {allowWorkspaceAbsolute?: boolean}
   panelSave: PathRef & {content: string; revision?: string}
   panelReveal: PathRef
-  panelChanges: object
-  panelDiff: PathRef
+  panelChanges: { delivery?: DeliveryTarget }
+  panelDiff: PathRef & { delivery?: DeliveryTarget } & (
+    | {range: 'committed'; revision: string} | {range?: 'working'; revision?: never}
+  )
   panelSideChatSend: {chatId: string; botId: string; text: string; annotations?: Annotation[]; requestId: string}
   panelOpenEditor: PathRef
   panelFileMenu: FileMenuInput
@@ -60,7 +66,20 @@ export type PanelCommands = { [K in keyof PanelOperations]: PanelScope & PanelOp
 export type PanelMethod = keyof PanelOperations
 export interface FileEntry { name: string; path: string; kind: 'directory' | 'file' }
 export interface FileListing { root: string; entries: FileEntry[]; truncated: boolean }
-export interface FileChange { path: string; status: string; added: number; removed: number }
+export interface FileChange { path: string; status: string; added: number; removed: number; overlap?: string[] }
+export interface DeliveryComparison {
+  base: string | null
+  head: string | null
+  tip: string | null
+  changed: boolean | null
+  dirtyStart: boolean
+  revision: string
+  added: number
+  removed: number
+  // Null distinguishes an unverifiable range from a verified empty diff.
+  files: FileChange[] | null
+  incompleteOverlap?: boolean
+}
 export interface ChangeList {
   root: string
   repo: string | null
@@ -68,6 +87,7 @@ export interface ChangeList {
   added: number
   removed: number
   files: FileChange[]
+  comparison?: DeliveryComparison
 }
 
 export interface DocumentRun {

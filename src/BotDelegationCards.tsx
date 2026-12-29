@@ -1,6 +1,7 @@
 import type { OpenChat, Task, Translate, WorkerProgress } from "./model.ts";
 import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight, CircleHelp, Pause, Send, X } from "lucide-react";
+import { DispatchFiles } from "./DispatchFiles.tsx";
 import { BotAvatar } from "./BotAvatar";
 import { BotWorkingIndicator } from "./BotWorkingIndicator";
 import { delegationStatusLabel, delegationWorkStatus } from "./botDelegationViews";
@@ -85,7 +86,9 @@ function StateMark({ status }: {status: string}) {
   return <span className="delegation-state-mark" data-status={status} aria-hidden="true">{mark}</span>;
 }
 
-function OutgoingReceipt({ item, onOpenTask }: {item: DelegationView, onOpenTask?: OpenChat}) {
+type ShowMemberDelivery = (item: DelegationView) => void;
+
+function OutgoingReceipt({ item, onOpenTask, onDelivery }: {item: DelegationView, onOpenTask?: OpenChat, onDelivery: ShowMemberDelivery}) {
   const tr = useLanguage();
   const [open, setOpen] = useDisclosure("sent:" + item.childTaskId, false);
   const id = useId();
@@ -121,6 +124,9 @@ function OutgoingReceipt({ item, onOpenTask }: {item: DelegationView, onOpenTask
         <EventTime value={item.createdAt} tr={tr} />
       </span>
     </div>
+    {open && <DispatchFiles files={item.files} />}
+    {open && !!item.deliveryTree && <button type="button" className="text-btn delegation-delivery"
+      onClick={() => onDelivery(item)}>{tr("查看交付", "View delivery")}</button>}
     {open && <Preview id={id} disclosureKey={"result:" + item.childTaskId}>
       {(status !== "done" || !answer) && <small className="delegation-preview-status">{statusLabel}
         {!answer && item.instruction && " · " + tr("派工说明", "Assignment")}
@@ -135,11 +141,11 @@ function OutgoingReceipt({ item, onOpenTask }: {item: DelegationView, onOpenTask
   </li>;
 }
 
-export function BotDelegationCards({ work, onOpenTask }: {work?: DelegationView[], onOpenTask?: OpenChat}) {
+export function BotDelegationCards({ work, onOpenTask, onDelivery }: {work?: DelegationView[], onOpenTask?: OpenChat, onDelivery: ShowMemberDelivery}) {
   const tr = useLanguage();
   if (!work?.length) return null;
   return <ul className="delegation-outgoing" aria-label={tr("派工记录", "Delegations")}>
-    {work.map(item => <OutgoingReceipt key={item.childTaskId} item={item} onOpenTask={onOpenTask} />)}
+    {work.map(item => <OutgoingReceipt key={item.childTaskId} item={item} onOpenTask={onOpenTask} onDelivery={onDelivery}/>)}
   </ul>;
 }
 
@@ -175,6 +181,7 @@ export function BotDelegationAssignment({ work, onOpenTask, children }: {work: D
       </span>
       <span className="delegation-event-controls"><ChevronRight size={14} className="delegation-chevron" aria-hidden="true" /></span>
     </div>
+    {open && <DispatchFiles files={work.files} />}
     {open && <Preview id={id} disclosureKey={"brief:" + work.childTaskId}>
       {body}
       {work.failureReason && <div className="delegation-problem">{work.failureReason}</div>}
@@ -182,7 +189,7 @@ export function BotDelegationAssignment({ work, onOpenTask, children }: {work: D
   </div>;
 }
 
-function WorkerStep({job}: {job: WorkerProgress}) {
+function WorkerStep({job, onDelivery}: {job: WorkerProgress; onDelivery: (job:WorkerProgress)=>void}) {
   const tr = useLanguage();
   const [open,setOpen] = useDisclosure("worker:" + job.id,false);
   const region = useId();
@@ -213,6 +220,8 @@ function WorkerStep({job}: {job: WorkerProgress}) {
         <small>{status}</small><ChevronRight className="delegation-chevron" size={14} aria-hidden="true"/>
       </span>
     </div>
+    {job.mode === "implement" && job.cwd && <button type="button" className="text-btn delegation-delivery"
+      onClick={() => onDelivery(job)}>{tr("查看交付", "View delivery")}</button>}
     {open && <Preview disclosureKey={"worker-detail:"+job.id} id={region}>
       <small className="delegation-preview-status">{tr("第 "+job.depth+" 层","Depth "+job.depth)} · {job.key} · {
         job.reused ? tr("沿用会话","Resumed session") : tr("独立会话","Separate session")}</small>
@@ -227,7 +236,7 @@ function WorkerStep({job}: {job: WorkerProgress}) {
   </li>;
 }
 
-export function ManagedWorkerCards({plan, busy, stop}: {plan:NonNullable<Task["workers"]>; busy:boolean; stop:()=>void}) {
+export function ManagedWorkerCards({plan, busy, stop, onDelivery}: {onDelivery:(job:WorkerProgress)=>void; plan:NonNullable<Task["workers"]>; busy:boolean; stop:()=>void}) {
   const tr = useLanguage();
   const active = ["waiting","active","returning"].includes(plan.state);
   const title = tr("受管 Worker","Managed workers");
@@ -240,7 +249,7 @@ export function ManagedWorkerCards({plan, busy, stop}: {plan:NonNullable<Task["w
       </button>}
     </div>
     <ul className="delegation-outgoing">
-      {plan.jobs.map(job=><WorkerStep job={job} key={job.id}/>)}
+      {plan.jobs.map(job=><WorkerStep job={job} key={job.id} onDelivery={onDelivery}/>)}
     </ul>
     {plan.delivery && ["failed","interrupted"].includes(plan.delivery) &&
       <p className="delegation-problem">{tr("协调者未能送达汇总。","The coordinator could not deliver the summary.")}</p>}

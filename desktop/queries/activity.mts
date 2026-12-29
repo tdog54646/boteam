@@ -1,6 +1,8 @@
 import type { ActiveTask, BotPreview, DraftReceipt, ViewActivity } from '../../shared/contracts/workspace-views.mts'
 import type { Chat, Message, Task } from '../../shared/renderer-models.mts'
 import type { WorkspaceData } from '../../shared/workspace-updates.mts'
+import { storedJson } from '../../shared/guards.mts'
+import { requestPreview, sideRequests } from '../../shared/request-preview.mts'
 import { usageWindow } from '../../shared/token-usage.mts'
 import { hasBackfill, type ReadStore } from './history.mts'
 
@@ -80,9 +82,10 @@ export function usageSummary(db: ReadStore, now = new Date()): ViewActivity['usa
 }
 
 export function activityKeys(db: ReadStore, chatId: string | null) {
-  const active = db.all<ActiveTask & { messageId: string; replyId: string | null }>(
+  const active = db.all<ActiveTask & { messageId: string; replyId: string | null; approval: string | null; start: string }>(
     `SELECT
-      t.id,t.chatId,t.botId,t.messageId,t.status,r.id AS replyId FROM tasks t
+      t.id,t.chatId,t.botId,t.messageId,t.status,r.id AS replyId,
+      CASE WHEN t.status='approval' THEN t.approval END AS approval,coalesce(t.startedAt,t.createdAt) AS start FROM tasks t
      LEFT JOIN messages r ON t.chatId=? AND r.taskId=t.id AND r.chatId=t.chatId
      WHERE t.status IN ('queued','running','approval','quota')
        AND NOT EXISTS(SELECT 1 FROM panel_side_chats p WHERE p.chatId=t.chatId)
@@ -140,13 +143,19 @@ export function activity(
   const liveIds = new Set(keys.messages)
   const limits = new Map(data.tasks.filter((t) => t.usageLimit).map((t) => [t.id, t.usageLimit]))
   return {
-    tasks: keys.active.map(({ id, chatId, botId, status }) => ({
+    tasks: keys.active.map(({ id, chatId, botId, status, approval, start }) => ({
       id,
       chatId,
       botId,
       status,
+      ...(approval && { request: requestPreview(storedJson(approval), start) }),
       ...(limits.has(id) && { usageLimit: limits.get(id) }),
     })),
+    sideRequests: data.sideChats.length ? sideRequests(data, db.all<{
+      id: string; chatId: string; botId: string; accountId: string; start: string; approval: string
+    }>(`SELECT t.id,t.chatId,t.botId,t.accountId,coalesce(t.startedAt,t.createdAt) AS start,t.approval
+       FROM panel_side_chats s JOIN tasks t ON t.chatId=s.chatId WHERE t.status='approval' ORDER BY t.rowid`)
+      .map(row => ({ ...row, approval: storedJson(row.approval) }))) : [],
     previews: botPreviews(db, data.chats),
     usage: usageSummary(db),
     agents: agentEvents(data.tasks.filter((task) => task.chatId === chatId)),

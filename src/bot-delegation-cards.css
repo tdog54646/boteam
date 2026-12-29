@@ -207,3 +207,5 @@
 .worker-plan .delegation-event-row .delegation-event-controls { position: static; opacity: 1; }
 .worker-plan .delegation-event-controls::before { content: none; }
 .worker-plan .delegation-event-controls small { white-space: nowrap; }
+.delegation-delivery, .delivery-link { display: block; width: fit-content; font-size: 13px; }
+.delegation-delivery { margin: 1px 0 5px 20px; }

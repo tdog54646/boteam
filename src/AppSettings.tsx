@@ -16,6 +16,7 @@ const events: [NotificationKind, string, string, string, string][] = [
   ["completed", "任务完成", "Task completed", "Bot 完成一次对话任务时提醒。", "When a bot finishes a chat task."],
   ["failed", "运行失败", "Task failed", "对话任务执行失败时提醒。", "When a chat task fails."],
   ["approval", "等待审批", "Approval needed", "Bot 等待你批准工具或文件操作时提醒。", "When a bot needs approval to use a tool or access a file."],
+  ["question", "等待回答", "Answer needed", "原生工具提出问题，等待你回答时提醒。", "When a native tool needs your answer."],
   ["schedule", "定时任务结果", "Scheduled task results", "定时任务完成或失败时提醒。", "When a scheduled task finishes or fails."],
 ];
 

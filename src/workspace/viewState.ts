@@ -1,3 +1,4 @@
+import { validRequestPreview } from "../../shared/request-preview.mts";
 import { sameVersion, validId } from "../../shared/view-guards.mts";
 import { isCount, isRecord } from "../../shared/guards.mts";
 import type {
@@ -69,7 +70,7 @@ function validPreviews(rows: BotPreview[]) {
     )
   );
 }
-function validSummary(data: Pick<ViewActivity, "tasks" | "usage" | "previews">) {
+function validSummary(data: Pick<ViewActivity, "tasks" | "usage" | "previews" | "sideRequests">) {
   return (
     isRecord(data) &&
     uniqueRows(data.tasks) &&
@@ -77,8 +78,12 @@ function validSummary(data: Pick<ViewActivity, "tasks" | "usage" | "previews">) 
       t =>
         typeof t.chatId === "string" &&
         typeof t.botId === "string" &&
-        ["queued", "running", "approval", "quota"].includes(t.status)
+        ["queued", "running", "approval", "quota"].includes(t.status) &&
+        (t.request === undefined || (t.status === "approval" && validRequestPreview(t.request)))
     ) &&
+    (data.sideRequests === undefined || (uniqueRows(data.sideRequests) && data.sideRequests.every(t =>
+      typeof t.chatId === "string" && typeof t.botId === "string" && t.status === "approval" &&
+      t.side === true && validRequestPreview(t.request) && t.request.preview === ""))) &&
     validPreviews(data.previews) &&
     Array.isArray(data.usage) &&
     data.usage.every(

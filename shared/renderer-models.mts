@@ -274,12 +274,30 @@ export interface ApprovalQuestion {
 }
 
 export interface QuestionRequest {
+  requestedAt?: number
   kind: "questions"
   id: string
   questions: ApprovalQuestion[]
 }
 
-export type Approval = QuestionRequest | {id: string, kind?: "permission" | "approval", title?: string, detail?: string}
+export interface DispatchFileReceipt {
+  name: string
+  size: number
+  sha256: string
+}
+
+export interface DispatchFileRequest {
+  requestedAt?: number
+  id: string
+  kind: "dispatchFiles"
+  recipientId: string
+  recipientName: string
+  detail: string
+  item?: string
+  files: {id: string; name: string; size: number}[]
+}
+
+export type Approval = QuestionRequest | DispatchFileRequest | {id: string, requestedAt?: number, kind?: "permission" | "approval", title?: string, detail?: string}
 
 export interface TurnStats extends NativeStats, Partial<Pick<TurnMetrics, 'inputTokens' | 'outputTokens' | 'cacheHitPercent'>> {
   ttftMs?: number
@@ -322,6 +340,7 @@ export interface WorkerProgress {
   result: string
 }
 export interface Task {
+  memberDelivery?: boolean
   workers?: {state:string; jobs:WorkerProgress[]; delivery?:string}
   id: string
   chatId: string
@@ -357,6 +376,7 @@ export interface SideChat {
 }
 
 export interface Assignment {
+  files?: DispatchFileReceipt[]
   selectionReason?: string | null
   handoffAccepted?: number | null
   parentTaskId: string
@@ -375,6 +395,7 @@ export interface Delegation extends Assignment {
 }
 
 export interface GroupReview extends Assignment {
+  deliveryTree?: number
   chatId: string
   reviewTaskId: string
   detachedSession: number

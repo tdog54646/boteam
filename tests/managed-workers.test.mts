@@ -1031,6 +1031,8 @@ test('two Git writers are isolated and test → QA keeps the selected uncommitte
   assert.notEqual(selected,locations.get('other'))
   assert.equal(locations.get('test'),selected)
   assert.equal(locations.get('qa'),selected)
+  const writers=f.ws.db.all<{key:string}>('SELECT j.key FROM delivery_ranges d JOIN worker_jobs j ON d.jobId=j.id ORDER BY j.key')
+  assert.deepEqual(writers.map(row=>row.key),['other','selected'])
   assert.equal(await readFile(join(cwd,'export.txt'),'utf8'),'owner draft')
   const versions=f.ws.db.all<{key:string;artifact:string}>('SELECT key,artifact FROM worker_jobs ORDER BY rowid')
   assert.ok(versions[0]?.artifact)
@@ -1093,4 +1095,64 @@ test('overlapping non-Git writes are serialized and release their directory leas
   assert.equal(peak,1)
   assert.deepEqual(f.jobs().map(j=>j.state).sort(),['failed','succeeded'])
   assert.match(f.turns.at(-1)!.prompt,/模拟写入失败/)
+})
+
+test('each writable dispatch retains its own base and delivered commit after session reuse',async t=>{
+  const cwd=await repository(t)
+  let sessionId='',directory=''
+  const git=(...args:string[])=>execFileSync('git',['-C',directory,...args],{encoding:'utf8'}).trim()
+  const f=await setup(t,async turn=>{
+    if (find(turn,'worker_plan')) {
+      await plan(turn,[{...step(sessionId?'again':'first'),mode:'implement',...(sessionId&&{reuse:sessionId})}])
+    } else if (worker(turn)) {
+      directory=turn.cwd
+      const file=sessionId?'second.txt':'first.txt'
+      await writeFile(join(directory,file),file+'\n')
+      git('add','.')
+      git('-c','user.name=Test','-c','user.email=test@example.test','-c','commit.gpgSign=false','commit','-qm',file)
+      await done(turn,'完成 '+file)
+    }
+    return '完成'
+  },{cwd})
+  const job=(key:string)=>f.ws.db.required<{jobId:string;parentTaskId:string}>(`SELECT j.id AS jobId,b.parentTaskId
+    FROM worker_jobs j JOIN worker_batches b ON b.id=j.batchId WHERE j.key=?`,key)
+  await f.send('修复导出模块')
+  await f.drain()
+  const first={kind:'worker' as const,...job('first')}
+  const scope={chatId:f.home,botId:f.lead}
+  const list=await f.ws.handle('panelChanges',{...scope,delivery:first})
+  assert.deepEqual(list.files,[])
+  assert.deepEqual(list.comparison?.files?.map(r=>r.path),['first.txt'])
+  assert.equal(list.comparison?.changed,false)
+  const head=git('rev-parse','HEAD')
+  assert.equal(list.comparison?.head,head)
+  sessionId=f.jobs()[0]!.sessionId
+  await f.restart()
+  await f.send('接着刚才的导出模块继续修复')
+  await f.drain()
+  assert.equal(f.jobs()[1]?.sessionId,sessionId)
+  const again={kind:'worker' as const,...job('again')}
+  const next=await f.ws.handle('panelChanges',{...scope,delivery:again})
+  assert.equal(next.comparison?.base,head)
+  assert.deepEqual(next.comparison?.files?.map(r=>r.path),['second.txt'])
+  const original=await f.ws.handle('panelChanges',{...scope,delivery:first})
+  assert.equal(original.comparison?.changed,true)
+  assert.equal(original.comparison?.head,head)
+  assert.deepEqual(original.comparison?.files?.map(r=>r.path),['first.txt'])
+  assert.match((await f.ws.handle('panelDiff',{...scope,delivery:first,range:'committed',
+    revision:original.comparison!.revision,path:'first.txt'})).diff,/\+first\.txt/)
+  await writeFile(join(directory,'dirty.txt'),'later\n')
+  const dirty=await f.ws.handle('panelChanges',{...scope,delivery:again})
+  assert.equal(dirty.comparison?.changed,true)
+  assert.deepEqual(dirty.files.map(r=>r.path),['dirty.txt'])
+  assert.match((await f.ws.handle('panelDiff',{...scope,delivery:again,path:'dirty.txt'})).diff,/\+later/)
+  for (const fake of [{...scope,chatId:f.group},{...scope,botId:f.qa},{...scope,fileTaskId:'unrelated'}])
+    await assert.rejects(f.ws.handle('panelChanges',{...fake,delivery:first}))
+  await assert.rejects(f.ws.handle('panelChanges',{...scope,delivery:{...again,parentTaskId:first.parentTaskId}}))
+  const account=f.ws.db.required<{id:string;identity:string}>('SELECT a.id,a.identity FROM worker_sessions s JOIN accounts a ON a.id=s.accountId WHERE s.id=?',sessionId)
+  f.ws.db.run("UPDATE accounts SET identity='other-login' WHERE id=?",account.id)
+  await assert.rejects(f.ws.handle('panelChanges',{...scope,delivery:first}),/失效|账号/)
+  f.ws.db.run('UPDATE accounts SET identity=? WHERE id=?',account.identity,account.id)
+  f.ws.db.run('DELETE FROM delivery_ranges WHERE jobId=?',again.jobId)
+  assert.equal((await f.ws.handle('panelChanges',{...scope,delivery:again})).comparison?.files,null)
 })

@@ -157,7 +157,7 @@ export function createViewQueries(source: Source) {
             kind: 'summary',
             since,
             refreshAt,
-            activity: { tasks: current.tasks, usage: current.usage, previews: current.previews },
+            activity: { tasks: current.tasks, sideRequests: current.sideRequests, usage: current.usage, previews: current.previews },
           }
         : {
             ...shared,

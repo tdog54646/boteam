@@ -8,13 +8,16 @@ import { collaboration, hasDispatch, readOnlyMode, verifyContact, verifyExecutio
 import { outstandingReport } from '../manager/transfer.mts'
 import { projectManager } from '../manager/tools.mts'
 import type { Database } from '../database.mts'
+import { dispatchInput } from '../dispatch-files.mts'
+import { startDelivery } from '../delivery-ranges.mts'
 import { turnMetadata } from '../turn-sql.mts'
 import type { GroupReviews } from '../group-reviews.mts'
 import type { StoredAccount } from '../rows.mts'
+import { verifyDispatch } from '../workers/access.mts'
 import { artifactVersion, verifyCheckout } from '../workers/directory.mts'
 import { dispatchFor, type WorkerContext } from '../workers/store.mts'
 import { requireReceipt, workerTools } from '../workers/tools.mts'
-import type { TurnAttempt } from '../workspace-types.mts'
+import type { DelegationScope, TurnAttempt } from '../workspace-types.mts'
 import { prepareBot, type BotActivity, type BotContext, type LinkedItem } from './bots.mts'
 import { turnHistory } from './history.mts'
 import type { TurnRequests } from './requests.mts'
@@ -31,12 +34,18 @@ export interface NativeContext {
   reviews: Pick<GroupReviews, 'tool'>
   botDelegations: Pick<BotDelegations, 'tool' | 'verifyActor' | 'workerPrompt'>
   pluginTurns: Pick<PluginTurns,'open'>
-  requests: Pick<TurnRequests, 'requestApproval' | 'requestAnswers'>
+  requests: Pick<TurnRequests, 'requestApproval' | 'requestAnswers' | 'requestFiles'>
   protections(account: StoredAccount, permission: string): {protectedPaths?: string[]}
   event(id: string, text: string): void
 }
 
-function delegation(ctx: NativeContext, {task, state}: TurnAttempt, session: TurnSession, prompt: string) {
+function filePicker(ctx:NativeContext,attempt:TurnAttempt,itemId?:string): DelegationScope['filePicker'] {
+  return {directory:ctx.attachmentDirectory,itemId,
+    choose:request=>ctx.requests.requestFiles(attempt.task.id,attempt.state,request)}
+}
+
+function delegation(ctx: NativeContext, attempt: TurnAttempt, session: TurnSession, prompt: string) {
+  const {task,state}=attempt
   const {db} = ctx
   const {id, chatId, bot, account, permission, planMode, dispatchIntent, guest, origin,
     slashCommand, goalObjective, groupCutoff, quotaResume} = task
@@ -45,7 +54,7 @@ function delegation(ctx: NativeContext, {task, state}: TurnAttempt, session: Tur
     return {prompt,item:undefined,reviewDelegation:undefined,relay:false}
   const chain = collaboration(db,id)
   const delegationScope = {id, chatId, bot, account, cwd, baseCommit, leaseRoot, permission, planMode,
-    requiredProvider:dispatchIntent?.provider,
+    filePicker:filePicker(ctx,attempt), requiredProvider:dispatchIntent?.provider,
     requireAllTargets:Boolean(dispatchIntent && !dispatchIntent.chooseTargets && dispatchIntent.targetIds.length > 1),
     signal:state.controller.signal}
   const item = bot.ordinary ? undefined : db.get<LinkedItem>(`SELECT chatItemId,
@@ -124,8 +133,8 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       AND (i.status NOT IN ('done','canceled') OR (?=1 AND i.status='done'))`,id,item.chatItemId,bot.id,chatId,Number(!!supplement))
     const eligible=!tool && !session.side && !task.guest && !task.origin &&
       !slashCommand && !goalObjective && (!item?.chatItemId || !!ownerReply) && !task.channelInvitation
-    const manager=await projectManager(ctx.workers,attempt,cwd,eligible,bindRequest=>{
-      const scope={id,chatId,bot,account,cwd,permission,planMode,signal,bindRequest,
+    const manager=await projectManager(ctx.workers,attempt,cwd,eligible,(bindRequest,itemId)=>{
+      const scope={id,chatId,bot,account,cwd,permission,planMode,signal,bindRequest,filePicker:filePicker(ctx,attempt,itemId),
         baseCommit:session.baseCommit,leaseRoot:session.leaseRoot}
       return task.groupCutoff!=null || task.managed==='progress' && collaboration(db,id)?.policy.group ? ctx.reviews.tool(scope) : ctx.botDelegations.tool(scope)
     },approve)
@@ -141,6 +150,22 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     if (tool && !adapter.pluginTools) throw new Error('当前原生工具无法确认插件已连接。')
     tool?.live()
     if (manager) verifyExecutionWindow(collaboration(db,id))
+    const jobId = session.artifact?.deliveryJobId
+    const finishDelivery = jobId || session.baseCommit ? await startDelivery(db,{
+      taskId:id,chatId,botId:bot.id,cwd,parallel:!!session.relation?.detachedSession,jobId,checkout:session.artifact?.row,
+    },signal) : undefined
+    const received = session.relation?.childId===id || session.botDelegation?.childMode
+      ? await dispatchInput(db,ctx.attachmentDirectory,task,signal) : undefined
+    signal.throwIfAborted()
+    // Reading a checkout or verifying a copy can outlive a change of authority.
+    if (jobId) {
+      const dispatch=dispatchFor(db,id)
+      if (!dispatch || verifyDispatch(ctx.workers,dispatch,task)?.id!==jobId)
+        throw new Error('Worker 派发记录已失效。')
+    } else if (session.baseCommit || received) {
+      verifyContact(db,task,adapter.permissionModes ?? [],ctx.currentBotAccount,bots.composer)
+    }
+    if (manager) verifyExecutionWindow(collaboration(db,id))
     await adapter.run({
       ...input, reviewDelegation:tool ? undefined : reviewDelegation, account, bot, chatId, cwd,
       pluginTool:tool?.host, workerTools:managed.tools, requireWorkerTools:managed.required,
@@ -149,14 +174,14 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       legacyBotCwd: account.provider === 'claude' && thread && !bot.ordinary &&
         thread.cwd === legacyBotFolder(ctx.root,bot.id) ? thread.cwd : undefined,
       threadId: thread?.threadId || null,
-      prompt:quotaResume && !quotaResume.switched ? 'Continue where you left off.' : managed.instructions+input.prompt,
+      prompt:quotaResume && !quotaResume.switched ? 'Continue where you left off.' : managed.instructions+input.prompt+(received ? '\n\n'+received.context : ''),
       slashCommand,
       publicReview: publishReview,
       permission:effectivePermission,
       planMode:reportOnly?effectivePermission==='plan':planMode,
       extensionIds:reportOnly?[]:extensionIds,
       goalObjective:quotaResume ? undefined : goalObjective,
-      attachments,
+      attachments:received?.attachments ?? attachments,
       titleRequest: titleDescription ? () => isActive() &&
         db.get('SELECT 1 FROM chat_title_requests WHERE chatId=? AND messageId=? AND botId=?',
           chatId, messageId, bot.id) && titleDescription : undefined,
@@ -170,11 +195,13 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       ask: task.managed ? undefined : questions => ctx.requests.requestAnswers(id, state, questions),
     })
     tool?.live()
+    let deliveredVersion: string | undefined
     const artifact = session.artifact
     if (artifact) {
       await verifyCheckout(artifact.row,signal)
       if (artifact.expected || artifact.capture) {
         const version = await artifactVersion(artifact.row,signal)
+        deliveredVersion = version
         if (artifact.expected && version!==artifact.expected)
           throw new Error('核验期间 Worker 产物版本发生变化，需要重新验证。')
         signal.throwIfAborted()
@@ -187,6 +214,8 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     const notice=await manager?.verify()
     requireReceipt(ctx.workers,attempt,cwd,!manager && managed.required)
     if (notice) attempt.state.deliveryNotice=notice
+    await finishDelivery?.(deliveredVersion)
+    signal.throwIfAborted()
     return history.seeded
   } finally {
     tool?.close()

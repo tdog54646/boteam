@@ -11,7 +11,7 @@ import { FilePreviewBody, FilePreviewToolbarControls } from "./FilePreviewView";
 import { FileCategoryGlyph } from "./MarkdownContent";
 import { Button, errorText, IconButton, Notice, Spinner } from "./ui";
 
-import type { ChangeList } from "../shared/panel-commands.mts";
+import type { ChangeList, DeliveryTarget } from "../shared/panel-commands.mts";
 import type { PanelTarget, OpenPanel, PanelCall, FileData, FileSave, FileDraft, ViewMode } from "./panels.ts";
 
 type Loader<T> = () => Promise<T> | null;
@@ -87,13 +87,26 @@ export function FilesView({ initialPath = "", rootLabel, call, open }: PanelView
   </>;
 }
 
-function DiffView({ path, call, version }: {call: PanelCall, path: string, version: ChangeList}) {
+interface ReviewProps {
+  delivery?: DeliveryTarget;
+  botId?: string;
+}
+
+function DiffView({ path, call, version, delivery, botId, committed }: ReviewProps & {
+  call: PanelCall; path: string; version: ChangeList; committed: boolean;
+}) {
   const tr = useLanguage();
-  const load = usePanelLoad(useCallback(() => call("panelDiff", { path }), [call, path]), version);
+  const comparison = version.comparison;
+  const load = usePanelLoad(useCallback(() => committed && comparison
+    ? call("panelDiff", { path, delivery, range:"committed", revision:comparison.revision })
+    : call("panelDiff", { path, delivery }), [call, path, delivery, committed, comparison]), version);
+  const label = committed && comparison?.head ? comparison.head.slice(0,10) + " · " : "";
+  const sourceId = committed ? `commit:${comparison?.revision}/${path}` : `diff:${version.root}/${path}`;
   return <div className="wp-diff">
     <Loading load={load} />
-    {load.data?.diff ? <pre data-annotation-source={path} data-annotation-source-id={`diff:${version.root}/${path}`}>{load.data.diff.split("\n").map((line, index) =>
-      <span key={index} data-annotation-locator={tr(`差异第 ${index + 1} 行`, `Diff line ${index + 1}`)} className={
+    {load.data?.diff ? <pre data-annotation-source={path} data-annotation-source-id={sourceId}
+      data-annotation-bot-id={botId}>{load.data.diff.split("\n").map((line, index) =>
+      <span key={index} data-annotation-locator={label + tr(`差异第 ${index + 1} 行`, `Diff line ${index + 1}`)} className={
         line.startsWith("@@") ? "wp-hunk" :
         line.startsWith("+") ? "wp-add" :
         line.startsWith("-") ? "wp-remove" : undefined
@@ -103,35 +116,71 @@ function DiffView({ path, call, version }: {call: PanelCall, path: string, versi
   </div>;
 }
 
-export function ChangesView({ call, active, open }: PanelViewProps & {active: boolean}) {
+export function ChangesView({ call, active, open, delivery, botId }: PanelViewProps & ReviewProps & {active:boolean}) {
   const tr = useLanguage();
-  const load = usePanelLoad(useCallback(() => active ? call("panelChanges", {}) : null, [call, active]));
+  const load = usePanelLoad(useCallback(() => active ? call("panelChanges", {delivery}) : null, [call, active, delivery]));
   const [selected, setSelected] = useState("");
+  const [range, setRange] = useState<"committed" | "working">();
+  const current = load.data;
+  const comparison = current?.comparison;
+  const committed = !!comparison && (range ? range === "committed" : !!delivery || !current.files.length);
+  const changes = committed ? comparison : current;
+  const choose = (next: "committed" | "working") => {
+    setRange(next);
+    setSelected("");
+  };
+  const refresh = load.reload;
+  useEffect(() => {
+    if (!active || !delivery) return;
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [active, delivery, refresh]);
   return <>
     <div className="wp-tools">
       <GitBranch size={15} />
-      <strong className="wp-tool-title" title={load.data?.root}>
-        {load.data?.branch || tr("工作区变更", "Workspace changes")}
+      <strong className="wp-tool-title" title={current?.root}>
+        {current?.branch || tr("工作区变更", "Workspace changes")}
       </strong>
-      {load.data?.repo && <span className="wp-stats">
-        <span>+{load.data.added}</span> <span>−{load.data.removed}</span>
+      {current?.repo && changes?.files && <span className="wp-stats">
+        <span>+{changes.added}</span> <span>−{changes.removed}</span>
       </span>}
-      <IconButton icon={RefreshCw} label={tr("刷新变更", "Refresh changes")} onClick={load.reload} />
+      <IconButton icon={RefreshCw} label={tr("刷新变更", "Refresh changes")} onClick={refresh} />
     </div>
+    {comparison && current && <div className="wp-review-tabs" role="group" aria-label={tr("比较范围", "Comparison range")}>
+      <button type="button" aria-pressed={committed} onClick={() => choose("committed")}>
+        {tr("从基线到提交", "Committed")}{comparison.files && " · " + comparison.files.length}
+      </button>
+      <button type="button" aria-pressed={!committed} onClick={() => choose("working")}>
+        {tr("当前未提交", "Working tree")}{current.repo && " · " + current.files.length}
+      </button>
+    </div>}
     <div className="wp-scroll">
       <Loading load={load} />
-      {load.data && !load.data.repo && <p className="wp-empty">{tr("当前工作目录不在 Git 仓库中。", "This working directory is outside a Git repository.")}</p>}
-      {load.data?.repo && !load.data.files.length && <p className="wp-empty"><Check size={16} /> {tr("工作区没有变更", "No workspace changes")}</p>}
-      {load.data?.files.map((file) => <React.Fragment key={file.path}>
+      {comparison && <div className="wp-review-info">
+        {committed && comparison.base && comparison.head && <code title={comparison.base + " → " + comparison.head}>
+          {comparison.base.slice(0,10)} → {comparison.head.slice(0,10)}
+        </code>}
+        {comparison.changed === true && <p role="status">{tr("当前版本与交付时不同。已提交视图保留原交付，未提交视图显示当前目录。", "The checkout has changed. Committed shows the original delivery. Working tree shows current edits.")}</p>}
+        {delivery && comparison.changed === null && comparison.files && <p>{tr("无法确认当前目录是否仍为交付版本。", "The current checkout could not be verified against this delivery.")}</p>}
+        {comparison.dirtyStart && <p>{tr("任务开始时已有本地改动，请核对其来源。", "Local changes existed before this task started.")}</p>}
+        {comparison.incompleteOverlap && <p>{tr("部分工作树无法核对同名文件。", "Some worktrees could not be checked for overlapping paths.")}</p>}
+      </div>}
+      {committed && !comparison.files ? <p className="wp-empty">{tr("无法比较交付。找不到可靠的基线或交付提交。", "Cannot compare this delivery. A verified base or delivered commit is missing.")}</p>
+        : current && !current.repo ? <p className="wp-empty">{tr("当前工作目录不在 Git 仓库中。", "This working directory is outside a Git repository.")}</p>
+        : changes?.files && !changes.files.length && <p className="wp-empty"><Check size={16} />
+          {committed ? tr("这两个提交之间没有文件变更", "No files changed between these commits") : tr("工作区没有变更", "No workspace changes")}</p>}
+      {changes?.files?.map(file => <React.Fragment key={file.path}>
         <button className="wp-list-row" aria-expanded={selected === file.path}
-          onContextMenu={event => open({ type: "file", path: file.path }, event)}
+          onContextMenu={delivery || committed ? undefined : event => open({ type: "file", path: file.path }, event)}
           onClick={() => setSelected(selected === file.path ? "" : file.path)}>
           <ChevronRight size={14} className={selected === file.path ? "wp-turned" : ""} />
           <span title={file.path}>{file.path}</span>
           <code>{file.status}</code>
           <span className="wp-stats"><span>+{file.added}</span> <span>−{file.removed}</span></span>
         </button>
-        {selected === file.path && <DiffView path={file.path} call={call} version={load.data!} />}
+        {file.overlap?.length && <small className="wp-overlap">{tr("同一文件也有改动", "Also changed by")} · {file.overlap.join(tr("、", ", "))}</small>}
+        {current && selected === file.path && <DiffView path={file.path} call={call} version={current} botId={botId}
+          delivery={delivery} committed={committed}/>}
       </React.Fragment>)}
     </div>
   </>;

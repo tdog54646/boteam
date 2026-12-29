@@ -78,7 +78,8 @@ export function releaseMessageAttachments(db: Database, messageIds: string[]) {
   if (!messageIds.length) return []
   const ids = JSON.stringify(messageIds)
   db.run('DELETE FROM fork_attachments WHERE messageId IN (SELECT value FROM json_each(?))', ids)
-  return releaseSnapshots(db, 'a.messageId IN (SELECT value FROM json_each(?))', ids)
+  return releaseSnapshots(db, `a.messageId IN (SELECT value FROM json_each(?)) OR
+    a.scope IN (SELECT 'dispatch:'||value FROM json_each(?))`, ids, ids)
 }
 
 function releaseSnapshots(db: Database, condition: string, ...bindings: string[]) {
@@ -108,8 +109,9 @@ function deleteRecords(db: Database, chatId: string) {
   const messages = 'SELECT id FROM messages WHERE chatId=?'
   db.run(`DELETE FROM fork_attachments WHERE messageId IN (${messages})`, chatId)
   db.run('DELETE FROM native_fork_attachments WHERE chatId=?', chatId)
-  const unlinked = releaseSnapshots(db, `a.messageId IN (${messages}) OR (a.scope IN (?, ?, '') AND a.messageId IS NULL)`,
-    chatId, chatId, 'crop:'+chatId)
+  const unlinked = releaseSnapshots(db, `a.messageId IN (${messages}) OR
+    a.scope IN (SELECT 'dispatch:'||id FROM messages WHERE chatId=?) OR (a.scope IN (?, ?, '') AND a.messageId IS NULL)`,
+    chatId, chatId, chatId, 'crop:'+chatId)
   db.run('DELETE FROM chat_forks WHERE sourceChatId=? OR chatId=?', chatId, chatId)
   for (const table of ['fork_member_context','tasks','messages','group_delivery','threads','members','composer_settings','context_usage','token_metrics'])
     db.run('DELETE FROM ' + table + ' WHERE chatId=?', chatId)

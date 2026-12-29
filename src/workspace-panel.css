@@ -234,3 +234,12 @@
 .agent-install-terminal { height: min(48vh, 420px); flex: none; }
 .agent-cli-session { overflow: hidden; }
 .pa-terminal-notice { color: var(--muted); background: var(--under); font-size: 12px; padding: 8px 12px; }
+.wp-review-tabs { flex: none; display: flex; margin: 9px 10px 0; padding: 3px; gap: 3px; background: var(--hover); border-radius: 8px; }
+.wp-review-tabs button { flex: 1; font-size: 12px; font-weight: 500; padding: 4px; color: var(--muted); border-radius: 6px; }
+.wp-review-tabs button:hover { color: var(--fg); }
+.wp-review-tabs button[aria-pressed=true] { color: var(--fg); background: var(--surface); box-shadow: 0 1px 3px rgb(0 0 0 / 12%); }
+.wp-review-info, .wp-overlap { color: var(--warning); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.wp-review-info { padding: 0 8px; }
+.wp-review-info code { color: var(--muted); font-family: var(--mono); }
+.wp-review-info p { margin: 6px 0; }
+.wp-overlap { display: block; margin: -2px 8px 6px 28px; }

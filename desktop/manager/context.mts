@@ -28,7 +28,7 @@ export interface Manager {
   job?: Job
   question?: Mail
   approve: AgentApprove
-  directory(bind?: DelegationScope['bindRequest']): DelegationTools | undefined
+  directory(bind?: DelegationScope['bindRequest'],itemId?:string): DelegationTools | undefined
   pending: Map<string,{digest:string;result:Promise<unknown>}>
 }
 

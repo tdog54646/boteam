@@ -1,3 +1,4 @@
+import { itemAttention } from "./inbox.ts";
 import type { BotItem } from "./model.ts";
 import { isItemClosed, itemStatuses, type ItemStatus } from "../shared/bot-item-status.mts";
 export const groupOrder = ["needs_you","followup","open","working","waiting","planned","snoozed","stale","closed"];
@@ -12,10 +13,16 @@ export function groupOf(item: BotItem, now: number) {
   return item.stale ? "stale" : item.status;
 }
 
-export function itemGroups(items: BotItem[], now: number, seenAt = Infinity) {
+export function homeItemGroups(items: BotItem[], now: number, seenAt: number, only: boolean) {
+  const groups = itemGroups(items, now, seenAt, (item, at) => itemAttention(item, at) ? "needs_you" : groupOf(item, at));
+  if (only) for (const key of groups.keys()) if (key !== "needs_you") groups.delete(key);
+  return groups;
+}
+
+export function itemGroups(items: BotItem[], now: number, seenAt = Infinity, bucket = groupOf) {
   const groups = new Map<string, BotItem[]>();
   for (const item of items) {
-    const group = groupOf(item, now);
+    const group = bucket(item, now);
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group)!.push(item);
   }

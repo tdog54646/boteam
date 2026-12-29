@@ -108,9 +108,9 @@ export type AppDialog = {id?: string, returnTo?: AppDialog} & (
   | {type: "bot", key?: string, template?: import("../shared/renderer-models.mts").BotTemplate}
   | {type: "chat" | "group" | "draftGroup", kind?: "group", projectId?: string}
   | {type: "login" | "removeBot", id: string}
-  | {type: "search"}
+  | {type: "search" | "activity"}
   | {type: "chatAction", id: string, action: string}
-  | {type: "channelSetup", id: string, botId?: string}
+  | {type: "channelSetup", id: string, botId?: string, requestId?: string}
   | {type: "project", initialFolder?: string, initialChat?: InitialChatProject, onCreated?: PickId}
   | {type: "projectAction", id: string, action: "section" | "remove" | "archive", expectedChatIds?: string[]}
   | {type: "directory", id: string, action: string, payload: ChatActionPayload,

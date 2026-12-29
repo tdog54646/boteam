@@ -72,6 +72,7 @@ import { GroupReviews } from './group-reviews.mts'
 import { UsageLimitRuns } from './usage-limit-runs.mts'
 import { BotDelegations } from './bot-delegations.mts'
 import { deliverItemCommentReply } from './bot-item-turns.mts'
+import { initDeliveryRanges } from './delivery-ranges.mts'
 import { initMemberWorktrees, memberWorktree, resolveMemberWorktree } from './member-worktrees.mts'
 import { groupRunDirectory, leaseGroupCheckout } from './group-working-directory.mts'
 import { forkConversation } from './chat-fork.mts'
@@ -268,6 +269,7 @@ export class Workspace {
     this.composioEvents = new BotComposioEvents(this)
     this.reviews = new GroupReviews(this)
     this.workers = new ManagedWorkers(this)
+    initDeliveryRanges(this.db)
     this.usageLimits = new UsageLimitRuns(this)
     this.scheduler = new TurnScheduler({
       db: this.db, usageLimits: this.usageLimits, notify: () => this.notify(),
@@ -279,6 +281,7 @@ export class Workspace {
       db: this.db, running: this.running, lifetime: this.lifetime.signal,
       event: (id, text) => this.event(id, text),
       notifyApproval: id => notifyTask(this, id, 'approval'),
+      notifyQuestion: id => notifyTask(this, id, 'question'),
       notify: chatId => this.notifyChats([chatId]),
     })
     this.runTurn = this.createTurnRunner()
@@ -1044,6 +1047,10 @@ export class Workspace {
   decide(response: CommandArgs<'approve'>) {
     return this.requests.decide(response)
   }
+  chooseDispatchFiles(response: CommandArgs<'chooseDispatchFiles'>) {
+    return this.requests.chooseDispatchFiles(response)
+  }
+
   answerQuestions(response: CommandArgs<'answerQuestions'>) {
     return this.requests.answerQuestions(response)
   }

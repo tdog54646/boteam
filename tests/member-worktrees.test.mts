@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gitPosition, pendingPaths } from '../desktop/panel-git.mts'
 import { Database } from '../desktop/database.mts'
 import { ensureMemberWorktree, initMemberWorktrees, resolveMemberWorktree } from '../desktop/member-worktrees.mts'
 
@@ -72,4 +73,20 @@ test('plain folders retain existing behavior and invalid members cannot create o
   await ensure('dev1')
   ws.db.run("DELETE FROM members WHERE botId='dev1'")
   await assert.rejects(resolveMemberWorktree(ws,{chatId:'g',botId:'dev1'}))
+})
+
+test('delivery overlap paths are relative to a nested project and exclude sibling folders',async t=>{
+  const {ensure,ws}=await fixture(t)
+  const tree=await ensure('dev1')
+  assert.ok(tree)
+  const {cwd,root}=tree
+  await writeFile(join(cwd,'pending.txt'),'edits')
+  await writeFile(join(cwd,'code'),'staged')
+  await writeFile(join(root,'outside.md'),'another project')
+  git(cwd,'add','code')
+  const position=await gitPosition(cwd,ws.lifetime.signal)
+  assert.equal(position.branch,tree.branch)
+  assert.equal(position.gitDir,tree.gitDir)
+  assert.equal(position.head,tree.baseCommit)
+  assert.deepEqual((await pendingPaths(cwd,ws.lifetime.signal)).sort(),['code','pending.txt'])
 })
