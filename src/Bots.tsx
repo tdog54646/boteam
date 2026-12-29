@@ -11,7 +11,8 @@ import { botPictureAccept,cropBotPicture } from "./botPictureFile";
 import { botMascot } from "../shared/bot-avatar.mts";
 import { BotAvatar } from "./BotAvatar";
 import { availableBots } from "./agentAvailability";
-import { useLanguage } from "./preferences";
+import { useLanguage, usePreferences } from "./preferences";
+import { rolePackage, roleTemplates } from "../shared/bot-roles.mts";
 import React, { useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, Download, FolderOpen, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
 import { BotCloudImport } from "./BotCloudSharing";
@@ -43,7 +44,7 @@ interface BotFormProps extends Omit<BotDirectory, "bots"> {
   manageAgents: () => void;
   reauthorize: PickId;
   invoke: Invoke;
-  onDone: (id: string) => Promise<void>;
+  onDone: (id: string, sample?:string) => Promise<void>;
   onCancel: () => void;
   onRemove?: () => void;
 }
@@ -77,7 +78,7 @@ export function BotForm({
   onCancel,
   onRemove,
 }: BotFormProps) {
-  const tr = useLanguage();
+  const { t:tr, language } = usePreferences();
   const { agents: installed, loading: scanning, error: scanError, retry } = useInstalledAgents(invoke, agentSettings);
   const agents = installed.filter(agent => agent.chat);
   const [selection, setSelection] = useState(initial?.accountId || "");
@@ -118,6 +119,10 @@ export function BotForm({
   const [mascot,setMascot] = useState<BotTemplate["appearance"] | null>(null),[pickMascot,setPickMascot] = useState(false);
   const uploadPicture=useRef<HTMLInputElement>(null);
   const [template, setTemplate] = useState(importedTemplate || null);
+  const roles = roleTemplates(language);
+  const [roleId,setRoleId] = useState("");
+  const [draftSample,setDraftSample] = useState(false);
+  const role = roles.find(item => item.id === roleId);
   const look=mascot || template?.appearance || {mascot:botMascot(draftKey)};
   const draftAvatar={id:draftKey,avatar:"mascot:"+(look.mascot || botMascot(draftKey)),avatarColor:look.color,avatarOutfit:look.outfit};
   const [name, setName] = useState(initial?.name || importedTemplate?.name || "");
@@ -160,6 +165,7 @@ export function BotForm({
     finally { setBusy(false); }
   }
   function importTemplate(next: BotTemplate) {
+    setRoleId("");setDraftSample(false);
     setTemplate(next);setName(next.name);setMascot(null);setPicture(null);draftPicture.current.png=null;
   }
   async function applyPicture(png: string) {
@@ -173,8 +179,9 @@ export function BotForm({
     setBusy(true);
     setError("");
     try {
+      const selected = role ? rolePackage(role,hostId ? remoteAgent : localProvider || binding?.provider || "") : template;
       if(hostId){
-        const request={id:hostId,name:name.trim(),provider:remoteAgent,...(template && {template}),...(picture ? {picture} : look.mascot && {mascot:{...look,mascot:look.mascot}})};
+        const request={id:hostId,name:name.trim(),provider:remoteAgent,...(selected && {template:selected}),...(picture ? {picture} : look.mascot && {mascot:{...look,mascot:look.mascot}})};
         const key=JSON.stringify(request);
         if(lastRequest.current?.key!==key) lastRequest.current={key,requestId:crypto.randomUUID()};
         const result=await invoke("botPeerCreate",{...request,requestId:lastRequest.current.requestId});
@@ -192,13 +199,13 @@ export function BotForm({
       }
       const id = initial
         ? await invoke("editBot", { id: initial.id, ...data })
-        : await invoke("createBot", { ...data, ...(template && {template}), ...(requestedPicture ? {picture:requestedPicture} : look.mascot && {mascot:{...look,mascot:look.mascot}}), access: { mode: "owner", members: [] }, connectors: [] });
+        : await invoke("createBot", { ...data, ...(selected && {template:selected}), ...(requestedPicture ? {picture:requestedPicture} : look.mascot && {mascot:{...look,mascot:look.mascot}}), access: { mode: "owner", members: [] }, connectors: [] });
       if (!initial) {
         draftPicture.current.created={id,expected,revision:1};
         if (!requestedPicture && draftPicture.current.png)
           await invoke("botSetPicture",{...draftPicture.current.created,png:draftPicture.current.png});
       }
-      await onDone(initial?.id || id);
+      await onDone(initial?.id || id, draftSample ? role?.sample : undefined);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -231,6 +238,29 @@ export function BotForm({
           <BotAvatarGenerator owner={draftKey} disabled={busy} onRunningChange={setPicturePending} apply={applyPicture}/>
         </div>
       </div>}
+      {!initial && !template && <>
+        <Field label={tr("岗位模板", "Role template")}>
+          <Select value={roleId} disabled={busy} onChange={event => {
+            const next = roles.find(item => item.id === event.target.value);
+            if (!name.trim() || name === role?.name) setName(next?.name || "");
+            setRoleId(event.target.value);
+            setDraftSample(false);
+          }}>
+            <option value="">{tr("自定义", "Custom")}</option>
+            {roles.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </Select>
+        </Field>
+        {role && <div className="bot-role-preview">
+          <p>{role.description}</p>
+          <TemplatePreview files={{soul:role.soul}} t={tr}/>
+          <strong>{tr("首条任务示例", "Example first task")}</strong>
+          <p>{role.sample}</p>
+          {!hostId && <label><input type="checkbox" checked={draftSample} disabled={busy}
+            onChange={event => setDraftSample(event.target.checked)}/>
+            {tr("创建后填入私聊草稿", "Add to a private draft after creation")}</label>}
+          <small>{tr("仅写入岗位说明。不会自动发送、连接服务或启动计划。", "Only the role file is installed. No automatic messages, service connections or schedules.")}</small>
+        </div>}
+      </>}
       <Field label={tr("Bot 名称", "Bot name")}>
         <input
           data-autofocus

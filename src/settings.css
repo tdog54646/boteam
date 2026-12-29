@@ -158,6 +158,21 @@
   display: none;
 }
 
+.bot-role-preview {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  padding: 12px;
+  background: var(--hover);
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.bot-role-preview .bot-template-preview, .bot-role-preview p { margin: 0; }
+.bot-role-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+.bot-role-preview summary { cursor: pointer; color: var(--accent); }
+.bot-role-preview label { display: flex; gap: 6px; align-items: center; }
+.bot-role-preview small { color: var(--muted); font-size: 12px; }
 .bot-advanced-toggle {
   display: flex;
   align-items: center;

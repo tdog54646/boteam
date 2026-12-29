@@ -37,7 +37,7 @@ import { conversationActors, conversationSpeakers } from "./conversationActors";
 import { useAccountTokenUsage } from "./accountTokenUsage";
 import { useLanguage, usePreferences } from "./preferences";
 import { shortcutFromEvent } from "./shortcuts";
-import { composerScope, hasComposerDraft } from "./composerDrafts";
+import { composerScope, hasComposerDraft, setComposerDraft } from "./composerDrafts";
 import {
   PANEL_MAX_WIDTH,
   PANEL_MIN_WIDTH,
@@ -855,8 +855,19 @@ export default function App() {
             initial={dialogBot}
             accounts={state.accounts}
             invoke={invoke}
-            onDone={async id => {
+            onDone={async (id, sample) => {
               await finishDialog();
+              if (sample && !dialogBot) {
+                try {
+                  const homeId = await invoke("botHome",{id});
+                  if (!hasComposerDraft(homeId)) setComposerDraft(homeId,{text:sample});
+                  if (!dialog.returnTo) {
+                    await refresh();
+                    select(homeId);
+                  }
+                } catch (error) { setError(errorText(error)); }
+                return;
+              }
               if (dialogBot || dialog.returnTo) return;
               if (section === "settings") select(botSettingsPrefix + id);
               else await openBotHome(id);
