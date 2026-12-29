@@ -111,12 +111,27 @@ export interface ViewDelta extends Envelope {
 }
 export type ViewResult = ViewReset | ViewSummary | ViewDelta
 
+export interface MessageSearchFilters {
+  scope:'messages'
+  includeArchived?:boolean
+  projectId?:string
+  botId?:string
+  since?:number
+}
+export interface MessageSearchDetail {
+  author:string
+  name:string
+  createdAt:string
+  snippet:{before:string;match:string;after:string}
+}
 export type SearchRequest = { query: string; cursor?: string } & (
   | { scope: 'workspace' }
+  | MessageSearchFilters
   | { scope: 'bot'; botId: string }
   | { scope: 'chat'; chatId: string }
 )
 export interface SearchHit {
+  detail?:MessageSearchDetail
   chatId: string
   messageId: string
 }

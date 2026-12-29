@@ -13,6 +13,9 @@ window.boteam.dropAttachments('draft', ['/file'])
 transport['workspace:unknown']('snapshot')
 
 declare const invoke: Invoke
+await invoke('findMessages',{scope:'messages',query:'term',includeArchived:true,projectId:'p',botId:'b',since:1})
+// @ts-expect-error The explicit archive option must be a boolean.
+await invoke('findMessages',{scope:'messages',query:'term',includeArchived:'yes'})
 await invoke('schedule:save',{botId:'a',name:'n',prompt:'p',rule:{frequency:'daily',time:'09:00'},groupId:'g',condition:'new_commits'})
 // @ts-expect-error Schedules cannot run arbitrary preflight commands.
 await invoke('schedule:save',{botId:'a',name:'n',prompt:'p',rule:{frequency:'daily',time:'09:00'},condition:'command'})

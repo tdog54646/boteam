@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { PanelRequest, PanelReply, SearchRequest } from "../../shared/contracts/workspace-views.mts";
 import { queueRefresh } from "../../shared/workspace-updates.mts";
 import type { Invoke } from "../model.ts";
-import { loadPanel, searchMessages } from "./queries.ts";
+import { loadPanel, searchBatch, searchMessages } from "./queries.ts";
 
 interface Query<T> {
   key: string;
@@ -54,4 +54,20 @@ export function usePanel<P extends PanelRequest>(invoke: Invoke, request: P | nu
 export function useSearch(invoke: Invoke, request: SearchRequest | null, version: number) {
   const key = request?.query.trim() ? JSON.stringify(request) : null;
   return useQuery(key, version, signal => searchMessages(invoke, request!, signal));
+}
+
+export function useMessageResults(invoke:Invoke, request:Extract<SearchRequest,{scope:"messages"}>, version:number, count:number) {
+  const key = request.query.trim() ? JSON.stringify(request) : null;
+  const cache = useRef<(Awaited<ReturnType<typeof searchBatch>> & {key:string|null;version:number}) | null>(null);
+  return useQuery(key, JSON.stringify([version,count]), async signal => {
+    const prior = cache.current;
+    if (prior && prior.key === key && prior.version === version && (!prior.next || prior.hits.length >= count)) return prior;
+    const more = prior && prior.key === key && prior.version === version && prior.next && prior.hits.length < count;
+    const page = await searchBatch(invoke, more ? {...request,cursor:prior.next} : request, signal,
+      more ? count-prior.hits.length : count);
+    signal.throwIfAborted();
+    const result = {key, version, next:page.next, hits:more ? prior.hits.concat(page.hits) : page.hits};
+    cache.current = result;
+    return result;
+  });
 }

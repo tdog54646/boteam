@@ -14,7 +14,7 @@ import type {
 import type { Attachment, Message } from '../../shared/renderer-models.mts'
 import type { WorkspaceData } from '../../shared/workspace-updates.mts'
 import { conversationSources } from '../../shared/conversation-sources.mts'
-import { lower, messageMatches } from '../../shared/message-search.mts'
+import { lower, messageMatches, messageSnippet } from '../../shared/message-search.mts'
 import { readTaskEvents } from '../../shared/timeline-data.mts'
 import type { ListingScope } from '../database.mts'
 import { decode, encode, hasBackfill, invalidQuery, pageKeys, primaryChat, type ReadStore } from './history.mts'
@@ -157,6 +157,47 @@ function requireBot(db: ReadStore, botId: string) {
 const owned = `m.chatId IN (SELECT c.id FROM chats c JOIN members b ON b.chatId=c.id
   WHERE b.botId=? AND c.kind<>'agent') AND ${visible} AND ${visibleInput}`
 
+function messageResults(db:ReadStore, epoch:string, p:Extract<SearchRequest,{scope:'messages'}>):SearchPage {
+  const {botId,projectId,includeArchived=false,since}=p
+  const term=lower(p.query.trim())
+  const filters=[visibleInput]
+  const params:string[]=[]
+  if (typeof includeArchived!=='boolean') return invalidQuery()
+  filters.push(includeArchived ? privateThread : visible)
+  if (projectId!==undefined) {
+    if (!validId(projectId) || !db.get('SELECT 1 FROM projects WHERE id=?',projectId)) return invalidQuery()
+    filters.push('EXISTS (SELECT 1 FROM chat_projects cp WHERE cp.chatId=m.chatId AND cp.projectId=?)')
+    params.push(projectId)
+  }
+  if (botId!==undefined) {
+    requireBot(db,botId)
+    filters.push(`(m.botId=? OR EXISTS(SELECT 1 FROM json_each(
+      CASE WHEN json_valid(m.recipients) THEN m.recipients ELSE '[]' END) WHERE value=?))`)
+    params.push(botId,botId)
+  }
+  if (since!==undefined) {
+    if (!Number.isSafeInteger(since) || since<0 || since>8640000000000000) return invalidQuery()
+    filters.push('julianday(m.createdAt)>=julianday(?)')
+    params.push(new Date(since).toISOString())
+  }
+  if (!term) return {hits:[],next:null}
+  const signature=createHash('sha256').update(JSON.stringify([term,includeArchived,projectId,botId,since])).digest('hex')
+  const scope = 'messages:' + signature
+  const { rows, next } = scan<Pick<Message,'id'|'author'|'name'|'chatId'|'text'|'createdAt'>>(
+    db, epoch, scope, p.cursor, 'm.author,m.name,m.text,m.chatId,m.createdAt',
+    filters.join(' AND '), null, true, params)
+  // Keep sparse searches at a full scan batch but bound dense replies to 64 excerpts.
+  const hits: SearchPage['hits'] = []
+  for (const row of rows) {
+    const snippet = messageSnippet(row, term)
+    if (!snippet) continue
+    const { id, chatId, author, name, createdAt } = row
+    hits.push({ messageId: id, chatId, detail: { author, name, createdAt, snippet } })
+    if (hits.length === 64 && row !== rows.at(-1)) return { hits, next: encode(epoch, scope, id) }
+  }
+  return { hits, next }
+}
+
 export function createPanelQueries(
   { db, turns, member }: PanelSource,
   epoch: string,
@@ -164,11 +205,12 @@ export function createPanelQueries(
 ) {
   function findMessages(p: SearchRequest): SearchPage {
     if (
-      (p.scope !== 'workspace' && p.scope !== 'chat' && p.scope !== 'bot') ||
+      (p.scope !== 'workspace' && p.scope !== 'chat' && p.scope !== 'bot' && p.scope !== 'messages') ||
       typeof p.query !== 'string' ||
       p.query.length > 4096
     )
       return invalidQuery()
+    if (p.scope==='messages') return messageResults(db,epoch,p)
     const chatId = p.scope === 'chat' ? p.chatId : null
     if (p.scope === 'chat' && !primaryChat(db, p.chatId)) return invalidQuery()
     if (p.scope === 'bot') requireBot(db, p.botId)

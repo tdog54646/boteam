@@ -25,7 +25,8 @@ import "./chat-management.css";
 import { SelectionActions } from "./SelectionActions";
 import { useWebLinkMenu, WebLinkMenu } from "./WebLinkMenu";
 import { listSubagents } from "./subagentStatus";
-import { Sidebar, ChatSearch } from "./Sidebar";
+import { Sidebar } from "./Sidebar";
+import type { SearchPosition } from "./ChatSearch.tsx";
 import { ProjectActionDialog, ProjectDialog } from "./ProjectDialog";
 import { Home } from "./Home";
 import { platformById } from "../shared/channel-catalog.mts";
@@ -69,6 +70,7 @@ const ProviderAccounts = lazyView(() => import("./ProviderAccounts"), "ProviderA
 const AgentSettings = lazyView(() => import("./AgentSettings"), "AgentSettings");
 const AppSettings = lazyView(() => import("./AppSettings"), "AppSettings");
 const AgentTerminal = lazyView(() => import("./AgentInstallation"), "AgentTerminal");
+const ChatSearch = lazyView(() => import("./ChatSearch.tsx"), "ChatSearch");
 const ScheduleNavigation = lazyView(() => import("./Schedules"), "ScheduleNavigation");
 const PluginStage = lazyView(() => import("./plugins/PluginStage.tsx"), "PluginStage");
 const PluginsPage = lazyView(() => import("./plugins/PluginsPage.tsx"), "PluginsPage");
@@ -130,6 +132,7 @@ export default function App() {
   const [preparing, setPreparing] = useState(false);
   const [composerBusy, setComposerBusy] = useState(false);
   const [panel, setPanel] = useState<AppPanel | null>(null);
+  const searchPosition = useRef<SearchPosition | null>(null);
   const [chatFocus, setChatFocus] = useState<ChatFocus | null>(null);
   const clearChatFocus = useCallback(() => setChatFocus(null), []);
   const panelSequence = useRef(0);
@@ -811,8 +814,8 @@ export default function App() {
         <ActivityDialog state={state} invoke={invoke} {...activityLinks} onClose={close}/>
       )}
       {dialog?.type === "search" && (
-        <Modal title={t("搜索对话", "Search chats")} onClose={close}>
-          <ChatSearch state={state} invoke={invoke} prepareConversation={Conversation.preload} select={(chatId, messageId) => {
+        <Modal title={t("搜索对话", "Search chats")} className="chat-search-modal" onClose={close}>
+          <ChatSearch position={searchPosition} state={state} invoke={invoke} prepareConversation={Conversation.preload} select={(chatId, messageId) => {
             setChatFocus(messageId ? { chatId, messageId } : null);
             select(chatId);
           }} />

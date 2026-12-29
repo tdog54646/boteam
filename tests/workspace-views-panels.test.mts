@@ -27,6 +27,55 @@ test('offline search pages preserve rendered Markdown matches, skip private side
   await assert.rejects(search({ scope: 'workspace', query: {} } as SearchRequest))
 })
 
+test('message results retain each hit, highlight rendered text safely and restrict project, participant, archive and time scopes', async t => {
+  const {db,invoke}=await fixture(t,[6,2,1,1])
+  db.run("INSERT INTO chat_organization(chatId,archived) VALUES('c2',1)")
+  db.run("INSERT INTO panel_side_chats VALUES('c3','c0','b','a','snapshot')")
+  db.run("INSERT INTO projects(id,name) VALUES('proj','Report')")
+  db.run("INSERT INTO chat_projects(chatId,projectId) VALUES('c0','proj')")
+  db.run("UPDATE messages SET text=?,createdAt=? WHERE id='r0-3'",'🟢'.repeat(150)+'<b>旧记录[目标](file:///private) 决定</b>'+'Z'.repeat(800),'2026-01-07T10:00:00.000Z')
+  const query={scope:'messages',query:'旧记录目标'} as const
+  const results=await invoke('findMessages',query)
+  assert.deepEqual(results.hits.map(h=>h.messageId),['r1-0','r0-3','r0-0'])
+  const detail=results.hits[1]!.detail!
+  assert.equal(detail.name,'Bot')
+  assert.equal(detail.createdAt,'2026-01-07T10:00:00.000Z')
+  assert.equal(detail.snippet.match,'旧记录目标')
+  assert.ok(detail.snippet.before.endsWith('<b>'))
+  assert.ok(detail.snippet.after.startsWith(' 决定</b>'))
+  assert.ok(JSON.stringify(detail.snippet).length<360)
+  assert.ok(detail.snippet.before.isWellFormed())
+  const archived=await invoke('findMessages',{...query,includeArchived:true})
+  assert.deepEqual(archived.hits.map(h=>h.messageId),['r2-0','r1-0','r0-3','r0-0'])
+  const limited=await invoke('findMessages',{...query,includeArchived:true,projectId:'proj',botId:'b',since:Date.parse('2026-01-06')})
+  assert.deepEqual(limited.hits.map(h=>h.messageId),['r0-3'])
+  await assert.rejects(invoke('findMessages',{...query,botId:'missing'}))
+  await assert.rejects(invoke('findMessages',{...query,since:NaN}))
+  await assert.rejects(invoke('findMessages',{...query,projectId:'missing'}))
+})
+
+test('message search cursors cannot be applied to a different filter or leak the previous archive scope',async t=>{
+  const {invoke}=await fixture(t,[550])
+  const request={scope:'messages',query:'回答',includeArchived:true} as const
+  const first=await invoke('findMessages',request)
+  assert.ok(first.next)
+  assert.ok(first.hits.length>0 && first.hits.length<=64)
+  const second=await invoke('findMessages',{...request,cursor:first.next})
+  assert.ok(second.hits.length)
+  assert.equal(second.hits.some(h=>first.hits.some(p=>p.messageId===h.messageId)),false)
+  const ids = [...first.hits, ...second.hits].map(hit => hit.messageId)
+  let cursor = second.next
+  while (cursor) {
+    const page = await invoke('findMessages', { ...request, cursor })
+    ids.push(...page.hits.map(hit => hit.messageId))
+    assert.ok(ids.length <= 549)
+    cursor = page.next
+  }
+  assert.deepEqual(ids, Array.from({length:549}, (_, i) => 'r0-' + (549 - i)))
+  await assert.rejects(invoke('findMessages',{...request,includeArchived:false,cursor:first.next}))
+  await assert.rejects(invoke('findMessages',{...request,since:1,cursor:first.next}))
+})
+
 test('navigation loads only prompt excerpts. An old answer and sources remain available without materializing the chat', async t => {
   const { db, invoke } = await fixture(t, [602])
   db.run("UPDATE messages SET text=? WHERE id='p0-12'", '很'.repeat(400) + '隐藏尾部')

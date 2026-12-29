@@ -5,8 +5,8 @@ export { messageMatches } from "../shared/message-search.mts";
 
 // This cache lives only while the search dialog is open. Body updates replace
 // a row, so the preceding text can be collected without invalidating other chats.
-export function chatSearch(chats: Chat[], projects: Project[], hidden: Set<string>) {
-  const active = chats.filter(chat => !chat.archived);
+export function chatSearch(chats: Chat[], projects: Project[], hidden: Set<string>, includeArchived = false) {
+  const active = chats.filter(chat => includeArchived || !chat.archived);
   const matchesMessage = messageMatches();
   const titles = active.map(chat => ({chat, title: lower(chat.name)}));
   const folders: [string, string[]][] = projects.map(project => [project.id, [project.name, ...project.folders].map(lower)]);

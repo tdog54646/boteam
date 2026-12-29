@@ -15,9 +15,14 @@ function cursorSet() {
 // One bounded read per IPC turn. Rapid typing or navigation stops the old
 // query between batches, even if every batch before the last one was empty.
 export async function searchMessages(invoke: Invoke, request: SearchRequest, signal: AbortSignal) {
+  return (await searchBatch(invoke,request,signal,Infinity)).hits;
+}
+
+export async function searchBatch(invoke:Invoke, request:SearchRequest, signal:AbortSignal, limit:number) {
   const hits: SearchHit[] = [],
     advance = cursorSet();
-  let cursor: string | undefined;
+  let cursor = request.cursor;
+  if (cursor) advance(cursor);
   do {
     signal.throwIfAborted();
     const page = await invoke("findMessages", { ...request, cursor });
@@ -33,11 +38,18 @@ export async function searchMessages(invoke: Invoke, request: SearchRequest, sig
         (request.scope === "chat" && hit.chatId !== request.chatId)
       )
         throw new Error("聊天已切换。");
+      if (request.scope === "messages") {
+        const detail = hit.detail;
+        if (!detail || typeof detail.name !== "string" || typeof detail.author !== "string" ||
+            typeof detail.createdAt !== "string" || !detail.snippet ||
+            typeof detail.snippet.before !== "string" || typeof detail.snippet.match !== "string" ||
+            typeof detail.snippet.after !== "string") throw new Error("消息片段不完整。");
+      }
       hits.push(hit);
     }
     cursor = advance(page.next) ?? undefined;
-  } while (cursor);
-  return hits;
+  } while (cursor && hits.length < limit);
+  return {hits,next:cursor};
 }
 
 function validPanel(request: PanelRequest, result: PanelResult) {

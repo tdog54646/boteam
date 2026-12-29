@@ -1,4 +1,3 @@
-import { useSearch } from "./workspace/useQuery";
 import type { Chat, ChatAction, ChatDraft, CommandCall, ProjectAction, ContextTrigger, InstalledAgents, MenuAnchor, NavigationHistory, OpenBotHome, OpenChat, OpenDialog, PickId, Project, SelectPage, ShowChatMenu, Timer, WorkspaceProps } from "./model.ts";
 import { BotAvatar } from "./BotAvatar";
 import { SidebarBotHeading } from "./SidebarBotHeading";
@@ -11,7 +10,7 @@ import {
 } from "lucide-react";
 import { IconButton, Notice, ProviderIcon, errorText } from "./ui";
 import {
-  ChatRows, MenuItem, RailTaskState, shortDate, SidebarPopup, SidebarSection, type ChatRowProps,
+  ChatRows, MenuItem, RailTaskState, SidebarPopup, SidebarSection, type ChatRowProps,
   type SidebarAnchor,
 } from "./SidebarParts";
 import { SidebarTitlebar } from "./WorkspaceNavigation";
@@ -22,7 +21,6 @@ import { ChatRowTitle } from "./ChatRowTitle";
 import { delegationWorkStatus } from "./botDelegationViews";
 import { sidebarBotActivity } from "./sidebarBotActivity";
 import { sidebarBotChats } from "./sidebarBotChats";
-import { chatSearch } from "./chatSearch";
 import "./project-sidebar.css";
 
 import type { DelegationView } from "./botDelegationViews.ts";
@@ -388,52 +386,4 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
       <button type="button" className="project-edit" onClick={() => choose(() => open({ type: "project", id: project.id }))}><Settings size={15}/>{t("编辑项目", "Edit project")}</button>
     </SidebarPopup>}
   </aside>;
-}
-export function ChatSearch({ state, invoke, select, prepareConversation }: Pick<SidebarProps, "state" | "prepareConversation" | "invoke"> & {
-  select: (chatId: string, messageId?: string) => void;
-}) {
-  const t = useLanguage();
-  const [query, setQuery] = useState("");
-  const term = query.trim();
-  const continuationInputs = state.delegation.continuationInputs;
-  const { chats, projects = noProjects, messages } = state;
-  const projectNames = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
-  const search = useMemo(() => chatSearch(chats, projects, continuationInputs), [chats, projects, continuationInputs]);
-  const found = useSearch(invoke,state.view ? {scope:"workspace",query:term} : null,state.revision);
-  const { results, hits } = useMemo(() => {
-    const hits = new Map<string, string>();
-    return { results: search(term, messages, hits, state.view ? found.data ?? [] : undefined), hits };
-  }, [search, term, messages, !!state.view, found.data]);
-  return (
-    <div className="quick-search">
-      <label className="quick-search-input">
-        <Search size={16} />
-        <input
-          data-autofocus
-          type="search"
-          aria-label={t("搜索会话名称或消息", "Search chat names or messages")}
-          placeholder={t("搜索聊天、消息、项目或文件夹", "Search chats, messages, projects or folders")}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </label>
-      <div className="search-results" aria-busy={found.loading}>
-        {found.error && <Notice>{found.error}</Notice>}
-        {results.map((chat) => {
-          const Icon = chat.kind === "group" ? UsersRound : MessageSquare;
-          return (
-            <button key={chat.id} onPointerEnter={prepareConversation} onFocus={prepareConversation} onClick={() => select(chat.id, hits.get(chat.id))}>
-              <Icon size={16} />
-              <ChatRowTitle>{chat.name}</ChatRowTitle>
-              {chat.projectId && projectNames.has(chat.projectId) && <small className="search-result-project">{projectNames.get(chat.projectId)}</small>}
-              <time>{shortDate(chat.updatedAt)}</time>
-            </button>
-          );
-        })}
-        {!found.loading && !found.error && results.length === 0 && (
-          <p>{term ? t("没有找到匹配的对话", "No matching chats") : t("暂无对话", "No chats yet")}</p>
-        )}
-      </div>
-    </div>
-  );
 }
