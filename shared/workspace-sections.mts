@@ -2,11 +2,12 @@ import { isRecord } from './guards.mts'
 import type { Chat, WorkspaceSnapshot } from './renderer-models.mts'
 
 type ChatFlags = Pick<Chat, 'id' | 'pinned' | 'unread'>
-export type SectionData = Pick<WorkspaceSnapshot, 'chats' | 'groupReviews' | 'notifications' |
+export type SectionData = Pick<WorkspaceSnapshot, 'chats' | 'groupReviews' | 'notifications' | 'taskAwake' |
   'composerSettings' | 'agentUpdates' | 'agentVersions' | 'pluginRevision'>
 export type SectionUpdate =
   | { section: 'plugins'; pluginRevision: number }
   | { section: 'chatFlags'; chats: ChatFlags[]; unreadReviews: string[] }
+  | { section: 'taskAwake'; taskAwake: SectionData['taskAwake'] }
   | { section: 'notifications'; notifications: SectionData['notifications'] }
   | { section: 'composerSettings'; composerSettings: SectionData['composerSettings'] }
   | ({ section: 'installations' } & Pick<SectionData, 'agentUpdates' | 'agentVersions'>)
@@ -58,6 +59,11 @@ export function applySections(next: SectionData, sections: SectionUpdate[]) {
         break
       case 'chatFlags':
         if (!applyFlags(next, patch)) return false
+        break
+      case 'taskAwake':
+        if (!patch.taskAwake || typeof patch.taskAwake.enabled !== 'boolean' ||
+            !['idle', 'battery', 'active', 'error'].includes(patch.taskAwake.state)) return false
+        next.taskAwake = patch.taskAwake
         break
       case 'notifications':
         if (!isRecord(patch.notifications) ||

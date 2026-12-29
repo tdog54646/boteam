@@ -22,9 +22,18 @@ export interface DesktopNotification {
   status: Exclude<NotificationKind, 'schedule'>
   language?: string | null
 }
+export interface PowerHost {
+  monitor(change: () => void): () => void
+  isOnBatteryPower(): boolean
+  start(type: 'prevent-app-suspension'): number
+  stop(id: number): boolean
+  isStarted(id: number): boolean
+}
+
 export interface WorkspaceOptions extends ServiceOptions {
   root: string
   adapters: AgentAdapters
+  power?: PowerHost
   pluginSafeMode?: boolean
   codexExecutable?: string | null
   discoverCodex?: (signal: AbortSignal) => Promise<string | null>

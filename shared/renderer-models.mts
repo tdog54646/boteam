@@ -468,6 +468,7 @@ export interface WorkspaceSnapshot {
   agentSettings: AgentSettings
   agentVersions: Record<string, AgentVersion>
   agentUpdates: Record<string, AgentUpdate>
+  taskAwake?: import('./contracts/power.mts').TaskAwakeStatus
   notifications: Record<string, boolean>
   desktopNotificationsSupported: boolean
 }

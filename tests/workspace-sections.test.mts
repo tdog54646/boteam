@@ -62,6 +62,16 @@ test('fast and slow windows coalesce replies and sections independently, with sa
   assert.equal(Reflect.get(legacy.read(0, true), 'replies'), undefined)
 })
 
+test('power changes update other windows without discarding messages or the previous status', () => {
+  const original = partial<SectionSnapshot>({ ...snapshot(), revision: 0, taskAwake: {enabled:true,state:'active'} })
+  const next = applyWorkspaceUpdates(original, {since:0, revision:1, replies:[], sections:[
+    {section:'taskAwake',taskAwake:{enabled:true,state:'battery'}},
+  ]})
+  assert.equal(next?.taskAwake?.state,'battery')
+  assert.equal(next?.messages,original.messages)
+  assert.equal(original.taskAwake?.state,'active')
+})
+
 test('unknown sections, duplicates, invalid flags and stale targets cannot partially overwrite a window', () => {
   const original = { ...snapshot(), revision: 0 }
   const next = { since: 0, revision: 1, replies: [reply] }
@@ -70,6 +80,8 @@ test('unknown sections, duplicates, invalid flags and stale targets cannot parti
     [{ ...flags, unreadReviews: ['missing'] }], [{ ...flags, chats: [{ ...flags.chats[0], id: 'unknown' }] }],
     [{ ...flags, chats: [{ ...flags.chats[0], pinned: 'no' }] }], [{ ...flags, chats: [...flags.chats, ...flags.chats] }],
     [{ section: 'composerSettings', composerSettings: [{}] }], [{ section: 'notifications', notifications: { failed: 'no' } }],
+    [{ section: 'taskAwake', taskAwake: {enabled:1,state:'active'} }],
+    [{ section: 'taskAwake', taskAwake: {enabled:true,state:'unrecognized'} }],
     [{ section: 'installations', agentVersions: { codex: null }, agentUpdates: {} }],
   ]) assert.equal(applyWorkspaceUpdates(partial<SectionSnapshot>(original), { ...next, sections: sections as UpdateBatch['sections'] }), null)
   assert.equal(applyWorkspaceUpdates(partial<SectionSnapshot>(original), { ...next, revision: 0, replies: [], sections: [flags] }), null)

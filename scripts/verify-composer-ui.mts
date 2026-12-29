@@ -743,7 +743,10 @@ async function verifyActionMenus(page: Page, expect: typeof import('@playwright/
   await expect(page.getByRole('log')).toContainText('已收到 Figma 扩展。')
 }
 
-async function verifyTurnControls(page:Page,expect:typeof import('@playwright/test').expect) {
+async function verifyTurnControls(app:ElectronApplication,page:Page,expect:typeof import('@playwright/test').expect) {
+  const mac = process.platform === 'darwin'
+  const status = () => page.evaluate(async () => (await window.boteam.invoke('snapshot')).taskAwake?.state)
+  if (mac) await page.evaluate(() => window.boteam.invoke('setTaskAwake',{enabled:true}))
   const field=page.getByRole('textbox',{name:'消息内容'})
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   for (const text of ['开始核对本轮明细','撤回这一条','修改这一条']) {
@@ -753,6 +756,10 @@ async function verifyTurnControls(page:Page,expect:typeof import('@playwright/te
   }
   const queue=page.locator('.turn-controls')
   await expect(queue.locator('li')).toHaveCount(2)
+  if (mac) {
+    const battery = await app.evaluate(({powerMonitor}) => powerMonitor.isOnBatteryPower())
+    await expect.poll(status).toBe(battery ? 'battery' : 'active')
+  }
   await button('撤回排队消息').first().click()
   await expect(queue.locator('li')).toHaveCount(1)
   await button('编辑排队消息').click()
@@ -768,6 +775,11 @@ async function verifyTurnControls(page:Page,expect:typeof import('@playwright/te
   await expect(field).toHaveValue('')
   await expect(queue).toContainText('已补充到本轮')
   await expect(queue).toContainText('上一轮失败，队列已暂停')
+  if (mac) {
+    const battery = await app.evaluate(({powerMonitor}) => powerMonitor.isOnBatteryPower())
+    await expect.poll(status).toBe(battery ? 'battery' : 'idle')
+    await page.evaluate(() => window.boteam.invoke('setTaskAwake',{enabled:false}))
+  }
   await button('继续队列').click()
   await expect(page.getByRole('log')).toContainText('队列已按修改后的内容执行。')
   await expect(queue.locator('li')).toHaveCount(0)
@@ -1778,7 +1790,7 @@ async function verify() {
     await verifyDirectPicker(page, expect, pickerScreenshots, catalogFixture)
     await verifyActionMenus(page, expect, menuScreenshots, resize)
     await verifyNativeQuestions(page, expect)
-    await verifyTurnControls(page, expect)
+    await verifyTurnControls(app, page, expect)
     await page.getByTitle(project, { exact: true }).click()
     const composer = page.getByRole('textbox', { name: '消息内容' })
     async function pick(menu: string | RegExp) {

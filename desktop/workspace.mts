@@ -5,6 +5,7 @@ import { publishRelays, recoverRelays } from './group-relays.mts'
 import { initCollaboration, stopCollaboration } from './collaboration.mts'
 import { executeTurn, type LifecycleContext, type TurnServices } from './turns/execution.mts'
 import { sendDraft, validateDraft } from './turns/drafts.mts'
+import { TaskAwake } from './task-awake.mts'
 import { TurnScheduler } from './turns/scheduler.mts'
 import { TurnRequests } from './turns/requests.mts'
 import { required } from './turns/message-input.mts'
@@ -150,6 +151,7 @@ export class Workspace {
   readonly bindingRevisions: Map<string, number>
   readonly threadEdits: Map<string, ThreadEdit>
   private readonly runTurn: (task: QueuedTurn) => Promise<void>
+  readonly taskAwake?: TaskAwake
   private readonly scheduler: TurnScheduler
   private readonly requests: TurnRequests
   get lanes() { return this.scheduler.lanes }
@@ -278,12 +280,16 @@ export class Workspace {
       stopReview: id => this.reviews.stop(id),
       stopDelegation: id => this.botDelegations.stop(id),
     })
+    if (options.power) this.taskAwake = new TaskAwake(this.db, options.power, () => this.notifySection('taskAwake'))
     this.requests = new TurnRequests({
       db: this.db, running: this.running, lifetime: this.lifetime.signal,
       event: (id, text) => this.event(id, text),
       notifyApproval: id => notifyTask(this, id, 'approval'),
       notifyQuestion: id => notifyTask(this, id, 'question'),
-      notify: chatId => this.notifyChats([chatId]),
+      notify: chatId => {
+        this.taskAwake?.refresh()
+        this.notifyChats([chatId])
+      },
     })
     this.runTurn = this.createTurnRunner()
     this.claudeTerminalSync = new ClaudeTerminalSync(this)
@@ -343,6 +349,7 @@ export class Workspace {
       native: {
         db, root, lifetime, accounts, reviews, botDelegations, event, requests: this.requests, workers:this,
         notify: chatId => this.notifyChats([chatId]),
+        taskAwake: this.taskAwake,
         pluginTurns:this.plugins.turns, currentBotAccount: id => this.chatBot(id).accountId,
         attachmentDirectory: attachments.dir,
         protections: (account, permission) => this.protections(account, permission),
@@ -1074,6 +1081,7 @@ export class Workspace {
     this.closed = true
     for (const release of this.reviews.heldCheckouts.values()) release()
     this.reviews.heldCheckouts.clear()
+    this.taskAwake?.close()
     this.schedules.close()
     this.botProfiles.maintenance.close()
     this.channels.close()

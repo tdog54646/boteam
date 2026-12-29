@@ -64,6 +64,7 @@ interface DesktopCommands {
   copyProfileSummary: CopyText
   copyMessageText: CopyText
   copyConnectorSecret: CopyText
+  setTaskAwake: import('./contracts/power.mts').TaskAwakeSetting
   setNotificationSetting: {type: NotificationKind; enabled: boolean}
   syncNotificationLanguage: Required<Language>
   stageHtmlPreview: {html: string}

@@ -156,7 +156,7 @@ else {
     setupPreviewProtocol(electron.protocol)
     const feed = workspaceFeed(() => ({
       ...workspace.snapshot(), agentUpdates: updates.snapshot(), agentVersions: updates.versionSnapshot(),
-    }), section => readWorkspaceSection(workspace.db, updates, section))
+    }), section => readWorkspaceSection(workspace.db, updates, section, workspace.taskAwake?.status))
     const notify = (change?: WorkspaceChange) => {
       feed.changed(change)
       if (!refresh)
@@ -168,6 +168,23 @@ else {
     workspace = new Workspace({
       root: app.getPath('userData'),
       pluginSafeMode: process.argv.includes('--disable-workbench-plugins'),
+      power: process.platform === 'darwin' ? {
+        isOnBatteryPower: () => electron.powerMonitor.isOnBatteryPower(),
+        start: type => electron.powerSaveBlocker.start(type),
+        stop: id => electron.powerSaveBlocker.stop(id),
+        isStarted: id => electron.powerSaveBlocker.isStarted(id),
+        monitor(change) {
+          const { powerMonitor } = electron
+          powerMonitor.on('on-ac', change)
+          powerMonitor.on('on-battery', change)
+          powerMonitor.on('resume', change)
+          return () => {
+            powerMonitor.off('on-ac', change)
+            powerMonitor.off('on-battery', change)
+            powerMonitor.off('resume', change)
+          }
+        },
+      } : undefined,
       safeStorage,
       openServiceUrl: url => shell.openExternal(url),
       isChatVisible: chatId => [...windows.values()].some(context =>

@@ -52,6 +52,7 @@ type CommandContext = Parameters<typeof controlQueue>[0] & AccountOperations & P
   Parameters<typeof manageChat>[0] & Parameters<typeof manageProject>[0] & Parameters<typeof forkConversation>[0] &
   Parameters<typeof createBotTerminal>[0] & Parameters<typeof editMessage>[0] & Parameters<typeof sendItemComment>[0] &
   Parameters<typeof configureSharedSchedule>[0] & Parameters<typeof automationChoices>[0] & {
+    taskAwake?: Pick<import('./task-awake.mts').TaskAwake, 'set'>
     accounts: Pick<Accounts, 'detect'|'import'|'login'|'remove'|'locateSystem'|'cancelLogin'|'terminals'>
     attachments: Parameters<typeof attachmentPreview>[0] & Pick<AttachmentStore,'pick'|'add'|'stageAnnotationImage'|'discardAnnotationImage'|'remove'|'thumbnail'|'annotationThumbnail'|'list'>
     avatarGeneration: Pick<BotAvatarGeneration,'capability'|'generate'|'cancel'>
@@ -267,6 +268,10 @@ const commands = {
     if ('autoContinueUsageLimits' in p) ws.usageLimits.refresh()
     ws.notify()
     return settings
+  },
+  setTaskAwake(ws, p) {
+    if (!ws.taskAwake) throw new Error('当前设备不支持保持唤醒。')
+    ws.taskAwake.set(p?.enabled)
   },
   setNotificationSetting(ws, p) {
     setNotificationSetting(ws.db, p)

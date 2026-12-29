@@ -25,6 +25,7 @@ import type { TurnRequests } from './requests.mts'
 import type { TurnSession } from './session.mts'
 
 export interface NativeContext {
+  taskAwake?: Pick<import('../task-awake.mts').TaskAwake, 'enter'>
   workers: WorkerContext
   root: string
   db: Database
@@ -121,6 +122,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
   const {item, prompt, reviewDelegation, relay} = delegation(ctx, attempt, session, history.prompt)
   const approve: Parameters<PluginTurns['open']>[1] = request=>ctx.requests.requestApproval(id,state,request)
   state.nativeActive = true
+  let leave: (() => void) | undefined
   const tool=task.managed ? undefined : ctx.pluginTurns.open(attempt,approve)
   try {
     if (task.scheduledGroup && (!db.get(`SELECT 1 FROM members m
@@ -173,6 +175,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       verifyContact(db,task,adapter.permissionModes ?? [],ctx.currentBotAccount,bots.composer)
     }
     if (manager) verifyExecutionWindow(collaboration(db,id))
+    leave = ctx.taskAwake?.enter(state)
     await adapter.run({
       ...input, reviewDelegation:tool ? undefined : reviewDelegation, account, bot, chatId, cwd,
       pluginTool:tool?.host, workerTools:managed.tools, requireWorkerTools:managed.required,
@@ -210,6 +213,8 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
         } : undefined,
       ask: task.managed ? undefined : questions => ctx.requests.requestAnswers(id, state, questions),
     })
+    leave?.()
+    leave = undefined
     tool?.live()
     let deliveredVersion: string | undefined
     const artifact = session.artifact
@@ -234,6 +239,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     signal.throwIfAborted()
     return history.seeded
   } finally {
+    leave?.()
     delete state.steer
     tool?.close()
   }

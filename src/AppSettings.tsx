@@ -8,7 +8,7 @@ import { KeyboardShortcuts } from "./KeyboardShortcuts";
 type NotificationKind = CommandArgs<"setNotificationSetting">["type"];
 
 const headings = {
-  general: ["常规", "General", "设置工作台的显示语言。", "Choose the language for your workspace."],
+  general: ["常规", "General", "设置工作台的显示语言和任务运行偏好。", "Choose the display language and how tasks run."],
   appearance: ["外观", "Appearance", "选择工作台的主题和文字大小。", "Choose your workspace theme and text size."],
   notifications: ["通知", "Notifications", "选择哪些任务动态发送桌面通知。", "Choose which task updates appear as desktop notifications."],
 } satisfies Record<string, [string, string, string, string]>;
@@ -62,17 +62,26 @@ export function AppSettings({ page, state, invoke, refresh }: SettingsProps) {
       </Select>
     </SettingRow>;
   }
-  async function toggle(type: NotificationKind) {
+  async function toggle(type: NotificationKind | "taskAwake") {
     if (pending[type] != null) return;
-    const enabled = !state.notifications?.[type];
+    const enabled = type === "taskAwake" ? !state.taskAwake?.enabled : !state.notifications?.[type];
     setPending(current => ({ ...current, [type]: enabled }));
     setError("");
     try {
-      await invoke("setNotificationSetting", { type, enabled });
+      if (type === "taskAwake") await invoke("setTaskAwake", { enabled });
+      else await invoke("setNotificationSetting", { type, enabled });
       await refresh(true);
     } catch (e) { setError(errorText(e)); }
     finally { setPending(current => ({ ...current, [type]: null })); }
   }
+  const wakeLabel = t("接通电源且有任务执行时保持唤醒", "Keep Mac awake while tasks run on external power");
+  const wakeHint = {
+    idle: t("允许屏幕熄灭。排队、等待审批、额度或 CI 时允许休眠。",
+      "The display can sleep. Queued tasks and waits for approval, quota or CI allow idle sleep."),
+    battery: t("正在使用电池，允许休眠。接通电源后自动恢复。", "On battery power. Idle sleep is allowed until you reconnect power."),
+    active: t("正在阻止 Mac 空闲休眠，屏幕可以熄灭。", "Preventing idle sleep. The display can turn off."),
+    error: t("无法确认系统保醒状态，请检查电源或重试。", "Could not confirm sleep prevention. Check power or try again."),
+  };
   return <div className="page-scroll"><article className={page === "appearance" ? "settings-page appearance-page" : "settings-page"}>
     <header className="settings-heading"><h1>{t(zh, en)}</h1><p>{t(zhDescription, enDescription)}</p></header>
     <section>
@@ -97,6 +106,18 @@ export function AppSettings({ page, state, invoke, refresh }: SettingsProps) {
         <p className="settings-empty">{t("当前系统不支持桌面通知。", "This system does not support desktop notifications.")}</p>}
       <Notice>{error}</Notice>
     </section>
+    {page === "general" && state.taskAwake && <section>
+      <h2>{t("电源", "Power")}</h2>
+      <div className="settings-group">
+        <SettingRow label={wakeLabel} description={wakeHint[state.taskAwake.state]}>
+          <button className="settings-switch" type="button" role="switch" aria-label={wakeLabel}
+            data-setting-terms="电源 唤醒 空闲休眠 睡眠 电池 power sleep awake battery"
+            aria-checked={pending.taskAwake ?? state.taskAwake.enabled}
+            aria-busy={pending.taskAwake != null || undefined} aria-disabled={pending.taskAwake != null || undefined}
+            onClick={() => toggle("taskAwake")}><span/></button>
+        </SettingRow>
+      </div>
+    </section>}
     {page === "appearance" && <section>
       <h2>{t("字体", "Fonts")}</h2>
       <div className="settings-group">

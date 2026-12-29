@@ -36,6 +36,7 @@ type SnapshotContext = Pick<WorkspaceResources,'db'|'adapters'|'bindingRevisions
     botDelegations: Pick<BotDelegations,'snapshot'>
     channels: Pick<Channels,'snapshot'>
     peerGroups: Pick<BotPeerGroups,'snapshot'>
+    taskAwake?: { status: NonNullable<WorkspaceData['taskAwake']> }
     schedules: Pick<Schedules,'snapshot'>
     subscriptions: Pick<AccountSubscriptions,'attach'>
     accounts: Pick<Accounts,'terminals'>
@@ -45,9 +46,10 @@ type SnapshotContext = Pick<WorkspaceResources,'db'|'adapters'|'bindingRevisions
 
 // Only projections that can be read independently of message and task history.
 export function readWorkspaceSection(db: Database, updates: Pick<AgentUpdates, 'snapshot' | 'versionSnapshot'>,
-  section: WorkspaceSection): SectionUpdate {
+  section: WorkspaceSection, taskAwake?: WorkspaceData['taskAwake']): SectionUpdate {
   switch (section) {
     case 'plugins': return { section, pluginRevision: pluginRevision(db) }
+    case 'taskAwake': return { section, taskAwake }
     case 'notifications': return { section, notifications: notificationSettings(db) }
     case 'composerSettings': return { section, composerSettings: db.composerSettings() }
     case 'installations': return { section, agentUpdates: updates.snapshot(), agentVersions: updates.versionSnapshot() }
@@ -131,6 +133,7 @@ export function workspaceSnapshot(ws: SnapshotContext, scope?: ListingScope): Wo
     botDelegations,
     agentPermissionDefaults: Object.fromEntries(Object.keys(adapters).map(id => [id, ws.agentPermission(id, agentSettings)])),
     chatAgentPermissions: db.all('SELECT * FROM chat_agent_permissions'),
+    ...(ws.taskAwake && { taskAwake: ws.taskAwake.status }),
     notifications: notificationSettings(db),
     desktopNotificationsSupported: Boolean(ws.showNotification),
     permissionModes: Object.fromEntries(Object.entries(adapters).map(([name, adapter]) => [name, [...(adapter.permissionModes || ['default'])]])),

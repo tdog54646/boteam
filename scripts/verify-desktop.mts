@@ -674,6 +674,15 @@ async function verifySettings(page: Page) {
       }, initial)
       await expect(permission).not.toHaveText('替我批准')
     }
+    if (name === '常规' && process.platform === 'darwin') {
+      const awake = main.getByRole('switch', { name: '接通电源且有任务执行时保持唤醒' })
+      await expect(awake).not.toBeChecked()
+      await awake.click()
+      await expect(awake).toBeChecked()
+      await expect.poll(() => page.evaluate(async () => (await window.boteam.invoke('snapshot')).taskAwake?.enabled)).toBe(true)
+      await page.reload()
+      await expect(awake).toBeChecked()
+    }
     if (name === '频道配置') {
       await expect(main.getByRole('heading', { name })).toHaveCSS('font-weight', '400')
       await expect(main.locator('[data-channel="telegram"] strong')).toHaveCSS('font-weight', '400')
@@ -1085,6 +1094,14 @@ async function verifyDesktop() {
     await page.reload()
     await expect(button('Schedules')).toHaveAttribute('aria-current', 'page')
     await button('Settings').click()
+    if (process.platform === 'darwin') {
+      await button('General').click()
+      const awake = page.getByRole('switch', {name:'Keep Mac awake while tasks run on external power'})
+      await expect(awake).toBeChecked()
+      await awake.click()
+      await expect(awake).not.toBeChecked()
+      await expect.poll(() => page.evaluate(async () => (await window.boteam.invoke('snapshot')).taskAwake?.enabled)).toBe(false)
+    }
     await button('Archived chats').click()
     await expect(page.getByText('No archived chats', { exact: true })).toBeVisible()
     console.log('通过：首次启动、设置导航与搜索、字号与通知偏好、频道聊天与操作权限、定时任务模板与管理、语言偏好及重启恢复。')

@@ -30,6 +30,11 @@ await invoke('chooseDispatchFiles',{taskId:'t',requestId:'r',attachmentIds:['a']
 await invoke('chooseDispatchFiles',{taskId:'t',requestId:'r',attachmentIds:['a'],recipientId:'other'})
 // @ts-expect-error File authorization is bound to one pending request.
 await invoke('chooseDispatchFiles',{taskId:'t',attachmentIds:['a']})
+await invoke('setTaskAwake',{enabled:true})
+// @ts-expect-error The desktop requires an explicit boolean.
+await invoke('setTaskAwake',{enabled:'yes'})
+// @ts-expect-error The renderer cannot request a display sleep blocker.
+await invoke('setTaskAwake',{enabled:true,type:'prevent-display-sleep'})
 await invoke('setNotificationSetting',{type:'question',enabled:true})
 // @ts-expect-error Notification preferences are boolean.
 await invoke('setNotificationSetting',{type:'question',enabled:'yes'})

@@ -19,7 +19,7 @@ const groups: SettingGroup[] = [
     ["bots", Bot, "我的 Bot", "My bots", "我的 Bot 名称 本机智能体 创建 编辑 移除 默认模型 思考强度 推理强度 私聊 工作目录 name model reasoning effort bot directory"],
   ] },
   { title: ["应用", "App"], items: [
-    ["general", Settings, "常规", "General", "界面语言 简体中文 英文 英语 English language"],
+    ["general", Settings, "常规", "General", "界面语言 简体中文 英文 英语 English language 电源 唤醒 空闲休眠 睡眠 电池 power sleep awake battery"],
     ["appearance", Sun, "外观", "Appearance", "视觉样式 配色模式 主题 字号 字体大小 浅色 深色 暗色 夜间 跟随系统 visual style color mode theme font size light dark system"],
     ["notifications", Bell, "通知", "Notifications", "任务完成 运行失败 等待审批 定时任务 桌面提醒 approval failed complete schedule alerts"],
     ["shortcuts", ShortcutSymbol, "键盘快捷键", "Keyboard shortcuts", "新建对话 搜索聊天 展开 收起 侧栏 键位 热键 shortcuts hotkeys sidebar search chat"],
