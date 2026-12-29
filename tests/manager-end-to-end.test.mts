@@ -495,6 +495,8 @@ test('reports and upstream sign-off remain visible in item details and scoped ac
       const info=rows((await invoke(turn,'bot_work_list',{active:true})).items).find(row=>row.itemId===expected)
       assert.ok(info)
       assert.equal(info.goalComplete,false)
+      assert.equal(info.complete,false)
+      assert.equal(info.localComplete,!isLead)
       assert.equal(!!info.reportDue,!isLead)
       assert.doesNotMatch(turn.managerInstructions ?? '',/仅接管人可见/)
       assert.equal(names(turn).includes('orchestration_handoff_report'),!isLead)
@@ -502,6 +504,8 @@ test('reports and upstream sign-off remain visible in item details and scoped ac
       assert.equal(state.complete,false)
       const [record]=rows(state.items)
       assert.equal(record?.itemId,expected)
+      assert.equal(record.complete,false)
+      assert.equal(record.localComplete,!isLead)
       if (!isLead) await assert.rejects(action(turn,'handoff_report',{
         itemId:expected,version:record?.version,conclusion:'未经明确选择的旧工作'}),/权限/)
       return '请在对应事项下确认下一步'
@@ -522,7 +526,8 @@ test('reports and upstream sign-off remain visible in item details and scoped ac
   await f.drain()
   await f.restart()
   const current=f.ws.botProfiles.items.get(f.qa,target).delivery
-  assert.equal(current?.complete,true)
+  assert.equal(current?.complete,false)
+  assert.equal(current?.localComplete,true)
   assert.equal(current?.goalComplete,false)
   assert.equal(current?.reportDue,true)
   assert.equal(f.ws.botProfiles.items.get(f.lead,source).delivery?.goalComplete,false)

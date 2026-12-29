@@ -55,7 +55,7 @@ export function managedItem(db:Database,itemId:string) {
         JOIN collaboration_roots r ON r.id=c.rootId AND r.chatId=i.chatId
         WHERE t.botId=i.botId AND t.chatId=i.chatId AND t.verifiedKey<>'' AND c.actorId=i.botId AND json_valid(r.policy)
           AND json_type(r.policy,'$.manager')='object' AND json_extract(r.policy,'$.initiator')=i.botId
-          AND (t.chatItemId=i.id OR json_extract(r.policy,'$.worker.workRef')=('item:'||i.number)))
+          AND (t.chatItemId=i.id OR coalesce(json_extract(r.policy,'$.worker.workRef'),json_extract(r.policy,'$.manager.workRef'))=('item:'||i.number)))
     )`,itemId)
 }
 

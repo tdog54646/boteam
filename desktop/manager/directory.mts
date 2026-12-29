@@ -155,9 +155,9 @@ export async function currentWork(ctx:Manager, chain:ReturnType<typeof active>) 
     return
   }
   if (ctx.role!=='coordinator') return
-  const recent=inode && chain.policy.worker && !chain.policy.worker.fresh ?
+  const reference=ctx.itemScope || task.managed ? undefined : chain.policy.worker?.workRef ?? chain.policy.manager?.workRef
+  const recent=inode && (chain.policy.worker && !chain.policy.worker.fresh || reference) ?
     history(ctx,chain,source,inode,undefined,undefined,true) : []
-  const reference=ctx.itemScope || task.managed ? undefined : chain.policy.worker?.workRef
   const matches=reference ? recent.filter(row=>matchesWork(row,row.pullRequests,reference)) : []
   const lookup=reference ? {address:reference,items:new Set(matches.map(row=>row.itemId)),plans:new Set(matches.map(row=>row.runId))} : undefined
   const {items,more}=activeItems(ctx,source,inode,8,lookup)
@@ -186,7 +186,7 @@ function matchesWork(row:Work,prs:string[],reference:string) {
 
 function history(ctx: Manager, chain:ReturnType<typeof active>, source: string, sourceIdentity: string | null, dispatchId?: string, reference?:string,summary=false) {
   // An MCP lookup may narrow an existing user address, never widen it.
-  const ref=chain.policy.worker?.workRef ?? reference
+  const ref=chain.policy.worker?.workRef ?? chain.policy.manager?.workRef ?? reference
   const unqualified=!!ref && !ref.includes('#') && !ref.startsWith('item:')
   const requested=unqualified ? null : dispatchId ?? null
   const available=new Map<string,boolean>()

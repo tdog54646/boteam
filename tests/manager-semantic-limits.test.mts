@@ -143,3 +143,31 @@ test('keeping the repository untouched allows an internal item while locking imp
   assert.equal(stage,2)
   assert.equal(f.jobs().length,1)
 })
+
+for (const semantic of [false,true]) for (const target of ['item','pr']) {
+  test('disabling Workers cannot drop the addressed delivery · '+target+' semantic='+semantic,async t=>{
+    let checked=false,prior=''
+    const f=await managerFixture(t,async turn=>{
+      if (semantic) {
+        const saved=await action(turn,'constrain',{session:'none',reason:'负责人亲自核对，不能派出执行者'})
+        assert.equal(saved.session,'none')
+        await assert.rejects(action(turn,'worker_start',{spec:'不能启动新工作'}))
+      } else assert.ok(!names(turn).includes('orchestration_worker_start'))
+      if (target==='pr') await item(turn,{action:'create',title:'跟进变更',status:'working'})
+      const result=await action(turn,'run_check')
+      if (target==='item') assert.deepEqual(rows(result.items).map(i=>i.itemId),[prior])
+      else assert.deepEqual(rows(result.pullRequests).map(p=>[p.pr,p.passed]),[['github:example/demo#79',false]])
+      assert.equal(result.readyToClose,false)
+      checked=true
+      return '未核实的通过结论'
+    })
+    const record=target==='item' ? f.ws.botProfiles.items.create({botId:f.lead,chatId:f.home,title:'未完成事项',
+      status:'working',doneMeans:'复核所有条件'}) : undefined
+    prior=record?.id ?? ''
+    await f.send((semantic?'请你独立核查，':'不要使用 Worker，')+(record?'核实事项 #'+record.number:'跟进 example/demo#79'))
+    await f.drain()
+    assert.ok(checked)
+    assert.equal(f.jobs().length,0)
+    assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('未核实的通过结论')))
+  })
+}

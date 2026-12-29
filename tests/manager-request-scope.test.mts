@@ -349,3 +349,37 @@ for (const comment of [false,true]) test('a user-selected legacy item remains in
   assert.equal(checked,2)
   assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('就声称全部完成')))
 })
+
+test('a later recipient cannot publish whole-goal completion while its own verified receipt awaits the owner',async t=>{
+  let origin='',child='',pending=false,later=false
+  const f=await managerFixture(t,async turn=>{
+    if (turn.bot.id===f.lead) {
+      if (!origin) origin=id((await action(turn,'send',{to:'bot:QA',type:'handoff',body:'核对归档'})).itemId)
+      else pending=rows((await action(turn,'run_check')).handoffs)[0]?.conclusion==='归档齐全'
+      return '等待负责人最终验收'
+    }
+    if (!child) {
+      const record=rows((await action(turn,'run_check')).items)[0]!
+      child=id(record.itemId)
+      const closed=await item(turn,{action:'update',itemId:child,version:record.version,status:'done',note:'核对无缺项'})
+      await action(turn,'handoff_report',{itemId:child,version:closed.version,conclusion:'归档齐全'})
+      return '本环节已验收'
+    }
+    await action(turn,'request_scope',{relation:'continue',itemId:child})
+    const status=await action(turn,'run_check')
+    assert.equal(status.localComplete,true)
+    assert.equal(status.goalComplete,false)
+    assert.equal(status.complete,false)
+    later=true
+    return '错误声称发起人也已验收'
+  })
+  await f.send('@Lead 跟进归档',f.group)
+  await f.drain()
+  assert.ok(pending)
+  await f.restart()
+  await f.send('@QA 那件事都交付了吗？',f.group)
+  await f.drain()
+  assert.ok(later)
+  assert.ok(!f.ws.snapshot().messages.some(m=>m.text.includes('错误声称')))
+  assert.equal(f.ws.botProfiles.items.get(f.lead,origin).status,'working')
+})

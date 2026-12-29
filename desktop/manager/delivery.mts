@@ -194,12 +194,19 @@ export function itemDelivery(db:Database,itemId:string,refresh=false) {
   return projectDelivery(db,itemId,refresh,maxHandoffs)
 }
 
+// Every public verdict uses the same meaning for complete. The internal
+// per-owner result must stay local to avoid recursion between signatories.
+export function completionFields(localComplete:boolean,goals:ReturnType<typeof relatedGoals>) {
+  const complete=localComplete && goals.every(g=>g.othersComplete)
+  return {localComplete,complete,...(goals.length ? {goalComplete:complete} : {})}
+}
+
 export function deliveryVerdict(db:Database,record:ReturnType<typeof itemDelivery>,refresh=false):DeliveryVerdict {
-  const {active,workComplete,readyToClose,complete,blockers,closedBy,needsReview,checkedAt,evidenceVersion}=record
+  const {active,workComplete,readyToClose,complete:localComplete,blockers,closedBy,needsReview,checkedAt,evidenceVersion}=record
   const goals=relatedGoals(db,[record.itemId],refresh)
-  const goal=goals.length ? {goalComplete:complete && goals.every(g=>g.othersComplete),
-    reportDue:complete && outstandingReport(db,record.itemId)} : undefined
-  return {scope:'item',active,workComplete,readyToClose,complete,...goal,blockers,closedBy,needsReview,checkedAt,evidenceVersion}
+  return {scope:'item',active,workComplete,readyToClose,...completionFields(localComplete,goals),
+    ...(goals.length && {reportDue:localComplete && outstandingReport(db,record.itemId)}),
+    blockers,closedBy,needsReview,checkedAt,evidenceVersion}
 }
 
 function localDelivery(db:Database,itemId:string,refresh:boolean,recipient?:string) {

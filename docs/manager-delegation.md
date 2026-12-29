@@ -32,9 +32,9 @@
 
 ### 模型如何限定本轮工作
 
-- [`orchestration_constrain`](../desktop/manager/constraints.mts) 允许原负责人在首次联系或派工前，把用户的明确限制记录在根请求中。保留仓库现状用 `workersReadOnly=true`，仍可写入跟进事项。编排记录也禁止修改时用 `readOnly=true`。另可限制串行、只续办、只用新会话、禁用 Worker、排除成员或只允许指定成员复核。只能收紧已有权限，不能批准写入或越过账号边界。
+- [`orchestration_constrain`](../desktop/manager/constraints.mts) 允许原负责人在首次联系或派工前，把用户的明确限制记录在根请求中。保留仓库现状用 `workersReadOnly=true`，仍可写入跟进事项。编排记录也禁止修改时用 `readOnly=true`。另可限制串行、只续办、只用新会话、禁用 Worker、排除成员或只允许指定成员复核。只能收紧已有权限，不能批准写入或越过账号边界。禁用 Worker 后仍会保留用户指定的事项、PR 和 Issue，用于核对交付。
 - [`orchestration_request_scope`](../desktop/manager/scope.mts) 用于自然追问。主机按本聊天、项目、负责人和账号绑定提供 `priorDelivery`，包括旧事项、待补回执和未完成的独立计划。模型读到同一目标时用 `relation=continue` 并给出原 `itemId` 或 `runId`。这只选定核对范围，调度历史计划仍需 `run_use`。明确独立的话题可在开始前选 `relation=separate` 并记录原因。用户已指定的目标不能被排除。
-- 尚未明确选择时，未决交付仍影响本轮完成判定。多份候选需确认，返回 `needsSelection` 时不能宣告完成。新建事项本身不会消除旧责任。Worker 汇总依照首轮已核实的选择继续检查。主机保存编号和绑定，不把历史私聊转给其他成员。
+- 尚未明确选择时，未决交付仍影响本轮完成判定。多份候选需确认，返回 `needsSelection` 时不能宣告完成。新建事项本身不会消除旧责任。Worker 汇总依照首轮已核实的选择继续检查。主机保存编号和绑定，不把历史私聊转给其他成员。原负责人未签收时，后续单独追问接管人也只能得到进度。
 - 明确提及 PR 或 Issue 时，先匹配本人原请求、本人关联的工作和明确共享的移交条件，再限制摘要长度。接手人私下添加的地址不会用来匹配原负责人的请求。用户按编号或在事项下选定一条没有派发记录的手工事项后，同一项目还可在后续追问中核对它。单纯翻看旧事项不会把它迁到另一个项目。
 - 程序仍会识别收件人、明确禁令、明确的会话与执行器限制、工作地址及引用边界。旧版入口保留原有识别规则。模型自行决定是否需要协作、找谁和如何拆分任务。
 
@@ -105,7 +105,7 @@
 | `readyToClose` | 当前范围已经满足进入最终结案的检查 |
 | `localComplete` | 本人的相关事项均已通过并结案 |
 | `goalComplete` | 交接链上相关各方都通过。接手人不能代替原负责人签收 |
-| `complete` | `run_check` 的整体验收结论。即使传 `runId` 也核对其他相关工作和移交责任。事项详情中该字段表示本事项完成，跨人目标另看 `goalComplete` |
+| `complete` | 事项详情与 `run_check` 均要求本环节和相关移交目标都已通过。即使传 `runId` 也核对本次请求中其他相关工作。接管人完成后、发起人签收前，`localComplete=true`、`goalComplete=false`、`complete=false` |
 | `evidenceVersion`、`checkedAt` | 证据标识与检查时间。未实时核验的本地记录可能没有检查时间 |
 | `needsReview`、`blockers` | 已结案但当前需复核，或还有哪些阻塞 |
 

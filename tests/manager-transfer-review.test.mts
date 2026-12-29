@@ -53,10 +53,20 @@ test('a successful run cannot claim completion before the originating manager si
       assert.equal(local.localComplete,true)
       assert.equal(local.goalComplete,false)
       assert.equal(local.complete,false)
+      for (const view of [rows(local.items)[0],f.ws.botProfiles.items.get(f.qa,child).delivery]) {
+        assert.equal(view?.complete,false)
+        assert.equal(view.localComplete,true)
+        assert.equal(view.goalComplete,false)
+      }
     } else {
       const current=await item(turn,{action:'get',itemId:source})
       await action(turn,'handoff_review',{itemId:source,version:current.version,reason:'样本验证符合目标'})
       assert.equal((await action(turn,'run_check')).complete,true)
+      for (const view of [f.ws.botProfiles.items.get(f.qa,child).delivery,f.ws.botProfiles.items.get(f.lead,source).delivery]) {
+        assert.equal(view?.complete,true)
+        assert.equal(view.localComplete,true)
+        assert.equal(view.goalComplete,true)
+      }
       verified=true
     }
     return '本次进展'

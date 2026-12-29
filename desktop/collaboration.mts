@@ -20,14 +20,20 @@ import {readAgentSettings} from './agent-settings.mts'
 // Only a local user submission can create a root. Never infer lineage or
 // permissions from an agent's text, a restored transcript or an MCP argument.
 export const workReference=z.string().regex(workAddress)
+const workSelection={workRef:workReference.optional(),prHints:z.array(workReference).optional()}
 const workerPolicy = z.object({
   explicit:z.boolean(), disabled:z.boolean(), write:z.boolean(), fresh:z.boolean(), followUp:z.boolean(),
   reviewLast:z.boolean().optional(), provider:z.string().optional(), reviewerId:z.string().optional(),
-  workRef:workReference.optional(),prHints:z.array(workReference).optional(),reuseOnly:z.boolean().optional(),
+  ...workSelection,reuseOnly:z.boolean().optional(),
   concurrency:z.number().int().min(1).max(maxParallel).optional(),readOnly:z.boolean().optional(),
 })
+// Remember what to check even when the user declines Worker execution.
+// No worker policy, account preferences or dispatch rights are copied.
+export function inspectionHints(worker?:z.infer<typeof workerPolicy>) {
+  return {workRef:worker?.workRef,prHints:worker?.prHints}
+}
 const policySchema = z.object({
-  manager:z.object({version:z.literal(1),deadline:z.number().int().positive()}).optional(),
+  manager:z.object({version:z.literal(1),deadline:z.number().int().positive(),...workSelection}).optional(),
   itemScope:z.uuid().optional(),reportOnly:z.boolean().optional(),worker:workerPolicy.optional(), reviewers:z.array(z.string()).optional(),
   initiator:z.string(), group:z.boolean(), blocked:z.boolean(), excluded:z.array(z.string()), readOnly:z.boolean(),
   proactive:z.boolean(), relay:z.boolean(), explicit:z.boolean(),
@@ -105,10 +111,10 @@ export function startCollaboration(db: Database, turns: QueuedTurn[], limits: Li
   const settings = group ? groupPolicy(db,chatId) : undefined
   const proactive = group ? !!settings?.proactiveDelegation :
     !bot.ordinary && (managerCapable || !reference) && !!botPolicy(db,bot.id)?.proactiveDelegation
-  const manager = limits.managerRouting && proactive && !bot.ordinary && !dispatchIntent ?
-    {version:1,deadline:Date.now()+2*60*60*1000} : undefined
-  const relay = !limits.reportOnly && !!settings?.autoRelay
   const workers = !limits.reportOnly && !limits.worker?.disabled && !limits.blocked && (proactive || bot.ordinary && limits.worker?.explicit)
+  const manager = limits.managerRouting && proactive && !bot.ordinary && !dispatchIntent ?
+    {version:1,deadline:Date.now()+2*60*60*1000,...(!workers && inspectionHints(limits.worker))} : undefined
+  const relay = !limits.reportOnly && !!settings?.autoRelay
   const worker = workers && limits.worker ? {...limits.worker,
     concurrency:Math.min(limits.worker.concurrency ?? maxParallel,(settings ?? botPolicy(db,bot.id))?.workerConcurrency ?? maxParallel)} : undefined
   if (!workers && !proactive && !relay && !limits.blocked && !limits.readOnly && !limits.excluded.length) return

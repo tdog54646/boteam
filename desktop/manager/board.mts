@@ -13,7 +13,7 @@ import { candidatesFor, unassignedWork, unlinkedPullRequests, unresolved, type C
 import { handoffSummaries, reportTarget } from './handoffs.mts'
 import { claimKey, resolveClaim } from './pr-claims.mts'
 import { deliveryScope, inspectionScope, goalFor } from './scope.mts'
-import { deliveryVerdict, itemDelivery, relatedGoals, taskOutcome } from './delivery.mts'
+import { completionFields, deliveryVerdict, itemDelivery, relatedGoals, taskOutcome } from './delivery.mts'
 import { finalReview, githubProof, recheckDependencies, type Blocker } from './final-review.mts'
 import { discoverPrs } from './pr-discovery.mts'
 import { createRun, currentRun, findRun, runTools } from './runs.mts'
@@ -173,14 +173,14 @@ export function runCheck(ctx:Manager, runId?:string,refresh=false) {
   const items=records.map(r=>({...deliveryVerdict(db,r,refresh),itemId:r.itemId,status:r.status,criteria:r.criteria,version:r.version}))
   const workComplete=(all.length>0 || items.length>0) && !unfinished.length && items.every(i=>i.workComplete)
   const readyToClose=!needsSelection && workComplete && (!items.length || !unassigned.length) && pullRequests.every(p=>p.passed) && items.every(i=>i.readyToClose)
-  const localComplete=readyToClose && items.every(i=>i.complete)
+  const localComplete=readyToClose && items.every(i=>i.localComplete)
   const goals=relatedGoals(db,[...itemIds],refresh)
-  const goalComplete=localComplete && goals.every(g=>g.othersComplete)
-  const complete=goalComplete
   const scope=runId?'run':goals.length?'goal':ctx.itemScope?'item':'request'
   const evidenceVersion=hash([scope,runs,items.map(i=>i.evidenceVersion),all.map(t=>t.evidenceVersion),pullRequests])
   const handoffs=handoffSummaries(ctx,[...itemIds],refresh)
-  return {scope,evidenceVersion,...(needsSelection && {needsSelection}),localComplete,...(handoffs.length && {handoffs}),...(goals.length?{goals,goalId:goals.length===1?goals[0]?.goalId:undefined,goalComplete}:{}),complete,workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
+  return {scope,evidenceVersion,...(needsSelection && {needsSelection}),...completionFields(localComplete,goals),
+    ...(handoffs.length && {handoffs}),...(goals.length && {goals,goalId:goals.length===1?goals[0]?.goalId:undefined}),
+    workComplete,readyToClose,total:all.length,unfinished,items,pullRequests,candidates,unassigned,runIds:runs.map(r=>r.id)}
 }
 
 export async function checkedRun(ctx:Manager,runId?:string) {
@@ -202,7 +202,7 @@ export async function checkedRun(ctx:Manager,runId?:string) {
     // Task failures were recorded on the owning item by finalReview.
     // A whole-scope failure (for example, a changed set) affects all.
     if (blockers.some(b=>!b.itemId && !b.taskId)) for (const item of current.items) {
-      item.readyToClose=item.complete=false
+      item.readyToClose=item.localComplete=item.complete=false
       if (item.goalComplete!==undefined) item.goalComplete=item.reportDue=false
     }
   }
@@ -228,10 +228,11 @@ export async function completionNotice(ctx: Manager) {
   if (needsSelection) return '仍有多份待核实的工作，请指明要继续的事项或计划。'
   const report=localComplete && reportTarget(ctx)
   if (report && report.requireReport && !report.sent) return '本环节已验收，仍需向原负责人提交交付结论。'
-  // A later comment has a new root. Its local success can never replace
-  // the original owner's sign-off or start a relay from the model's draft.
+  // A later comment or natural follow-up has a new root. Only a fresh
+  // hand-back may enter the host's receipt path. A prior receipt cannot
+  // publish a draft or start another relay while the owner owes sign-off.
   if (localComplete && goalComplete===false && (!goalFor(ctx) ||
-      ctx.itemScope && !db.get('SELECT 1 FROM orchestration_handoff_reports WHERE sourceId=?',task.id)))
+      (ctx.itemScope || ctx.selectedItem) && !db.get('SELECT 1 FROM orchestration_handoff_reports WHERE sourceId=?',task.id)))
     return '本环节已完成，整体交付仍待其他负责人核对。'
   if (blockers.length) return 'BoTeam 暂不能确认交付。'+blockers.map(b=>b.message).slice(0,5).join('')
   if (handoffs?.some(h=>h.requireReport && !h.conclusion))
@@ -271,7 +272,7 @@ export async function completionNotice(ctx: Manager) {
     // was closed. Failed evidence and pending work still gate the reply.
     if (ctx.itemScope && items.length===1 && items[0]?.itemId===ctx.itemScope &&
         items[0].readyToClose && authority(ctx).policy.readOnly) return
-    if (items.some(i=>!i.complete)) return 'BoTeam 已记录本次进展，关联事项仍需核对或结案。'
+    if (items.some(i=>!i.localComplete)) return 'BoTeam 已记录本次进展，关联事项仍需核对或结案。'
     return
   }
   const pending=unfinished.filter(t=>t.status==='awaiting_acceptance').length

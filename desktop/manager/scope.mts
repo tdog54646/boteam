@@ -26,7 +26,7 @@ function addressedItem(ctx:Manager) {
   if (ctx.itemScope) return ctx.itemScope
   if (ctx.role!=='coordinator') return
   const {db}=ctx.ws
-  const address=db.get<{ref:string}>(`SELECT json_extract(policy,'$.worker.workRef') AS ref FROM collaboration_roots
+  const address=db.get<{ref:string}>(`SELECT coalesce(json_extract(policy,'$.worker.workRef'),json_extract(policy,'$.manager.workRef')) AS ref FROM collaboration_roots
     WHERE id=? AND json_valid(policy)`,ctx.rootId)?.ref
   if (address?.startsWith('item:')) return db.get<{id:string}>(
     'SELECT id FROM bot_items WHERE number=? AND botId=? AND chatId=?',Number(address.slice(5)),ctx.actorId,ctx.chatId)?.id

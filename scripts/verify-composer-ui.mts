@@ -240,6 +240,9 @@ async function launchFixtureMain() {
         if (chatId && bot.id===first && reviews.has(chatId)) {
           session()
           if (prompt.includes('校验数据通过')) {
+            const result=await call('orchestration_run_check')
+            assert.equal(result.localComplete,true)
+            assert.equal(result.complete,true)
             reviews.delete(chatId)
             emit({type:'text',value:'分阶段核验汇总完毕。'})
           } else {
@@ -249,9 +252,11 @@ async function launchFixtureMain() {
             const delivery=report.tasks[0]
             assert.match(delivery.result,/本地验收记录/)
             const evidence=await call('orchestration_worker_read',{dispatchId:delivery.dispatchId})
+            assert.equal(evidence.citationRequired,true)
             assert.ok(Array.isArray(evidence.reports) && evidence.reports.at(-1)?.evidence.includes('本地验收记录'))
             await call('orchestration_task_review',{taskId:delivery.taskId,dispatchId:delivery.dispatchId,
-              verdict:'accept',reason:'已核实本地记录'})
+              verdict:'accept',reason:'已核实本地记录',
+              checks:[{criterion:1,evidenceIndex:1,quote:'本地验收记录',reason:'调查报告附有要求的本地记录，已核对阈值。'}]})
             const ready=await call('orchestration_task_list',{ready:true})
             assert.ok(Array.isArray(ready.tasks) && ready.tasks.length===1 && ready.tasks[0].taskId===reviews.get(chatId))
             await call('orchestration_worker_start',{taskId:reviews.get(chatId),name:'check',mode:'review'})
@@ -263,7 +268,7 @@ async function launchFixtureMain() {
           assert.ok(chatId)
           session()
           await call('orchestration_run_create',{objective:'分阶段核验'})
-          const collect=await call('orchestration_task_create',{spec:'收集本地记录',acceptance:'附本地验收记录'})
+          const collect=await call('orchestration_task_create',{spec:'收集本地记录',acceptance:'附本地验收记录',evidenceSource:'report'})
           const check=await call('orchestration_task_create',{spec:'独立核对阈值',deps:[collect.taskId]})
           assert.ok(typeof check.taskId==='string' && !check.ready)
           reviews.set(chatId,check.taskId)

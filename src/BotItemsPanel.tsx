@@ -393,7 +393,7 @@ export function BotItemDetail({itemId,walkIds,bot,snapshot,invoke,act,busy,onBac
         {item.delivery && <><dt>{t("交付核对","Delivery")}</dt><dd role="status">
           {item.delivery.needsReview ? <strong>{t("已结案，当前证据需复核","Closed, evidence needs review")}</strong> :
             item.delivery.reportDue ? t("本环节已验收，仍需向原负责人回报。可在下方评论要求补交结论。","Accepted locally. Ask in a comment to send the outstanding report.") :
-            item.delivery.complete && item.delivery.goalComplete===false ? t("本环节已通过，整体交付仍待验收","Accepted locally, overall review pending") :
+            item.delivery.localComplete && item.delivery.goalComplete===false ? t("本环节已通过，整体交付仍待验收","Accepted locally, overall review pending") :
             item.delivery.complete && item.delivery.goalComplete ? t("整体交付已通过验收","Overall delivery accepted") :
             item.delivery.complete ? t("已通过验收","Accepted") :
             item.delivery.blockers.includes("handoff_pending") ? t("等待接管方交付","Waiting for the assignee") :

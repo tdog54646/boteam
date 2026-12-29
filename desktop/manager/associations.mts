@@ -12,7 +12,7 @@ export function requestHints(db:Database,taskId:string,itemId:string) {
     SELECT c.rootId,i.id,CASE WHEN p.value LIKE 'pr:%#%' THEN substr(p.value,4) ELSE p.value END FROM collaboration_turns c
       JOIN collaboration_roots r ON r.id=c.rootId AND r.stopped=0 AND json_valid(r.policy)
       JOIN bot_items i ON i.id=? AND i.botId=c.actorId AND i.chatId=r.chatId
-      JOIN json_each(r.policy,'$.worker.prHints') p
+      JOIN json_each(coalesce(json_extract(r.policy,'$.worker.prHints'),json_extract(r.policy,'$.manager.prHints'))) p
     WHERE c.taskId=? AND json_extract(r.policy,'$.initiator')=i.botId AND json_extract(r.policy,'$.manager') IS NOT NULL
       AND p.type='text' AND (p.value LIKE 'pr:%' OR p.value LIKE 'github:%')`,itemId,taskId)
 }

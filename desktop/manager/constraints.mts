@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { inspectionHints } from '../collaboration.mts'
 import { authority, body, ref, request, tool, update, type Manager } from './context.mts'
 import { botAddress } from './directory.mts'
 
@@ -34,7 +35,7 @@ export function constraintTool(ctx:Manager) {
       const worker=!prior || args.session==='none' ? null : {...prior,
         ...(args.workersReadOnly && {readOnly:true}),...(args.session==='reuse' && {reuseOnly:true}),...(args.session==='fresh' && {fresh:true}),
         ...(args.serial && {concurrency:1})}
-      const patch={readOnly,worker,excluded,reviewers}
+      const patch={readOnly,worker,excluded,reviewers,...(prior && !worker && {manager:inspectionHints(prior)})}
       if (!ctx.ws.db.run(`UPDATE collaboration_roots SET policy=json_patch(policy,?)
         WHERE id=? AND ownerId=? AND stopped=0 AND used=0`,JSON.stringify(patch),ctx.rootId,ctx.actorId).changes)
         throw new Error('本轮授权已变化，请重新核实。')

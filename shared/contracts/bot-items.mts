@@ -65,6 +65,9 @@ export interface DeliveryVerdict {
   active:boolean
   workComplete:boolean
   readyToClose:boolean
+  /** The local item is closed and its own obligations still pass. */
+  localComplete:boolean
+  /** Also requires all owners to have accepted any related goal. */
   complete:boolean
   goalComplete?:boolean
   reportDue?:boolean

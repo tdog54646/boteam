@@ -46,7 +46,7 @@ export function activeItems(ctx:Manager,source:string,inode:string|null,limit:nu
   const key=projectKey(ctx,source,inode)
   const rows=db.all(`SELECT i.id,i.number,i.status,i.updatedAt,i.snoozedUntil,
       CASE WHEN json_valid(r.policy) AND json_extract(r.policy,'$.initiator')=i.botId
-        THEN json_extract(r.policy,'$.worker.workRef') END AS origin
+        THEN coalesce(json_extract(r.policy,'$.worker.workRef'),json_extract(r.policy,'$.manager.workRef')) END AS origin
     FROM bot_items i LEFT JOIN collaboration_turns ct ON ct.taskId=i.taskId AND ct.actorId=i.botId
       LEFT JOIN collaboration_roots r ON r.id=ct.rootId AND r.chatId=i.chatId
     WHERE i.botId=? AND i.chatId=? AND i.status<>'canceled' AND coalesce(i.snoozedUntil,0)<=?
@@ -79,11 +79,11 @@ export function activeItems(ctx:Manager,source:string,inode:string|null,limit:nu
     const overdue=staleAt!==null && staleAt<=now
     const delivery=itemDelivery(db,record.id)
     if (lookup && !matchesItem(ctx,lookup,record,delivery)) continue
-    const {goalComplete,reportDue}=deliveryVerdict(db,delivery)
+    const {localComplete,complete,goalComplete,reportDue}=deliveryVerdict(db,delivery)
     const openPullRequests=openPrs(ctx,record.id).slice(0,8)
-    if (delivery.complete && goalComplete!==false && !reportDue && !openPullRequests.length) continue
+    if (complete && !reportDue && !openPullRequests.length) continue
     if (items.length>=limit) { more++; continue }
-    items.push({itemId:record.id,itemNumber:record.number,status:record.status,goalComplete,reportDue,openPullRequests,
+    items.push({itemId:record.id,itemNumber:record.number,status:record.status,localComplete,complete,goalComplete,reportDue,openPullRequests,
       active:delivery.active,needsReview:delivery.needsReview,stale:overdue && !delivery.active,
       pullRequests:delivery.pullRequests.filter(p=>!p.passed).slice(0,8).map(p=>({pr:p.pr,event:p.event,next:p.next}))})
   }
@@ -96,7 +96,7 @@ export function unfinishedPlans(ctx:Manager,key:string,lookup?:Lookup) {
   const {db}=ctx.ws
   const plans=db.all<{id:string;origin:unknown}>(`SELECT r.id,
       CASE WHEN json_valid(c.policy) AND json_extract(c.policy,'$.initiator')=r.actorId
-        THEN json_extract(c.policy,'$.worker.workRef') END AS origin
+        THEN coalesce(json_extract(c.policy,'$.worker.workRef'),json_extract(c.policy,'$.manager.workRef')) END AS origin
     FROM orchestration_runs r
     JOIN orchestration_run_scopes s ON s.runId=r.id AND s.rootId=r.rootId
     JOIN collaboration_roots c ON c.id=r.rootId AND c.ownerId=r.actorId AND c.stopped=0

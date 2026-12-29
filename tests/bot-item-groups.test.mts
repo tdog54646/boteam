@@ -32,8 +32,8 @@ test('group preview never hides a single row; range selection follows the displa
 
 test('missing handoff receipts and stale approvals are visible without reopening a closed item',()=>{
   const groups=itemGroups(partial([
-    {id:'accepted',status:'done',delivery:{complete:true,goalComplete:true},updatedAt:5},
-    {id:'awaiting-lead',status:'done',delivery:{complete:true,goalComplete:false},updatedAt:4},
+    {id:'accepted',status:'done',delivery:{localComplete:true,complete:true,goalComplete:true},updatedAt:5},
+    {id:'awaiting-lead',status:'done',delivery:{localComplete:true,complete:false,goalComplete:false},updatedAt:4},
     {id:'revoked',status:'done',delivery:{needsReview:true},updatedAt:3},
     {id:'missing',status:'done',delivery:{reportDue:true},updatedAt:2},
     {id:'canceled',status:'canceled',updatedAt:1},
