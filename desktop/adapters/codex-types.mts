@@ -214,6 +214,7 @@ interface RpcMethods {
     ThreadId & {delivery: 'inline'; target: {type: 'custom'; instructions: string} | {type: 'uncommittedChanges'}},
     {reviewThreadId: string; turn: Turn},
   ]
+  'turn/steer': [ThreadId & {expectedTurnId:string; clientUserMessageId:string; input:TurnInput[]}, {turnId:string}]
   'turn/start': [ThreadId & {model?: string; effort?: string; collaborationMode?: CollaborationMode; input: TurnInput[]}, {turn: Turn}]
 }
 

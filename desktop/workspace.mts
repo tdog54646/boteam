@@ -154,6 +154,7 @@ export class Workspace {
   private readonly requests: TurnRequests
   get lanes() { return this.scheduler.lanes }
   get running() { return this.scheduler.running }
+  get queued() { return this.scheduler.queued }
   get taskRuns() { return this.scheduler.taskRuns }
   get nativeTurns() { return this.scheduler.nativeTurns }
   readonly subagentReads: Map<string, Promise<void>>
@@ -341,6 +342,7 @@ export class Workspace {
       },
       native: {
         db, root, lifetime, accounts, reviews, botDelegations, event, requests: this.requests, workers:this,
+        notify: chatId => this.notifyChats([chatId]),
         pluginTurns:this.plugins.turns, currentBotAccount: id => this.chatBot(id).accountId,
         attachmentDirectory: attachments.dir,
         protections: (account, permission) => this.protections(account, permission),

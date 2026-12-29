@@ -150,6 +150,7 @@ export interface AgentScope extends AccountRequest {
   protectedPaths?: string[]
 }
 export interface AgentTask extends AgentScope {
+  onSteer?: (send:((text:string)=>Promise<void>) | null)=>void
   prompt: string
   emit: AgentEmit
   approve: AgentApprove

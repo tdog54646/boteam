@@ -13,6 +13,12 @@ window.boteam.dropAttachments('draft', ['/file'])
 transport['workspace:unknown']('snapshot')
 
 declare const invoke: Invoke
+await invoke('controlQueue',{chatId:'chat',taskId:'task',key:'key',action:'edit',text:'updated'})
+// @ts-expect-error Editing a queued turn requires new text.
+await invoke('controlQueue',{chatId:'chat',taskId:'task',key:'key',action:'edit'})
+await invoke('steerTurn',{chatId:'chat',taskId:'task',key:'live',text:'update'})
+// @ts-expect-error Steering must name a live attempt.
+await invoke('steerTurn',{chatId:'chat',taskId:'task',text:'update'})
 await invoke('chooseDispatchFiles',{taskId:'t',requestId:'r',attachmentIds:['a']})
 // @ts-expect-error A recipient cannot be changed in the approval.
 await invoke('chooseDispatchFiles',{taskId:'t',requestId:'r',attachmentIds:['a'],recipientId:'other'})

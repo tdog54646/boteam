@@ -84,7 +84,11 @@ export type PermissionTarget =
   | {projectId: string; provider: string; botId?: never}
   | {botId: string; projectId?: never; provider?: never}
 
+type TurnControl = ChatRef & {taskId:string; key:string}
+
 export interface ChatCommands {
+  controlQueue: TurnControl & ({action:'edit'; text:string} | {action:'withdraw' | 'resume'})
+  steerTurn: TurnControl & {text:string}
   send: ChatSubmission
   sendDraft: DraftSubmission
   editMessage: EditMessage

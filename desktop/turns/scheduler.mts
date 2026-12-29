@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Database } from '../database.mts'
 import type { UsageLimitRuns } from '../usage-limit-runs.mts'
 import type { QueuedTurn, RunningTurn } from '../workspace-types.mts'
@@ -12,11 +13,19 @@ interface SchedulerContext {
   notify(): void
 }
 
+export interface QueuedInput {
+  task: QueuedTurn
+  key: string
+  resume?: (proceed:boolean)=>void
+}
+
 // A task waits in its recipient's lane before preflight. Review tasks use
 // independent lanes to acquire inherited checkouts first, then the same
 // per-member native FIFO as every other turn using that member's session.
 export class TurnScheduler {
   readonly lanes = new Map<string, Promise<void>>()
+  readonly queued = new Map<string, QueuedInput>()
+  private readonly failed = new Set<string>()
   readonly running = new Map<string, RunningTurn>()
   readonly taskRuns = new Map<string, Promise<void>>()
   readonly nativeTurns = new Map<string, Promise<void>>()
@@ -77,6 +86,9 @@ export class TurnScheduler {
     if (this.closed) return Promise.resolve()
     const key = task.chatId + '/' + (independentLane ? 'review:' + task.id : task.bot.id)
     const previous = this.lanes.get(key)
+    const entry:QueuedInput | undefined = previous && !independentLane && task.interactive ?
+      {task,key:randomUUID()} : undefined
+    if (entry) this.queued.set(task.id,entry)
     const next = Promise.allSettled([previous, after && this.dependency(after)]).then(async () => {
       if (this.closed) return
       // A writer cannot mutate its checkout while a reviewer still owns it.
@@ -84,13 +96,37 @@ export class TurnScheduler {
         WHERE p.chatId=? AND p.botId=? AND r.mode='review' AND r.stopped=0 AND r.resumeTaskId IS NULL
         AND r.parentTaskId<>? AND p.status='done' LIMIT 1`, task.chatId,task.bot.id,task.id)
       if (pending) await Promise.allSettled([this.taskRuns.get(pending.reviewTaskId)])
-      if (!this.closed) await this.context.execute(task)
+      if (this.closed) return
+      if (entry) {
+        if (!this.queued.has(task.id)) return
+        if (this.failed.has(key)) {
+          const gate = Promise.withResolvers<boolean>()
+          entry.resume = gate.resolve
+          entry.key = randomUUID()
+          this.context.notify()
+          if (!await gate.promise || this.closed) return
+          this.failed.delete(key)
+        }
+        this.queued.delete(task.id)
+      }
+      try {
+        await this.context.execute(task)
+      } finally {
+        // Execution persists a failed status even if the promise fulfilled.
+        if (task.interactive && this.lanes.get(key)!==next &&
+            this.context.db.get<{status:string}>('SELECT status FROM tasks WHERE id=?',task.id)?.status==='failed')
+          this.failed.add(key)
+      }
     })
     this.lanes.set(key,next)
     this.taskRuns.set(task.id,next)
     const cleanup = () => {
       if (this.taskRuns.get(task.id) === next) this.taskRuns.delete(task.id)
-      if (this.lanes.get(key) === next) this.lanes.delete(key)
+      this.queued.delete(task.id)
+      if (this.lanes.get(key) === next) {
+        this.lanes.delete(key)
+        this.failed.delete(key)
+      }
     }
     next.then(cleanup,cleanup)
     return next
@@ -113,6 +149,8 @@ export class TurnScheduler {
       return Boolean(changes)
     })
     if (!interrupted) return false
+    this.queued.get(id)?.resume?.(false)
+    this.queued.delete(id)
     const state = this.running.get(id)
     if (state) {
       state.controller.abort()
@@ -125,6 +163,8 @@ export class TurnScheduler {
 
   close() {
     this.closed = true
+    for (const entry of this.queued.values()) entry.resume?.(false)
+    this.queued.clear()
     for (const resume of this.waiting) resume()
     for (const state of this.running.values()) {
       state.controller.abort()

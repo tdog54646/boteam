@@ -11,6 +11,7 @@ import type { SectionUpdate, WorkspaceSection } from '../shared/workspace-sectio
 import type { WorkspaceData } from '../shared/workspace-updates.mts'
 import type { WorkspaceResources } from './workspace-resources.mts'
 import type { WorkspaceOptions } from './workspace-types.mts'
+import type { TurnScheduler } from './turns/scheduler.mts'
 import type { BotServices } from './bot-services.mts'
 import type { BotProfiles } from './bot-profiles.mts'
 import type { BotPeerGroups } from './bot-peer-groups.mts'
@@ -29,7 +30,7 @@ import { splitSideChatState } from './side-chats.mts'
 import { labelLegacySubagents } from './subagent-names.mts'
 
 type SnapshotContext = Pick<WorkspaceResources,'db'|'adapters'|'bindingRevisions'> &
-  Pick<WorkspaceOptions,'showNotification'> & {
+  Pick<WorkspaceOptions,'showNotification'> & Pick<TurnScheduler,'queued'|'running'> & {
     botProfiles: Pick<BotProfiles,'snapshot'> & Parameters<typeof attachBotNotices>[0]
     botServices: {cards: Pick<BotServices['cards'],'attach'>; slack: Pick<BotServices['slack'],'attach'>}
     botDelegations: Pick<BotDelegations,'snapshot'>
@@ -65,6 +66,12 @@ export function readWorkspaceSection(db: Database, updates: Pick<AgentUpdates, '
 type TurnData = ReturnType<Database['history']> & {chats: Chat[]}
 
 function attachTurns(ws: SnapshotContext, state: TurnData) {
+  for (const task of state.tasks) {
+    const queued = ws.queued.get(task.id)
+    if (task.status==='queued' && queued) task.queue = {key:queued.key,paused:!!queued.resume,editable:!!queued.task.interactive?.editable}
+    const steer = ws.running.get(task.id)?.steer
+    if (task.status==='running' && steer && !steer.busy) task.steerKey = steer.key
+  }
   ws.botServices.cards.attach(state.tasks)
   attachWorkerProgress(ws.db,state.tasks)
   attachMemberDeliveries(ws.db,state.tasks)

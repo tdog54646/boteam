@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Accounts } from '../accounts.mts'
 import type { AgentEmit } from '../adapters/types.mts'
 import type { BotDelegations } from '../bot-delegations.mts'
@@ -37,6 +38,7 @@ export interface NativeContext {
   requests: Pick<TurnRequests, 'requestApproval' | 'requestAnswers' | 'requestFiles'>
   protections(account: StoredAccount, permission: string): {protectedPaths?: string[]}
   event(id: string, text: string): void
+  notify(chatId: string): void
 }
 
 function filePicker(ctx:NativeContext,attempt:TurnAttempt,itemId?:string): DelegationScope['filePicker'] {
@@ -192,6 +194,15 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
       signal:tool?.signal ?? signal,
       emit,
       approve,
+      onSteer: account.provider==='codex' && task.interactive && !task.managed &&
+        !separateSession && !quotaResume && !tool && !task.dispatchIntent && !session.relation && !session.botDelegation ?
+        send => {
+          if (!isActive()) return
+          if (send && state.verified && state.threadId) state.steer = {key:randomUUID(),busy:false,task,send}
+          else if (state.steer) delete state.steer
+          else return
+          ctx.notify(chatId)
+        } : undefined,
       ask: task.managed ? undefined : questions => ctx.requests.requestAnswers(id, state, questions),
     })
     tool?.live()
@@ -218,6 +229,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     signal.throwIfAborted()
     return history.seeded
   } finally {
+    delete state.steer
     tool?.close()
   }
 }

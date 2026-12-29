@@ -13,7 +13,7 @@ import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isSystemAccount, nativeLoginMessage, authExpiredError } from '../../shared/auth-errors.mts'
 import { redact } from '../native.mts'
 import { CodexRpc, nativeError } from './codex-rpc.mts'
@@ -1258,6 +1258,7 @@ export async function run(scope: AgentTask) {
       }
     })
   } finally {
+    scope.onSteer?.(null)
     bridgeTurn = null
     bridge?.close()
     // Aborting closes the child and its tool children immediately. Park an
@@ -1371,6 +1372,8 @@ async function runTurns(
     goalStatus = goal.status
     await emit({ type: 'goal', value: goal })
   } else {
+    const steering = scope.onSteer && !scope.slashCommand &&
+      installedMethods(scope.account.bin).then(methods=>methods.has('turn/steer'),()=>false)
     const started = await rpc.request('turn/start', {
       threadId: session,
       ...(opened.model && { model: opened.model }),
@@ -1385,6 +1388,17 @@ async function runTurns(
     turn = started.turn?.id
     if (!turn) throw new Error('Codex 未返回原生任务标识。')
     setBridgeTurn?.(turn)
+    if (await steering) {
+      const expectedTurnId = turn
+      scope.onSteer?.(async text => {
+        scope.signal?.throwIfAborted()
+        const receipt = await rpc.request('turn/steer', {
+          threadId:session, expectedTurnId, clientUserMessageId:randomUUID(),
+          input:[{type:'text',text,text_elements:[]}],
+        }, 15000)
+        if (receipt?.turnId !== expectedTurnId) throw new Error('Codex 未确认本轮补充指令。')
+      })
+    }
   }
   const sent = new Map<string | undefined, string>()
   const itemPhases = new Map<string | undefined, string>()
@@ -1657,6 +1671,7 @@ async function runTurns(
     }
     if (msg.method === 'turn/completed') {
       if (!p.turn) throw new Error('Codex 未返回原生任务状态。')
+      scope.onSteer?.(null)
       setBridgeTurn?.(null)
       await emit({ type: 'turnStats', value: { ...(usageModel && { model: usageModel }), ...(steps && { steps }) } })
       for (const item of Array.isArray(p.turn.items) ? p.turn.items : []) {

@@ -19,7 +19,7 @@ import { useComposerActions } from "./useComposerActions";
 import { useComposerFollowup } from "./useChatFollowup";
 import { ComposerAnnotations } from "./ComposerAnnotations";
 import { FirstChatProject } from "./FirstChatProject";
-import { composerScope, maxDraftTextLength, removeComposerAnnotations } from "./composerDrafts";
+import { composerScope, finishComposerDraft, maxDraftTextLength, removeComposerAnnotations } from "./composerDrafts";
 import { AttachmentChips, AttachmentDialog, useAttachments } from "./composer/attachments";
 import { CommandDialog, useCommandControls } from "./composer/commands";
 import { draftSession, routeInput, textChange } from "./composer/input";
@@ -30,6 +30,7 @@ import { useComposerOperation } from "./composer/useComposerOperation";
 import { useComposerSettings } from "./composer/useComposerSettings";
 import { useNewDrawing } from "./fileMenu.ts";
 import { usePluginMenu } from "./plugins/usePluginMenu.ts";
+import { TurnControls } from "./composer/TurnControls.tsx";
 import { useDraftEditor } from "./composer/useDraftEditor";
 
 export interface SourceControl { pickFiles: () => Promise<boolean> }
@@ -331,6 +332,20 @@ export function Composer({
   return (
     <div className={`composer-area${draft ? " home-composer" : ""}`}>
       <div className="composer-wrap" ref={picker.root}>
+        {chat && !isGroup && !chat.channelBotId && <TurnControls key={chat.id} chatId={chat.id}
+          state={state} invoke={invoke} operation={operation} hasContent={hasContent}
+          canSteer={canSend && !!text.trim() && !files.length && !annotations.length && !slash.match &&
+            !plugins.selected && !route.addressed.length && !dispatching && !route.hasCommand && recipients.length === 1}
+          onStop={stop} onSteer={async (task, key) => {
+            if (task.botId !== recipients[0]) throw new Error(tr("接收人已变更。", "Recipient changed."));
+            try {
+              await invoke("steerTurn", {chatId:chat.id,taskId:task.id,key,text});
+            } catch (error) {
+              throw new Error(tr("未确认送达，草稿已保留。", "Delivery unconfirmed. Draft kept. ") + errorText(error));
+            }
+            finishComposerDraft(scope, chat.id, input);
+            picker.closeAndFocus();
+          }}/>}
         {chat?.slackMirror && <SlackMirrorControl key={chat.id} chat={chat} invoke={invoke}/>}
         {pendingSettings && <DraftSettingsReview
           {...{ members, accounts, settingsByBot, pausedGoals }}

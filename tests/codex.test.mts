@@ -255,12 +255,18 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
    notify('turn/completed',{threadId,turn:{id,status:'completed',items:scenario.missingReview?[]:[item]}});
    return;
  }
+ if(method==='turn/steer') {
+   reply({turnId:scenario.wrongTurn?'foreign':turnId});
+   notify('turn/completed',{threadId,turn:{id:turnId,status:'completed',items:[]}});
+   return;
+ }
  if(method==='turn/start') {
    fs.appendFileSync(__dirname+'/requests',JSON.stringify({method,model:p.model,effort:p.effort})+'\\n');
    if(scenario.refresh) {
      out({id:'external-refresh',method:'account/chatgptAuthTokens/refresh',params:{}});return reply({turn:{id:turnId}});
    }
    reply({turn:{id:turnId}});
+   if(scenario.steer)return;
    if(scenario.delegate || scenario.items || scenario.worker){
      const invalid = await delegate({threadId:'another-thread',turnId});
      const stale = await delegate({threadId,'x-codex-turn-metadata':{turn_id:'previous-turn'}});
@@ -797,6 +803,26 @@ async function composerFixture(t: TestContext) {
     (await fs.readFile(path.join(f.base, 'audit'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
   return { f, task, events, audit }
 }
+
+test('Codex steers only the advertised, currently open native turn and checks its acknowledgement',async t=>{
+  for(const wrongTurn of [false,true]) {
+    const {f,task,audit}=await composerFixture(t)
+    await f.scenario({audit:true,schemaMethods:['turn/steer'],steer:true,wrongTurn})
+    let delivery:Promise<boolean>|undefined,cleared=false
+    await run(partial({...task,onSteer:(send:((text:string)=>Promise<void>) | null)=>{
+      if(!send)cleared=true
+      else delivery=send('exclude returns').then(()=>true,()=>false)
+    }}))
+    assert.equal(await delivery,!wrongTurn)
+    assert.ok(cleared)
+    const calls=await audit()
+    const steer=calls.find(entry=>entry.method==='turn/steer').p
+    assert.equal(steer.threadId,calls.find(entry=>entry.method==='turn/start').p.threadId)
+    assert.equal(steer.expectedTurnId,'turn-1')
+    assert.ok(steer.clientUserMessageId)
+    assert.deepEqual(steer.input,[{type:'text',text:'exclude returns',text_elements:[]}])
+  }
+})
 
 test('Codex agent presets set the ask sandbox and delegate native approval to the bound profile', async t => {
   const {f,task,audit} = await composerFixture(t)

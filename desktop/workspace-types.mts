@@ -78,6 +78,7 @@ export type PendingApproval =
   | (DispatchFileRequest & {resolve(ids: string[] | false): void})
   | (Exclude<Approval, QuestionRequest | DispatchFileRequest> & {resolve(allow: boolean): void})
 export interface RunningTurn {
+  steer?: {key:string; busy:boolean; task:QueuedTurn; send(text:string):Promise<void>}
   controller: AbortController
   chatId: string
   botId: string
@@ -133,6 +134,8 @@ export interface SlashInput {
   name: string
 }
 export interface QueuedTurn {
+  // Only local owner messages can be controlled. Never reconstruct this capability from SQLite.
+  interactive?: {settings:TurnSettings; cwd:string|null; editable:boolean; attachmentContext?:string}
   managed?: 'work'|'resume'|'answer'|'progress'|'summary'
   requiresPlugin?: boolean
   id: string

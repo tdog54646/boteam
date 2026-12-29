@@ -445,6 +445,58 @@
   width: min(100%, var(--thread-width, 768px));
   margin-inline: auto;
 }
+.turn-controls {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 4px 6px;
+}
+.turn-controls ol {
+  padding: 0 6px;
+  margin: 3px 0;
+  border-radius: 12px;
+  background: var(--hover);
+  max-height: 23vh;
+  overflow-y: auto;
+}
+.turn-controls li, .turn-choices, .turn-queue-title, .turn-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 5px;
+}
+.turn-choices, .turn-edit { flex-wrap: wrap; }
+.turn-controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: inherit;
+  font-size: inherit;
+  padding: 5px 7px;
+  border-radius: 8px;
+}
+.turn-controls button:hover { background: var(--hover); }
+.turn-controls li > span, .turn-choices > span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.turn-controls li > span, .turn-edit textarea { color: var(--fg); }
+.turn-controls li > button:first-of-type:not([aria-label]),
+.turn-edit button:last-child, .turn-choices button:first-of-type:not(:last-child),
+.turn-controls [role="status"] { color: var(--accent); }
+.turn-edit { width: 100%; justify-content: flex-end; }
+.turn-edit textarea {
+  flex: 0 0 100%;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 8px;
+  resize: vertical;
+  min-width: 0;
+  font: inherit;
+}
 .draft-settings-review {
   background: var(--hover);
   padding: 12px 16px;

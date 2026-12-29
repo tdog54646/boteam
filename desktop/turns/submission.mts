@@ -3,6 +3,7 @@ import type { ChatCreation, Submission } from '../../shared/chat-commands.mts'
 import type { AttachmentStore } from '../attachments.mts'
 import type { BotPeerGroups } from '../bot-peer-groups.mts'
 import type { BotItems } from '../bot-items.mts'
+import { chatProjectCwd } from '../projects.mts'
 import { beginChatTitle } from '../chat-titles.mts'
 import type { ComposerSettings } from '../composer.mts'
 import type { PluginTurns } from '../plugins/turns.mts'
@@ -112,7 +113,12 @@ function storeMessage(ctx: SubmissionContext, input: Submission, options: Enqueu
   db.run(turnMetadata.touchChat, now, chatId)
   const sharedDirect = !channel && chat.kind === 'direct' && (Boolean(sideChat) || bots.some(b => !members.has(b.id)) ||
     Boolean(db.get("SELECT 1 FROM tasks WHERE chatId=? AND json_extract(runSettings,'$.guestMention')=1 LIMIT 1", chatId)))
-  return {messageId, chatId, now, message, attachmentIds, nativeActions, bots, chat, members,
+  const local = (session || chat.kind==='direct') && !channel && !sideChat && !delivery && !origin &&
+    !itemComment && !slash && !goalObjective && !input.pluginSelections && !dispatchIntent &&
+    bots.length===1 && (bots[0]?.ordinary || members.has(bots[0]!.id)) &&
+    !db.get('SELECT 1 FROM schedule_runs WHERE id=?',messageId)
+  const editable = !mentions.size && !input.annotations?.length && !reference
+  return {messageId, chatId, now, message, attachmentIds, nativeActions, bots, chat, members, local, editable,
     requiresPlugin:input.pluginSelections!==undefined, hasPeers:peerTargets.length>0,
     sharedDirect, channelInvitation, groupCutoff, prompt, titleDescription, attached, extensionIdsByBot,
     limits, reference, dispatchIntent, orderedChatId:(session || sharedDirect || channelInvitation) && chatId}
@@ -164,6 +170,8 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
       ...(ctx.adapters[account.provider]?.permissionModes?.includes('plan') && { planMode: origin.permission === 'plan' }) }),
     ...(slash && { slashCommand: slash.name }),
     ...(extensionIds.length && { extensionIds, extensionLabels }), ...(goalObjective && { goalObjective, planMode: false }) }
+  const interactive = stored.local ? {settings:{...settings},cwd:chatProjectCwd(db,chatId),
+    editable:stored.editable && !extensionIds.length,attachmentContext:attached?.context} : undefined
   if ((stored.limits?.readOnly || stored.limits?.reviewers?.includes(bot.id)) && !delivery) {
     const permission = readOnlyMode(ctx.adapters[account.provider]?.permissionModes)
     if (!permission) throw new Error('当前智能体无法保证只读执行。')
@@ -180,6 +188,7 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
       taskId:id,messageId,attachmentIds,submission:itemSubmission,askId:itemAskId,plain:itemPlain,requestKey:'comment:'+messageId})
   }
   return {
+    interactive,
     titleDescription: position === 0 ? titleDescription : null,
     id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort }, sharedDirect, channelInvitation,
     account, prompt, replyId, messageId, groupCutoff, guest, dispatchIntent,

@@ -340,6 +340,8 @@ export interface WorkerProgress {
   result: string
 }
 export interface Task {
+  queue?: {key:string; paused:boolean; editable:boolean}
+  steerKey?: string
   memberDelivery?: boolean
   workers?: {state:string; jobs:WorkerProgress[]; delivery?:string}
   id: string

@@ -161,10 +161,27 @@ async function launchFixtureMain() {
         if (codex) windows.push({ minutes: 300, remainingPercent: 82, resetsAt: Date.now() + 2 * 3600_000 })
         return { scope: 'account', windows }
       },
-      async run({ account, bot, chatId, emit, attachments, extensionIds, permission, planMode, goalObjective, ask, prompt, slashCommand, signal, reviewDelegation, workerTools }: FixtureTask) {
+      async run({ account, bot, chatId, emit, attachments, extensionIds, permission, planMode, goalObjective, ask, prompt, slashCommand, signal, reviewDelegation, workerTools, onSteer, threadId }: FixtureTask) {
         emit({ type: 'identity', value: account.identity, key: account.identity })
         // Default collaboration adds manager instructions before the user's message.
         const message = prompt.split('\n').at(-1)
+        if (message === '开始核对本轮明细') {
+          await emit({type:'session',value:threadId || 'quote-'+chatId+'-'+bot.id})
+          const finish=Promise.withResolvers<void>()
+          assert.ok(onSteer)
+          onSteer(async text=>{
+            if(text==='错过的指令') throw new Error('本轮暂时无法补充')
+            assert.equal(text,'本轮排除退款订单')
+            setTimeout(finish.resolve,100)
+          })
+          signal.addEventListener('abort',()=>finish.resolve(),{once:true})
+          await finish.promise
+          throw new Error('模拟上一轮失败')
+        }
+        if(message==='检查更正后的明细') {
+          await emit({type:'text',value:'队列已按修改后的内容执行。'})
+          return
+        }
         if (message === '打开选区验收图片') {
           emit({type:'text', value:'[color-blocks.png](color-blocks.png)'})
           return
@@ -724,6 +741,37 @@ async function verifyActionMenus(page: Page, expect: typeof import('@playwright/
   await expect(button('移除 Figma')).toBeVisible()
   await button('发送消息').click()
   await expect(page.getByRole('log')).toContainText('已收到 Figma 扩展。')
+}
+
+async function verifyTurnControls(page:Page,expect:typeof import('@playwright/test').expect) {
+  const field=page.getByRole('textbox',{name:'消息内容'})
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  for (const text of ['开始核对本轮明细','撤回这一条','修改这一条']) {
+    await field.fill(text)
+    await field.press('Enter')
+    await expect(field).toHaveValue('')
+  }
+  const queue=page.locator('.turn-controls')
+  await expect(queue.locator('li')).toHaveCount(2)
+  await button('撤回排队消息').first().click()
+  await expect(queue.locator('li')).toHaveCount(1)
+  await button('编辑排队消息').click()
+  await page.getByRole('textbox',{name:'编辑排队消息'}).fill('检查更正后的明细')
+  await button('保存修改').click()
+  await expect(queue).toContainText('检查更正后的明细')
+  await field.fill('错过的指令')
+  await button('补充到本轮').click()
+  await expect(page.getByText(/未确认送达，草稿已保留/)).toBeVisible()
+  await expect(field).toHaveValue('错过的指令')
+  await field.fill('本轮排除退款订单')
+  await button('补充到本轮').click()
+  await expect(field).toHaveValue('')
+  await expect(queue).toContainText('已补充到本轮')
+  await expect(queue).toContainText('上一轮失败，队列已暂停')
+  await button('继续队列').click()
+  await expect(page.getByRole('log')).toContainText('队列已按修改后的内容执行。')
+  await expect(queue.locator('li')).toHaveCount(0)
+  console.log('Passed queued edits, withdrawal, steering rejection and retry, explicit resume after failure.')
 }
 
 async function verifyNativeQuestions(page: Page, expect: typeof import('@playwright/test').expect) {
@@ -1730,6 +1778,7 @@ async function verify() {
     await verifyDirectPicker(page, expect, pickerScreenshots, catalogFixture)
     await verifyActionMenus(page, expect, menuScreenshots, resize)
     await verifyNativeQuestions(page, expect)
+    await verifyTurnControls(page, expect)
     await page.getByTitle(project, { exact: true }).click()
     const composer = page.getByRole('textbox', { name: '消息内容' })
     async function pick(menu: string | RegExp) {

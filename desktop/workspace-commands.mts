@@ -35,6 +35,7 @@ import { automationChoices, configureSharedSchedule } from './bot-shared-automat
 import { forkConversation } from './chat-fork.mts'
 import { chatActions, manageChat } from './chat-management.mts'
 import { suggestChatTitle } from './chat-titles.mts'
+import { controlQueue, steerTurn } from './turns/controls.mts'
 import { editMessage } from './message-edit.mts'
 import { redact } from './native.mts'
 import { setNotificationSetting, syncNotificationLanguage } from './notifications.mts'
@@ -46,7 +47,7 @@ import { agentEntries } from './subagents.mts'
 // The dispatcher composes the command capabilities. Keep domain requirements
 // owned by the consuming operations and payloads owned by the public contract.
 type Operation<K extends CommandName> = (payload: Payload<K>) => Awaitable<CommandResult<K>>
-type CommandContext = AccountOperations & Pick<WorkspaceResources,'db'|'closed'|'lifetime'|'notify'|'notifySection'|'startup'> &
+type CommandContext = Parameters<typeof controlQueue>[0] & AccountOperations & Pick<WorkspaceResources,'db'|'closed'|'lifetime'|'notify'|'notifySection'|'startup'> &
   Pick<WorkspaceOptions,'pickFiles'|'makeThumbnail'|'pickDirectory'|'openAntigravityInstall'|'installAntigravityCli'> &
   Parameters<typeof manageChat>[0] & Parameters<typeof manageProject>[0] & Parameters<typeof forkConversation>[0] &
   Parameters<typeof createBotTerminal>[0] & Parameters<typeof editMessage>[0] & Parameters<typeof sendItemComment>[0] &
@@ -129,6 +130,7 @@ const isChat = group(chatActions)
 
 // Operations in this table are awaited by Workspace.close() before it closes the database.
 const tracked = {
+  controlQueue, steerTurn,
   pluginNavigation: (ws,p) => ws.plugins.runtime.navigation(p),
   pluginPin: (ws,p) => ws.plugins.runtime.pin(p),
   pluginList: (ws,p) => ws.plugins.store.list(p),
