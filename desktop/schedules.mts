@@ -10,10 +10,15 @@ import { hourlyMinute, scheduleRule, storedScheduleRule } from '../shared/schedu
 import { deliverNotification } from './notifications.mts'
 import { randomUUID } from 'node:crypto'
 import { redact } from './native.mts'
+import type { BotItems } from './bot-items.mts'
+import { itemAttention } from '../shared/item-attention.mts'
+import { gitPosition, hasNewCommits } from './panel-git.mts'
 import { draftProjectCwd } from './projects.mts'
 
-type ScheduleContext = Pick<WorkspaceResources, 'db' | 'closed' | 'notify'> & AccountOperations &
+type ScheduleContext = Pick<WorkspaceResources, 'db' | 'closed' | 'lifetime' | 'notify'> & AccountOperations &
   Pick<ActorDirectory, 'chatBot'> & Pick<WorkspaceOptions, 'showNotification'> & {
+    botProfiles: {items:Pick<BotItems,'list'>}
+    enqueueMessage(input:CommandArgs<'send'>,options:{scheduledRun:string}):string
     usageLimits: Pick<UsageLimitRuns, 'enabled' | 'queued'>
     sendDraft(input: CommandArgs<'sendDraft'>): Promise<CommandResult<'sendDraft'>>
   }
@@ -68,10 +73,18 @@ const taskRun = `FROM tasks t
   LEFT JOIN bot_delegations worker ON worker.id=c.delegationId
   LEFT JOIN bot_delegations report ON report.resumeTaskId=t.id
   LEFT JOIN tasks parent ON parent.id=coalesce(worker.parentTaskId,report.parentTaskId)
-  JOIN schedule_runs r ON r.id=coalesce(parent.messageId,t.messageId)`
+  JOIN schedule_runs r ON r.messageId=coalesce(parent.messageId,t.messageId)`
 const attention = { queued: 1, running: 2, quota: 3, approval: 4 }
+class UnavailableGroup extends Error {}
+
+function validDestination(job:Pick<ScheduleInput,'groupId'|'condition'|'projectId'>) {
+  return (job.groupId==null || typeof job.groupId==='string' && !!job.groupId.trim() && job.groupId.length<=160) &&
+    (job.condition===undefined || job.condition==='always' || job.condition==='pending_review' ||
+      job.condition==='new_commits' && typeof job.projectId==='string' && !!job.projectId)
+}
+
 function jobFromRow(row: ScheduleRow): ScheduleJob {
-  const rule = storedScheduleRule(row.rule)
+  const rule = validDestination(row) ? storedScheduleRule(row.rule) : null
   // Keep the name, prompt and history available for repair. Never invent a schedule.
   return { ...row, rule, enabled: !!rule && Boolean(row.enabled), nextRunAt: rule ? row.nextRunAt : null }
 }
@@ -104,14 +117,30 @@ export class Schedules {
       CREATE INDEX IF NOT EXISTS schedule_run_pending ON schedule_runs(scheduleId)
         WHERE status IN ${activeRuns} OR status='quota';
       CREATE INDEX IF NOT EXISTS schedule_task_pending ON tasks(status) WHERE status IN ${pendingTasks};
-      CREATE TRIGGER IF NOT EXISTS schedule_run_progress AFTER UPDATE OF status,error ON tasks
-      WHEN NEW.messageId=NEW.chatId BEGIN
-        UPDATE schedule_runs SET status=NEW.status,error=NEW.error WHERE id=NEW.messageId;
+    `)
+    this.db.transaction(()=>{
+      const add=(table:'schedules'|'schedule_runs',columns:Record<string,string>)=>{
+        const saved=new Set(this.db.all<{name:string}>('PRAGMA table_info('+table+')').map(row=>row.name))
+        for (const [name,sql] of Object.entries(columns)) if (!saved.has(name))
+          this.db.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${sql}`)
+      }
+      add('schedules',{groupId:'TEXT',condition:"TEXT NOT NULL DEFAULT 'always'"})
+      add('schedule_runs',{chatId:'TEXT',messageId:'TEXT',commitHead:'TEXT',commitScope:'TEXT'})
+      this.db.db.exec(`
+      -- Existing runs and old portable archives used the run ID for both.
+      UPDATE schedule_runs SET chatId=id,messageId=id WHERE chatId IS NULL AND messageId IS NULL
+        AND EXISTS(SELECT 1 FROM messages WHERE id=schedule_runs.id AND chatId=schedule_runs.id);
+      CREATE UNIQUE INDEX IF NOT EXISTS schedule_message ON schedule_runs(messageId);
+      DROP TRIGGER IF EXISTS schedule_run_progress;
+      DROP TRIGGER IF EXISTS schedule_report_progress;
+      DROP TRIGGER IF EXISTS schedule_dispatch_stopped;
+      CREATE TRIGGER schedule_run_progress AFTER UPDATE OF status,error ON tasks BEGIN
+        UPDATE schedule_runs SET status=NEW.status,error=NEW.error WHERE messageId=NEW.messageId AND chatId=NEW.chatId;
       END;
       -- Keep the final dispatch result even if the owner deletes the chat.
       CREATE TRIGGER IF NOT EXISTS schedule_report_progress AFTER UPDATE OF status,error ON tasks
       WHEN NEW.messageId<>NEW.chatId BEGIN
-        UPDATE schedule_runs SET status=NEW.status,error=NEW.error WHERE id=NEW.chatId AND id=(
+        UPDATE schedule_runs SET status=NEW.status,error=NEW.error WHERE chatId=NEW.chatId AND messageId=(
           SELECT p.messageId FROM bot_delegations d JOIN tasks p ON p.id=d.parentTaskId
           WHERE d.resumeTaskId=NEW.id AND d.stopped=0
         );
@@ -119,11 +148,12 @@ export class Schedules {
       CREATE TRIGGER IF NOT EXISTS schedule_dispatch_stopped AFTER UPDATE OF stopped ON bot_delegations
       WHEN NEW.stopped=1 AND OLD.stopped=0 BEGIN
         UPDATE schedule_runs SET status='interrupted',error='派工已停止。'
-          WHERE id=(SELECT messageId FROM tasks WHERE id=NEW.parentTaskId) AND status NOT IN ('failed','interrupted');
+          WHERE messageId=(SELECT messageId FROM tasks WHERE id=NEW.parentTaskId) AND status NOT IN ('failed','interrupted');
       END;
       UPDATE schedule_runs SET status='interrupted',error='上次运行因应用关闭而中断。'
         WHERE status IN ${activeRuns};
-    `)
+      `)
+    })
     this.syncTimezone(Date.now())
   }
 
@@ -156,7 +186,7 @@ export class Schedules {
     // A launch reserves a slot before sendDraft has even created its task.
     const claims = this.db.all<QueuedJob>(`SELECT id,scheduleId,status,error,startedAt,source FROM schedule_runs
       WHERE status='queued' AND (? IS NULL OR scheduleId=?)`, scheduleId, scheduleId)
-    const rows = this.db.all<ActiveJob>(`SELECT r.scheduleId,r.id,r.startedAt,r.source,t.status,t.error,t.chatId,
+    const rows = this.db.all<ActiveJob>(`SELECT r.scheduleId,r.id,r.messageId,r.startedAt,r.source,t.status,t.error,t.chatId,
       u.taskId,u.resetsAt,u.endedAt,u.chain,u.autoCanceled,o.archived
       ${taskRun}
       LEFT JOIN usage_limit_runs u ON u.taskId=t.id
@@ -173,7 +203,7 @@ export class Schedules {
       const { scheduleId, id, startedAt, source, status, error, chatId } = row
       const current = busy.get(scheduleId)
       if (!current || attention[status] > attention[current.status])
-        busy.set(scheduleId, { id, startedAt, source, status, error, chatId: chatId ?? null })
+        busy.set(scheduleId, { id, startedAt, source, status, error, chatId: chatId ?? null, messageId:row.messageId })
     }
     return busy
   }
@@ -189,8 +219,8 @@ export class Schedules {
     const busy = this.busySchedules()
     return jobs.map(row => {
       const active = busy.get(row.id)
-      const runs = this.db.all<ScheduleRun>(`SELECT r.id,r.startedAt,r.source,r.status,r.error,c.id AS chatId
-        FROM schedule_runs r LEFT JOIN chats c ON c.id=r.id WHERE r.scheduleId=?
+      const runs = this.db.all<ScheduleRun>(`SELECT r.id,r.startedAt,r.source,r.status,r.error,c.id AS chatId,r.messageId
+        FROM schedule_runs r LEFT JOIN chats c ON c.id=r.chatId WHERE r.scheduleId=?
         ORDER BY r.startedAt DESC,r.rowid DESC LIMIT 20`, row.id)
       // Keep the actionable chat reachable even after many skipped intervals.
       if (active) {
@@ -217,6 +247,7 @@ export class Schedules {
       case 'schedule:toggle': {
         if (typeof input.enabled !== 'boolean') throw new Error('任务状态无效。')
         if (job.enabled === input.enabled) return
+        if (input.enabled && job.groupId) this.groupDirectory(job)
         const due = input.enabled ? nextOccurrence(requiredRule(job), Date.now()) : null
         if (input.enabled && due === null) throw new Error('请编辑任务，选择未来的运行时间。')
         this.db.run('UPDATE schedules SET enabled=?,nextRunAt=?,revision=revision+1 WHERE id=?',
@@ -239,20 +270,60 @@ export class Schedules {
       throw new Error('请输入有效的任务指令。')
     const bot = this.workspace.chatBot(input.botId)
     const projectId = input.projectId ?? null
+    if (!validDestination(input)) throw new Error('请选择有效的执行位置与条件。检查 Git 提交需要指定项目。')
+    if (input.groupId) this.groupDirectory(input)
     draftProjectCwd(this.db, { projectId })
     const now = Date.now()
     const rule = scheduleRule(input.rule, now)
     const enabled = existing?.enabled ?? !startDisabled
     const id = existing?.id || randomUUID()
     const next = enabled ? nextOccurrence(rule, now) : null
-    this.db.run(`INSERT INTO schedules(id,name,prompt,botId,projectId,rule,enabled,nextRunAt)
-      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,prompt=excluded.prompt,
-      botId=excluded.botId,projectId=excluded.projectId,rule=excluded.rule,
+    this.db.run(`INSERT INTO schedules(id,name,prompt,botId,projectId,rule,enabled,nextRunAt,groupId,condition)
+      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,prompt=excluded.prompt,
+      botId=excluded.botId,projectId=excluded.projectId,rule=excluded.rule,groupId=excluded.groupId,condition=excluded.condition,
       enabled=excluded.enabled,nextRunAt=excluded.nextRunAt,revision=schedules.revision+1`,
       id, redact(input.name.trim()), redact(input.prompt.trim()), bot.id, projectId,
-      JSON.stringify(rule), Number(enabled), next)
+      JSON.stringify(rule), Number(enabled), next, input.groupId ?? null, input.condition ?? 'always')
     if (!startDisabled) this.changed()
     return id
+  }
+
+  private groupDirectory({groupId,botId,projectId}:Pick<ScheduleInput,'groupId'|'botId'|'projectId'>) {
+    const target=groupId && this.db.get<{projectId:string|null;cwd:string|null}>(`SELECT p.projectId,p.cwd FROM chats c
+      JOIN members m ON m.chatId=c.id JOIN bots b ON b.id=m.botId
+      LEFT JOIN chat_organization o ON o.chatId=c.id LEFT JOIN chat_projects p ON p.chatId=c.id
+      WHERE c.id=? AND c.kind='group' AND m.botId=? AND b.archived=0 AND coalesce(o.archived,0)=0
+        AND NOT EXISTS(SELECT 1 FROM channel_chats WHERE chatId=c.id)`,groupId,botId)
+    if (!target || target.projectId!==(projectId ?? null))
+      throw new UnavailableGroup('原群已归档、项目已更改或负责人不在群内，任务已停用。')
+    return target.cwd
+  }
+
+  private hasReviews(job:ScheduleJob,now:number) {
+    const {groupId,botId,projectId}=job
+    const items=this.workspace.botProfiles.items
+    if (groupId) return items.list(undefined,groupId).some(item=>itemAttention(item,now)==='review' &&
+      this.db.get('SELECT 1 FROM members WHERE chatId=? AND botId=?',groupId,item.botId))
+    return items.list(botId).some(item=>itemAttention(item,now)==='review' &&
+      this.db.get(`SELECT 1 FROM chats c LEFT JOIN chat_projects p ON p.chatId=c.id
+        LEFT JOIN chat_organization o ON o.chatId=c.id
+        WHERE c.id=? AND c.kind='direct' AND coalesce(o.archived,0)=0 AND (? IS NULL OR p.projectId=?)
+          AND NOT EXISTS(SELECT 1 FROM channel_chats WHERE chatId=c.id)`,item.chatId,projectId,projectId))
+  }
+
+  private async newCommits(job:ScheduleJob,id:string,cwd:string|null) {
+    if (!cwd) throw new Error('请选择包含 Git 仓库的项目。')
+    const {signal}=this.workspace.lifetime
+    const {head}=await gitPosition(cwd,signal)
+    signal.throwIfAborted()
+    const scope=JSON.stringify([job.projectId,job.groupId,job.botId])
+    const prior=this.db.get<{commitHead:string}>(`SELECT commitHead FROM schedule_runs
+      WHERE scheduleId=? AND status='done' AND commitHead IS NOT NULL AND commitScope=?
+      ORDER BY startedAt DESC,rowid DESC LIMIT 1`,job.id,scope)
+    if (prior && !await hasNewCommits(cwd,prior.commitHead,head,signal)) return false
+    signal.throwIfAborted()
+    this.db.run('UPDATE schedule_runs SET commitHead=?,commitScope=? WHERE id=?',head,scope,id)
+    return true
   }
 
   async launch(job: ScheduleJob, source: 'manual' | 'scheduled', now: number) {
@@ -275,16 +346,52 @@ export class Schedules {
     })
     if (!claimed) { this.workspace.notify(); return }
     await this.workspace.accountOperation((async () => {
-      try {
-        await this.workspace.sendDraft({
-          draft: { id, kind: 'direct', members: [job.botId], projectId: job.projectId },
-          recipients: [job.botId], text: job.prompt,
-        })
-      } catch (error) {
-        this.db.run("UPDATE schedule_runs SET status='failed',error=? WHERE id=?", redact(errorMessage(error) || '任务启动失败。'), id)
-        deliverNotification(this.workspace, 'schedule', { status: 'failed', name: job.name },job.botId)
+      let stage:'failed'|'check_failed'|'interrupted'='failed'
+      const directory=()=>{
+        if (job.groupId) {
+          const cwd=this.groupDirectory(job)
+          stage='check_failed'
+          return draftProjectCwd(this.db,{projectId:job.projectId,folder:cwd ?? undefined})
+        }
+        return draftProjectCwd(this.db,{projectId:job.projectId})
       }
-      this.workspace.notify()
+      try {
+        if (job.condition!=='always') stage='check_failed'
+        const cwd=directory()
+        const passes=job.condition==='new_commits' ? await this.newCommits(job,id,cwd) :
+          job.condition!=='pending_review' || this.hasReviews(job,now)
+        // Checking Git can outlive a pause, edit, folder change, removal or shutdown.
+        stage='interrupted'
+        this.workspace.lifetime.signal.throwIfAborted()
+        this.get(job.id,job.revision)
+        if (job.condition==='new_commits' && directory()!==cwd) throw new Error('检查期间项目目录已更改。')
+        if (!passes) {
+          this.db.run("UPDATE schedule_runs SET status='unchanged',error=? WHERE id=?",
+            job.condition==='new_commits' ? '自上次成功运行后没有新提交。' : '暂无待验收事项。',id)
+          return
+        }
+        stage='failed'
+        if (job.groupId) {
+          this.workspace.enqueueMessage({chatId:job.groupId,recipients:[job.botId],text:job.prompt},{scheduledRun:id})
+        } else {
+          this.db.run('UPDATE schedule_runs SET chatId=?,messageId=? WHERE id=?',id,id,id)
+          await this.workspace.sendDraft({
+            draft: { id, kind: 'direct', members: [job.botId], projectId: job.projectId },
+            recipients: [job.botId], text: job.prompt,
+          })
+        }
+      } catch (error) {
+        const status=this.workspace.closed ? 'interrupted' : error instanceof UnavailableGroup ? 'unavailable' : stage
+        this.db.transaction(()=>{
+          if (status==='unavailable') this.db.run(`UPDATE schedules SET enabled=0,nextRunAt=NULL,revision=revision+1
+            WHERE id=? AND revision=?`,job.id,job.revision)
+          this.db.run('UPDATE schedule_runs SET status=?,error=? WHERE id=?',status,
+            redact(errorMessage(error) || '任务启动失败。').slice(0,1000),id)
+        })
+        if (status!=='interrupted') deliverNotification(this.workspace, 'schedule', { status: 'failed', name: job.name },job.botId)
+      } finally {
+        if (!this.workspace.closed) this.workspace.notify()
+      }
     })())
     return id
   }

@@ -1,6 +1,8 @@
 import type { ActiveTask, RecentOutcome } from "../shared/contracts/workspace-views.mts";
 import { requestPreview } from "../shared/request-preview.mts";
-import type { BotItem, Task, WorkspaceSnapshot } from "./model.ts";
+import { itemAttention } from "../shared/item-attention.mts";
+export { itemAttention };
+import type { Task, WorkspaceSnapshot } from "./model.ts";
 
 type Directory = Pick<WorkspaceSnapshot, "chats" | "bots" | "projects" | "channels">;
 type RequestTask = ActiveTask & Partial<Pick<Task, "approval" | "startedAt" | "createdAt">>;
@@ -25,17 +27,6 @@ export interface InboxEntry {
 export interface ActivityLinks {
   entries: InboxEntry[];
   open: (target: InboxTarget) => void;
-}
-
-export function itemAttention(item: BotItem, now: number) {
-  const status = item.storedStatus ?? item.status;
-  if ((item.snoozedUntil ?? 0) > now || status === "canceled") return;
-  if (status === "needs_you") return "item";
-  const delivery = item.delivery;
-  // Other owners can still owe sign-off after this item was accepted.
-  const review = status === "done" ? delivery?.needsReview :
-    delivery?.workComplete && !delivery.complete && item.commitments?.some(c => c.reviewer === "user");
-  return review ? "review" : undefined;
 }
 
 type HomeScope = { botId: string } | { groupId: string; members: string[] };

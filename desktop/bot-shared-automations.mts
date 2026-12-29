@@ -164,7 +164,7 @@ export function automationChoices(ws: AutomationContext, botId: string): Automat
   ws.bot(botId)
   const imported=importedAutomation(ws.db,botId)
   const schedules: AutomationChoices['schedules']=[]
-  for (const row of ws.db.all<{ id: string, name: string, prompt: string, rule: string }>('SELECT id,name,prompt,rule FROM schedules WHERE botId=? ORDER BY rowid',botId)) {
+  for (const row of ws.db.all<{ id: string, name: string, prompt: string, rule: string }>('SELECT id,name,prompt,rule FROM schedules WHERE botId=? AND groupId IS NULL AND condition=\'always\' ORDER BY rowid',botId)) {
     const rule=storedScheduleRule(row.rule)
     const rrule=rule && rruleOf(rule)
     if (!rrule || row.name.length>200 || row.prompt.length>20000) continue

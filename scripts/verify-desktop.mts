@@ -52,6 +52,7 @@ async function seedChannelHistory() {
         workspace.db.run('INSERT INTO bots(id,accountId,name,cwd) VALUES(?,?,?,?)',
           provider, provider, provider, '')
       }
+      workspace.insertChat('schedule-group',{kind:'group',members:['codex','antigravity'],name:'发布验收群'})
       // Mimic an existing offline binding without starting an IM transport.
       workspace.db.run('INSERT INTO channels(id,botId,enabled,credentials,generation) VALUES(?,?,0,?,?)',
         'telegram', 'antigravity', Buffer.alloc(0), 'fixture-generation')
@@ -704,11 +705,20 @@ async function verifyScheduledTask(page: Page) {
   await expect(page.getByRole('combobox', { name: '频率', exact: true })).toHaveValue('weekly')
   const title = scheduleTitle
   await name.fill(title)
+  await page.getByRole('combobox',{name:'发送位置'}).selectOption('schedule-group')
+  await page.getByRole('combobox',{name:'执行 Bot'}).selectOption('codex')
+  await page.getByRole('combobox',{name:'运行条件'}).selectOption('new_commits')
+  await expect(page.getByRole('button',{name:'创建任务',exact:true})).toBeDisabled()
+  await page.getByRole('combobox',{name:'运行条件'}).selectOption('pending_review')
   await page.getByRole('button', { name: '创建任务', exact: true }).click()
   await expect(sidebar.getByText(title, { exact: true })).toBeVisible()
   await expect(main.getByRole('heading', { name: title, exact: true })).toBeVisible()
   await page.reload()
   await expect(main.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await expect(main.getByText('发布验收群',{exact:true})).toBeVisible()
+  await expect(main.getByText('有待验收事项',{exact:true})).toBeVisible()
+  await main.getByRole('button',{name:'立即运行',exact:true}).click()
+  await expect(main.getByText('暂无待验收事项。',{exact:true})).toBeVisible()
   await main.getByRole('button', { name: '暂停', exact: true }).click()
   await expect(main.getByRole('button', { name: '启用', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '定时任务', exact: true }).click()

@@ -19,6 +19,7 @@ interface SchedulePreset {
   rule: ScheduleRule;
 }
 interface ScheduleFormProps {
+  destinations?: boolean;
   initial?: Partial<ScheduleInput>;
   state: RendererState;
   busy: boolean;
@@ -32,10 +33,17 @@ const weekdays = [1, 2, 3, 4, 5, 6, 0] as const;
 const shortDays = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const englishDays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const states: Labels = {
+  unchanged: ["条件未满足", "Condition not met"], check_failed: ["检查失败", "Check failed"],
+  unavailable: ["已停发", "Delivery stopped"],
   queued: ["排队中", "Queued"], running: ["运行中", "Running"], approval: ["等待确认", "Needs approval"],
   done: ["已完成", "Completed"], failed: ["失败", "Failed"], skipped: ["已跳过", "Skipped"],
   interrupted: ["已中断", "Interrupted"], quota: ["额度不足", "Usage limit reached"],
 };
+const conditions = ["always", "new_commits", "pending_review"] as const;
+function conditionLabel(value: ScheduleInput["condition"], t: Translate) {
+  return value === "new_commits" ? t("自上次成功运行后有新提交", "New commits since the last successful run")
+    : value === "pending_review" ? t("有待验收事项", "Items awaiting review") : t("每次运行", "Every run");
+}
 const active = (job: Schedule) => job.runs.some(run => ["queued", "running", "approval"].includes(run.status));
 const dateLabel = (at: number, t: Translate) => new Date(at).toLocaleString(t("zh-CN", "en-US"), {
   year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
@@ -154,11 +162,12 @@ function TemplateGallery({ select }: {select: SelectPage}) {
   </div>;
 }
 
-export function SchedulesPage(props: SettingsNavigationProps) {
+type SchedulePageProps = SettingsNavigationProps & { viewRun(chatId:string, messageId?:string | null):void };
+export function SchedulesPage(props: SchedulePageProps) {
   return <ScheduleScreen key={props.page} {...props}/>;
 }
 
-function ScheduleScreen({ page = "schedules", state, invoke, select, open, refresh }: SettingsNavigationProps) {
+function ScheduleScreen({ page = "schedules", state, invoke, select, open, refresh, viewRun }: SchedulePageProps) {
   const t = useLanguage();
   const [editing, setEditing] = useState<Schedule | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -189,12 +198,13 @@ function ScheduleScreen({ page = "schedules", state, invoke, select, open, refre
   }
   if (creating || editing) {
     const initial = editing ? { ...editing, rule: editing.rule ?? undefined } : (preset && { name: t(...preset.name), prompt: t(...preset.instructions), rule: preset.rule });
-    return <div className="page-scroll schedules-scroll"><ScheduleForm initial={initial} state={state}
+    return <div className="page-scroll schedules-scroll"><ScheduleForm destinations initial={initial} state={state}
       busy={busy} error={error} onAddBot={() => open({ type: "bot" })} onClose={editing ? () => { setEditing(null); setError(""); } : back}
       onSave={payload => act("save", payload, id => { setEditing(null); select("schedule:" + id); })}/></div>;
   }
   if (!job) return <div className="page-scroll schedules-scroll"><TemplateGallery select={select}/></div>;
   const bot = state.bots.find(item => item.id === job.botId);
+  const room = job.groupId && state.chats.find(c => c.id === job.groupId);
   const unavailable = !availableBots(state, { requireChat:true }).some(item => item.id === job.botId);
   return <div className="page-scroll schedules-scroll"><article className="schedule-detail schedule-content">
     <button type="button" className="text-btn schedule-back" onClick={back}><ArrowLeft size={15}/>{t("任务模板", "Task templates")}</button>
@@ -205,11 +215,13 @@ function ScheduleScreen({ page = "schedules", state, invoke, select, open, refre
     <dl>
       <dt>{t("执行 Bot", "Bot")}</dt><dd>{bot?.name || t("已移除的 Bot", "Removed bot")}</dd>
       <dt>{t("工作项目", "Project")}</dt><dd>{job.projectId ? state.projects?.find(p => p.id === job.projectId)?.name || t("项目已移除", "Project removed") : t("Bot 默认目录", "Bot’s default directory")}</dd>
+      <dt>{t("发送位置", "Destination")}</dt><dd>{room ? room.name : job.groupId ? t("原群不可用", "Group unavailable") : t("新建私聊", "New private chat")}</dd>
+      <dt>{t("运行条件", "Condition")}</dt><dd>{conditionLabel(job.condition,t)}</dd>
       <dt>{t("运行计划", "Schedule")}</dt><dd>{ruleLabel(job.rule, t)}</dd>
       <dt>{t("下次运行", "Next run")}</dt><dd>{job.enabled && job.nextRunAt ? dateLabel(job.nextRunAt, t) : t("已停用", "Inactive")}</dd>
     </dl>
     <div className="schedule-controls">
-      <Button icon={Play} variant="primary" busy={busy} disabled={!job.rule || job.busy || unavailable} onClick={() => act("run", { id: job.id })}>{t("立即运行", "Run now")}</Button>
+      <Button icon={Play} variant="primary" busy={busy} disabled={!job.rule || job.busy || unavailable} onClick={() => act("run", { id: job.id, revision:job.revision })}>{t("立即运行", "Run now")}</Button>
       <Button icon={job.enabled ? Pause : CalendarClock} disabled={!job.rule || busy || (!job.enabled && unavailable)}
         onClick={() => act("toggle", { id: job.id, enabled: !job.enabled, revision: job.revision })}>{job.enabled ? t("暂停", "Pause") : t("启用", "Enable")}</Button>
       <Button icon={Pencil} disabled={busy} onClick={() => { setError(""); setEditing(job); }}>{t("编辑", "Edit")}</Button>
@@ -221,7 +233,7 @@ function ScheduleScreen({ page = "schedules", state, invoke, select, open, refre
         <small>{dateLabel(run.startedAt, t)} · {run.source === "manual" ? t("手动", "Manual") : t("定时", "Scheduled")}</small>
         {run.error && <p>{run.error}</p>}
       </div>
-      {run.chatId && <button type="button" className="text-btn schedule-open" onClick={() => select(run.chatId!)}>{t("查看会话", "Open chat")}<ArrowUpRight size={13}/></button>}
+      {run.chatId && <button type="button" className="text-btn schedule-open" onClick={() => viewRun(run.chatId!,run.messageId)}>{t("查看会话", "Open chat")}<ArrowUpRight size={13}/></button>}
     </li>)}</ol> : <p className="schedule-no-runs">{t("首次运行后，结果会出现在这里。", "Results will appear here after the first run.")}</p>}
     {deleting && <Modal title={t("删除定时任务？", "Delete scheduled task?")}
       subtitle={t(`删除「${job.name}」后将停止后续运行，并保留已有会话。`, `Future runs of “${job.name}” will stop. Existing chats are kept.`)}
@@ -236,14 +248,21 @@ function localDateTime(at: number) {
   const d = new Date(at);
   return new Date(at - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
-export function ScheduleForm({ initial, state, busy, error, onSave, onClose, onAddBot }: ScheduleFormProps) {
+export function ScheduleForm({ initial, state, busy, error, onSave, onClose, onAddBot, destinations }: ScheduleFormProps) {
   const t = useLanguage();
   const [name, setName] = useState(initial?.name || "");
   const [prompt, setPrompt] = useState(initial?.prompt || "");
   const bots = availableBots(state, { requireChat:true });
   const [chosenBot, setBotId] = useState(initial?.botId || bots[0]?.id || "");
   const botId = chosenBot || bots[0]?.id || "";
-  const [projectId, setProjectId] = useState(initial?.projectId || "");
+  const [privateProject, setProjectId] = useState(initial?.projectId || "");
+  const [groupId, setGroupId] = useState(initial?.groupId || "");
+  const [condition, setCondition] = useState(initial?.condition ?? "always");
+  const groups = destinations ? state.chats.filter(c => c.kind === "group" && !c.archived && !c.channelBotId) : [];
+  const group = groups.find(c => c.id === groupId);
+  const projectId = groupId ? group?.projectId ?? "" : privateProject;
+  const validTarget = (!groupId || group?.members.includes(botId)) && (condition !== "new_commits" || !!projectId);
+
   const initialRule = initial?.rule;
   const [frequency, setFrequency] = useState(initialRule?.frequency || "daily");
   const [time, setTime] = useState(initialRule && "time" in initialRule ? initialRule.time : "09:00");
@@ -261,7 +280,9 @@ export function ScheduleForm({ initial, state, busy, error, onSave, onClose, onA
       frequency === "weekly" ? { frequency, time, days } :
       frequency === "monthly" ? { frequency, time, day: Number(day) } :
       frequency === "yearly" ? { frequency, time, month: Number(month), day: Number(day) } : { frequency, time };
-    onSave({ id: initial?.id, revision: initial?.revision, name, prompt, rule, projectId: projectId || null, botId });
+    if (!validTarget) return;
+    onSave({ id: initial?.id, revision: initial?.revision, name, prompt, rule, projectId: projectId || null, botId,
+      ...(destinations && {groupId:groupId || null, condition}) });
   }
   return <article className="schedule-content"><h2>{initial?.id ? t("编辑定时任务", "Edit scheduled task") : t("新建定时任务", "New scheduled task")}</h2>
     <form className="schedule-form" onSubmit={submit}>
@@ -272,16 +293,34 @@ export function ScheduleForm({ initial, state, busy, error, onSave, onClose, onA
         placeholder={t("告诉 Bot 需要完成什么工作…", "Describe what the bot should do…")}/></Field>
       {!bots.length && <div className="schedule-bot-needed"><p>{t("添加已启用且支持聊天的 Bot 来运行此任务。", "Add an enabled chat bot to run this task.")}</p>{onAddBot && <Button icon={Plus} onClick={onAddBot}>{t("添加 Bot", "Add bot")}</Button>}</div>}
       <div className="schedule-fields">
+        {destinations && <Field label={t("发送位置", "Destination")}><Select value={groupId} onChange={e => setGroupId(e.target.value)}>
+          <option value="">{t("新建私聊", "New private chat")}</option>
+          {groupId && !group && <option disabled value={groupId}>{t("原群不可用，请重新选择", "Original group unavailable")}</option>}
+          {groups.map(c => <option key={c.id} value={c.id}>{t("发到原项目群 · ", "Post to group · ")}{c.name}</option>)}
+        </Select></Field>}
         <Field label={t("执行 Bot", "Bot")}><Select value={botId} onChange={e => setBotId(e.target.value)}>
           {!hasBot && <option value={botId} disabled>{botId ? t("当前 Bot 不可用，请重新选择", "Current bot unavailable. Choose another.") : t("请选择 Bot", "Choose a bot")}</option>}
-          {bots.map(b => <option key={b.id} value={b.id}>{b.name} · {providerName(state.accounts.find(a => a.id === b.accountId)?.provider)}</option>)}
+          {bots.map(b => <option key={b.id} disabled={!!group && !group.members.includes(b.id)} value={b.id}>{b.name} · {providerName(state.accounts.find(a => a.id === b.accountId)?.provider)}</option>)}
         </Select></Field>
-        <Field label={t("工作项目", "Project")}><Select value={projectId} onChange={e => setProjectId(e.target.value)}>
+        <Field label={t("工作项目", "Project")}><Select value={projectId} disabled={!!groupId} onChange={e => setProjectId(e.target.value)}>
           <option value="">{t("Bot 默认目录", "Bot’s default directory")}</option>
           {!hasProject && <option value={projectId} disabled>{t("项目已移除", "Project removed")}</option>}
           {state.projects?.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </Select></Field>
+        {destinations && <Field label={t("运行条件", "Condition")}><Select value={condition} onChange={e =>
+          setCondition(conditions.find(value => value === e.target.value) ?? "always")}>
+          {conditions.map(value => <option key={value} value={value}>{conditionLabel(value,t)}</option>)}
+        </Select></Field>}
       </div>
+      {group && <p className="schedule-footnote">{group.members.includes(botId) ?
+        t("任务指令和结果会发到群里。只唤醒所选 Bot，不带入私聊记忆。", "The group will see the instructions and result. Only the selected bot runs, without private memories.") :
+        t("请选择这个群中的执行 Bot。", "Choose a bot in this group.")}</p>}
+      {condition === "new_commits" && <p className="schedule-footnote">{projectId ?
+        t("首次运行检查当前提交。仅成功运行会更新比较起点，立即运行也会检查。", "The first run uses the current commit. Only success advances the baseline. Run now also checks.") :
+        t("检查 Git 提交需要关联项目。", "Choose a project to check Git commits.")}</p>}
+      {condition === "pending_review" && <p className="schedule-footnote">{groupId ?
+        t("仅检查本群中待你验收的事项。", "Checks only items awaiting your review in this group.") :
+        t("仅检查该 Bot 私聊中待你验收的事项，按所选项目筛选。", "Checks this bot’s private items awaiting your review in the selected project.")}</p>}
       <div className="schedule-fields">
         <Field label={t("频率", "Frequency")}><Select value={frequency} onChange={e => setFrequency(e.target.value as ScheduleRule["frequency"])}>
           <option value="once">{t("仅一次", "Once")}</option><option value="hourly">{t("每小时", "Hourly")}</option>
@@ -306,7 +345,7 @@ export function ScheduleForm({ initial, state, busy, error, onSave, onClose, onA
           {t("周" + shortDays[d], englishDays[d])}</button>)}</div></fieldset>}
       <p className="schedule-footnote">{t("按本机时间运行。请保持 BoTeam 打开，重新打开时会补跑最近一次到期的任务。", "Runs in local time while BoTeam is open. On reopening, the latest missed run is picked up.")}</p>
       <div className="form-actions"><Button onClick={onClose} disabled={busy}>{t("取消", "Cancel")}</Button>
-        <Button type="submit" variant="primary" busy={busy} disabled={!name.trim() || !prompt.trim() || !hasBot || !hasProject || (frequency === "weekly" && !days.length)}>
+        <Button type="submit" variant="primary" busy={busy} disabled={!name.trim() || !prompt.trim() || !hasBot || !hasProject || !validTarget || (frequency === "weekly" && !days.length)}>
           {initial?.id ? t("保存", "Save") : t("创建任务", "Create task")}</Button></div>
     </form>
   </article>;

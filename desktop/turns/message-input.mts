@@ -138,6 +138,17 @@ function resolveRecipients(ctx: RecipientContext, input: Submission, options: En
   const privateChat = !channel && chat.kind === 'direct'
   if (privateChat && (!owner || members.size !== 1)) throw new Error('此聊天的 Bot 已不可用。')
   const privateOwner = privateChat ? owner : null
+  if (options.scheduledRun) {
+    const target = recipients?.[0]
+    if (!target || recipients?.length!==1 || !members.has(target) || chat.kind!=='group' || channel || session ||
+        !db.get(`SELECT 1 FROM schedule_runs r JOIN schedules s ON s.id=r.scheduleId
+          WHERE r.id=? AND r.status='queued' AND s.groupId=? AND s.botId=? AND r.messageId IS NULL`,options.scheduledRun,chatId,target))
+      throw new Error('原群或负责人已变更。')
+    const bot=ctx.chatBot(target,readAgentSettings(db))
+    // A schedule grants a single turn. Prompt mentions are never a new routing decision.
+    return {bots:[bot],peerTargets:[],mentions:new Set<string>(),references:undefined,limits:undefined,
+      reference:false,dispatchIntent:undefined,chat,owner,members,channel,session,privateOwner}
+  }
   const actor = session && agentActor(db,session.provider,null,null,chatId)
   // An owner comment already has exactly one authenticated addressee.
   // Body mentions are context for that lead, never additional recipients.

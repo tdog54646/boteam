@@ -116,6 +116,8 @@ test('a live workspace backup excludes channel secrets and pauses recovered sche
     ws.db.run("INSERT INTO bot_memory_suggestions VALUES ('suggestion','bot',?,'Preference','preference','[]','ignored')",Date.now())
     ws.db.run("INSERT OR IGNORE INTO bot_profiles(botId,patrolSince,tidySince) VALUES('bot',0,0)")
     ws.db.run("INSERT INTO chats VALUES('test-group','group','Team','then')")
+    ws.db.run("UPDATE schedules SET groupId='test-group',condition='pending_review' WHERE id='job'")
+    ws.db.run("INSERT INTO schedule_runs(id,scheduleId,chatId,messageId,status,startedAt,source) VALUES('run','job','test-group','separate','done',1,'scheduled')")
     ws.db.run(`INSERT INTO bot_groups VALUES('test-group','{"kind":"mentions","autoRelay":true,"proactiveDelegation":true}',0)`)
     ws.db.run(`UPDATE bot_profiles SET config='{"proactiveDelegation":true,"publicRole":"Export QA"}' WHERE botId='bot'`)
     ws.db.run(`INSERT INTO collaboration_roots(id,chatId,messageId,policy) VALUES('old','identical','request','{}')`)
@@ -128,6 +130,8 @@ test('a live workspace backup excludes channel secrets and pauses recovered sche
       ['accounts', 'id', undefined],
       ['accounts', 'identity', null],
       ['chats', 'id', null],
+      ['schedules', 'condition', 'arbitrary'],
+      ['schedules', 'groupId', ''],
       ['schedules', 'rule', 'null'],
       ['schedules', 'rule', '{"frequency":"hourly","minute":60}'],
       ['schedules', 'rule', '{"frequency":"weekly","time":"08:30","days":[]}'],
@@ -161,6 +165,11 @@ test('a live workspace backup excludes channel secrets and pauses recovered sche
     await applyWorkspaceRestore(active)
     ws = new Workspace(partial(options))
     assert.equal(ws.db.get("SELECT enabled FROM schedules WHERE id='job'")!.enabled,0)
+    const job=ws.schedules.snapshot().find(s=>s.id==='job')!
+    assert.equal(job.groupId,'test-group')
+    assert.equal(job.condition,'pending_review')
+    assert.equal(job.runs[0]!.chatId,'test-group')
+    assert.equal(job.runs[0]!.messageId,'separate')
     assert.equal(ws.snapshot().notifications.completed,true)
     assert.deepEqual(ws.botProfiles.groupMode('test-group'),{kind:'mentions',autoRelay:true,proactiveDelegation:true})
     assert.match(String(ws.db.required("SELECT config FROM bot_profiles WHERE botId='bot'").config),/Export QA/)

@@ -2,6 +2,7 @@ import type { Payload } from '../shared/ipc.mts'
 import type { AgentTask } from '../desktop/adapters/types.mts'
 import { mutable, partial } from './fixtures/partial.mts'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -508,4 +509,131 @@ test('editing the first message of a past schedule run cannot overlap its next r
   await edit()
   await drain()
   assert.equal(f.calls.length, 3)
+})
+
+test('group runs publish only to the selected member, skip other recipients and track requests independently',async t=>{
+  const f=await fixture(t)
+  const {codex,claude,antigravity}=f.bots
+  const groupId=await f.app.handle('botCreateGroup',{name:'Release',members:[codex,claude],replyMode:{kind:'all',autoRelay:true,proactiveDelegation:true}})
+  const id=await f.save({groupId,prompt:'@claude 请检查公开发布清单'})
+  const run=()=>f.scheduler.snapshot().find(j=>j.id===id)!
+  await assert.rejects(f.save({groupId,botId:antigravity}))
+  await f.action('run',{id})
+  await Promise.all(f.app.lanes.values())
+  const first=run().runs[0]!
+  assert.equal(first.chatId,groupId)
+  assert.ok(first.messageId && first.messageId!==groupId)
+  assert.equal(first.status,'done')
+  assert.equal(f.calls.length,1)
+  assert.equal(f.calls[0]!.task.bot.id,codex)
+  assert.equal(f.calls[0]!.task.reviewDelegation,undefined)
+  assert.equal(f.calls[0]!.task.onSteer,undefined)
+  const request=f.app.snapshot().messages.find(m=>m.id===first.messageId)!
+  assert.deepEqual(request.recipients,[codex])
+  assert.equal(request.chatId,groupId)
+  assert.equal(request.editable,false)
+  assert.equal(f.app.snapshot().chats.filter(c=>c.id===groupId).length,1)
+  f.actions.codex=()=>{throw Error('failed later run')}
+  await f.action('run',{id})
+  await Promise.all(f.app.lanes.values())
+  assert.deepEqual(run().runs.map(r=>r.status),['failed','done'])
+  assert.notEqual(run().runs[0]!.messageId,first.messageId)
+  await f.restart()
+  assert.equal(run().groupId,groupId)
+  assert.equal(run().runs[1]!.messageId,first.messageId)
+  await f.app.handle('setChatArchived',{chatId:groupId,archived:true})
+  await f.action('run',{id})
+  assert.equal(run().runs[0]!.status,'unavailable')
+  assert.equal(run().enabled,false)
+  assert.equal(f.calls.length,2)
+  await assert.rejects(f.action('toggle',{id,enabled:true}))
+})
+
+test('review condition only examines unsnoozed reviews in the selected group and stops if the assignee leaves',async t=>{
+  const f=await fixture(t)
+  const {codex,claude,antigravity}=f.bots
+  const groupId=await f.app.handle('createChat',{kind:'group',name:'Release',members:[codex,claude,antigravity]})
+  const id=await f.save({groupId,condition:'pending_review'})
+  const job=()=>f.scheduler.snapshot().find(j=>j.id===id)!
+  const privateId=await f.app.handle('createChat',{kind:'direct',members:[codex]})
+  const create=(chatId:string)=>f.app.botProfiles.items.create({chatId,botId:codex,requestKey:'item:'+chatId,title:'待核对',
+    status:'working',commitments:[{criterion:'由主人验收',source:'manager',reviewer:'user'}]})
+  create(privateId)
+  await f.action('run',{id})
+  assert.equal(job().runs[0]!.status,'unchanged')
+  assert.equal(f.calls.length,0)
+  create(groupId)
+  await f.action('run',{id})
+  await Promise.all(f.app.lanes.values())
+  assert.equal(job().runs[0]!.status,'done')
+  assert.equal(f.calls.length,1)
+  f.app.db.run('DELETE FROM members WHERE botId=? AND chatId=?',codex,groupId)
+  await f.action('run',{id})
+  assert.equal(job().runs[0]!.status,'unavailable')
+  assert.equal(f.calls.length,1)
+})
+
+test('new commits compare against the last successful launch and distinguish an unreadable repository',async t=>{
+  const f=await fixture(t)
+  const cwd=await mkdtemp(join(tmpdir(),'boteam-schedule-git-'))
+  t.after(()=>rm(cwd,{recursive:true,force:true}))
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.test','-c','commit.gpgsign=false',...args],{cwd})
+  const projectId=await f.app.handle('createProject',{folders:[cwd],name:'Report'})
+  const id=await f.save({projectId,condition:'new_commits'})
+  const run=async()=>{
+    await f.action('run',{id})
+    await Promise.all(f.app.lanes.values())
+    return f.scheduler.snapshot().find(j=>j.id===id)!.runs[0]!.status
+  }
+  assert.equal(await run(),'check_failed')
+  assert.equal(f.calls.length,0)
+  git('init','-q')
+  git('commit','--allow-empty','-qm','base')
+  assert.equal(await run(),'done')
+  await f.restart()
+  assert.equal(await run(),'unchanged')
+  git('commit','--allow-empty','-qm','new')
+  f.actions.codex=()=>{throw Error('new attempt failed')}
+  assert.equal(await run(),'failed')
+  delete f.actions.codex
+  assert.equal(await run(),'done')
+  assert.equal(await run(),'unchanged')
+  assert.equal(f.calls.length,3)
+  await assert.rejects(f.save({condition:'new_commits'}))
+  // @ts-expect-error Invalid runtime input must also be rejected by the host.
+  await assert.rejects(f.save({condition:'arbitrary command'}))
+})
+
+test('old private run IDs gain separate chat and message links on upgrade without changing results',async t=>{
+  const f=await fixture(t)
+  const id=await f.save()
+  await f.action('run',{id})
+  await Promise.all(f.app.lanes.values())
+  const prior=f.scheduler.snapshot()[0]!.runs[0]!
+  f.app.db.db.exec(`DROP TRIGGER schedule_run_progress;
+    DROP TRIGGER schedule_report_progress; DROP TRIGGER schedule_dispatch_stopped;
+    DROP INDEX schedule_message;
+    ALTER TABLE schedule_runs DROP COLUMN messageId;
+    ALTER TABLE schedule_runs DROP COLUMN chatId;
+    ALTER TABLE schedule_runs DROP COLUMN commitHead;
+    ALTER TABLE schedule_runs DROP COLUMN commitScope;
+    ALTER TABLE schedules DROP COLUMN groupId;
+    ALTER TABLE schedules DROP COLUMN condition;`)
+  await f.restart()
+  const recovered=f.scheduler.snapshot()[0]!
+  assert.equal(recovered.condition,'always')
+  assert.equal(recovered.groupId,null)
+  assert.equal(recovered.runs[0]?.messageId,prior.id)
+  assert.equal(recovered.runs[0]?.chatId,prior.id)
+  assert.equal(recovered.runs[0]?.status,'done')
+})
+
+test('a damaged saved condition cannot silently run as unconditional',async t=>{
+  const f=await fixture(t)
+  const id=await f.save()
+  f.app.db.run("UPDATE schedules SET condition='unknown',nextRunAt=1 WHERE id=?",id)
+  await f.scheduler.tick()
+  await assert.rejects(f.action('run',{id}))
+  assert.equal(f.scheduler.snapshot()[0]!.enabled,false)
+  assert.equal(f.calls.length,0)
 })

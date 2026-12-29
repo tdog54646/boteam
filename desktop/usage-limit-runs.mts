@@ -376,7 +376,7 @@ export class UsageLimitRuns {
     const task:QueuedTurn = {...context,id,chatId:cut.chatId,bot:{...bot,model:prefs.model,effort:prefs.effort},account,
       replyId:cut.replyId,messageId:cut.messageId,groupCutoff:cut.groupCutoff,prompt:'Continue where you left off.',
       permission:prefs.permission,planMode:prefs.planMode,extensionIds:prefs.extensionIds || [],
-      goalObjective:prefs.goalObjective,attachments:[],quotaResume:{auto,endedAt:cut.endedAt,threadId:cut.threadId,cwd:cut.cwd,chain:auto?cut.chain+1:0}}
+      scheduledGroup:prefs.scheduledGroup,goalObjective:prefs.goalObjective,attachments:[],quotaResume:{auto,endedAt:cut.endedAt,threadId:cut.threadId,cwd:cut.cwd,chain:auto?cut.chain+1:0}}
     if (switching) {
       const source = this.#source(cut)
       if (!source) throw new Error('此任务不能切换账户。')

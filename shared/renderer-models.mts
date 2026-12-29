@@ -223,6 +223,7 @@ export interface RunSettings {
 }
 
 export interface TaskRunSettings extends RunSettings {
+  scheduledGroup?: boolean
   workerInternal?: boolean
   requiresPlugin?: boolean
   slashCommand?: string

@@ -19,7 +19,7 @@ type EditContext = ChatActivity & ChatParticipants & Pick<WorkspaceResources, 'l
 type Editable = TimelineRow & {kind: string}
 
 function specialTask({chatItemId, runSettings}: Pick<Task,'chatItemId' | 'runSettings'>) {
-  return chatItemId || runSettings === null || runSettings.requiresPlugin || runSettings.slashCommand || runSettings.goalObjective
+  return chatItemId || runSettings === null || runSettings.scheduledGroup || runSettings.requiresPlugin || runSettings.slashCommand || runSettings.goalObjective
 }
 
 // Older desktops stored the formatted selections directly in the message.

@@ -169,6 +169,13 @@ export async function gitPosition(cwd: string, signal: AbortSignal) {
   return {head,branch,gitDir}
 }
 
+export async function hasNewCommits(cwd:string, base:string, head:string, signal:AbortSignal) {
+  if (!commitId(base) || !commitId(head)) throw new Error('无效的 Git 提交编号。')
+  if (base===head) return false
+  // A rewind to an ancestor changes HEAD without introducing any new commits.
+  return !!(await git(cwd,['rev-list','--max-count=1',head,'^'+base,'--'],{signal})).trim()
+}
+
 export async function pendingPaths(cwd: string, signal: AbortSignal, root?: string) {
   const top = root ?? (await git(cwd,['rev-parse','--show-toplevel'],{signal})).replace(/\r?\n$/u,'')
   const prefix = relative(top,cwd).split(sep).join('/')

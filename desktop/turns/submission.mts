@@ -86,6 +86,9 @@ function storeMessage(ctx: SubmissionContext, input: Submission, options: Enqueu
     replyToMessageId,
     inputMeta,
   )
+  if (options.scheduledRun && !db.run(`UPDATE schedule_runs SET chatId=?,messageId=?
+    WHERE id=? AND status='queued' AND messageId IS NULL`,chatId,messageId,options.scheduledRun).changes)
+    throw new Error('定时任务已失效。')
   if (sideChat) db.run('INSERT INTO panel_side_requests(chatId,requestId,messageId) VALUES(?,?,?)',chatId,sideChat.requestId,messageId)
   origin?.onEnqueued(messageId)
   // A desktop invitation inside a channel is local to BoTeam. Only the bound
@@ -95,7 +98,7 @@ function storeMessage(ctx: SubmissionContext, input: Submission, options: Enqueu
   if (ordinaryGroup) {
     groupCutoff = message && !channelInvitation ? db.publishGroupMessage(chatId, messageId) : db.groupBoundary(chatId)
   }
-  if (ordinaryGroup && !channel && !delivery && !origin && !itemComment)
+  if (ordinaryGroup && !channel && !delivery && !origin && !itemComment && !options.scheduledRun)
     ctx.peerGroups.record(chatId,messageId,peerTargets,message,attachmentIds.length,imageIds)
   const attached = attachmentIds.length || imageIds.length ? ctx.attachments.claim({
     chatId, reuseMessageId:edit?.messageId, draftScope: itemComment ? 'item:' + itemComment.id : first?.scope,
@@ -116,7 +119,7 @@ function storeMessage(ctx: SubmissionContext, input: Submission, options: Enqueu
   const local = (session || chat.kind==='direct') && !channel && !sideChat && !delivery && !origin &&
     !itemComment && !slash && !goalObjective && !input.pluginSelections && !dispatchIntent &&
     bots.length===1 && (bots[0]?.ordinary || members.has(bots[0]!.id)) &&
-    !db.get('SELECT 1 FROM schedule_runs WHERE id=?',messageId)
+    !db.get('SELECT 1 FROM schedule_runs WHERE messageId=?',messageId)
   const editable = !mentions.size && !input.annotations?.length && !reference
   return {messageId, chatId, now, message, attachmentIds, nativeActions, bots, chat, members, local, editable,
     requiresPlugin:input.pluginSelections!==undefined, hasPeers:peerTargets.length>0,
@@ -163,6 +166,7 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
      redact(labels[index]).trim().slice(0, 160)) || '原生扩展')
   const guest = !bot.ordinary && !members.has(bot.id)
   const settings = { ...(delivery?.settings || ctx.composer.read(guest ? null : chatId, bot)),
+    ...(options.scheduledRun && {scheduledGroup:true}),
     ...(stored.requiresPlugin && {requiresPlugin:true}),
     ...(guest && {guestMention:true}),
     ...(delivery?.permission && {permission:delivery.permission, planMode:false}),
@@ -188,7 +192,7 @@ function storeTurn(ctx: TurnStore, stored: ReturnType<typeof storeMessage>, opti
       taskId:id,messageId,attachmentIds,submission:itemSubmission,askId:itemAskId,plain:itemPlain,requestKey:'comment:'+messageId})
   }
   return {
-    interactive,
+    interactive, scheduledGroup:!!options.scheduledRun,
     titleDescription: position === 0 ? titleDescription : null,
     id, chatId, bot: { ...bot, model: settings.model, effort: settings.effort }, sharedDirect, channelInvitation,
     account, prompt, replyId, messageId, groupCutoff, guest, dispatchIntent,

@@ -23,6 +23,7 @@ const settings = z.object({
   guestMention: z.boolean().optional(),
   reviewItemWrites: z.boolean().optional(),
   requiresPlugin: z.boolean().optional(),
+  scheduledGroup: z.boolean().optional(),
   workerInternal: z.boolean().optional(),
 }) satisfies z.ZodType<TurnSettings>
 

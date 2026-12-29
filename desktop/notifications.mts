@@ -60,7 +60,7 @@ export function notifyTask(workspace: NotificationContext, taskId: string, statu
     LEFT JOIN bot_delegations dispatch ON dispatch.parentTaskId=t.id
     LEFT JOIN bot_delegations report ON report.resumeTaskId=t.id
     LEFT JOIN tasks parent ON parent.id=report.parentTaskId
-    LEFT JOIN schedule_runs r ON r.id=coalesce(parent.messageId,t.messageId)
+    LEFT JOIN schedule_runs r ON r.messageId=coalesce(parent.messageId,t.messageId)
     LEFT JOIN schedules s ON s.id=r.scheduleId WHERE t.id=?
     AND NOT EXISTS(SELECT 1 FROM panel_side_chats WHERE chatId=t.chatId)`, taskId)
   if (!row) return

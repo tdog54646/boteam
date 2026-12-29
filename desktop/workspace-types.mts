@@ -134,6 +134,7 @@ export interface SlashInput {
   name: string
 }
 export interface QueuedTurn {
+  scheduledGroup?: boolean
   // Only local owner messages can be controlled. Never reconstruct this capability from SQLite.
   interactive?: {settings:TurnSettings; cwd:string|null; editable:boolean; attachmentContext?:string}
   managed?: 'work'|'resume'|'answer'|'progress'|'summary'
@@ -171,6 +172,7 @@ export interface TurnAttempt {
   isActive(): boolean
 }
 export interface EnqueueOptions {
+  scheduledRun?: string
   pluginPage?: Partial<WindowContext>
   before?: () => void
   goalObjective?: string

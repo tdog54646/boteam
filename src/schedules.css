@@ -51,7 +51,7 @@
 .schedule-runs small { font-size: 12px; color: var(--muted); }
 .schedule-runs li p { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .schedule-run-state { font-size: 13px; }
-.schedule-run-state.failed { color: var(--danger); }
+.schedule-run-state.failed, .schedule-run-state.check_failed, .schedule-run-state.unavailable { color: var(--danger); }
 .schedule-run-state.approval { color: var(--warning); }
 .schedule-open { flex-shrink: 0; gap: 3px; }
 .schedule-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

@@ -161,6 +161,14 @@ function archiveRow(name: string, cells: unknown): RawRow {
       row.accepted!==0 && row.accepted!==1 || !Number.isSafeInteger(row.createdAt) ||
       typeof row.goalId!=='string' || !row.goalId || typeof row.sourceItem!=='string' || !row.sourceItem ||
       row.recipientItem!==null && typeof row.recipientItem!=='string')) throw corrupt()
+  if (name==='schedules' && (
+      row.groupId!=null && (typeof row.groupId!=='string' || !row.groupId.trim() || row.groupId.length>160) ||
+      row.condition!==undefined && !['always','new_commits','pending_review'].includes(String(row.condition)) ||
+      row.condition==='new_commits' && (typeof row.projectId!=='string' || !row.projectId))) throw corrupt()
+  if (name==='schedule_runs' && (
+      [row.chatId,row.messageId].some(value=>value!=null && (typeof value!=='string' || !value || value.length>160)) ||
+      row.commitHead!=null && (typeof row.commitHead!=='string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(row.commitHead)) ||
+      row.commitScope!=null && (typeof row.commitScope!=='string' || row.commitScope.length>1200))) throw corrupt()
   if (name === 'schedules' && (typeof row.rule !== 'string' || !storedScheduleRule(row.rule))) throw corrupt()
   for (const [key, valid] of Object.entries(archiveFields[name] || {})) {
     // Older records omit columns. SQLite supplies their local schema defaults.

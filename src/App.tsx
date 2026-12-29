@@ -663,7 +663,11 @@ export default function App() {
         ) : channelPage ? (
           <Channels state={state} invoke={invoke} refreshSnapshot={refresh} open={setDialog}/>
         ) : schedulePage ? (
-          <SchedulesPage state={state} page={page} invoke={invoke} select={select} refresh={refresh} open={setDialog}/>
+          <SchedulesPage state={state} page={page} invoke={invoke} select={select} refresh={refresh} open={setDialog}
+            viewRun={(chatId,messageId) => {
+              setChatFocus(messageId ? {chatId,messageId} : null);
+              select(chatId);
+            }}/>
         ) : ["general", "appearance", "notifications", "shortcuts"].includes(page) ? (
           <AppSettings key={page} page={page} state={state} invoke={invoke} refresh={refresh}/>
         ) : ["integrations-channels", "extensions", "mcp"].includes(page) ? (

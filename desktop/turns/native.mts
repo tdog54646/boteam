@@ -66,7 +66,7 @@ function delegation(ctx: NativeContext, attempt: TurnAttempt, session: TurnSessi
   const initial = !relation && !botDelegation && (!chain || chain.kind==='initial' && chain.ownerId===bot.id)
   const queued = quotaResume && hasDispatch(db,id,groupCutoff!=null)
   const workerOnly = !dispatchIntent && (chain?.policy.worker?.explicit || chain?.policy.worker?.reviewerId)
-  const enabled = !chain?.policy.manager && !task.managed && !workerOnly && !queued && !chain?.blocked && (initial || transfer) && !side && !guest && !origin && !slashCommand &&
+  const enabled = !task.scheduledGroup && !chain?.policy.manager && !task.managed && !workerOnly && !queued && !chain?.blocked && (initial || transfer) && !side && !guest && !origin && !slashCommand &&
     !goalObjective && !item?.chatItemId && !task.channelInvitation
   const mode = transfer ? 'handoff' : dispatchIntent?.mode
   const reviewDelegation = !enabled ? undefined : groupCutoff!=null
@@ -123,6 +123,11 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
   state.nativeActive = true
   const tool=task.managed ? undefined : ctx.pluginTurns.open(attempt,approve)
   try {
+    if (task.scheduledGroup && (!db.get(`SELECT 1 FROM members m
+        LEFT JOIN chat_organization o ON o.chatId=m.chatId
+        WHERE m.chatId=? AND m.botId=? AND coalesce(o.archived,0)=0`,chatId,bot.id) ||
+        ctx.currentBotAccount(bot.id)!==account.id))
+      throw new Error('定时任务的原群或负责人已变更。')
     const adapter = ctx.accounts.adapter(account.provider)
     if (!task.managed || task.managed==='summary')
       verifyContact(db,task,adapter.permissionModes ?? [],ctx.currentBotAccount,bots.composer)
@@ -133,7 +138,7 @@ export async function runNative(ctx: NativeContext, bots: BotContext, attempt: T
     const ownerReply=item?.chatItemId && db.get(`SELECT 1 FROM bot_item_events e JOIN bot_items i ON i.id=e.itemId
       WHERE e.taskId=? AND e.kind='comment' AND e.actor='user' AND i.id=? AND i.botId=? AND i.chatId=?
       AND (i.status NOT IN ('done','canceled') OR (?=1 AND i.status='done'))`,id,item.chatItemId,bot.id,chatId,Number(!!supplement))
-    const eligible=!tool && !session.side && !task.guest && !task.origin &&
+    const eligible=!task.scheduledGroup && !tool && !session.side && !task.guest && !task.origin &&
       !slashCommand && !goalObjective && (!item?.chatItemId || !!ownerReply) && !task.channelInvitation
     const manager=await projectManager(ctx.workers,attempt,cwd,eligible,(bindRequest,itemId)=>{
       const scope={id,chatId,bot,account,cwd,permission,planMode,signal,bindRequest,filePicker:filePicker(ctx,attempt,itemId),

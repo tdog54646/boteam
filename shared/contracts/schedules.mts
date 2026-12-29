@@ -2,7 +2,13 @@ import type { ScheduleRule } from '../schedule-rule.mts'
 import type { NamedEntity } from './common.mts'
 export type { ScheduleRule }
 
-export type ScheduleInput = {
+export type ScheduleCondition = 'always' | 'new_commits' | 'pending_review'
+interface Destination {
+  groupId?: string | null
+  condition?: ScheduleCondition
+}
+
+export type ScheduleInput = Destination & {
   id?: string
   revision?: number
   name: string
@@ -13,6 +19,7 @@ export type ScheduleInput = {
 }
 
 export interface ScheduleRun {
+  messageId?: string | null
   id: string
   startedAt: number
   source: string
@@ -21,7 +28,7 @@ export interface ScheduleRun {
   chatId: string | null
 }
 
-export interface Schedule extends NamedEntity {
+export interface Schedule extends NamedEntity, Destination {
   botId: string
   projectId: string | null
   prompt: string

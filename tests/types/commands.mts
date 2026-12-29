@@ -13,6 +13,9 @@ window.boteam.dropAttachments('draft', ['/file'])
 transport['workspace:unknown']('snapshot')
 
 declare const invoke: Invoke
+await invoke('schedule:save',{botId:'a',name:'n',prompt:'p',rule:{frequency:'daily',time:'09:00'},groupId:'g',condition:'new_commits'})
+// @ts-expect-error Schedules cannot run arbitrary preflight commands.
+await invoke('schedule:save',{botId:'a',name:'n',prompt:'p',rule:{frequency:'daily',time:'09:00'},condition:'command'})
 await invoke('controlQueue',{chatId:'chat',taskId:'task',key:'key',action:'edit',text:'updated'})
 // @ts-expect-error Editing a queued turn requires new text.
 await invoke('controlQueue',{chatId:'chat',taskId:'task',key:'key',action:'edit'})

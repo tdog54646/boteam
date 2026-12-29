@@ -106,7 +106,7 @@ export function startCollaboration(db: Database, turns: QueuedTurn[], limits: Li
   const first = turns.find(turn=>!turn.guest && !turn.channelInvitation)
   if (!first || !limits || first.requiresPlugin) return
   const {chatId,messageId,bot,dispatchIntent} = first
-  if (db.get('SELECT 1 FROM schedule_runs WHERE id=?',messageId)) return
+  if (db.get('SELECT 1 FROM schedule_runs WHERE messageId=?',messageId)) return
   const group = first.groupCutoff != null
   const settings = group ? groupPolicy(db,chatId) : undefined
   const proactive = group ? !!settings?.proactiveDelegation :
