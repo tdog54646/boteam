@@ -226,7 +226,10 @@ export async function evaluateDelivery(t:TestContext,client:(turn:DeliveryTurn)=
     WHERE a.itemId=? AND b.itemId=a.itemId AND a.pr=b.pr AND a.event IN ('revoked','unavailable','expired')`,target).length:0
   const local=mapping && itemDelivery(db,mapping.sourceItem)
   const origin=local && {status:local.status,readyToClose:local.readyToClose,prCount:local.pullRequests.length,
-    pendingTransfer:!local.handoff.complete,criteria:local.criteria.map(({source,reviewer,ready})=>({source,reviewer,ready}))}
+    pendingTransfer:!local.handoff.complete,
+    unresolved:local.candidates.filter(c=>c.status==='unconfirmed').map(c=>({
+      address:c.pr.startsWith('github:')?'untyped':c.pr.startsWith('pr:')?'short':'full',origins:c.origins})),
+    criteria:local.criteria.map(({source,reviewer,ready})=>({source,reviewer,ready}))}
   const closed=!!(mapping && local?.complete && itemDelivery(db,mapping.recipientItem).complete)
   const lead=turns.filter(r=>r.role==='lead')
   const published=!!answer && f.ws.snapshot().messages.some(m=>m.text===answer)

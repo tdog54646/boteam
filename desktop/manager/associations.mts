@@ -1,5 +1,5 @@
 import type { Database } from '../database.mts'
-import { readCommitments } from '../bot-item-commitments.mts'
+import { commitments, readCommitments } from '../bot-item-commitments.mts'
 import { pullRequest } from '../../shared/pull-request-ref.mts'
 import { claimKey, mentioned, mentionsPr, provisional } from './pr-claims.mts'
 
@@ -61,6 +61,36 @@ export function unassignedWork(db:Database,runIds:string[]) {
 }
 
 type Hint={pr:string;dispatchId:string|null;origin:string;head:string|null;repository:string|null}
+
+// Only structured commitments can disambiguate a short PR in the item's
+// own brief. A receipt-only item created in the handoff turn may repeat
+// an address assigned by the original request and the signed contract.
+// A Worker, an older item or two repositories with the same number need
+// an independent decision. No address here grants access or proves delivery.
+function assignedMentions(db:Database,itemId:string,hints:Hint[],delegated:Set<string>,sameTurn:boolean) {
+  const terms=commitments(db,itemId)
+  const receipt=sameTurn && terms.length>0 && terms.every(t=>t.source==='manager')
+  const local=new Set(terms.flatMap(t=>t.source==='github'?[t.pr]:[]))
+  const canonical=(ref:string)=>ref.startsWith('github:')?ref.slice(7):ref
+  const requested=new Set(hints.filter(h=>h.origin==='request').map(h=>canonical(h.pr)))
+  const known=new Set([...local,...delegated,...hints.map(h=>canonical(h.pr)).filter(ref=>ref.includes('#'))])
+  if (hints.some(h=>h.pr.startsWith('pr:'))) for (const {ref} of db.all<{ref:string}>(
+    "SELECT ref FROM bot_item_links WHERE itemId=? AND kind='pr'",itemId)) known.add(ref)
+  const result=new Map<string,string>()
+  for (const {origin,pr} of hints) {
+    if (origin!=='criterion' && origin!=='request') continue
+    let target=canonical(pr)
+    if (target.startsWith('pr:')) {
+      const matches=[...known].filter(ref=>ref.endsWith('#'+target.slice(3)))
+      if (matches.length!==1) continue
+      target=matches[0]!
+    }
+    if (local.has(target) || receipt && delegated.has(target) && (requested.has(target) || requested.has(pr)))
+      result.set(pr,target)
+  }
+  return result
+}
+
 export function candidatesFor(db:Database,itemId:string|null,taskIds:string[]) {
   const hints=taskIds.length ? db.all<Hint>(`SELECT h.pr,h.dispatchId,h.origin,v.head,v.repository
     FROM orchestration_pr_hints h JOIN orchestration_dispatches d ON d.id=h.dispatchId
@@ -86,10 +116,13 @@ export function candidatesFor(db:Database,itemId:string|null,taskIds:string[]) {
       UNION SELECT pr FROM orchestration_pr_decisions WHERE itemId=? AND dispatchId IS NULL`,itemId,itemId))
       if (!hints.some(h=>h.pr===pr)) hints.push({pr,dispatchId:null,origin:'link',head:null,repository:null})
   }
-  const contract=itemId && hints.length ? db.get<{criteria:string}>(`SELECT k.criteria
+  const contract=itemId && hints.length ? db.get<{criteria:string;sameTurn:number}>(`SELECT k.criteria,i.taskId=m.sourceId AS sameTurn
     FROM orchestration_handoffs h JOIN orchestration_handoff_contracts k ON k.messageId=h.messageId
+    JOIN orchestration_messages m ON m.id=h.messageId JOIN bot_items i ON i.id=h.sourceItem AND i.botId=m.sender
     WHERE h.sourceItem=? AND h.accepted=1 AND h.requireReport=1`,itemId) : undefined
   const delegated=new Set(contract ? readCommitments(contract.criteria).flatMap(c=>c.source==='github'?[c.pr]:[]) : [])
+  const assignedRefs=itemId && (contract?.sameTurn || hints.some(h=>!h.dispatchId && h.pr.startsWith('pr:')))
+    ? assignedMentions(db,itemId,hints,delegated,!!contract?.sameTurn) : undefined
   const seen=new Set<string>()
   return hints.flatMap(h=>{
     const uncertain=provisional(h.pr)
@@ -99,22 +132,23 @@ export function candidatesFor(db:Database,itemId:string|null,taskIds:string[]) {
     const resolution=db.get<{purpose:string;reason:string;resolvedPr:string|null}>(`SELECT purpose,reason,resolvedPr FROM orchestration_pr_decisions
       WHERE pr=? AND (itemId=? OR dispatchId=?) AND (?=0 OR dispatchId IS ?) ORDER BY rowid DESC LIMIT 1`,
       h.pr,itemId,h.dispatchId,Number(uncertain),h.dispatchId)
-    const identity=resolution?.resolvedPr ?? (h.pr.startsWith('github:')?h.pr.slice(7):h.pr)
+    const origins=[...new Set(hints.filter(c=>c.pr===h.pr && (!uncertain || c.dispatchId===h.dispatchId)).map(c=>c.origin))]
+    const typed=!resolution && origins.every(origin=>origin==='request'||origin==='criterion') ? assignedRefs?.get(h.pr) : undefined
+    const resolvedPr=resolution?.resolvedPr ?? (typed && h.pr.startsWith('pr:') ? typed : undefined)
+    const identity=resolvedPr ?? (h.pr.startsWith('github:')?h.pr.slice(7):h.pr)
     const match=db.get<{dispatchId:string}>(`SELECT dispatchId FROM orchestration_worker_prs
       WHERE pr=? AND dispatchId IN (SELECT id FROM orchestration_dispatches WHERE taskId IN (SELECT value FROM json_each(?)))`,
       identity,JSON.stringify(taskIds))
     const link=itemId ? db.get<{purpose:string}>(`SELECT CASE WHEN u.ref IS NOT NULL THEN 'unconfirmed' ELSE p.purpose END AS purpose
       FROM bot_item_pr_purposes p LEFT JOIN bot_item_unconfirmed_prs u USING(itemId,ref)
       WHERE p.itemId=? AND p.ref=?`,itemId,identity) : undefined
-    // A typed handoff is a decision on a request hint. Its verified
-    // receipt remains mandatory. It can never replace the sender's own
-    // explicit link, Worker output or original acceptance criteria.
-    const origins=[...new Set(hints.filter(c=>c.pr===h.pr && (!uncertain || c.dispatchId===h.dispatchId)).map(c=>c.origin))]
-    const assigned=delegated.has(identity) && origins.length===1 && origins[0]==='request'
+    // Local links and Worker output always take precedence. An assigned
+    // hint requires both an authenticated receipt and live downstream proof.
+    const assigned=delegated.has(identity) && (typed===identity || origins.length===1 && origins[0]==='request')
     const status=match?'verified':link?.purpose ?? (resolution?.purpose==='reference' || resolution?.purpose==='issue' ?
       resolution.purpose : assigned?'delegated':'unconfirmed')
     return [{itemId,pr:h.pr,status,reason:resolution?.reason,dispatchId:match?.dispatchId ?? h.dispatchId,origins,
-      ...(resolution?.resolvedPr && {resolvedPr:identity}),reportedHead:h.head ?? undefined,
+      ...(resolvedPr && {resolvedPr}),reportedHead:h.head ?? undefined,
       sameRepository:h.repository && pullRequest(identity) ? identity.startsWith(h.repository+'#') : undefined}]
   })
 }

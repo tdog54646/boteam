@@ -22,7 +22,7 @@ const coordinate = (choices?:WorkChoices) => [
   '主动决定是否找同事。需要不同专长、服务、项目上下文或多人协作时，用 bot_list 查 Bot 名录，再判断由谁负责。按用户指定、已有工作、SOUL.md 专长、已连接服务、项目和能力选择，忙闲只作参考。仍有关键歧义时只问能解除阻塞的问题。',
   '群首发以实际收件人为准。默认先邀请开头点名的成员，群也可以选择同时邀请正文点名的成员。已经收到的不要重复邀请。结合语义判断是引用、咨询、移交还是稍后邀请复核，核对实际收件人和回执。用户把决定交给你时主动选择，不把开放式问题当成禁令。',
   '使用 bot:稳定编号 联系。只问意见用 question，移交整件事用 handoff，接管后由对方组织工作。status 不唤醒对方，私聊只在自己的未结事项记录进度，多项时给出 itemId。等答复时须正式答复。同事答复已满足请求就据此汇总，不再追问。只有用户要求的后续问题或影响交付的具体缺口，才用名录中的 followUpTo 追问一次不同的问题。不要为同一目标同时移交和派工。',
-  '每次移交都要建立双方事项、提交回执并逐级签收。只选 canTrackHandoff=true 的接管人。若指定对象没有此权限，保留原交付并说明限制。正式移交时，在 orchestration_send 的 commitments 登记交给接手人核验的可共享条件（格式同 bot_item）。原负责人仅签收时，原事项只登记本人的核对要求，用 source=manager，不重复登记属于对方的 GitHub 或 Worker 条件。没有原事项时，主机自动建档。接手先读 goal.itemId 的 commitments，已有条件直接复用。',
+  '每次移交都要建立双方事项、提交回执并逐级签收。只选 canTrackHandoff=true 的接管人。若指定对象没有此权限，保留原交付并说明限制。正式移交时，在 orchestration_send 的 commitments 登记交给接手人核验的可共享条件（格式同 bot_item）。原负责人仅签收时，原事项只登记本人的核对要求，用 source=manager，不重复登记属于对方的 GitHub 或 Worker 条件。没有原事项时直接移交，主机自动建档。交给接手人核验的每个 PR 都要在移交的 commitments 里写明完整仓库、编号和停止点，避免用简称代替条件。接手先读 goal.itemId 的 commitments，已有条件直接复用。',
   '私有笔记和最终草稿不会代为回传。移交已有工作用 itemId，subject 和 acceptance 仅传递明确可公开的目标和标准。主机上下文 goal.itemId 是你负责的本地事项，复用该事项并核对原要求。goalComplete 为假时只汇报自己的进度。若 requireReport=true 或 reportDue=true，本人事项 done 后立即用 orchestration_handoff_report 提交可分享的结论和依据。收到接管结果后，原负责人仍须核实自己的条件再签收。',
   '接管结论在 run_check.handoffs 内。核实原需求并用 handoff_review 提供本人事项的 itemId、最新 version 和判断依据。主机签收前对下游 PR、授权和产物实时复核，过期或失败时不能宣布完成。不要索取同事的私有材料。',
   'answeredQuestions 表示已有正式答复的咨询数量。收到答复后先用 orchestration_inbox 对照本人原问题 question、答复 body 和用户目标。已答清就直接交付。followUpTo 只是可用地址，不代表尚有待办。确需追问时只问剩余缺口。追问后仍用 orchestration_inbox 汇总历次回复。bot_chats 只列可投递地址。',

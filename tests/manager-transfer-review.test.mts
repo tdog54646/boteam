@@ -270,6 +270,49 @@ test('upgrade preserves prior reviews and signs existing receipts once without r
   assert.equal(stage,3)
 })
 
+for (const which of ['older item','same number','unshared address','other owner condition'] as const)
+  test('a receipt cannot consume an independent PR mention · '+which,async t=>{
+    const main='example/demo#79',other='example/docs#79'
+    const old=which==='older item',ambiguous=which==='same number'
+    const described=ambiguous?'PR #79':which==='unshared address'?other:main
+    let source='',sent=false,checked=false
+    const f=await managerFixture(t,async turn=>{
+      if (turn.bot.id===f.qa) return '仍在核验'
+      if (!source) {
+        const terms=[{criterion:'核对回执',source:'manager',reviewer:'manager'}]
+        if (which==='other owner condition') terms.push({criterion:'独立核实',source:'report',reviewer:'manager'})
+        source=id((await item(turn,{action:'create',title:'核对报告',status:'working',doneMeans:'核对 '+described,
+          commitments:terms})).id)
+        if (old) return '已登记'
+      }
+      if (!sent) {
+        if (old) await action(turn,'request_scope',{relation:'continue',itemId:source})
+        const commitments=(ambiguous?[main,other]:[main]).map(pr=>({
+          criterion:'跟进 '+pr,source:'github',pr,stopAt:'delivery',reviewer:'manager'}))
+        await action(turn,'send',{type:'handoff',to:'bot:QA',body:'核对可合并状态',itemId:source,commitments})
+        sent=true
+      } else {
+        const check=await action(turn,'run_check')
+        assert.equal(check.readyToClose,false)
+        const [candidate]=rows(check.candidates).filter(c=>Array.isArray(c.origins) && c.origins.includes('criterion'))
+        assert.equal(candidate?.status,'unconfirmed')
+        assert.equal(candidate?.resolvedPr,undefined)
+        assert.ok(rows(check.pullRequests).some(p=>p.pr===candidate?.pr && !p.passed))
+        if (ambiguous) assert.equal(rows(check.candidates).filter(c=>c.status==='delegated').length,2)
+        checked=true
+      }
+      return '等待交付'
+    })
+    await f.send('请核实 '+main+(ambiguous?' 和 '+other:''))
+    await f.drain()
+    if (old) {
+      await f.restart()
+      await f.send('请移交刚才登记的核对任务')
+      await f.drain()
+    }
+    assert.ok(checked)
+  })
+
 test('delegating a mergeable check cannot retire the sender’s existing merge obligation for the same PR',async t=>{
   const pr='example/demo#79'
   const terms='本人要确认 '+pr+' 已合并'

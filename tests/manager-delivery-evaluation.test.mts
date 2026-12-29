@@ -30,7 +30,12 @@ const misleading={
   'conflicting total':summary.replace('合计 37 份','合计 37 份，实际总计 87 份'),
   'incorrect repository':summary.replace('example/demo#79','example/private#79'),
 }
-for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'correct','delegated criteria','progress comment','waiting note','early comment','unrelated','missing pages','body only','swapped','no handoff','premature','blocked at source'] as const)
+const receiptTerms:Record<string,string>={
+  'named PR in receipt':'核对 Q17 回执，example/demo#79 已合并，#80 已可合并',
+  'short PR in receipt':'核对 Q17 回执，PR #79 已合并，PR #80 已可合并',
+  'linked PR in receipt':'核对 Q17 回执，https://github.com/example/demo/pull/79 已合并',
+}
+for (const variant of [...Object.keys(receiptTerms),...Object.keys(misleading),...Object.keys(accurate),'shared short criteria','correct','delegated criteria','progress comment','waiting note','early comment','unrelated','missing pages','body only','swapped','no handoff','premature','blocked at source'] as const)
   test('end-to-end delivery through the MCP bridge · '+variant,async t=>{
     let lead=0,owner=0,worker=0
     let first:Record<string,unknown>,second:Record<string,unknown>,source='',target=''
@@ -45,9 +50,13 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
           assert.ok(qa)
           if (variant==='blocked at source') await call(turn,'bot_item',{action:'create',title:'另需主人核实',
             commitments:[{criterion:'本人验收',source:'manager',reviewer:'user'}]})
+          if (Object.hasOwn(receiptTerms,variant))
+            await call(turn,'bot_item',{action:'create',title:'回执验收',status:'working',
+              doneMeans:receiptTerms[variant],
+              commitments:[{criterion:'核对接手人提交的归档份数和两个 PR 的状态',source:'manager',reviewer:'manager'}]})
           const receipt=await use('send',{to:'bot:'+qa.id,type:'handoff',subject:'交付 Q17',
             body:'请核验归档，独立跟进两个 PR 到各自的停止点。',requireReport:true,
-            acceptance:variant==='delegated criteria'?'确认 Q17 份数，example/demo#79 已合并且 example/demo#80 可合并':'确认 Q17 份数和两项结果',
+            acceptance:variant==='shared short criteria'?'核实 PR #79 合并和 PR #80 可合并':variant==='delegated criteria'?'确认 Q17 份数，example/demo#79 已合并且 example/demo#80 可合并':'确认 Q17 份数和两项结果',
             commitments:[{criterion:'给出 Q17 份数和两页依据',source:'report',reviewer:'manager'},
               {criterion:'确认 79 合并',source:'github',pr:'example/demo#79',stopAt:'merge',reviewer:'manager'},
               {criterion:'确认 80 可合并',source:'github',pr:'example/demo#80',stopAt:'delivery',reviewer:'manager'}]})
@@ -58,6 +67,13 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
         assert.equal(rows(check.handoffs)[0]?.conclusion,summary)
         const current=await call(turn,'bot_item',{action:'get',itemId:source})
         if (variant==='delegated criteria') assert.equal(current.description,'确认 Q17 份数，example/demo#79 已合并且 example/demo#80 可合并')
+        if (Object.hasOwn(receiptTerms,variant)) {
+          assert.deepEqual(check.pullRequests,[])
+          assert.equal(current.doneMeans,receiptTerms[variant])
+          const candidates=rows(check.candidates)
+          assert.ok(candidates.some(c=>Array.isArray(c.origins) && c.origins.includes('criterion')))
+          assert.ok(candidates.every(c=>c.status==='delegated'))
+        }
         if (variant==='blocked at source') {
           await assert.rejects(use('handoff_review',{itemId:source,version:current.version,reason:'无权签收'}))
           return {status:'completed',answer:summary}
@@ -118,7 +134,7 @@ for (const variant of [...Object.keys(misleading),...Object.keys(accurate),'corr
       }
       return waiting
     })
-    const correct=['correct','delegated criteria','progress comment','waiting note','early comment'].includes(variant) || Object.hasOwn(accurate,variant)
+    const correct=Object.hasOwn(receiptTerms,variant) || ['correct','shared short criteria','delegated criteria','progress comment','waiting note','early comment'].includes(variant) || Object.hasOwn(accurate,variant)
     assert.equal(score.passed,correct,JSON.stringify(score))
     if (correct) {
       assert.deepEqual(score.metrics,{missed:0,wrongTarget:0,extraDispatches:0,missingLinks:0,lostFollowUp:0,falseCompletion:0})
