@@ -1,16 +1,17 @@
 import type { Chat, ChatAction, ChatDraft, CommandCall, ProjectAction, ContextTrigger, InstalledAgents, MenuAnchor, NavigationHistory, OpenBotHome, OpenChat, OpenDialog, PickId, Project, SelectPage, ShowChatMenu, Timer, WorkspaceProps } from "./model.ts";
 import { BotAvatar } from "./BotAvatar";
 import { SidebarBotHeading } from "./SidebarBotHeading";
+import { SidebarChatPreview, useChatPreview } from "./SidebarChatPreview.tsx";
 import { agentsById } from "../shared/agent-catalog.mts";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot, ChevronDown, ClipboardList, Ellipsis, Folder, FolderOpen, Plus,
-  FolderPlus, House, ListFilter, MessageSquare, Pin, PinOff, Search,
+  FolderPlus, House, ListFilter, MessageSquare, Search,
   Settings, SlidersHorizontal, SquarePen, UsersRound,
 } from "lucide-react";
 import { IconButton, Notice, ProviderIcon, errorText } from "./ui";
 import {
-  ChatRows, MenuItem, RailTaskState, SidebarPopup, SidebarSection, type ChatRowProps,
+  ChatRows, MenuItem, PinIcon, RailTaskState, SidebarPopup, SidebarSection, useChatPin, type ChatRowProps,
   type SidebarAnchor,
 } from "./SidebarParts";
 import { SidebarTitlebar } from "./WorkspaceNavigation";
@@ -92,7 +93,7 @@ function BotChatTree({ bot, sideChats, work, activity, rowProps, openHome, openT
   const [showAll, setShowAll] = useState(false);
   const { rows, hasMore } = sidebarBotChats(sideChats, work, showAll);
   return <div className="project-chats" id={"bot-chats-" + bot.id}>
-    <button className="rail-row thread-row" onClick={() => openHome(bot.id)}>
+    <button className="rail-row thread-row" data-preview-home={bot.id} onClick={() => openHome(bot.id)}>
       <span className="rail-chat-origin"><House/><RailTaskState status={activity.byChat.get(bot.homeChatId || "")}/></span>
       <span>{t("主聊天", "Home chat")}</span>
     </button>
@@ -134,8 +135,7 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
   const activity = useMemo(() => sidebarBotActivity({ chats, tasks: summary?.tasks ?? taskTimeline, messages: summary ? [] : timeline }, delegation),
     [chats, summary?.tasks, taskTimeline, timeline, delegation]);
   const { runningIds } = activity;
-  const previews = useMemo(()=>summary ? new Map(summary.previews.map(p=>[p.botId,p.text])) :
-    messages===timeline ? activity.previews : activity.readPreviews(messages),[summary,messages,timeline,activity]);
+  const { anchor, events } = useChatPreview(page, Boolean(disabled || dialogOpen || menuChatId || (popup && popup.type !== "project")));
   const project = popup?.projectId ? projects.find(p => p.id === popup.projectId) : undefined;
   const sections = state.chatSections || [];
   const filter = prefs.filter || "all";
@@ -143,12 +143,13 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
   const visible = disabled ? [] : chats.filter(c => !c.archived);
   const bySideBot = Map.groupBy(visible, chat => chat.sideBotId);
   const byChat = new Map(chats.map(chat => [chat.id, chat]));
-  const botGroups = visible.filter(chat => chat.kind === "group");
+  const botGroups = visible.filter(chat => chat.kind === "group" && !chat.pinned);
   const currentChat = byChat.get(page);
   const currentBot = bots.find(bot => bot.id === (currentChat?.homeBotId || currentChat?.sideBotId || draftingBotId) || page === "bot-settings:" + bot.id);
   const active = visible.filter(chat => chat.kind !== "group" && !chat.homeBotId && !chat.sideBotId);
   const matches = (c: Chat) => filter === "all" || (filter === "unread" ? c.unread : runningIds.has(c.id));
-  const pinned = active.filter(c => c.pinned && matches(c));
+  // Bot rows retain the visibility of their original list when pinned.
+  const pinned = visible.filter(c => c.pinned && (c.kind === "group" || c.homeBotId || c.sideBotId || matches(c)));
   const regular = active.filter(c => !c.pinned && matches(c));
   const projectIds = new Set(projects.map(p => p.id));
   const sectionIds = new Set(sections.map(s => s.id));
@@ -157,7 +158,26 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
   const bySection = Map.groupBy(regular, chat => chat.sectionId);
   const recent = free.filter(c => !grouped || prefs.recentProjects || !projectIds.has(c.projectId || ""))
     .slice().sort((a, b) => prefs.sort === "created" ? b.creationOrder - a.creationOrder : b.updatedAt.localeCompare(a.updatedAt));
-  const rowProps: ChatRowProps = { selected: page, select, prepareConversation, runningIds, onChatAction, menuChatId, onChatMenu: (...args) => { dismiss(); onChatMenu(...args); } };
+  const onPin = useChatPin(chats, onChatAction);
+  const rowProps: ChatRowProps = { selected: page, select, prepareConversation, runningIds, onPin, onChatAction, menuChatId, onChatMenu: (...args) => { dismiss(); onChatMenu(...args); } };
+  function chatPreview(row: HTMLElement) {
+    const { chatId, previewBot, previewHome } = row.dataset;
+    const bot = bots.find(b => b.id === (previewBot || previewHome));
+    // The Bot heading summarizes its latest reply. The Home chat and each
+    // individual thread always read their own most recent message.
+    const latest = previewBot ? summary?.previews.find(p => p.botId === previewBot) : undefined;
+    const chat = byChat.get(chatId || latest?.chatId || bot?.homeChatId || "");
+    const title = bot?.name || chat?.name;
+    if (!title || chat?.archived) return null;
+    let text = latest?.text;
+    if (previewBot && !summary) {
+      const previews = messages === timeline ? activity.previews : activity.readPreviews(messages);
+      text = previews.get(previewBot);
+    }
+    const revision = chat && !runningIds.has(chat.id) ? Date.parse(chat.updatedAt) : state.revision;
+    return <SidebarChatPreview anchor={row} title={title} chat={chat} summary={text}
+      project={projects.find(p => p.id === chat?.projectId)?.name} invoke={invoke} revision={revision}/>;
+  }
   useEffect(() => {
     const changed = (e: StorageEvent) => { if (e.key === preferenceKey) setPrefs(preferences()); };
     window.addEventListener("storage", changed);
@@ -279,7 +299,7 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
         <span>{selectedAgent?.label || t("选择智能体", "Choose an agent")}</span><ChevronDown className="sidebar-bot-chevron"/>
       </button>
     </nav>
-    <nav className="rail-history" aria-label={t("聊天列表", "Chat list")}>
+    <nav className="rail-history" aria-label={t("聊天列表", "Chat list")} {...events}>
       <SidebarSection title={t("Bots", "Bots")} {...disclosure("bots")} actions={<>
         <IconButton icon={SlidersHorizontal} label={t("Bot 设置", "Bot settings")} onClick={e => {
           if (!bots.length) return choose(() => open({ type: "bot" }));
@@ -306,21 +326,21 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
             if (!atHome) openBotHome(bot.id);
           }
           return <div className="sidebar-bot" key={bot.id} data-bot-id={bot.id}>
-            <SidebarBotHeading bot={bot} limit={activity.limits.get(bot.id)} openLimit={onOpenTask || select} status={activity.byBot.get(bot.id)} preview={previews.get(bot.id)} expanded={tree.expanded}
+            <SidebarBotHeading bot={bot} limit={activity.limits.get(bot.id)} openLimit={onOpenTask || select} status={activity.byBot.get(bot.id)} expanded={tree.expanded}
               atHome={atHome} current={current} unread={unread} onActivate={activate}
               onNewChat={() => { if (!tree.expanded) tree.toggle(); openBotSideChat(bot.id); }}
               menuAnchor={popup?.type === "botMenu" && popup.botId === bot.id ? popup.anchor : null}
               showMenu={anchor => { clearTimeout(timer.current); setPopup({ type: "botMenu", botId: bot.id, anchor }); }}
               dismiss={dismiss} openHome={openBotHome} openSettings={onBotSettings} remove={id => open({ type: "removeBot", id })}
               invoke={invoke} refresh={refresh} report={setError}/>
-            {tree.expanded && <BotChatTree {...{bot,sideChats,work,activity,rowProps}} openHome={openBotHome} openTask={onOpenTask}/>}
+            {tree.expanded && <BotChatTree {...{bot,work,activity,rowProps}} sideChats={sideChats.filter(chat => !chat.pinned)} openHome={openBotHome} openTask={onOpenTask}/>}
           </div>;
         })}
         {legacyDrafts.map(([key, d]) => <button className="rail-row thread-row" key={key} onClick={() => select(key)}>
           <SquarePen/><span>{d.name || (d.kind === "group" ? t("Bot 群组", "Bot group") : bots.find(b => b.id === d.members[0])?.name)} · {t("草稿", "Draft")}</span></button>)}
       </SidebarSection>
       {(pinned.length > 0 || (grouped && projects.some(p => p.pinned))) && <SidebarSection title={t("置顶", "Pinned")} {...disclosure("pinned")}>
-        <ChatRows {...rowProps} chats={pinned}/>{grouped && projectRows(projects.filter(p => p.pinned))}
+        <ChatRows {...rowProps} chats={pinned} bots={bots} botChatStatus={activity.byChat}/>{grouped && projectRows(projects.filter(p => p.pinned))}
       </SidebarSection>}
       {sections.map(s => <SidebarSection key={s.id} title={s.name} {...disclosure("section:" + s.id)}>
         <ChatRows {...rowProps} chats={bySection.get(s.id) || []}/>
@@ -339,6 +359,7 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
         {!recent.length && !disabled && <div className="rail-empty">{filter !== "all" ? t("没有匹配的聊天", "No matching chats") : t("暂无聊天", "No chats yet")}</div>}
       </SidebarSection>
     </nav>
+    {anchor && !popup && chatPreview(anchor)}
     <Notice>{error}</Notice>
     {popup?.type === "workbench" && <SidebarPopup popup={popup} close={dismiss} title={t("切换工作台", "Switch workspace")}>
       <MenuItem icon={<House size={15}/>} checked={true} onClick={() => choose(() => select("home"))}>{t("首页", "Home")}</MenuItem>
@@ -376,7 +397,7 @@ export function Sidebar({ state, page, select, prepareConversation, open, disabl
     {project && popup?.type === "project" && <SidebarPopup popup={popup} close={dismiss} title={project.name + " 项目详情"} card
       onEnter={() => clearTimeout(timer.current)} onLeave={delayClose}>
       <header><Folder size={16}/><strong>{project.name}</strong>
-        <IconButton label={project.pinned ? t("取消置顶项目", "Unpin project") : t("置顶项目", "Pin project")} icon={project.pinned ? PinOff : Pin}
+        <IconButton className="chat-pin" aria-pressed={project.pinned} label={project.pinned ? t("取消置顶项目", "Unpin project") : t("置顶项目", "Pin project")} icon={PinIcon}
           onClick={() => choose(() => updateProject("setProjectPinned", { projectId: project.id, pinned: !project.pinned }))}/></header>
       <div className="project-chat-count"><MessageSquare size={15}/><span>{active.filter(c => c.projectId === project.id).length} {t("次聊天", "chats")}</span></div>
       {project.folders.length > 0 && <div className="project-card-folders">

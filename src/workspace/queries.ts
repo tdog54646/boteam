@@ -74,6 +74,7 @@ function validPanel(request: PanelRequest, result: PanelResult) {
         Array.isArray(result.prompts) && result.prompts.every(p => typeof p?.id === "string" && typeof p.text === "string")
       );
     case "preview":
+    case "chatPreview":
       return typeof result.text === "string";
     case "bot":
       return Array.isArray(result.agents) && Array.isArray(result.previews);

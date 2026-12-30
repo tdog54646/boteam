@@ -119,6 +119,30 @@ test('navigation loads only prompt excerpts. An old answer and sources remain av
   await assert.rejects(invoke('readPanel', { kind: 'secret', chatId: 'c0' } as unknown as PanelRequest))
 })
 
+test('chat previews use the last nonempty conversation message in display order and stay scoped to a primary chat', async t => {
+  const { db, invoke } = await fixture(t, [3, 2, 0, 1])
+  const { loadPanel } = await import('../src/workspace/queries.ts')
+  const signal = new AbortController().signal
+  const read = (chatId: string) => invoke('readPanel', { kind: 'chatPreview', chatId })
+  db.run("INSERT INTO panel_side_chats VALUES('c3','c0','b','a','snapshot')")
+  assert.deepEqual(await read('c0'), { kind: 'chatPreview', text: '回答 0-2' })
+  assert.deepEqual(await read('c2'), { kind: 'chatPreview', text: '' })
+  for (const id of ['c3', 'missing', '']) await assert.rejects(read(id))
+
+  db.run("UPDATE messages SET text=? WHERE id='r0-2'", ' \t\n\u3000')
+  assert.equal((await read('c0')).text, '提问 0-2')
+  db.run("UPDATE messages SET author='system',text='内部指令' WHERE id='p0-2'")
+  assert.equal((await read('c0')).text, '回答 0-1')
+  db.run("UPDATE messages SET terminalBefore='p0-1' WHERE id='r0-1'")
+  assert.equal((await read('c0')).text, '提问 0-1')
+
+  const request = { kind: 'chatPreview', chatId: 'c1' } as const
+  const text = '预览'.repeat(119) + '🟢🟢'
+  db.run("UPDATE messages SET text=? WHERE id='r1-1'", text + '不展示的尾部')
+  assert.deepEqual(await loadPanel(invoke, request, signal), { kind: 'chatPreview', text })
+  await assert.rejects(loadPanel(mockInvoke(async () => ({ kind: 'chatPreview', text: null })), request, signal))
+})
+
 test('side chat reads authenticate the full parent, actor and account tuple', async t => {
   const { db, invoke } = await fixture(t, [3, 2, 4])
   db.run("INSERT INTO panel_side_chats VALUES('c2','c0','b','a','snapshot')")

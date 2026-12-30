@@ -20,7 +20,7 @@ export function messageMatches() {
   }
 }
 
-function plainText(value:string) {
+export function plainText(value:string) {
   return value
     .replace(/\[([^\]\n]{1,512})\]\([^()\n]{1,2048}\)/gu, '$1')
     .replace(/\*\*|__|~~|\x60+/gu, '')

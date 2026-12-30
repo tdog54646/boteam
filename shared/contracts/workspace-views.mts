@@ -156,6 +156,7 @@ export type PanelRequest =
   | { kind: 'turns'; chatId: string; cursor?: string }
   | { kind: 'prompts'; chatId: string; ids: string[] }
   | { kind: 'preview'; chatId: string; messageId: string }
+  | { kind: 'chatPreview'; chatId: string }
   | { kind: 'sources'; chatId: string; cursor?: string }
   | { kind: 'files'; chatId: string; cursor?: string }
   | { kind: 'side'; chatId: string; parentId: string; botId: string; accountId: string; cursor?: string }
@@ -166,6 +167,7 @@ export type PanelResult =
   | { kind: 'turns'; turns: string[]; next: string | null }
   | { kind: 'prompts'; prompts: PromptExcerpt[] }
   | { kind: 'preview'; text: string }
+  | { kind: 'chatPreview'; text: string }
   | { kind: 'sources'; sources: Source[]; next: string | null }
   | { kind: 'files'; files: { id: string; name: string }[]; next: string | null }
   | { kind: 'side'; thread: SideChat; next: string | null }

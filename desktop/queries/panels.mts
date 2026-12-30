@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { visibleInput } from './delegations.mts'
-import { agentEvents, agentReplyKeys } from './activity.mts'
+import { agentEvents, agentReplyKeys, whitespace } from './activity.mts'
 import { validId } from '../../shared/view-guards.mts'
 import type {
   BotRun,
@@ -365,6 +365,20 @@ export function createPanelQueries(
           chatId
         )
         return { kind, text: answer?.text ?? '' }
+      }
+      case 'chatPreview': {
+        const anchored = hasBackfill(db, chatId)
+        const table = anchored ? 'message_timeline' : 'messages'
+        const order = anchored ? 'm.position DESC,m.atPosition DESC,m.arrival DESC' : 'm.rowid DESC'
+        const latest = db.get<{ text: string }>(
+          `SELECT substr(ltrim(m.text,?),1,240) AS text FROM ${table} m
+          WHERE m.chatId=? AND m.author IN ('user','bot') AND ${visibleInput} AND trim(m.text,?)<>''
+          ORDER BY ${order} LIMIT 1`,
+          whitespace,
+          chatId,
+          whitespace
+        )
+        return { kind, text: latest?.text.replace(/\s+/gu, ' ').trim() ?? '' }
       }
       case 'sources':
         return { kind, ...sourcesForChat(db, epoch, chatId, p.cursor) }

@@ -19,7 +19,6 @@ interface HeadingProps {
   onNewChat: () => void;
   unread: boolean;
   status?: string;
-  preview?: string;
   limit?: BotLimit;
   openLimit: OpenChat;
   menuAnchor: MenuAnchor | null;
@@ -33,7 +32,7 @@ interface HeadingProps {
   report: ShowError;
 }
 
-export function SidebarBotHeading({ bot, current, expanded, atHome, onActivate, onNewChat, unread, status, preview, limit, openLimit, menuAnchor, showMenu, dismiss, openHome, openSettings, remove, invoke, refresh, report }: HeadingProps) {
+export function SidebarBotHeading({ bot, current, expanded, atHome, onActivate, onNewChat, unread, status, limit, openLimit, menuAnchor, showMenu, dismiss, openHome, openSettings, remove, invoke, refresh, report }: HeadingProps) {
   const t = useLanguage();
   const [name, setName] = useState<string | null>(null);
   const saving = useRef(false);
@@ -85,12 +84,12 @@ export function SidebarBotHeading({ bot, current, expanded, atHome, onActivate, 
     [{ id: "remove", text: t("删除 Bot", "Delete bot"), icon: Trash2, danger: true }],
   ];
   const headingAction = atHome && expanded ? t("收起聊天", "Collapse chats") : t("打开主聊天并展开列表", "Open home chat and show chats");
-  return <div className="sidebar-bot-heading" data-current={current || undefined} onContextMenu={context} onKeyDown={e => {
+  return <div className="sidebar-bot-heading" data-current={current || undefined} data-preview-bot={name === null ? bot.id : undefined} onContextMenu={context} onKeyDown={e => {
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) context(e, true);
   }}>
     {name === null ? <button ref={row} type="button" className="rail-row" aria-current={current ? "page" : undefined}
       aria-expanded={expanded} aria-controls={expanded ? "bot-chats-" + bot.id : undefined}
-      title={[headingAction, detail || preview].filter(Boolean).join(" · ")} onClick={onActivate}>
+      aria-description={headingAction} onClick={onActivate}>
       <BotAvatar bot={bot} size={22}/>
       <span className="rail-bot-name">{bot.name}</span>
       {detail && <small>{detail}</small>}

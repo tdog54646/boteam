@@ -42,6 +42,10 @@ const outcomes = await invoke('readPanel',{kind:'outcomes',status:'failed'})
 outcomes.rows.map(row=>row.chatId)
 // @ts-expect-error Pending requests must come from the synchronized activity snapshot.
 await invoke('readPanel',{kind:'outcomes',status:'approval'})
+const chatPreview = await invoke('readPanel', {kind:'chatPreview',chatId:'chat'})
+chatPreview.text.trim()
+// @ts-expect-error A sidebar excerpt must be scoped to a chat, even for a Bot.
+await invoke('readPanel', {kind:'chatPreview',botId:'bot'})
 invoke('send',{chatId:'group',text:'Status?',recipients:[],expectedGroupRecipients:['lead']})
 // @ts-expect-error A group routing preview contains member IDs.
 invoke('send',{chatId:'group',text:'Status?',expectedGroupRecipients:true})

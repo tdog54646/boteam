@@ -34,19 +34,32 @@
 .cam-chevron { margin-left: auto; color: var(--muted); }
 .chat-action-menu [role=separator] { margin: 5px 8px; height: 1px; background: var(--line-strong); }
 .chat-row-wrap { position: relative; border-radius: 10px; }
-.chat-row-wrap:hover, .chat-row-wrap:focus-within, .chat-row-wrap.context-active { background: var(--hover); }
+.chat-row-wrap:hover { background: color-mix(in srgb, var(--hover) 45%, transparent); }
+.chat-row-wrap:focus-within, .chat-row-wrap.context-active { background: var(--hover); }
 .chat-row-wrap .thread-row:focus-visible { outline-offset: -2px; }
-.chat-row-quick { position: absolute; right: 4px; top: 3px; display: flex; gap: 1px; }
-.chat-row-quick .icon-btn { width: 23px; height: 24px; border-radius: 5px; }
-.chat-row-quick .icon-btn svg { width: 14px; height: 14px; }
-.chat-row-wrap:not(:hover):not(:focus-within):not(.context-active) .chat-row-quick { visibility: hidden; }
-.chat-row-wrap:is(:hover,:focus-within,.context-active) .thread-row { padding-right: 54px; }
+.chat-row-wrap .thread-row { padding: 0; }
+.chat-row-content {
+  display: flex; align-items: center; gap: var(--rail-gutter); width: 100%;
+  min-height: inherit; padding: 5px var(--rail-gutter);
+}
+.chat-row-quick { position: absolute; right: 6px; inset-block: 0; display: flex; align-items: center; gap: 2px; }
+.chat-row-quick .icon-btn { width: 24px; height: 24px; border-radius: 6px; color: var(--rail-label); }
+.chat-row-quick .icon-btn svg { width: 13px; height: 13px; }
+.chat-row-wrap:not(:hover,:focus-within,.context-active) .chat-row-quick { visibility: hidden; opacity: 0; }
+.chat-row-wrap:is(:hover,:focus-within,.context-active) .chat-row-content { padding-right: 64px; }
 .chat-row-wrap:is(:hover,:focus-within,.context-active) .thread-row time,
 .chat-row-wrap:is(:hover,:focus-within,.context-active) .running-dot { display: none; }
 .chat-row-wrap .thread-row[aria-current=page]:hover { background: var(--selected); }
 .chat-unread .thread-row > span { font-weight: 650; }
 .chat-unread-dot { width: 6px; height: 6px; flex: none; background: var(--accent); border-radius: 50%; }
 .cam-context { background: color-mix(in srgb, var(--under) 88%, transparent); }
-.chat-action-menu .lucide-pin, .chat-action-menu .lucide-pin-off,
-.chat-row-quick .lucide-pin, .chat-row-quick .lucide-pin-off { transform: rotate(35deg); }
+.chat-action-menu .lucide-pin, .chat-action-menu .lucide-pin-off { transform: rotate(35deg); }
+.chat-pin.icon-btn svg { width: 16px; height: 16px; fill: currentColor; fill-opacity: 0; }
+.chat-pin[aria-pressed=true] svg { fill-opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .chat-row-quick { transition: opacity 120ms ease-out; }
+  .chat-pin.icon-btn svg { transition: transform 160ms cubic-bezier(.2, .85, .3, 1.45), fill-opacity 120ms ease-out; }
+  .chat-pin:is(:hover,:focus-visible) svg { transform: translate(1px, -1px) scale(1.08); }
+  .chat-pin:active svg { transform: translate(-1px, 1px) scale(.9); transition-duration: 65ms; }
+}
 .chat-action-menu .lucide-split { transform: rotate(90deg); }

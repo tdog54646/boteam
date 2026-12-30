@@ -2,7 +2,7 @@ import type { Bot, Chat, ChatAction, ContextTrigger, SelectPage, ShowChatMenu } 
 import { useLanguage } from "./preferences";
 import React, { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Archive, ArchiveRestore, Check, ChevronRight, MessageSquare, Pin, PinOff } from "lucide-react";
+import { Archive, ArchiveRestore, Check, ChevronRight, MessageCircle, MessageSquare } from "lucide-react";
 import { IconButton } from "./ui";
 import { BotAvatar } from "./BotAvatar";
 import { BotWorkingIndicator } from "./BotWorkingIndicator";
@@ -15,6 +15,7 @@ export interface ChatRowProps {
   prepareConversation: () => void;
   onChatMenu: ShowChatMenu;
   onChatAction: ChatAction;
+  onPin: (chat: Chat, button: HTMLButtonElement) => void;
   menuChatId?: string | null;
 }
 export interface SidebarAnchor {
@@ -41,7 +42,42 @@ export function RailTaskState({ status, decorative = false }: {status?: string, 
     role={decorative ? undefined : "img"} aria-hidden={decorative || undefined} aria-label={decorative ? undefined : label}/>;
 }
 
-export function ChatRows({ chats, bots, botChatStatus, selected, runningIds, select, prepareConversation, onChatMenu, onChatAction, menuChatId }: ChatRowProps & {chats: Chat[], bots?: Bot[], botChatStatus?: Map<string, string>}) {
+export function PinIcon({ size }: {size: number}) {
+  return <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor"
+    strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2.7 13.3 6 10m-1.9-1.9a.85.85 0 0 1 .35-1.41l2.33-.64c.45-.12.84-.38 1.12-.74l1.66-2.2a1.43 1.43 0 0 1 2.15-.15l1.33 1.33a1.43 1.43 0 0 1-.15 2.15l-2.2 1.66c-.36.28-.62.67-.74 1.12l-.64 2.33a.85.85 0 0 1-1.41.35Z"/>
+  </svg>;
+}
+
+// Pinning moves the row between sections, so animate the replacement only
+// after the workspace has confirmed the new state.
+export function useChatPin(chats: Chat[], act: ChatAction) {
+  const origin = useRef<{chat: Chat, rail: HTMLElement, top: number, keyboard: boolean} | null>(null);
+  useLayoutEffect(() => {
+    const start = origin.current;
+    if (!start) return;
+    origin.current = null;
+    const updated = chats.find(c => c.id === start.chat.id);
+    if (!updated || updated.pinned === start.chat.pinned) return;
+    const row = start.rail.querySelector<HTMLElement>(`[data-chat-id="${CSS.escape(updated.id)}"]`);
+    if (!row) return;
+    if (start.keyboard) row.querySelector<HTMLButtonElement>(".thread-row")?.focus({ preventScroll: true });
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const dy = start.top - row.getBoundingClientRect().top;
+    row.animate([
+      { transform: `translateY(${Math.max(-32, Math.min(dy, 32))}px)`, opacity: .25 },
+      { transform: "translateY(0)", opacity: 1 },
+    ], { duration: 200, easing: "cubic-bezier(.2,.8,.2,1)" });
+  }, [chats]);
+  return (chat: Chat, button: HTMLButtonElement) => {
+    const rail = button.closest<HTMLElement>(".rail-history");
+    const row = button.closest(".chat-row-wrap");
+    if (rail && row) origin.current = { chat, rail, top: row.getBoundingClientRect().top, keyboard: button.matches(":focus-visible") };
+    act("pin", chat);
+  };
+}
+
+export function ChatRows({ chats, bots, botChatStatus, selected, runningIds, select, prepareConversation, onChatMenu, onChatAction, onPin, menuChatId }: ChatRowProps & {chats: Chat[], bots?: Bot[], botChatStatus?: Map<string, string>}) {
   const tr = useLanguage();
   return chats.map(chat => {
     const status = botChatStatus?.get(chat.id);
@@ -59,19 +95,22 @@ export function ChatRows({ chats, bots, botChatStatus, selected, runningIds, sel
       }}>
       <button className="rail-row thread-row" aria-current={selected === chat.id ? "page" : undefined}
         title={chat.name} onPointerEnter={prepareConversation} onFocus={prepareConversation} onClick={() => select(chat.id)}>
-        {botChatStatus && <span className="rail-chat-origin">
-          {bots ? <span className="bot-group-faces" aria-hidden="true">{chat.members.slice(0, 2).map(id =>
-            <BotAvatar key={id} bot={bots.find(b => b.id === id) || {id}} size={16}/>)}</span>
-            : <MessageSquare size={14} aria-hidden="true"/>}
-          <RailTaskState status={status}/>
-        </span>}
-        <ChatRowTitle>{chat.name}</ChatRowTitle>
-        {chat.unread && <i className="chat-unread-dot" aria-label={tr("未读", "Unread")} role="img" />}
-        {!botChatStatus && runningIds.has(chat.id) && <i className="running-dot" role="img" aria-label={tr("正在运行", "Running")} />}
+        {/* Stop the native title tooltip from covering the rich preview. */}
+        <span className="chat-row-content" title="">
+          {botChatStatus && <span className="rail-chat-origin">
+            {bots && chat.kind === "group" ? <span className="bot-group-faces" aria-hidden="true">{chat.members.slice(0, 2).map(id =>
+              <BotAvatar key={id} bot={bots.find(b => b.id === id) || {id}} size={16}/>)}</span>
+              : chat.pinned ? <MessageCircle size={16} strokeWidth={1.65} aria-hidden="true"/> : <MessageSquare size={14} aria-hidden="true"/>}
+            <RailTaskState status={status}/>
+          </span>}
+          <ChatRowTitle>{chat.name}</ChatRowTitle>
+          {chat.unread && <i className="chat-unread-dot" aria-label={tr("未读", "Unread")} role="img" />}
+          {!botChatStatus && runningIds.has(chat.id) && <i className="running-dot" role="img" aria-label={tr("正在运行", "Running")} />}
+        </span>
       </button>
       <div className="chat-row-quick">
-        {!chat.archived && <IconButton icon={chat.pinned ? PinOff : Pin}
-          label={chat.pinned ? tr("取消置顶聊天", "Unpin chat") : tr("置顶聊天", "Pin chat")} onClick={() => onChatAction("pin", chat)} />}
+        {!chat.archived && <IconButton className="chat-pin" icon={PinIcon} aria-pressed={chat.pinned}
+          label={chat.pinned ? tr("取消置顶聊天", "Unpin chat") : tr("置顶聊天", "Pin chat")} onClick={e => onPin(chat, e.currentTarget)} />}
         <IconButton icon={chat.archived ? ArchiveRestore : Archive}
           label={chat.archived ? tr("取消归档聊天", "Unarchive chat") : tr("归档聊天", "Archive chat")} onClick={() => onChatAction("archive", chat)} />
       </div>
