@@ -4,23 +4,23 @@
 
 **Bring Codex, Claude Code and other agents on your Mac into one project chat.** Talk to one agent directly, or use `@` mentions to hand work from one to another. Ask one to check a dataset and another to build a chart, then open the result beside the conversation.
 
-[**Download v1.0.0 for macOS arm64**](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-macOS-arm64.dmg) · [Install](#install) · [Run from source](#run-from-source) · [Try the demo](docs/demo/README.md#try-it-with-your-own-agents)
+[**Download v1.1.0 for macOS arm64**](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-macOS-arm64.dmg) · [Install](#install) · [Run from source](#run-from-source) · [Try the demo](docs/demo/README.md#try-it-with-your-own-agents)
 
 <picture>
   <source media="(prefers-reduced-motion: no-preference)" srcset="docs/demo/walkthrough-en.webp">
   <img src="docs/demo/preview-en.png" width="100%" alt="In BoTeam, Milo finds a rise from 112 to 140 km. The group chat stays open while Iris’s interactive ride report shows daily distances on the right.">
 </picture>
 
-[Watch the English demo · MP4](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-demo-en.mp4) · [Full-size screenshot](docs/demo/preview-en.png) · [Download the CSV and interactive report](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-demo-files.zip)
+[Watch the English demo · MP4](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-demo-en.mp4) · [Full-size screenshot](docs/demo/preview-en.png) · [Download the CSV and interactive report](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-demo-files.zip)
 
-The recording uses the real BoTeam interface with sample data and scripted agent replies. Unzip the example and open `ride.html` in a browser to switch between weeks. The report works offline without BoTeam or an account.
+The demo was recorded in the first BoTeam release with sample data and scripted agent replies. The interface has since changed. Unzip the example and open `ride.html` in a browser to switch between weeks. The report works offline without BoTeam or an account.
 
 ## Install
 
-v1.0.0 targets **Apple silicon Macs with macOS 13 or later**. Bring your own agent CLI and account. If you already cloned the repository, you can [run from source](#run-from-source).
+v1.1.0 targets **Apple silicon Macs with macOS 13 or later**. Bring your own agent CLI and account. If you already cloned the repository, you can [run from source](#run-from-source).
 
-1. Download the [DMG](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-macOS-arm64.dmg) or [ZIP](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-macOS-arm64.zip). Both contain the same `BoTeam.app`.
-2. In the download folder, run `shasum -a 256 BoTeam-1.0.0-macOS-arm64.dmg`. For the ZIP, use the `.zip` filename. Compare the result with the matching entry in [SHA256SUMS](https://github.com/tdog54646/boteam/releases/download/v1.0.0/SHA256SUMS). Stop if the values differ.
+1. Download the [DMG](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-macOS-arm64.dmg) or [ZIP](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-macOS-arm64.zip). Both contain the same `BoTeam.app`.
+2. In the download folder, run `shasum -a 256 BoTeam-1.1.0-macOS-arm64.dmg`. For the ZIP, use the `.zip` filename. Compare the result with the matching entry in [SHA256SUMS](https://github.com/tdog54646/boteam/releases/download/v1.1.0/SHA256SUMS). Stop if the values differ.
 3. Open the DMG or extract the ZIP. Drag `BoTeam.app` into Applications and launch it from there. When upgrading, let running tasks finish, quit with ⌘Q and back up your [local data](#data-and-permissions) first.
 
 > **This build is self-signed and has no Apple notarization.** If macOS cannot verify the developer, confirm that you trust the source and the checksum matches before using **System Settings → Privacy & Security → Open Anyway** as described in [Apple’s guide](https://support.apple.com/en-us/102445). Stop if macOS reports damage or malware.
@@ -77,7 +77,7 @@ npm start
 | `npm run check` | Type and architecture checks, production build, renderer dependency checks and automated tests |
 | `npm run verify:ui` | Offline desktop acceptance tests in temporary profiles |
 | `npm run package` | Standalone app at `release/BoTeam-darwin-arm64/BoTeam.app` |
-| `npm run dist:mac` | DMG, ZIP and `SHA256SUMS` in `release/v1.0.0/`, preserving existing releases |
+| `npm run dist:mac` | DMG, ZIP and `SHA256SUMS` in `release/v1.1.0/`, preserving existing releases |
 
 [Contributing (Chinese)](CONTRIBUTING.md) · [Build a release](docs/releasing.md) · [Report an issue](https://github.com/tdog54646/boteam/issues)
 
@@ -85,4 +85,4 @@ Further reading in Chinese includes the [user guide](docs/guide.zh-CN.md), [arch
 
 ## License
 
-BoTeam is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). The WhatsApp integration ships with `libsignal` under GPLv3. Third-party software and artwork retain their own terms. See [third-party notices](THIRD_PARTY_NOTICES.md) and [source downloads for this release](https://github.com/tdog54646/boteam/releases/tag/v1.0.0).
+BoTeam is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). The WhatsApp integration ships with `libsignal` under GPLv3. Third-party software and artwork retain their own terms. See [third-party notices](THIRD_PARTY_NOTICES.md) and [source downloads for this release](https://github.com/tdog54646/boteam/releases/tag/v1.1.0).

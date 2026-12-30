@@ -10,6 +10,11 @@ const basic = {manifestVersion:1,apiVersion:1,engines:{boteam:'1.0.0'},id:'test'
   category:'reference',version:'1.0.0',description:'Local reference',execution:'data',capabilities:[],
   contributes:{templates:[{id:'hello',title:'Hello',text:'Hello World'}]}}
 const parse = (p:object) => parsePlugin(Buffer.from(JSON.stringify(p)))
+test('plugins requiring the current BoTeam release can be installed', async () => {
+  const {version}: {version:string} = JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'))
+  const plugin = parse({...basic,engines:{boteam:version}})
+  assert.equal(plugin.manifest.engines.boteam,version)
+})
 test('only small, unambiguous, non-executable manifests load, including the bundled downloads', () => {
   assert.equal(parse(basic).manifest.id,'test')
   assert.equal(builtinPlugins.filter(plugin=>plugin.manifestVersion===1).length,0)

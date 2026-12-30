@@ -7,7 +7,7 @@ import { editorIds, navigationIcons, pluginExtensions, pluginFileTypes } from '.
 import type { PluginCapability, PluginManifest, PluginSetting, PluginText, PluginValue } from '../../shared/contracts/plugins.mts'
 
 export const maxBytes = 256 * 1024
-export const hostVersion = '1.0.0'
+export const hostVersion = '1.1.0'
 export const capability = z.enum(['draft.insert','items.readCounts','service.check','storage.local','file.open','file.save',
   'panel.open','worker.run','events.task','tool.use'])
 export const identifier = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).refine(id=>!['prototype','constructor'].includes(id))

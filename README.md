@@ -4,23 +4,23 @@
 
 **把 Mac 上的 Codex、Claude Code 等智能体拉进同一个项目群。** 你可以直接和一个智能体对话，也可以用 `@` 分工，让一位查数据、另一位接着做图表。命令、文件和预览都在对话旁边。
 
-[**下载 v1.0.0 · macOS arm64**](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-macOS-arm64.dmg) · [安装说明](#安装) · [从源码运行](#从源码运行) · [完整使用指南](docs/guide.zh-CN.md)
+[**下载 v1.1.0 · macOS arm64**](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-macOS-arm64.dmg) · [安装说明](#安装) · [从源码运行](#从源码运行) · [完整使用指南](docs/guide.zh-CN.md)
 
 <picture>
   <source media="(prefers-reduced-motion: no-preference)" srcset="docs/demo/walkthrough-zh.webp">
   <img src="docs/demo/preview-zh.png" width="100%" alt="BoTeam 项目群里，Milo 算出骑行里程从 112 增至 140 公里，Iris 交付的网页周报在右侧打开，可以切换周次。">
 </picture>
 
-[看中文演示 · MP4](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-demo-zh.mp4) · [查看高清截图](docs/demo/preview-zh.png) · [下载 CSV 和互动周报](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-demo-files.zip)
+[看中文演示 · MP4](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-demo-zh.mp4) · [查看高清截图](docs/demo/preview-zh.png) · [下载 CSV 和互动周报](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-demo-files.zip)
 
-演示在 BoTeam 的真实窗口中录制，使用示例数据和预设的智能体回复。解压示例后，用浏览器打开 `ride.html` 就能在两周之间切换，无需安装应用或登录账号。[试着复现这段对话](docs/demo/README.md#用自己的智能体试一遍)
+演示录自 BoTeam 首个正式版，使用示例数据和预设的智能体回复。新版界面略有变化。解压示例后，用浏览器打开 `ride.html` 就能在两周之间切换，无需安装应用或登录账号。[试着复现这段对话](docs/demo/README.md#用自己的智能体试一遍)
 
 ## 安装
 
-v1.0.0 适用于搭载 **Apple 芯片**、运行 **macOS 13 或更高版本** 的 Mac。智能体 CLI 及其账号需自行准备。已经克隆仓库的开发者可以直接[从源码运行](#从源码运行)。
+v1.1.0 适用于搭载 **Apple 芯片**、运行 **macOS 13 或更高版本** 的 Mac。智能体 CLI 及其账号需自行准备。已经克隆仓库的开发者可以直接[从源码运行](#从源码运行)。
 
-1. 下载 [DMG](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-macOS-arm64.dmg) 或 [ZIP](https://github.com/tdog54646/boteam/releases/download/v1.0.0/BoTeam-1.0.0-macOS-arm64.zip)。两者包含同一份 `BoTeam.app`。
-2. 在下载目录执行 `shasum -a 256 BoTeam-1.0.0-macOS-arm64.dmg`，与[校验文件](https://github.com/tdog54646/boteam/releases/download/v1.0.0/SHA256SUMS)中对应的值逐字核对。下载 ZIP 时改用 `.zip` 文件名。结果不同请停止安装。
+1. 下载 [DMG](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-macOS-arm64.dmg) 或 [ZIP](https://github.com/tdog54646/boteam/releases/download/v1.1.0/BoTeam-1.1.0-macOS-arm64.zip)。两者包含同一份 `BoTeam.app`。
+2. 在下载目录执行 `shasum -a 256 BoTeam-1.1.0-macOS-arm64.dmg`，与[校验文件](https://github.com/tdog54646/boteam/releases/download/v1.1.0/SHA256SUMS)中对应的值逐字核对。下载 ZIP 时改用 `.zip` 文件名。结果不同请停止安装。
 3. 打开 DMG 或解压 ZIP，把 `BoTeam.app` 拖入「应用程序」，从那里启动。升级前先等待任务结束，用 ⌘Q 完全退出旧版并备份[本地数据](#数据和权限)。
 
 > **签名说明**　这个版本使用本地自签名，未经 Apple 公证。若 macOS 提示无法验证开发者，仅在确认来源可信、校验值一致后，按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」中选择「仍要打开」。若提示文件已损坏或含恶意软件，请停止安装。
@@ -76,10 +76,10 @@ npm start
 | `npm run check` | 类型检查、架构检查、生产构建、渲染依赖检查和自动化测试 |
 | `npm run verify:ui` | 使用临时数据目录逐项运行离线桌面验收 |
 | `npm run package` | 生成 `release/BoTeam-darwin-arm64/BoTeam.app` |
-| `npm run dist:mac` | 在 `release/v1.0.0/` 生成 DMG、ZIP 和 `SHA256SUMS`，保留已有版本 |
+| `npm run dist:mac` | 在 `release/v1.1.0/` 生成 DMG、ZIP 和 `SHA256SUMS`，保留已有版本 |
 
 [贡献指南](CONTRIBUTING.md) · [架构](docs/architecture.md) · [TypeScript 开发](docs/typescript.md) · [验收记录](docs/acceptance.md) · [打包与发布](docs/releasing.md) · [远程 Claude 网关](services/claude-gateway/README.md) · [Slack 托管](services/README.md) · [反馈问题](https://github.com/tdog54646/boteam/issues)
 
 ## 开源许可
 
-BoTeam 采用 [GNU GPL 第 3 版（仅此版本）](LICENSE)，SPDX 标识为 `GPL-3.0-only`。WhatsApp 集成随包使用 GPLv3 的 `libsignal`。第三方代码和素材各自保留原许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)和[本版源码与依赖下载](https://github.com/tdog54646/boteam/releases/tag/v1.0.0)。
+BoTeam 采用 [GNU GPL 第 3 版（仅此版本）](LICENSE)，SPDX 标识为 `GPL-3.0-only`。WhatsApp 集成随包使用 GPLv3 的 `libsignal`。第三方代码和素材各自保留原许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)和[本版源码与依赖下载](https://github.com/tdog54646/boteam/releases/tag/v1.1.0)。

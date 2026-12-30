@@ -28,7 +28,7 @@ node scripts/plugin-manifests.mts export ./builtin-examples
 
 ## 能力声明
 
-参考[时钟清单](../examples/plugins/focus-clock/manifest.json)和[公开契约](../shared/contracts/plugins.mts)。v2 的 `manifestVersion`、`apiVersion` 都是数字 2。`engines.boteam` 声明最低宿主版本。当前 API 对应源码版 1.0.0。每次发布更新需增加三段式 `version`。请为标识选用小写字母、数字和短横线，以字母开头，长度最多 64。`contributes` 写空对象，`settings` 与 v1 格式相同。
+参考[时钟清单](../examples/plugins/focus-clock/manifest.json)和[公开契约](../shared/contracts/plugins.mts)。v2 的 `manifestVersion`、`apiVersion` 都是数字 2。`engines.boteam` 声明最低宿主版本。当前宿主版本为 1.1.0。每次发布更新需增加三段式 `version`。请为标识选用小写字母、数字和短横线，以字母开头，长度最多 64。`contributes` 写空对象，`settings` 与 v1 格式相同。
 
 `runtime.scope` 取 `workspace` 或 `private`。前者无需 Bot，后者绑定主人私聊、Bot 和账号。`execution` 取 `sandboxed-ui`，存在 `runtime.worker` 时必须为 `trusted-worker`。为每项实际能力填写 `{ "id": "...", "required": true, "reason": "用途" }`。v2 暂不支持可选权限。下面列出各声明需要加入 `capabilities` 的标识。
 

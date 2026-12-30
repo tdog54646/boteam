@@ -30,7 +30,7 @@ gh run download RUN_ID --dir /path/to/new-folder
 
 ## 版本与测试 · Version and checks
 
-Update `package.json` and `package-lock.json` together. Keep the release tag, installer filenames, both READMEs, demo links and [third-party notices](../THIRD_PARTY_NOTICES.md) on the same version. Review changed dependencies, their licenses and the source archives for any shipped native libraries.
+Update `package.json`, `package-lock.json` and [the plugin host version](../desktop/plugins/manifest.mts) together. Keep the release tag, installer filenames, both READMEs, demo links and [third-party notices](../THIRD_PARTY_NOTICES.md) on the same version. Review changed dependencies, their licenses and the source archives for any shipped native libraries.
 
 ```sh
 npm ci
@@ -117,5 +117,5 @@ xcrun notarytool log SUBMISSION_ID --keychain-profile "${BOTEAM_MAC_NOTARY_PROFI
 1. Mount the DMG read-only, check the Applications shortcut and copy `BoTeam.app` to an empty folder. Extract the ZIP into a second empty folder. Verify both copies with `codesign --verify --deep --strict "/path/to/BoTeam.app"`. This checks bundle integrity. Check signing identity and notarization separately.
 2. Run `BOTEAM_TEST_EXECUTABLE="/path/to/BoTeam.app/Contents/MacOS/BoTeam" node scripts/verify-desktop.mts` for each copy. Confirm the version in `Contents/Info.plist`. Inspect **BoTeam → 开源许可 / Licenses…** for the GPL, native library notices and Electron and Chromium credits.
 3. For the demo, record both interface languages with sample data. Keep private projects, credentials and personal messages out of view. Check the [example data and report](demo/README.md) and disclose scripted replies. To package the examples, run `(cd docs/demo && zip -X "$out/BoTeam-$version-demo-files.zip" rides.csv ride.html)`.
-4. Publish the matching source tag and a dependency source archive. For v1.0.0, the archive includes the WhatsApp, PTY and image-processing sources, the upstream build scripts and patches, `SOURCES.txt` and `SHA256SUMS`. Use those manifests and the [source table](../THIRD_PARTY_NOTICES.md#source-and-rebuilding) when checking later releases.
+4. Publish the matching source tag and a dependency source archive. For v1.1.0, the archive includes the WhatsApp, PTY and image-processing sources, the upstream build scripts and patches, `SOURCES.txt` and `SHA256SUMS`. Use those manifests and the [source table](../THIRD_PARTY_NOTICES.md#source-and-rebuilding) when checking later releases.
 5. Create a draft release at the verified tag. Attach the DMG, ZIP, checksums, sources, both MP4s and demo files. Confirm asset names, sizes and digests before publishing it as the latest stable release. Check the public README links and download both installers again to verify their hashes.
