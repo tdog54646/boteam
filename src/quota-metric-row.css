@@ -27,10 +27,7 @@
 }
 .quota-reset-tip > span {
   display: block;
-  padding: 4px 9px;
-  border-radius: 7px;
-  background: var(--fg);
-  box-shadow: 0 2px 7px rgb(0 0 0 / 12%);
+  padding: 5px 12px;
   font-variant-numeric: tabular-nums;
 }
 @position-try --quota-reset-above { position-anchor: --quota-reset-panel; position-area: block-start span-all; align-self: end; justify-self: anchor-center; }

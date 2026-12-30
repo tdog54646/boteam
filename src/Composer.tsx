@@ -7,7 +7,7 @@ import type {
   Annotation, Attachment, Chat, ChatDraft, Extension, Invoke, OpenChat, Participant, PickId,
   ProjectChooserProps, RendererState, SlashCommand,
 } from "./model.ts";
-import { useLanguage } from "./preferences";
+import { usePreferences } from "./preferences";
 import { accountLabel, Button, errorText, lazyView, Notice, Spinner } from "./ui";
 import { botDispatchDraft, dispatchModeLabel } from "./botDispatchDraft";
 import { BotDispatchDialog } from "./BotDispatchDialog";
@@ -31,6 +31,7 @@ import { useComposerSettings } from "./composer/useComposerSettings";
 import { useNewDrawing } from "./fileMenu.ts";
 import { usePluginMenu } from "./plugins/usePluginMenu.ts";
 import { TurnControls } from "./composer/TurnControls.tsx";
+import { ComposerToolbar } from "./composer/Toolbar.tsx";
 import { useDraftEditor } from "./composer/useDraftEditor";
 
 export interface SourceControl { pickFiles: () => Promise<boolean> }
@@ -72,7 +73,8 @@ export function Composer({
   followupAnchor,
   firstProject,
 }: ComposerProps) {
-  const tr = useLanguage();
+  const { t: tr, shortcuts } = usePreferences();
+  const modelShortcut = !Object.values(shortcuts).includes("Mod+Shift+M");
   const { accounts } = state;
   const session = React.useMemo(() => chat || draftSession(draft), [chat, draft]);
   const scope = composerScope(chat, draft) ?? session.id;
@@ -149,7 +151,7 @@ export function Composer({
     !settings.savingDraft && !pendingSettings && !busy && !firstProject?.disabled && filesReady && !workingFiles,
   );
   const followup = useComposerFollowup(editor, route, { chat, members, state, invoke, followupAnchor },
-    !pendingSettings && !activeTasks.length && filesReady && !files.length && !picker.open && !popup &&
+    !pendingSettings && !activeTasks.length && filesReady && !files.length && !picker.open && !popup?.pinned &&
     !controls.dialog && !dispatchDialog && !workingFiles && !busy && !dragging && !attachments.dialog,
     () => { if (!activeTasks.length) send(); });
   const { suggestion } = followup;
@@ -259,6 +261,19 @@ export function Composer({
   function acceptSuggestion(sendNow: boolean) {
     if (!operation.isBusy()) followup.accept(sendNow);
   }
+  function toolShortcut(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!inspectedBot || event.defaultPrevented || event.nativeEvent.isComposing || event.repeat ||
+        event.metaKey || event.altKey || popup?.pinned || picker.open || slash.open) return;
+    if (modelShortcut && event.ctrlKey && event.shiftKey && event.code === "KeyM") {
+      event.preventDefault();
+      setPopup({ id: "model", pinned: true, botId: inspectedBot.id });
+    } else if (event.key === "@" && !event.ctrlKey && canPick &&
+        event.target instanceof Element && event.target.matches(".composer-tools button")) {
+      // In the draft, @ belongs to the mention picker.
+      event.preventDefault();
+      setPopup({ id: "add", pinned: true, botId: inspectedBot.id });
+    }
+  }
   function keyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     const choices = slashTarget ? slash.rows : members;
     const action = composerShortcut(event.nativeEvent, {
@@ -363,7 +378,7 @@ export function Composer({
           onTarget={selectSlashMember} onChoose={chooseSlash}
         />}
         {picker.open && <RecipientMenu picker={picker} route={route}/>}
-        <div className={`composer${dragging ? " is-dragging" : ""}`} {...attachments.dropEvents}>
+        <div className={`composer${dragging ? " is-dragging" : ""}`} {...attachments.dropEvents} onKeyDown={toolShortcut}>
           {annotations.length > 0 && <ComposerAnnotations
             annotations={annotations} scope={scope} disabled={busy} onRemove={removeAnnotations}
             onChange={change => edit({ annotations: typeof change === "function" ? change(annotations) : change })}
@@ -451,9 +466,10 @@ export function Composer({
             onCompositionEnd={() => { plugins.composing.current = false; }}
             onKeyDown={keyDown}
           />
-          <div className="composer-tools">
+          <ComposerToolbar blocked={!!popup?.pinned || picker.open || slash.open} setPopup={setPopup}>
             <ComposerTools
               bot={inspectedBot}
+              modelShortcut={modelShortcut}
               actionCatalog={actions}
               onInspect={id => {
                 setInspected({ recipients: recipientKey, id });
@@ -498,13 +514,14 @@ export function Composer({
               type="button"
               className="send-btn"
               aria-label={stopping ? tr("停止当前对话任务", "Stop current task") : tr("发送消息", "Send message")}
-              title={stopping ? tr("停止当前对话任务", "Stop current task") : tr("发送消息", "Send message")}
+              data-hint=""
+              aria-keyshortcuts={!stopping && canSend && !suggestion ? "Enter" : undefined}
               disabled={stopping ? busy : !canSend && !suggestion}
               onClick={stopping ? stop : suggestion ? () => acceptSuggestion(true) : send}
             >
               {busy ? <Spinner size={15} /> : stopping ? <Square size={10} fill="currentColor" /> : <ArrowUp size={17} />}
             </button>
-          </div>
+          </ComposerToolbar>
         </div>
         {dispatchDialog && createPortal(
           <BotDispatchDialog candidates={candidates.filter(bot => bot.id !== owner?.id)} accounts={accounts}

@@ -579,6 +579,60 @@
 .composer-slot {
   min-width: 0;
 }
+.composer-tools button[data-hint][aria-describedby] {
+  anchor-name: --composer-hint;
+}
+.composer-hint,
+.ring-tool .composer-popover,
+.quota-reset-tip > span {
+  background: var(--fg);
+  color: var(--canvas);
+  border: 0;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%), 0 6px 20px rgb(0 0 0 / 15%);
+  font: calc(13px * var(--font-scale)) / calc(20px * var(--font-scale)) var(--sans);
+  text-align: center;
+}
+.composer-hint {
+  position: fixed;
+  position-anchor: --composer-hint;
+  position-area: block-start span-all;
+  justify-self: anchor-center;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  margin: 4px 6px;
+  padding: 5px 12px;
+  width: max-content;
+  max-width: calc(100vw - 12px);
+  border-radius: 999px;
+  pointer-events: none;
+  overflow: visible;
+}
+.composer-hint:has(kbd) {
+  padding-right: 6px;
+}
+.composer-hint:popover-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.composer-hint kbd {
+  font: inherit;
+  line-height: calc(18px * var(--font-scale));
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .composer-hint:popover-open,
+  .ring-tool .composer-popover {
+    animation: composer-hint-appear 110ms ease-out;
+    transform-origin: bottom center;
+  }
+}
+@keyframes composer-hint-appear {
+  from { opacity: 0; transform: translateY(2px) scale(.97); }
+}
 .composer-control,
 .recipient-trigger {
   display: inline-flex;
@@ -617,6 +671,7 @@
 .ring-tool .composer-control {
   width: 21px;
   padding: 0;
+  border-radius: 999px;
 }
 .speed-tool .ring-value,
 .speed-tool .gauge-needle {
@@ -748,32 +803,43 @@
   width: 100%;
 }
 .ring-tool .composer-popover {
-  width: min(214px, 100%);
-  padding: 11px 14px;
-  border-radius: 12px;
+  width: max-content;
+  min-width: min(calc(178px * var(--font-scale)), 100%);
+  max-width: 100%;
+  padding: 5px 17px;
+  font-variant-numeric: tabular-nums;
+}
+.ring-tool .composer-popover :is(h3, p) {
+  font: inherit;
+  color: inherit;
+  margin: 0;
 }
 .ring-tool .composer-popover h3 {
-  margin: 0 0 6px;
+  opacity: .6;
 }
-.composer-metric-row {
+.ring-tool .inspect-member {
+  width: calc(190px * var(--font-scale));
+  max-width: 100%;
+  margin: 4px auto;
+  padding: 0;
+  color: inherit;
+  border: 0;
+}
+.ring-tool .select-wrap select {
+  height: 26px;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+  color: inherit;
+  border-radius: 999px;
+}
+.ring-tool .select-wrap > svg {
+  color: inherit;
+}
+.ring-tool .composer-metric-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  min-height: 24px;
-  line-height: 24px;
-  color: var(--muted);
   white-space: nowrap;
-}
-.composer-metric-row strong {
-  color: var(--fg);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.composer-popover .composer-context-count {
-  margin: 0;
-  line-height: 24px;
-  font-variant-numeric: tabular-nums;
 }
 .attachment-chips,
 .sent-attachments {

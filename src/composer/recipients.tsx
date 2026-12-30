@@ -143,7 +143,7 @@ export function RecipientTrigger({ picker, disabled }: {picker: Picker; disabled
   const tr = useLanguage();
   const label = tr("选择接收人", "Choose recipients");
   return <button type="button" className="recipient-trigger" disabled={disabled} aria-expanded={picker.open}
-    aria-controls={picker.open ? picker.menuId : undefined} title={label} aria-label={label} ref={picker.trigger}
+    aria-controls={picker.open ? picker.menuId : undefined} data-hint="" aria-label={label} ref={picker.trigger}
     onKeyDown={event => { if (event.key === "ArrowDown" && picker.open) picker.move(event); }}
     onClick={picker.toggle}>
     <AtSign size={15} />

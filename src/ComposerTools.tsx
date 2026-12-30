@@ -1,4 +1,4 @@
-import type { CommandResult, ContextUsage, Extension, Invoke, Participant, PickId, QuotaWindow, RendererState, RunSettings, ShowError, Timer, Translate } from "./model.ts";
+import type { CommandResult, ContextUsage, Extension, Invoke, Participant, PickId, QuotaWindow, RendererState, RunSettings, ShowError, Translate } from "./model.ts";
 import { Ring } from "./UsageRing";
 import { QuotaMetricRow } from "./QuotaMetricRow";
 import { onQuotaReset } from "./accountRailQuotas";
@@ -36,6 +36,8 @@ interface PopupControl {
 interface ToolPopoverProps extends PopupControl {
   id: ComposerPopup["id"];
   label: string;
+  hint?: string;
+  shortcut?: string;
   trigger: React.ReactNode;
   className?: string;
   inspect?: boolean;
@@ -53,6 +55,7 @@ interface QuotaRequest {
 interface ComposerToolsProps extends PopupControl, AttachmentActions {
   chatId?: string;
   bot?: Participant | null;
+  modelShortcut: boolean;
   actionCatalog: ReturnType<typeof useComposerActions>;
   onInspect: PickId;
   state: RendererState;
@@ -74,6 +77,8 @@ export function ToolPopover({
   popup,
   setPopup,
   label,
+  hint,
+  shortcut,
   trigger,
   className = "",
   children,
@@ -87,8 +92,6 @@ export function ToolPopover({
   const slot = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const leaveTimer = useRef<Timer | undefined>(undefined);
-  useEffect(() => () => clearTimeout(leaveTimer.current), []);
   const previousOpen = useRef(false);
   useLayoutEffect(() => {
     if (
@@ -106,11 +109,13 @@ export function ToolPopover({
   useLayoutEffect(() => {
     if (!open) return;
     const wrapper = slot.current?.closest(".composer-wrap");
-    if (!wrapper || !button.current) return;
+    if (!wrapper || !button.current || !panel.current) return;
     const measure = () => {
       if (!slot.current || !button.current || !panel.current) return;
       const wrap = wrapper.getBoundingClientRect();
-      const anchor = button.current.getBoundingClientRect();
+      // The small rings have a taller hit area than the visible icon.
+      const icon = inspect && button.current.querySelector("svg");
+      const anchor = (icon || button.current).getBoundingClientRect();
       const bounds =
         placement === "composer"
           ? slot.current.closest(".composer")?.getBoundingClientRect() ?? anchor
@@ -155,6 +160,7 @@ export function ToolPopover({
     const observer = new ResizeObserver(measure);
     observer.observe(wrapper);
     observer.observe(button.current);
+    if (inspect) observer.observe(panel.current);
     window.addEventListener("resize", measure);
     return () => {
       observer.disconnect();
@@ -173,31 +179,11 @@ export function ToolPopover({
     );
     (control || panel.current)?.focus({ preventScroll: true });
   }, [open, popup?.botId]);
-  function preview() {
-    clearTimeout(leaveTimer.current);
-    if (inspect)
-      setPopup((previous) =>
-        previous?.pinned ? previous : { id, pinned: false },
-      );
-  }
   return (
     <div
       ref={slot}
       className={`composer-slot ${className}`}
-      onPointerEnter={preview}
-      onPointerLeave={() => {
-        if (
-          open &&
-          !popup.pinned &&
-          !slot.current?.contains(document.activeElement)
-        ) {
-          leaveTimer.current = setTimeout(() => {
-            setPopup((current) =>
-              current?.id === id && !current.pinned ? null : current,
-            );
-          }, 180);
-        }
-      }}
+      data-metric={inspect ? id : undefined}
       onBlur={(event) => {
         if (
           open &&
@@ -233,12 +219,12 @@ export function ToolPopover({
         className="composer-control"
         ref={button}
         aria-label={label}
-        title={inspect ? undefined : label}
+        data-hint={inspect ? undefined : hint || label}
+        aria-keyshortcuts={shortcut}
         aria-haspopup="dialog"
         aria-controls={open ? dialogId : undefined}
         aria-expanded={open}
         disabled={disabled}
-        onFocus={preview}
         onClick={() =>
           setPopup(open && popup.pinned ? null : { id, pinned: true })
         }
@@ -349,6 +335,22 @@ function metricValue(value: number | null | undefined, unit = "") {
   return value != null && Number.isFinite(value) ? number.format(value) + unit : "—";
 }
 
+function ContextDetails({ usage, exact }: { usage: ContextUsage | null; exact: boolean }) {
+  const tr = useLanguage();
+  const percent = contextPercent(usage);
+  if (!usage || percent == null) return <p>{tr("暂无用量数据", "No usage data yet")}</p>;
+  const rounded = Math.round(percent * 10) / 10;
+  const used = metricValue(rounded, "%");
+  const left = metricValue(Math.max(0, 100 - rounded), "%");
+  const tokenCount = (value: number) => exact || value < 10_000 ? number.format(value) : Math.round(value / 1_000) + "k";
+  const count = tokenCount(usage.used);
+  const limit = tokenCount(usage.limit);
+  return <>
+    <p>{tr(`${used} 已用（剩余 ${left}）`, `${used} used (${left} left)`)}</p>
+    <p>{tr(`已用 ${count} 标记，共 ${limit}`, `${count} of ${limit} tokens used`)}</p>
+  </>;
+}
+
 function MetricRow({ label, value }: {label: string; value: React.ReactNode}) {
   return <div className="composer-metric-row"><span>{label}</span><strong>{value}</strong></div>;
 }
@@ -369,6 +371,7 @@ function remaining(window: QuotaWindow | undefined) {
 export function ComposerTools({
   chatId,
   bot,
+  modelShortcut,
   actionCatalog,
   onInspect,
   state,
@@ -419,7 +422,7 @@ export function ComposerTools({
       : stored || {};
   const model = settings.model ?? bot?.model ?? "";
   const effort = settings.effort ?? bot?.effort ?? "";
-  const { modelId, modelLabel, effortLabel, maximum } = describeModel(
+  const { modelId, modelLabel, effortLabel, maximum, levels } = describeModel(
     catalog,
     model,
     effort,
@@ -570,6 +573,8 @@ export function ComposerTools({
         {...shared}
         id="add"
         label={tr("添加文件或内容", "Add files or content")}
+        hint={tr("添加文件等内容", "Add files and more")}
+        shortcut="@"
         placement="composer"
         className="add-tool"
         trigger={<Plus size={19} strokeWidth={1.8} />}
@@ -690,10 +695,9 @@ export function ComposerTools({
           className="ring-tool"
           trigger={<Ring values={[contextPercent(usage)]} />}
         >
-          <h3>{tr("上下文使用情况", "Context usage")}</h3>
+          <h3>{tr("背景信息窗口：", "Context window:")}</h3>
           {groupPicker}
-          <MetricRow label={tr("已使用", "Used")} value={metricValue(contextPercent(usage), "%")} />
-          <p className="composer-context-count">{metricValue(usage?.used)} / {metricValue(usage?.limit)} tokens</p>
+          <ContextDetails usage={usage} exact={!!popup?.pinned} />
         </ToolPopover>
         <ToolPopover
           {...shared}
@@ -728,6 +732,8 @@ export function ComposerTools({
           {...shared}
           id="model"
           label={tr("更换模型和思考强度", "Change model and reasoning effort")}
+          hint={levels.length || effortLabel ? tr("选择推理强度", "Select reasoning effort") : tr("选择模型", "Select model")}
+          shortcut={modelShortcut ? "Control+Shift+M" : undefined}
           trailing
           alignToTrigger
           className="model-tool"
